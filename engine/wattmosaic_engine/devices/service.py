@@ -22,12 +22,16 @@ from ..contracts import (
     ChangeStatus,
     ConfigurationChangeKind,
     ConfigurationEvent,
+    EdgeEvidence,
+    EdgeLifecycleV3,
     EndpointConfigRevision,
     EndpointScope,
     EstimateStatus,
     HaEntityLink,
     IdentifiabilityStatus,
+    MappingEdge,
     MeasurementEndpoint,
+    Observability,
     PhysicalDevice,
     ScopeStatus,
     utcnow,
@@ -234,10 +238,15 @@ def endpoints_from_repo(
 class DeviceService:
     """Create/retire devices and manage endpoint scope lifecycles."""
 
-    def __init__(self, db: Any, *, clock: Any = None) -> None:
+    def __init__(self, db: Any, *, clock: Any = None, versions: Any = None) -> None:
         self.db = db
         # Pure where possible: an injected clock keeps tests deterministic.
         self._clock = clock if clock is not None else utcnow
+        # The engine's live VersionService (duck-typed: ``mapping_version_id``,
+        # ``mapping_view``, ``propose_mapping``, ``promote_mapping``).  When set,
+        # a scope confirm/reject also maintains the subject's DIRECT mapping
+        # edge on the endpoint; without it only the endpoint row changes.
+        self._versions = versions
 
     # -- Physical Devices -------------------------------------------------- #
 
@@ -462,8 +471,64 @@ class DeviceService:
         self._append_revision(updated)
         self.db.repos.entities.upsert_endpoint(updated)
         event = self._record_event(updated, action=f"scope.{action}")
+        self._sync_subject_mapping(updated, action, change_event_id=event["event_id"])
         fresh = self.get_endpoint(endpoint_id)
         return {"endpoint": fresh, "configuration_events": [event]}
+
+    def _sync_subject_mapping(
+        self, endpoint: MeasurementEndpoint, action: str, *, change_event_id: str
+    ) -> str | None:
+        """Keep the declared subject's DIRECT mapping edge in step with the scope.
+
+        MEASURED needs both a confirmed single-subject scope *and* the subject
+        mapped on that endpoint (DEC-05, ``RuntimeMixin._single_subject_of``).
+        Confirming a scope therefore appends a user-declared DIRECT edge
+        ``subject -> endpoint`` in a new, promoted mapping version; rejecting it
+        drops the user-declared DIRECT edges on the endpoint.  Every other edge
+        is carried over unchanged.  Returns the promoted version id, or ``None``
+        when nothing had to change (idempotent) or no version service is wired.
+        """
+        versions = self._versions
+        if versions is None:
+            return None
+        active = versions.mapping_version_id()
+        current = list(versions.mapping_view(active).edges()) if active else []
+        endpoint_id = endpoint.endpoint_id
+        if action == "confirm":
+            subject = endpoint.scope_subject_id
+            if subject is None or any(
+                e.subject_id == subject and e.endpoint_id == endpoint_id for e in current
+            ):
+                return None
+            edges = [
+                *current,
+                MappingEdge(
+                    mapping_edge_id=f"me::{subject}->{endpoint_id}",
+                    subject_kind="device",
+                    subject_id=subject,
+                    endpoint_id=endpoint_id,
+                    observability=Observability.DIRECT,
+                    lifecycle=EdgeLifecycleV3.CONFIRMED,
+                    declared_by="user",
+                    evidence=EdgeEvidence(),
+                    valid_from=self._clock(),
+                ),
+            ]
+        else:
+            edges = [
+                e
+                for e in current
+                if not (
+                    e.endpoint_id == endpoint_id
+                    and e.declared_by == "user"
+                    and e.observability == Observability.DIRECT
+                )
+            ]
+            if len(edges) == len(current):
+                return None
+        version_id = versions.propose_mapping(edges, change_event_id)
+        versions.promote_mapping(version_id, f"endpoint scope {action}: {endpoint_id}")
+        return version_id
 
     def update_endpoint(
         self,

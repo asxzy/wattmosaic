@@ -24,7 +24,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..api.facade import Conflict, InvalidRequest, NotFound, UnprocessableRequest
-from ..contracts import HaEntityLink, PhysicalDevice
+from ..contracts import HaEntityLink, PhysicalDevice, utcnow
 from ..devices.declarations import device_from_payload, entity_link_from_payload
 from ..devices.service import DeclarationConflict, DeviceService
 
@@ -36,7 +36,21 @@ class EndpointsApiMixin:
         from ..devices.service import DeviceService
 
         clock = getattr(self, "_clock", None)
-        return DeviceService(self.db, clock=clock).as_facade()
+        # The live VersionService, so a scope confirm/reject also maintains the
+        # subject's mapping edge and the runtime sees it on promotion.  Before
+        # the runtime is wired, a service over the same repositories persists
+        # the edge; it is not cached, so later wiring still happens.
+        versions = getattr(self, "version_service", None)
+        if versions is None:
+            from ..versioning import VersionService
+
+            versions = VersionService(
+                topology_repo=self.db.repos.topology_v3,
+                mapping_repo=self.db.repos.mapping,
+                clock=clock or utcnow,
+                model_set_id="mset-engine",
+            )
+        return DeviceService(self.db, clock=clock, versions=versions).as_facade()
 
     def _device_service(self) -> DeviceService:
         """The D2 service bound to this engine's database and injected clock."""
