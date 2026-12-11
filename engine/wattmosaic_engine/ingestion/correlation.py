@@ -156,7 +156,34 @@ MIN_PAIR_GAP_S = 2.0
 #: watts.  Load-bearing: ``row_noise_w`` is legitimately ``0.0`` (a noise-free or
 #: quantised channel) and every score in :func:`_rank_matches` divides by sigma,
 #: so the raw noise value must never be used as a divisor.
+#:
+#: This is a **numerical divisor guard only**.  It is not a significance
+#: threshold: a load is judged against the pooled evidence for its own step, never
+#: against an absolute multiple of this floor (design §8a R-1).
 SIGMA_FLOOR_W = 0.5
+
+#: The sigma, in watts, that stands in for a reader whose jitter was never
+#: estimated.  :func:`estimate_row_noise` returns ``None`` when a row has fewer
+#: than three successive differences in the window -- the *common* case for a
+#: change-only channel, and for any short history -- and treating that absence as
+#: the :data:`SIGMA_FLOOR_W` divisor would read "we did not measure the noise" as
+#: "this channel is almost noiseless".  A jittery row would then earn *more*
+#: credit than the same row with a measured sigma (design §8a S-3).
+#:
+#: Absent is not zero (HB §18), so the stand-in must be conservative: it is a
+#: bound on plausible branch-row jitter, not a measurement, and it is never
+#: reported as one -- it only sets the divisor a *hypothesis* has to clear.  25 W
+#: is above the noisiest row measured on the reference install (main-row jitter
+#: 5-15 W) and below a plausible lighting load, so an unestimated channel has to
+#: show more than ordinary sensor jitter before it earns confidence.
+UNKNOWN_ROW_SIGMA_W = 25.0
+
+#: Scale of the pooled step in sigmas at which the evidence term of the ranking
+#: reaches ``1 - 1/e`` of its range, i.e. ``1 - exp(-(z / STRENGTH_SIGMAS) ** 2)``
+#: for ``z = mean_step * sqrt(n) / sigma``.  A pooled 3 sigma step therefore
+#: scores 0.63, 5 sigma 0.94 and 10 sigma ~1.  It is a shape parameter, not a
+#: gate: nothing is accepted or rejected by it (design §8a R-1).
+STRENGTH_SIGMAS = 3.0
 
 #: Domains whose *state* proves runtime for a fixture.  A mode entity is never
 #: evidence (ADR-0012).
@@ -255,13 +282,24 @@ class SwitchMatch:
     entity_id: str
     ct_id: str
     confidence: float
-    #: Share of the entity's transitions on which this reader responded.
+    #: Share of the transitions on which this reader **had a reading** that it
+    #: answered in the expected direction.  The denominator is the transitions
+    #: where the reader was measured, not every transition of the entity: a
+    #: change-only channel is absent from the observations it never saw, and
+    #: charging it for that would score reporting cadence as evidence
+    #: (design §8a S-1).  Thin evidence is carried by ``corroboration`` instead.
     response_rate: float
     #: ``right / (right + wrong)``: responses in the expected direction.
     agreement: float
-    #: Median expected-direction step, in watts.
+    #: Median expected-direction step, in watts.  Not censored by any per-sample
+    #: threshold: it is the load as measured, so a 25 W load on a 10 W row is
+    #: reported as 25 W rather than as the 34 W a noise-floor survivor set
+    #: averages (design §8a R-1).
     typical_w: float
-    #: How far the typical step stands above the reader's noise.
+    #: How far the *pooled* step stands above the reader's noise:
+    #: ``1 - exp(-(z / STRENGTH_SIGMAS) ** 2)`` for ``z = mean_step * sqrt(n) /
+    #: sigma``.  Aggregate, so repeating a small step on a noisy row raises the
+    #: score instead of merely confirming a per-sample pass/fail.
     strength: float
     #: How much larger this step is than other readers' steps at the same instants.
     specificity: float
@@ -269,6 +307,10 @@ class SwitchMatch:
     symmetry: float
     #: Saturating count of responding transitions.
     corroboration: float
+    #: Transitions on which this reader had a finite reading before and after,
+    #: i.e. the denominator behind ``response_rate``.  ``0`` only for a
+    #: hand-built match, which is why it defaults rather than being required.
+    measured_transitions: int = 0
 
 
 @dataclass(slots=True, frozen=True)
@@ -395,6 +437,22 @@ def _declaration_from_endpoint(endpoint: MeasurementEndpoint) -> ReaderDeclarati
         polarity=getattr(revision, "polarity", "normal") or "normal",
         enabled=bool(endpoint.enabled),
     )
+
+
+def _as_utc(value: datetime | None) -> datetime | None:
+    """A zoned datetime in UTC, or ``None`` when the value cannot be aged.
+
+    ``None`` in means ``None`` out (an absent clock).  A **naive** datetime is
+    rejected rather than assumed to be local time: ageing a transition against a
+    zoned clock is a subtraction, and guessing the offset would silently shift
+    evidence by hours (design §8a S-5).  An aware datetime is normalised to UTC
+    so two spellings of the same instant are the same instant.
+    """
+    if value is None:
+        return None
+    if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
+        return None
+    return value.astimezone(UTC)
 
 
 def _state_is_on(state: object) -> bool | None:
@@ -540,19 +598,45 @@ def _specificity_z(
     return target / denominator
 
 
+def _finite_float(value: object) -> float | None:
+    """``value`` as a finite float, or ``None`` when it is not a measurement.
+
+    A recorder row can carry ``nan``/``inf`` after a bridge restart.  Every
+    comparison involving ``nan`` is false, so letting one through *passes* a
+    direction test it never answered and poisons whatever median it lands in.
+    ``bool`` is rejected explicitly: ``True`` is a state, not 0.0/1.0 W (design
+    §8a S-4).
+    """
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 def _step(before: Mapping[str, float], after: Mapping[str, float], ct_id: str) -> float | None:
     """The change on one row, or ``None`` when either side is missing.
 
     A missing reading is not a zero step: an unavailable row says nothing, and
     treating it as "no change" would let a candidate be rejected for a gap it
     did not cause.
+
+    A **non-finite** reading (``nan``, ``inf``) is a missing reading for exactly
+    the same reason.  A bridge that restarts can publish one, and letting it
+    through is not harmless: every comparison against ``nan`` is false, so a
+    ``nan`` step would *pass* a direction test it never answered and then poison
+    the median it was folded into (design §8a S-4).
     """
     if ct_id not in before or ct_id not in after:
         return None
-    try:
-        return float(after[ct_id]) - float(before[ct_id])
-    except (TypeError, ValueError):
+    prior = _finite_float(before[ct_id])
+    later = _finite_float(after[ct_id])
+    if prior is None or later is None:
         return None
+    delta = later - prior
+    return delta if math.isfinite(delta) else None
 
 
 def estimate_row_noise(
@@ -573,7 +657,13 @@ def estimate_row_noise(
     out: dict[str, float | None] = {}
     for ct_id, readings in row_readings.items():
         ordered = sorted(readings, key=lambda item: item[0])
-        values = [float(value) for _, value in ordered]
+        # A bridge restart publishes ``nan``/``inf`` (observed on the reference
+        # install).  A non-finite value is not a measurement, so it is dropped
+        # rather than folded into a median that would propagate it into every
+        # downstream score (design §8a S-4).  Dropping one sample can only make
+        # the estimate *less* certain, and a row left with too few differences
+        # reports ``None`` below.
+        values = [v for v in (_finite_float(value) for _, value in ordered) if v is not None]
         diffs = [abs(b - a) for a, b in zip(values, values[1:], strict=False)]
         if len(diffs) < 3:
             out[ct_id] = None
@@ -589,7 +679,7 @@ def correlate(
     observations: Iterable[EntityObservation],
     *,
     now: datetime | None = None,
-    row_noise_w: Mapping[str, float] | None = None,
+    row_noise_w: Mapping[str, float | None] | None = None,
     candidate_domains: Iterable[str] = CANDIDATE_DOMAINS,
     max_age_s: float = MAX_AGE_S,
     min_corroborations: int = MIN_CORROBORATIONS,
@@ -614,14 +704,50 @@ def correlate(
     moved far more than any other row at the same instant.  Defaults are the
     measured values; passing ``0.0`` disables a gate, which is useful for
     diagnosing *why* a candidate was withheld but is not a production setting.
+
+    Input hygiene (design §8a S-4/S-5).  The engine's own path is clean, so these
+    are guarantees for every other caller, and none of them is silent:
+
+    * an observation stamped with a **naive** ``at`` is skipped and counted in
+      ``skipped["naive_timestamp"]``, because it cannot be aged against ``now``
+      and a ``TypeError`` is a crash rather than a skip.  A naive ``now`` is the
+      opposite case -- it is a clock reading, not evidence -- and is read as UTC;
+    * a non-finite ``row_noise_w`` entry raises :class:`ValueError` (see
+      :func:`_row_sigma`); a NaN sigma makes every comparison false and would
+      silently score the row ``0.0`` while ``inf`` would delete it;
+    * a negative ``row_noise_w`` entry is read as **unknown** rather than clipped
+      to the divisor floor: noise is a magnitude, and a negative value is a
+      caller bug that must not be interpreted as a quiet channel;
+    * ``row_noise_w=None`` (no mapping at all) and an explicit ``None`` value
+      both mean *unknown*, never "noiseless" (HB §18);
+    * a non-finite CT reading is a missing reading, not a step (see
+      :func:`_step`).
     """
     domains = {str(d).lower() for d in candidate_domains}
     kept: list[EntityObservation] = []
-    skipped: dict[str, int] = {"too_old": 0, "external_state": 0, "missing_rows": 0}
+    skipped: dict[str, int] = {
+        "too_old": 0,
+        "external_state": 0,
+        "missing_rows": 0,
+        "naive_timestamp": 0,
+    }
 
+    reference = now
+    if reference is not None and (
+        reference.tzinfo is None or reference.tzinfo.utcoffset(reference) is None
+    ):
+        # ``now`` is a clock reading supplied by the caller, not evidence: an
+        # unzoned one means UTC (the engine's own clock is always aware).
+        reference = reference.replace(tzinfo=UTC)
     horizon = max_age_s
     for observation in observations:
-        if now is not None and (now - observation.at).total_seconds() > horizon:
+        at = _as_utc(observation.at)
+        if at is None:
+            # Unzoned against a zoned clock: refuse rather than guess which
+            # offset the caller meant.
+            skipped["naive_timestamp"] += 1
+            continue
+        if reference is not None and (reference - at).total_seconds() > horizon:
             skipped["too_old"] += 1
             continue
         entity_domain = observation.entity_id.split(".", 1)[0].lower()
@@ -638,6 +764,11 @@ def correlate(
 
     kept.sort(key=lambda obs: (obs.entity_id, obs.at))
     noise = dict(row_noise_w or {})
+    # Validate up front, not per reader: a non-finite sigma is a caller bug and
+    # must fail the call, not one quietly-broken match (design §8a S-4).
+    for value in noise.values():
+        if value is not None:
+            _row_sigma(value)
 
     by_entity: dict[str, list[EntityObservation]] = {}
     for observation in kept:
@@ -685,9 +816,16 @@ def correlate(
                 if delta is None:
                     continue
                 measured[ct_id] = abs(delta)
-                threshold = max(
-                    min_response_w, min_response_sigmas * noise.get(ct_id, 0.0)
-                )
+                # An unestimated sigma contributes nothing to this gate: it is
+                # unknown (``None``), not zero noise, but the absolute
+                # ``min_response_w`` floor still applies, so the gate falls back
+                # to "did the row move by at least that much".  Fabricating a
+                # sigma here would silently withhold every candidate on a
+                # change-only row; the *aggregate* significance test, which is
+                # where an unknown sigma must be treated conservatively, lives in
+                # :func:`_rank_matches`.
+                sigma = noise.get(ct_id)
+                threshold = max(min_response_w, min_response_sigmas * (sigma or 0.0))
                 # Turning on must raise the row; turning off must lower it.
                 expected_sign = 1.0 if observation.was_on else -1.0
                 if delta * expected_sign < threshold:
@@ -796,6 +934,103 @@ def correlate(
     )
 
 
+def _row_sigma(noise_w: float | None) -> float:
+    """The divisor a reader's steps are judged against, in watts.
+
+    Three cases, in order of how much they claim:
+
+    * a finite, non-negative estimate is a measurement and is used as given,
+      floored at :data:`SIGMA_FLOOR_W` so a zero value can never be a divisor;
+    * a *negative* estimate is not a measurement at all -- noise is a magnitude --
+      so it is read as unknown, not clipped to the floor;
+    * an absent estimate (or an explicit ``None`` from
+      :func:`estimate_row_noise`) is unknown, and unknown is
+      :data:`UNKNOWN_ROW_SIGMA_W` (conservative), never the floor (design §8a
+      S-3, HB §18).
+
+    A non-finite estimate is a caller bug and raises :class:`ValueError` rather
+    than being absorbed by a ``max()``: ``max(nan, 0.5)`` is ``nan``, which makes
+    every comparison false and silently zeroes the row (design §8a S-4).
+    """
+    if noise_w is None:
+        return UNKNOWN_ROW_SIGMA_W
+    try:
+        sigma = float(noise_w)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"row noise must be a number or None, got {noise_w!r}") from exc
+    if not math.isfinite(sigma):
+        raise ValueError(f"row noise must be finite, got {noise_w!r}")
+    if sigma < 0.0:
+        return UNKNOWN_ROW_SIGMA_W
+    return max(sigma, SIGMA_FLOOR_W)
+
+
+def _aggregate_strength(steps: Sequence[float], sigma_w: float) -> float:
+    """How sure the pooled step is that this reader responded, in ``[0, 1]``.
+
+    This is the replacement for a per-sample floor.  A single sample has to clear
+    an arbitrary multiple of sigma, which measures the *sensor*: a 25 W load on a
+    10 W row sits exactly at 2.5 sigma, so it either vanishes or survives only
+    where noise pushed it up -- and the surviving set is censored, so the wattage
+    is biased high (design §8a R-1).
+
+    Here the evidence is the *aggregate*: the standard error of the mean step is
+    ``sigma / sqrt(n)``, so the pooled z-score is ``mean_step * sqrt(n) / sigma``
+    and it grows with every agreeing transition.  Repeating one small event
+    therefore raises confidence instead of merely re-confirming it.
+
+    The mapping is ``1 - exp(-(z / STRENGTH_SIGMAS) ** 2)``: 0 at no step, 0.63
+    at :data:`STRENGTH_SIGMAS`, ~1 for a step many sigmas above the noise.  It is
+    saturating, so a huge load cannot make a weak axis irrelevant, and a step of
+    zero is exactly zero evidence rather than a rejection.
+    """
+    if not steps:
+        return 0.0
+    mean_step = sum(steps) / len(steps)
+    error = sigma_w / math.sqrt(len(steps))
+    if error <= 0.0:
+        # Only reachable with a non-finite sigma, which ``_row_sigma`` rejects.
+        return 1.0 if mean_step > 0.0 else 0.0
+    z = mean_step / error
+    if z <= 0.0:
+        return 0.0
+    return 1.0 - math.exp(-((z / STRENGTH_SIGMAS) ** 2))
+
+
+def _measured_steps(
+    entity_observations: Sequence[EntityObservation],
+    ct_id: str,
+) -> tuple[list[float], int, int]:
+    """Split one reader's observed steps into ``(expected, contrary, measured)``.
+
+    ``expected`` holds the steps signed into the switch's direction, i.e. a
+    positive value means the row moved the way the switch's own transition
+    requires (up on ON, down on OFF).  ``contrary`` counts the transitions with a
+    finite step in the *wrong* direction, which is real evidence and belongs in
+    the agreement term.  ``measured`` is the number of transitions where the
+    reader had a finite reading on both sides -- the honest denominator for
+    ``response_rate`` (design §8a S-1).
+
+    No threshold is applied to a single sample: a step is either in the expected
+    direction or it is not, and how *big* it is becomes a pooled quantity in
+    :func:`_aggregate_strength`.
+    """
+    expected: list[float] = []
+    contrary = 0
+    measured = 0
+    for observation in entity_observations:
+        delta = _step(observation.before_w, observation.after_w, ct_id)
+        if delta is None:
+            continue
+        measured += 1
+        signed = delta * (1.0 if observation.was_on else -1.0)
+        if signed > 0.0:
+            expected.append(signed)
+        elif signed < 0.0:
+            contrary += 1
+    return expected, contrary, measured
+
+
 def _rank_matches(
     by_entity: Mapping[str, Sequence[EntityObservation]],
     noise: Mapping[str, float | None],
@@ -805,54 +1040,56 @@ def _rank_matches(
     This is the ranking path: no accept/reject gates, only a product of soft
     factors.  Each factor carries a half-offset so one weak axis lowers a row
     that is strong elsewhere instead of zeroing it.
+
+    The response test is *aggregate*, never per sample: the median step says what
+    the load draws, and the pooled z-score of the mean step says how sure the
+    history is (design §8a R-1).  ``response_rate`` divides by the transitions
+    the reader was actually measured on, so a change-only channel is not charged
+    for the readings it never took (S-1); ``corroboration`` carries the
+    sample-size penalty.  An unestimated sigma is conservative, not the divisor
+    floor (S-3).
     """
     matches: list[SwitchMatch] = []
     for entity_id, entity_observations in by_entity.items():
-        n_transitions = len(entity_observations)
-        if n_transitions == 0:
+        if not entity_observations:
             continue
-        # Absolute step of every reader present on both sides, per transition.
-        steps_at: list[dict[str, float]] = []
-        for observation in entity_observations:
-            measured: dict[str, float] = {}
-            for ct_id in set(observation.before_w) & set(observation.after_w):
-                delta = _step(observation.before_w, observation.after_w, ct_id)
-                if delta is not None and math.isfinite(delta):
-                    measured[ct_id] = delta
-            steps_at.append(measured)
-
-        readers = sorted({ct_id for measured in steps_at for ct_id in measured})
+        readers = sorted(
+            {
+                ct_id
+                for observation in entity_observations
+                for ct_id in set(observation.before_w) & set(observation.after_w)
+            }
+        )
         for ct_id in readers:
-            # Floor, never the raw noise: noise is 0.0 in the noise-free case
-            # and every division below is by sigma.
-            sigma = max(float(noise.get(ct_id) or 0.0), SIGMA_FLOOR_W)
-            response_floor = 2.5 * sigma
-            right = 0
-            wrong = 0
-            positive: list[float] = []
+            sigma = _row_sigma(noise.get(ct_id))
+            expected, contrary, measured = _measured_steps(entity_observations, ct_id)
+            if measured == 0 or not expected:
+                # Never measured, or never once in the expected direction: there
+                # is no hypothesis to rank.  A zero-step reader lands here too,
+                # which keeps a device that draws nothing silent.
+                continue
+            right = len(expected)
+            others: list[float] = []
             on_side: list[float] = []
             off_side: list[float] = []
-            others: list[float] = []
-            for observation, measured in zip(entity_observations, steps_at, strict=True):
-                if ct_id not in measured:
+            for observation in entity_observations:
+                delta = _step(observation.before_w, observation.after_w, ct_id)
+                if delta is None:
                     continue
-                others.extend(abs(value) for other, value in measured.items() if other != ct_id)
-                v = measured[ct_id] * (1.0 if observation.was_on else -1.0)
-                if abs(v) <= response_floor:
+                for other in set(observation.before_w) & set(observation.after_w):
+                    if other == ct_id:
+                        continue
+                    peer = _step(observation.before_w, observation.after_w, other)
+                    if peer is not None:
+                        others.append(abs(peer))
+                if delta * (1.0 if observation.was_on else -1.0) <= 0.0:
                     continue
-                if v < 0.0:
-                    wrong += 1
-                    continue
-                right += 1
-                positive.append(v)
-                (on_side if observation.was_on else off_side).append(v)
-            if right == 0:
-                continue
+                (on_side if observation.was_on else off_side).append(abs(delta))
 
-            response_rate = right / n_transitions
-            agreement = right / (right + wrong)
-            typical_w = _median(positive)
-            strength = 1.0 - math.exp(-typical_w / (4.0 * sigma))
+            response_rate = right / measured
+            agreement = right / (right + contrary)
+            typical_w = _median(expected)
+            strength = _aggregate_strength(expected, sigma)
             other_median = _median(others)
             specificity = 1.0 if other_median <= 0.0 else max(0.0, 1.0 - other_median / typical_w)
             on_w = abs(_median(on_side))
@@ -882,6 +1119,7 @@ def _rank_matches(
                     specificity=specificity,
                     symmetry=symmetry,
                     corroboration=corroboration,
+                    measured_transitions=measured,
                 )
             )
     matches.sort(key=lambda m: (-m.confidence, m.entity_id, m.ct_id))

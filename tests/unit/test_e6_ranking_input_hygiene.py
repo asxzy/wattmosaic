@@ -128,28 +128,66 @@ def test_a_none_noise_value_does_not_crash_the_report() -> None:
 
 
 def test_a_non_finite_reading_is_a_missing_reading() -> None:
-    """``nan``/``inf`` watts contribute nothing: not a step, not a zero, not a gate pass."""
-    observations = [edge(T0 + index * STEP, True, 100.0, 35.0) for index in range(8)]
-    observations[2] = EntityObservation(
+    """``nan``/``inf`` watts contribute nothing: not a step, not a zero, not a response."""
+    nan_observation = EntityObservation(
         entity_id=ENTITY,
         at=T0 + 2 * STEP,
         was_on=True,
         before_w={CT: 100.0},
         after_w={CT: float("nan")},
     )
+    inf_observation = EntityObservation(
+        entity_id=ENTITY,
+        at=T0 + 3 * STEP,
+        was_on=True,
+        before_w={CT: float("inf")},
+        after_w={CT: 135.0},
+    )
+    observations = [
+        edge(T0, True, 100.0, 35.0),
+        edge(T0 + STEP, True, 100.0, 35.0),
+        nan_observation,
+        inf_observation,
+    ]
 
     report = correlate(observations, now=NOW, row_noise_w={CT: 1.0})
 
-    assert report.matches, "the seven usable transitions must still be ranked"
+    assert report.matches, "the two usable transitions must still be ranked"
+    match = report.matches[0]
+    assert math.isfinite(match.confidence)
+    assert math.isfinite(match.typical_w)
+    assert match.typical_w == pytest.approx(35.0)
+    assert match.measured_transitions == 2, (
+        "a non-finite reading was never taken, so it is not in the denominator"
+    )
+    assert match.response_rate == pytest.approx(1.0)
+
+
+def test_a_non_finite_reading_never_manufactures_a_candidate() -> None:
+    """Three ``nan`` readings are three missing measurements, not three responses.
+
+    Today the gate path passes a ``nan`` step straight through -- every
+    comparison against ``nan`` is false, so the direction test is "satisfied" --
+    and emits a candidate whose ``typical_on_w`` and ``specificity_z`` are
+    ``nan``.  That is a placement derived from a reading nobody took.
+    """
+    observations = [
+        EntityObservation(
+            entity_id=ENTITY,
+            at=T0 + index * STEP,
+            was_on=True,
+            before_w={CT: 100.0},
+            after_w={CT: float("nan")},
+        )
+        for index in range(3)
+    ]
+
+    report = correlate(observations, now=NOW, row_noise_w={CT: 1.0})
+
+    assert report.candidates == ()
     for match in report.matches:
         assert math.isfinite(match.confidence)
         assert math.isfinite(match.typical_w)
-    assert report.matches[0].typical_w == pytest.approx(35.0)
-    assert report.candidates, "the usable transitions must still be gated normally"
-    for candidate in report.candidates:
-        assert math.isfinite(candidate.typical_on_w)
-        assert math.isfinite(candidate.typical_off_w)
-        assert math.isfinite(candidate.specificity_z)
 
 
 def test_estimate_row_noise_ignores_non_finite_readings() -> None:

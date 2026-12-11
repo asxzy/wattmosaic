@@ -17,7 +17,6 @@ import math
 from datetime import UTC, datetime, timedelta
 
 import pytest
-
 from wattmosaic_engine.ingestion.correlation import EntityObservation, SwitchMatch, correlate
 
 ENTITY = "light.fixture"
