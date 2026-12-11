@@ -1,8 +1,9 @@
 """Turn correlation evidence into v3 device placements (ADR-0024, contract 3.0).
 
 :mod:`wattmosaic_engine.ingestion.correlation` answers *which CT row a switch is
-on*.  This module is the only place that turns that answer into something the
-engine acts on, and it is deliberately a separate step for three reasons:
+on* as a confidence-ranked list of hypotheses.  This module is the only place
+that turns that answer into something the engine acts on, and it is deliberately
+a separate step for three reasons:
 
 1. **Acceptance is not a side effect.**  Correlation is pure and tests can read
    its verdict without a database.  Placement is a write, so it stays behind an
@@ -13,6 +14,12 @@ engine acts on, and it is deliberately a separate step for three reasons:
    user exactly which endpoint to change instead of pretending nothing happened.
 3. **User knowledge always wins.**  An entity a person already linked is never
    rewritten by a guess, however good the correlation looked.
+
+Ranking instead of gating means one more decision lives here: a hypothesis has to
+clear the **auto-place floor** (:data:`AUTO_PLACE_FLOOR`) before it may become a
+device, or every weak pairing would.  A hypothesis below it is still reported
+with its rank, so the UI can say "best match 0.62, below your floor" rather than
+"nothing".
 
 What an applied placement writes
 --------------------------------
@@ -31,11 +38,12 @@ a person's assertion:
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 
 from wattmosaic_engine.contracts import (
+    ConfidenceVectorV3,
     EdgeEvidence,
     HaEntityLink,
     HaEntityRole,
@@ -44,11 +52,24 @@ from wattmosaic_engine.contracts import (
     PhysicalDevice,
     TopologyEdgeState,
 )
-from wattmosaic_engine.ingestion.correlation import CorrelationReport
+from wattmosaic_engine.ingestion.correlation import (
+    CorrelationReport,
+    EntityObservation,
+    SwitchMatch,
+    _dimming_curve,
+)
 
 #: Prefix for a device this module creates, so a reader can tell a correlated
 #: fixture from a declared device without consulting any other store.
 AUTO_DEVICE_PREFIX = "dev_auto_"
+
+#: The auto-place floor (design doc OPEN-1).  Ranking scores every hypothesis,
+#: so the *write* needs one threshold or every weak hypothesis becomes a device.
+#: A hypothesis at or above this confidence may be placed; a weaker one is
+#: reported with its rank and left alone.  It is the default of
+#: :func:`plan_placements`' ``min_confidence`` parameter, never a module-level
+#: switch: a caller that has a reason to accept weaker evidence says so itself.
+AUTO_PLACE_FLOOR = 0.75
 
 #: Reader roles (see :func:`reader_roles`).  Only a ``branch`` reader may hold
 #: a placed fixture; a ``main`` reader sees the whole installation.
@@ -75,6 +96,20 @@ class Placement:
     #: Display name the state snapshot reported for this fixture.  ``None`` means
     #: no name was supplied -- the device then keeps its id as its name.
     name: str | None = None
+    #: The ranked hypothesis this placement came from.  Kept so a caller can
+    #: report the components without re-deriving them.  ``None`` only for a
+    #: hand-built placement (a fixture written by a test, not by evidence).
+    match: SwitchMatch | None = None
+
+    @property
+    def confidence(self) -> ConfidenceVectorV3 | None:
+        """The ranked components as a :class:`ConfidenceVectorV3`, or ``None``.
+
+        There is deliberately no scalar here: the single ranking number stays a
+        sort key inside the discovery layer (ADR-0007, DEC-24 forbid a blended
+        scalar in a contract).
+        """
+        return None if self.match is None else confidence_vector_for_match(self.match)
 
 
 @dataclass(slots=True, frozen=True)
@@ -84,6 +119,16 @@ class PlacementPlan:
     accepted: tuple[Placement, ...] = field(default_factory=tuple)
     #: ``entity_id -> reason`` for candidates that were refused.
     refused: Mapping[str, str] = field(default_factory=dict)
+    #: ``entity_id -> best ranked hypothesis`` for every entity the ranking
+    #: scored, placed or not.  This is what lets a caller say "best match
+    #: 0.62, below your auto-place floor" instead of "nothing" (design §4.1).
+    ranked: Mapping[str, SwitchMatch] = field(default_factory=dict)
+    #: ``entity_id -> reason`` for an entity that is *still* unresolved: the
+    #: ranking scored it but no hypothesis cleared the auto-place floor.  An
+    #: entity that was placed is never listed here, and one whose best match
+    #: cleared the floor but was refused for a double-count guard is reported
+    #: in :attr:`refused` instead -- those are two different facts.
+    unresolved: Mapping[str, str] = field(default_factory=dict)
 
     def device_ids(self) -> tuple[str, ...]:
         return tuple(p.device_id for p in self.accepted)
@@ -156,6 +201,46 @@ def relative_dimming_curve(
     return tuple(sorted((level, min(watts / top, 1.0)) for level, watts in points))
 
 
+def confidence_vector_for_match(match: SwitchMatch) -> ConfidenceVectorV3:
+    """Map one ranked hypothesis onto the seven-component contract vector.
+
+    Design doc §4.3 names the mapping; it is one-way and lossless for the five
+    components the ranking measures.  ``model_fit`` and ``freshness`` stay
+    ``None`` because the ranking never assesses them -- absent is ``None``,
+    never a fabricated number (HB §18).
+    """
+    return ConfidenceVectorV3(
+        measurement_quality=_unit(match.strength),
+        event_association=_unit(match.response_rate),
+        topology_consistency=_unit(match.agreement),
+        identifiability=_unit(match.specificity),
+        sample_coverage=_unit(match.corroboration),
+    )
+
+
+def _unit(value: float) -> float | None:
+    """Clamp one ranked component into the contract's ``[0, 1]`` or drop it."""
+    number = float(value)
+    if number != number:  # NaN
+        return None
+    return min(1.0, max(0.0, number))
+
+
+def _ranked_matches_for_entity(
+    report: CorrelationReport,
+) -> dict[str, tuple[SwitchMatch, ...]]:
+    """``entity_id -> its hypotheses`` in the report's own descending order.
+
+    ``CorrelationReport.matches`` is already sorted by confidence; grouping
+    preserves that order per entity, so the first hypothesis for an entity is
+    its best one.
+    """
+    grouped: dict[str, list[SwitchMatch]] = {}
+    for match in report.matches:
+        grouped.setdefault(match.entity_id, []).append(match)
+    return {entity_id: tuple(items) for entity_id, items in grouped.items()}
+
+
 def plan_placements(
     *,
     report: CorrelationReport,
@@ -163,33 +248,69 @@ def plan_placements(
     user_entities: Collection[str] = (),
     owned_readers: Mapping[str, str] | None = None,
     labels: Mapping[str, str] | None = None,
+    min_confidence: float = AUTO_PLACE_FLOOR,
+    observations: Sequence[EntityObservation] = (),
 ) -> PlacementPlan:
-    """Decide which accepted candidates may become devices.
+    """Decide which ranked hypotheses may become devices.
 
-    ``readers`` maps a reader id to its role (:func:`reader_roles`).  A
-    candidate is placed only when all of these hold:
+    The input is :attr:`CorrelationReport.matches` -- the confidence-ranked list,
+    already sorted by descending confidence -- and never ``report.candidates``.
+    There is exactly **one** code path: a caller that passes a report with no
+    ranked hypotheses gets an empty plan, not a fallback to the gate path.  Two
+    sources of truth would drift (HB §16).
 
-    * its reader exists and is a **branch** reader.  A ``main`` reader sees the
-      whole installation; placing a fixture on it would misattribute power;
-    * the reader is **not owned** by a single-subject declaration
-      (``owned_readers``: reader id -> the subject it measures);
-    * the entity is **not already linked by a person** (``user_entities``);
-    * the measured watts are **positive**.  An on/off transition that moved no
-      measured power is not evidence of a load.
+    For each entity, its best hypothesis (the first, because the list is sorted)
+    is placed only when **all** of these hold, in this order:
 
-    Everything else is reported in :attr:`PlacementPlan.refused` with the reason.
-    ``labels`` maps ``entity_id -> display name``; it only ever labels a
-    placement and never decides one.
+    1. **the auto-place floor** -- ``confidence >= min_confidence``.  A weaker
+       hypothesis is ranked and reported, never written (OPEN-1);
+    2. **the reader still exists** in ``readers``;
+    3. **the reader is a branch row** -- a ``main`` row sees the whole
+       installation, and a plug or appliance monitor is not a circuit a fixture
+       can be placed on;
+    4. **the reader is not owned** by a single-subject declaration
+       (``owned_readers``: reader id -> the subject it measures);
+    5. **the entity is not already linked by a person** (``user_entities``);
+    6. **the measured watts are positive** -- a transition that moved no measured
+       power is not evidence of a load.
+
+    Every entity the ranking scored appears in :attr:`PlacementPlan.ranked` with
+    its best hypothesis, placed or refused, so a caller can show the ranked
+    candidate even when nothing was written.
+
+    ``min_confidence`` is the single configurable auto-place floor; its default
+    is :data:`AUTO_PLACE_FLOOR`.  ``observations`` is the same transition set
+    ``report`` was built from, and is used only to recover the measured dimming
+    curve for a placed fixture.  Omitting it costs a dimmer its curve, never its
+    placement.
     """
     owned = dict(owned_readers or {})
     known_entities = set(user_entities)
     label_for = labels or {}
+    by_entity = _ranked_matches_for_entity(report)
     accepted: list[Placement] = []
     refused: dict[str, str] = {}
+    ranked: dict[str, SwitchMatch] = {}
+    unresolved: dict[str, str] = {}
 
-    for candidate in report.candidates:
-        entity_id = candidate.entity_id
-        reader_id = candidate.ct_id
+    for entity_id, hypotheses in by_entity.items():
+        best = hypotheses[0]
+        ranked[entity_id] = best
+        reader_id = best.ct_id
+
+        if best.confidence < min_confidence:
+            reason = (
+                f"best match {best.confidence:.2f} on CT row {reader_id!r} is below "
+                f"the auto-place floor of {min_confidence:.2f}; place it by hand "
+                "if you trust it"
+            )
+            # Two facts, deliberately in two places: the fixture was *ranked*
+            # and nothing cleared the floor (``unresolved``), and this run
+            # *declined* to write it (``refused``, which is what the panel
+            # renders for a fixture that was considered and left alone).
+            unresolved[entity_id] = reason
+            refused[entity_id] = reason
+            continue
         role = readers.get(reader_id)
         if role is None:
             refused[entity_id] = f"CT row {reader_id!r} no longer exists"
@@ -213,7 +334,7 @@ def plan_placements(
         if entity_id in known_entities:
             refused[entity_id] = "already configured by the user; left unchanged"
             continue
-        if candidate.typical_w <= 0.0:
+        if best.typical_w <= 0.0:
             refused[entity_id] = (
                 "the measured step was not positive, so no load can be attributed"
             )
@@ -223,14 +344,48 @@ def plan_placements(
                 device_id=auto_device_id(entity_id),
                 entity_id=entity_id,
                 reader_id=reader_id,
-                on_w=float(candidate.typical_w),
-                dimming_curve=relative_dimming_curve(candidate.dimming_curve),
-                evidence=(*candidate.evidence, f"measured {candidate.typical_w:.2f} W"),
+                on_w=float(best.typical_w),
+                dimming_curve=_curve_for_entity(observations, entity_id, reader_id),
+                evidence=(
+                    f"best of {len(hypotheses)} ranked hypothesis"
+                    f"{'' if len(hypotheses) == 1 else 'es'} at confidence "
+                    f"{best.confidence:.2f}",
+                    f"the row moved in the expected direction "
+                    f"{best.agreement:.0%} of the times it was measured",
+                    f"{best.response_rate:.0%} of its transitions moved this row",
+                    f"measured {best.typical_w:.2f} W",
+                ),
                 name=label_for.get(entity_id) or None,
+                match=best,
             )
         )
 
-    return PlacementPlan(accepted=tuple(accepted), refused=refused)
+    return PlacementPlan(
+        accepted=tuple(accepted),
+        refused=refused,
+        ranked=ranked,
+        unresolved=unresolved,
+    )
+
+
+def _curve_for_entity(
+    observations: Sequence[EntityObservation],
+    entity_id: str,
+    reader_id: str,
+) -> tuple[tuple[float, float], ...] | None:
+    """The relative dimming curve for one placed fixture, or ``None``.
+
+    :class:`SwitchMatch` carries no curve: the ranking scores *whether* this row
+    answered, and a per-level curve is a property of the transitions, not of the
+    score.  So the curve is recovered from the same observations the report was
+    built from, using the kernel's own ``_dimming_curve`` (a measured point per
+    off-transition that reported a level) so the two cannot disagree about what
+    a dimmer is.
+    """
+    mine = [item for item in observations if item.entity_id == entity_id]
+    if not mine:
+        return None
+    return relative_dimming_curve(_dimming_curve(mine, reader_id))
 
 
 def devices_for_plan(plan: PlacementPlan, *, created_at: datetime) -> tuple[PhysicalDevice, ...]:
@@ -295,12 +450,14 @@ def mapping_edges_for_plan(
 
 __all__ = [
     "AUTO_DEVICE_PREFIX",
+    "AUTO_PLACE_FLOOR",
     "Placement",
     "PlacementPlan",
     "ROLE_BRANCH",
     "ROLE_MAIN",
     "ROLE_OTHER",
     "auto_device_id",
+    "confidence_vector_for_match",
     "devices_for_plan",
     "links_for_plan",
     "mapping_edges_for_plan",

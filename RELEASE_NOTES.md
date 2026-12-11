@@ -1,5 +1,31 @@
 # Release Notes
 
+## Unreleased — one CT + one device places (E6, ranked placement consumer)
+
+Auto placement now consumes the confidence-ranked switch→CT hypotheses
+(`CorrelationReport.matches`) instead of the gate path's `candidates`, so the
+simplest install finally works: one CT, one switch and a single clean on/off
+cycle places the device on that row with its measured step. Previously the gate
+path rejected that single cycle as `too_few_corroborations` (it needs three
+independent pairs) and the plan was empty; the ranked evidence was there and was
+discarded one function later.
+
+The write keeps one configurable **auto-place floor** (`AUTO_PLACE_FLOOR`,
+default 0.75) as a parameter of `plan_placements`, so ranking everything does not
+turn every weak hypothesis into a device. Every refusal the old path made is kept
+verbatim — main row, reader owned by a confirmed single-subject declaration,
+entity already linked by a user, non-positive measured step — and each now names
+the ranking's true reason. A hypothesis below the floor is reported with its
+rank, so the panel can say "best match 0.62, below your auto-place floor" instead
+of "nothing": the discovery payload gains an additive `ranked` list and per
+placement `confidence` plus its seven-component vector. `corroborations` and
+`specificity_z` are gate-path vocabulary with no ranked equivalent, so they are
+`None` rather than a differently-meaning number under the same name; `off_w` is
+`None` because the ranked match measures one median step, not a separate off
+measurement (HB §18). No contract change: the single number stays a sort key in
+this layer (ADR-0007, DEC-24). `report.candidates` stays for now as a producer
+with no production consumer, to be retired once the kernel work lands.
+
 ## Unreleased — synchronous topology evidence (E6b, ADR-0045)
 
 Co-sampling is now tracked cheaply in the runtime from sample timestamps: two

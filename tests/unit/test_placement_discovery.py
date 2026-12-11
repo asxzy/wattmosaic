@@ -684,6 +684,14 @@ def test_group_fit_is_called_with_main_rows_excluded(
     # it got a real device -- but its co-toggling neighbour is.
     assert "light.island" not in result["withheld"]
     assert result["withheld"]["light.porch"] == "co_toggles_with_another_fixture_on_ct1"
+    assert [m["entity_id"] for m in result["groups"][0]["members"]] == ["light.porch"]
+    # The refusal is *about the group*: ``light.porch`` appears in this
+    # recording only through the group fit (it has no transitions of its own),
+    # so it has no ranked hypothesis to place.  "It co-toggles with another
+    # fixture on ct1" is therefore still the true statement -- the ranked model
+    # changed what happens to fixtures with their *own* evidence, not what is
+    # claimed about one the history never observed.
+    assert [entry["entity_id"] for entry in result["ranked"]] == ["light.island"]
     # A group never writes a device.
     assert [item["entity_id"] for item in result["accepted"]] == ["light.island"]
     assert result["applied"] is False
@@ -772,6 +780,11 @@ def test_a_single_fixture_group_reports_its_wattage_as_identifiable(
     # Identified by the aggregate fit is *not* the same claim as measured by a
     # transition pair, so the honest reason still refuses to make it a device.
     assert result["withheld"]["light.porch"] == "identified_by_aggregate_fit_on_ct1"
+    # The group and its ranked members are the first-class result: this fixture
+    # has no transition evidence of its own in the recording, so the ranked
+    # list does not claim to have placed it.
+    assert [m["entity_id"] for m in group["members"]] == ["light.porch"]
+    assert all(entry["entity_id"] != "light.porch" for entry in result["ranked"])
 
 
 def test_a_two_fixture_group_still_reports_co_toggling_after_one_is_placed_solo(
@@ -807,6 +820,13 @@ def test_a_two_fixture_group_still_reports_co_toggling_after_one_is_placed_solo(
 
     assert len(result["groups"][0]["members"]) == 1
     assert result["withheld"]["light.porch"] == "co_toggles_with_another_fixture_on_ct1"
+    # Under the ranked model the placed member carries its own hypothesis in
+    # the ranked list, and the survivor is a first-class group member rather
+    # than a deleted fixture.  Both facts are asserted, so neither a missing
+    # group nor a silently dropped member can pass.
+    assert [entry["entity_id"] for entry in result["ranked"]] == ["light.island"]
+    assert result["ranked"][0]["placed"] is True
+    assert [m["entity_id"] for m in result["groups"][0]["members"]] == ["light.porch"]
 
 
 def _install_group_fit(monkeypatch: pytest.MonkeyPatch) -> None:

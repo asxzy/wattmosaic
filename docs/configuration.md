@@ -158,6 +158,23 @@ determine what the system is willing to claim.
 Legacy models fitted on whole-circuit power are read-only (`LEGACY_ABSOLUTE`);
 models are retrained from device-attributed delta evidence.
 
+## Placement thresholds
+
+Auto placement consumes the confidence-ranked switch→CT hypotheses
+(`CorrelationReport.matches`) and writes a device only for the top hypothesis of
+each fixture. Ranking scores every pairing, so the *write* needs one threshold:
+
+| Constant | Default | Meaning |
+| --- | --- | --- |
+| `AUTO_PLACE_FLOOR` | `0.75` | Minimum ranked confidence for a hypothesis to become a device. It is the default of `plan_placements(min_confidence=…)` — a parameter, never a stored setting, so one caller cannot change another's decision. A weaker hypothesis is reported with its rank and left alone, so the panel can say "best match 0.62, below your auto-place floor" instead of "nothing" (design OPEN-1). |
+
+The ranking's components are reported as the contract's seven-component
+`ConfidenceVectorV3` (`response_rate`→`event_association`, `strength`→
+`measurement_quality`, `specificity`→`identifiability`, `corroboration`→
+`sample_coverage`, `agreement`→`topology_consistency`). No contract gains a
+blended scalar (ADR-0007, DEC-24); the single number stays a sort key in the
+discovery layer.
+
 ## App-install discovery
 
 | Variable | Default | Description |

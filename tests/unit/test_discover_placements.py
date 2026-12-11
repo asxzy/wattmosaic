@@ -793,9 +793,12 @@ def test_a_main_row_is_never_correlated_even_when_it_tracks_a_switch(
 ) -> None:
     """A feed answers every switch in the house at once, so it is not evidence.
 
-    Here the *only* row that moves is the main feed.  Excluding mains is what
-    keeps the answer empty; without the filter this switch would be placed on
-    the whole-installation row, which is the worst possible attribution.
+    Here the *only* row that moves is the main feed.  Mains are withheld from the
+    correlation *inputs*, so the fixture is never even offered the whole-house
+    row as a hypothesis; the one branch row it could be scored against recorded
+    only meter jitter.  Two independent guards are therefore visible: the input
+    filter (no hypothesis ever names the main row) and the ranked consumer (the
+    jitter-only hypothesis is below the auto-place floor).
     """
     payload = _only_row_moves(_start(), "sensor.main_power")
     core, _, _ = _core(tmp_path, payload=payload)
@@ -803,10 +806,17 @@ def test_a_main_row_is_never_correlated_even_when_it_tracks_a_switch(
     result = asyncio.run(core.discover_placements(lookback_hours=24, apply=False))
 
     assert result["accepted"] == []
-    # Refused *at correlation*, not filtered afterwards by the placement rules:
-    # a main row is not evidence about one fixture, even though it moved.
-    assert result["refused"] == {}
+    assert result["applied"] is False
+    # The load-bearing claim, and the only one that matters here: no hypothesis
+    # anywhere names the whole-installation row, so it can never be placed on.
+    assert all(entry["ct_id"] != "main" for entry in result["ranked"])
+    assert "main" not in result["refused"].get("light.first", "")
+    # And the fixture is unresolved rather than silently dropped.  The *wording*
+    # is the ranking's, not this test's: whether the branch row's jitter is
+    # scored (and falls below the floor) or scores nothing at all depends on the
+    # kernel's calibration, which this test does not own.
     assert "light.first" in result["unresolved"]
+    assert result["unresolved"]["light.first"]
 
 
 def test_an_entity_outside_the_state_snapshot_is_never_placed(tmp_path: Path) -> None:

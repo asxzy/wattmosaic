@@ -18,6 +18,8 @@ from typing import Any
 from ..api.facade import InvalidRequest, maybe_await
 from ..api.timeouts import HISTORY_TIMEOUT_BASE_S, HISTORY_TIMEOUT_PER_HOUR_S
 from ..disaggregation.auto_placement import (
+    PlacementPlan,
+    confidence_vector_for_match,
     devices_for_plan,
     links_for_plan,
     mapping_edges_for_plan,
@@ -759,6 +761,9 @@ class DiscoveryApiMixin:
                 user_entities=user_entities,
                 owned_readers=owned_readers,
                 labels=labels,
+                # The same transitions the report was built from: the ranked
+                # match carries the score, not the per-level dimming curve.
+                observations=observations,
             )
 
             def _channel_label(ct_id: str) -> tuple[str, str | None]:
@@ -886,9 +891,8 @@ class DiscoveryApiMixin:
                 ct_id = placement.reader_id
                 entity_id = placement.entity_id
                 ct_label, panel_name = _channel_label(ct_id)
-                candidate = next(
-                    (c for c in report.candidates if c.entity_id == entity_id), None
-                )
+                match = placement.match
+                components = placement.confidence
                 accepted.append(
                     {
                         "device_id": placement.device_id,
@@ -897,19 +901,30 @@ class DiscoveryApiMixin:
                         "ct_id": ct_id,
                         "ct_label": ct_label,
                         "panel_name": panel_name,
-                        "on_w": (
-                            getattr(candidate, "typical_on_w", None)
-                            if candidate is not None
-                            else None
-                        )
-                        or placement.on_w,
-                        "off_w": getattr(candidate, "typical_off_w", None)
-                        if candidate is not None
-                        else None,
-                        "symmetry": getattr(candidate, "symmetry", None),
-                        "agreement": getattr(candidate, "agreement", None),
-                        "corroborations": getattr(candidate, "corroborations", None),
-                        "specificity_z": getattr(candidate, "specificity_z", None),
+                        # The ranked step: a median of the expected-direction
+                        # transitions, which is what ``on_w`` always meant here.
+                        # ``SwitchMatch`` does not measure the two directions
+                        # separately, so ``off_w`` is None rather than a copy of
+                        # this number pretending to be a second measurement.
+                        "on_w": placement.on_w,
+                        "off_w": None,
+                        "symmetry": None if match is None else match.symmetry,
+                        "agreement": None if match is None else match.agreement,
+                        # Gate-path vocabulary: ``corroborations`` was a count of
+                        # independent on/off *pairs* and ``specificity_z`` the
+                        # winning row's margin.  A ranked match carries neither,
+                        # so they are None rather than a differently-meaning
+                        # number under the same name (HB §18).
+                        "corroborations": None,
+                        "specificity_z": None,
+                        # Additive to the frozen shape: the sort key that ranked
+                        # this hypothesis (a display-layer value; no contract
+                        # gains a blended scalar, ADR-0007/DEC-24) and its
+                        # seven-component vector.
+                        "confidence": None if match is None else match.confidence,
+                        "confidence_components": (
+                            None if components is None else components.model_dump()
+                        ),
                         "dimmable": bool(placement.dimming_curve),
                         "evidence": list(placement.evidence),
                         "applied": False,
@@ -956,9 +971,19 @@ class DiscoveryApiMixin:
         ) = await asyncio.to_thread(_analyse)
         stats["withheld"] = len(withheld)
 
-        notes.extend(
-            f"{entity_id}: {reason}" for entity_id, reason in report.unresolved.items()
-        )
+        # Truthful ``unresolved``: an entity the ranking scored is no longer
+        # "unresolved" because the gate path disliked it -- the plan decides.
+        # So drop the gate path's reason for every ranked entity (a placed
+        # fixture must never be reported as ``too_few_corroborations``), keep it
+        # for the entities the ranking never scored (there, "no row responded"
+        # is still the only honest statement), and add the plan's own verdicts.
+        unresolved = {
+            entity_id: reason
+            for entity_id, reason in dict(report.unresolved).items()
+            if entity_id not in plan.ranked
+        }
+        unresolved.update(dict(plan.unresolved))
+        notes.extend(f"{entity_id}: {reason}" for entity_id, reason in unresolved.items())
         if stats["refused_entities"]:
             notes.append(
                 f"{stats['refused_entities']} state entities are not candidates "
@@ -979,7 +1004,12 @@ class DiscoveryApiMixin:
             # Additive to the frozen shape: kept from the pre-§3.3 payload so a
             # caller that already explained "why was this not placed?" keeps
             # working.  ``notes`` repeats them in human-readable form.
-            "unresolved": dict(report.unresolved),
+            "unresolved": unresolved,
+            # Additive: every hypothesis the ranking scored, best first, so the
+            # panel can say "best match 0.62, below your floor" instead of
+            # "nothing" (design §4.1).  A placed fixture is present here too:
+            # the rank is evidence about the fixture, not only about refusals.
+            "ranked": _ranked_payload(plan),
             "row_noise_w": row_noise,
             "notes": notes,
         }
@@ -1076,6 +1106,44 @@ def _fit_rows(rows: Any, *, numeric_only: bool = False) -> list[Mapping[str, Any
                 if isinstance(row, Mapping):
                     append(row)
     return out
+
+
+def _ranked_payload(plan: PlacementPlan) -> list[dict[str, Any]]:
+    """Every hypothesis the ranking scored, best first, as a JSON-ready list.
+
+    One entry per entity (its best hypothesis), each naming the reader, the sort
+    key that ranked it and the seven-component vector -- never a blended scalar
+    inside a contract (ADR-0007, DEC-24).  ``SwitchMatch`` lives in the discovery
+    layer, so exposing its number here is a display value, not a stored field.
+
+    The list is additive to the frozen response shape: a caller that does not
+    read ``ranked`` is unaffected, and one that does can show "best match 0.62
+    on ct_lighting, below your auto-place floor" instead of "nothing".
+    """
+    entries: list[dict[str, Any]] = []
+    placed = {placement.entity_id for placement in plan.accepted}
+    for entity_id, match in plan.ranked.items():
+        entries.append(
+            {
+                "entity_id": entity_id,
+                "ct_id": match.ct_id,
+                "confidence": match.confidence,
+                "confidence_components": (
+                    confidence_vector_for_match(match).model_dump()
+                ),
+                "typical_w": match.typical_w,
+                "response_rate": match.response_rate,
+                "agreement": match.agreement,
+                "symmetry": match.symmetry,
+                "strength": match.strength,
+                "specificity": match.specificity,
+                "corroboration": match.corroboration,
+                "placed": entity_id in placed,
+                "reason": plan.refused.get(entity_id),
+            }
+        )
+    entries.sort(key=lambda entry: (-entry["confidence"], entry["entity_id"]))
+    return entries
 
 
 def _is_numeric_state(row: Mapping[str, Any]) -> bool:

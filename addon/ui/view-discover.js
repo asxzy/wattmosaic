@@ -721,6 +721,7 @@ function discoveryFoot(data, stats) {
 
 function discoverPlacedRow(row) {
   const facts = [];
+  if (row.confidence !== undefined && row.confidence !== null) facts.push(`${percent(row.confidence, 0)} confidence`);
   if (row.agreement !== undefined && row.agreement !== null) facts.push(`${percent(row.agreement, 0)} agreement`);
   if (row.corroborations !== undefined && row.corroborations !== null) facts.push(`${row.corroborations} corroborations`);
   if (row.symmetry !== undefined && row.symmetry !== null) facts.push(`${num(row.symmetry, 2)} symmetry`);
