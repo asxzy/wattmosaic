@@ -54,6 +54,7 @@ It never talks to Home Assistant, never reads a name, and never writes.
 
 from __future__ import annotations
 
+import math
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -151,6 +152,12 @@ MAX_AGE_S = 60 * 60 * 24 * 14
 #: Minimum separation between two transitions of one entity to be independent.
 MIN_PAIR_GAP_S = 2.0
 
+#: Lower bound on the per-reader sigma used by the confidence-ranked path, in
+#: watts.  Load-bearing: ``row_noise_w`` is legitimately ``0.0`` (a noise-free or
+#: quantised channel) and every score in :func:`_rank_matches` divides by sigma,
+#: so the raw noise value must never be used as a divisor.
+SIGMA_FLOOR_W = 0.5
+
 #: Domains whose *state* proves runtime for a fixture.  A mode entity is never
 #: evidence (ADR-0012).
 CANDIDATE_DOMAINS = frozenset({"light", "switch", "fan", "input_boolean"})
@@ -237,6 +244,34 @@ class CtCandidate:
 
 
 @dataclass(slots=True, frozen=True)
+class SwitchMatch:
+    """One plausible switch-to-reader pairing, scored rather than gated.
+
+    Every component is in ``[0, 1]`` except ``typical_w`` (watts, ``>= 0``).
+    ``confidence`` is a ranking score, not a probability: thin evidence yields a
+    low value instead of silence, and repeated agreeing transitions raise it.
+    """
+
+    entity_id: str
+    ct_id: str
+    confidence: float
+    #: Share of the entity's transitions on which this reader responded.
+    response_rate: float
+    #: ``right / (right + wrong)``: responses in the expected direction.
+    agreement: float
+    #: Median expected-direction step, in watts.
+    typical_w: float
+    #: How far the typical step stands above the reader's noise.
+    strength: float
+    #: How much larger this step is than other readers' steps at the same instants.
+    specificity: float
+    #: ON vs OFF step agreement; ``0.75`` (neutral) when only one direction was seen.
+    symmetry: float
+    #: Saturating count of responding transitions.
+    corroboration: float
+
+
+@dataclass(slots=True, frozen=True)
 class CorrelationReport:
     """What the history established, and what it deliberately did not."""
 
@@ -245,6 +280,9 @@ class CorrelationReport:
     unresolved: Mapping[str, str] = field(default_factory=dict)
     #: Observations discarded before analysis, by reason.
     skipped: Mapping[str, int] = field(default_factory=dict)
+    #: Confidence-ranked pairings, sorted by descending ``confidence``.  Unlike
+    #: ``candidates`` these are not gated: a weak pairing is reported weakly.
+    matches: tuple[SwitchMatch, ...] = field(default_factory=tuple)
 
     def by_ct(self) -> dict[str, list[CtCandidate]]:
         out: dict[str, list[CtCandidate]] = {}
@@ -754,7 +792,100 @@ def correlate(
         candidates=_withhold_co_toggling(candidates, by_entity, unresolved),
         unresolved=unresolved,
         skipped=skipped,
+        matches=_rank_matches(by_entity, noise),
     )
+
+
+def _rank_matches(
+    by_entity: Mapping[str, Sequence[EntityObservation]],
+    noise: Mapping[str, float | None],
+) -> tuple[SwitchMatch, ...]:
+    """Score every (entity, reader) pairing that responded at least once.
+
+    This is the ranking path: no accept/reject gates, only a product of soft
+    factors.  Each factor carries a half-offset so one weak axis lowers a row
+    that is strong elsewhere instead of zeroing it.
+    """
+    matches: list[SwitchMatch] = []
+    for entity_id, entity_observations in by_entity.items():
+        n_transitions = len(entity_observations)
+        if n_transitions == 0:
+            continue
+        # Absolute step of every reader present on both sides, per transition.
+        steps_at: list[dict[str, float]] = []
+        for observation in entity_observations:
+            measured: dict[str, float] = {}
+            for ct_id in set(observation.before_w) & set(observation.after_w):
+                delta = _step(observation.before_w, observation.after_w, ct_id)
+                if delta is not None and math.isfinite(delta):
+                    measured[ct_id] = delta
+            steps_at.append(measured)
+
+        readers = sorted({ct_id for measured in steps_at for ct_id in measured})
+        for ct_id in readers:
+            # Floor, never the raw noise: noise is 0.0 in the noise-free case
+            # and every division below is by sigma.
+            sigma = max(float(noise.get(ct_id) or 0.0), SIGMA_FLOOR_W)
+            response_floor = 2.5 * sigma
+            right = 0
+            wrong = 0
+            positive: list[float] = []
+            on_side: list[float] = []
+            off_side: list[float] = []
+            others: list[float] = []
+            for observation, measured in zip(entity_observations, steps_at, strict=True):
+                if ct_id not in measured:
+                    continue
+                others.extend(abs(value) for other, value in measured.items() if other != ct_id)
+                v = measured[ct_id] * (1.0 if observation.was_on else -1.0)
+                if abs(v) <= response_floor:
+                    continue
+                if v < 0.0:
+                    wrong += 1
+                    continue
+                right += 1
+                positive.append(v)
+                (on_side if observation.was_on else off_side).append(v)
+            if right == 0:
+                continue
+
+            response_rate = right / n_transitions
+            agreement = right / (right + wrong)
+            typical_w = _median(positive)
+            strength = 1.0 - math.exp(-typical_w / (4.0 * sigma))
+            other_median = _median(others)
+            specificity = 1.0 if other_median <= 0.0 else max(0.0, 1.0 - other_median / typical_w)
+            on_w = abs(_median(on_side))
+            off_w = abs(_median(off_side))
+            if on_side and off_side and max(on_w, off_w) > 0.0:
+                symmetry = min(on_w, off_w) / max(on_w, off_w)
+            else:
+                symmetry = 0.75
+            corroboration = 1.0 - math.exp(-right / 2.0)
+            confidence = (
+                math.sqrt(response_rate)
+                * math.sqrt(strength)
+                * (0.5 + 0.5 * agreement)
+                * (0.5 + 0.5 * specificity)
+                * (0.6 + 0.4 * symmetry)
+                * (0.55 + 0.45 * corroboration)
+            )
+            matches.append(
+                SwitchMatch(
+                    entity_id=entity_id,
+                    ct_id=ct_id,
+                    confidence=min(1.0, max(0.0, confidence)),
+                    response_rate=response_rate,
+                    agreement=agreement,
+                    typical_w=typical_w,
+                    strength=strength,
+                    specificity=specificity,
+                    symmetry=symmetry,
+                    corroboration=corroboration,
+                )
+            )
+    matches.sort(key=lambda m: (-m.confidence, m.entity_id, m.ct_id))
+    return tuple(matches)
 
 
 def _withhold_co_toggling(
@@ -1111,6 +1242,8 @@ __all__ = [
     "MIN_RESPONSE_W",
     "MIN_SPECIFICITY_Z",
     "ReaderDeclaration",
+    "SIGMA_FLOOR_W",
+    "SwitchMatch",
     "correlate",
     "estimate_row_noise",
     "level_from_attributes",
