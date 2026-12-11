@@ -1,0 +1,206 @@
+"""RED: input hygiene in the confidence-ranking kernel (design §8a S-4, S-5).
+
+The ranking path is fed by a recorder payload and by an estimator, so its inputs
+are only as trustworthy as the transports that produced them.  These tests pin
+what the kernel does with garbage *before* it can be mistaken for evidence:
+
+* S-4 -- a non-finite noise estimate is rejected loudly, a negative one is read
+  as "unknown" (not as a quiet channel), and a non-finite CT reading is treated
+  as a missing reading rather than as a number;
+* S-5 -- a timezone-naive ``at`` is skipped, not a ``TypeError``.
+
+Every value here is exact; there is no database, no Home Assistant and no clock.
+"""
+
+from __future__ import annotations
+
+import math
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from wattmosaic_engine.ingestion.correlation import (
+    EntityObservation,
+    SwitchMatch,
+    correlate,
+    estimate_row_noise,
+)
+
+ENTITY = "light.fixture"
+CT = "ct_a"
+T0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+NOW = datetime(2026, 12, 2, 12, 0, 0, tzinfo=UTC)
+STEP = timedelta(minutes=10)
+
+
+def edge(at: datetime, was_on: bool, base_w: float, step_w: float, *, ct: str = CT) -> EntityObservation:
+    """One transition on one reader: ON raises by ``step_w``, OFF lowers by it."""
+    if was_on:
+        before, after = {ct: base_w}, {ct: base_w + step_w}
+    else:
+        before, after = {ct: base_w + step_w}, {ct: base_w}
+    return EntityObservation(entity_id=ENTITY, at=at, was_on=was_on, before_w=before, after_w=after)
+
+
+def matches(observations, noise) -> tuple[SwitchMatch, ...]:
+    return correlate(observations, now=NOW, row_noise_w=noise).matches
+
+
+def top(observations, noise) -> SwitchMatch | None:
+    for match in matches(observations, noise):
+        if match.ct_id == CT:
+            return match
+    return None
+
+
+def jitter_row() -> list[EntityObservation]:
+    """Six ON transitions whose row drifts up by the same small amount each time.
+
+    At 6 W these are indistinguishable from a noisy row's wander on any single
+    sample; only the pooled evidence against the row's own sigma can tell them
+    apart, which is exactly the quantity this fixture exercises.
+    """
+    return [edge(T0 + index * STEP, True, 100.0, 6.0) for index in range(6)]
+
+
+# --------------------------------------------------------------------------
+# S-4  Garbage in is rejected, never absorbed by a ``max()``.
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_non_finite_row_noise_is_rejected(bad: float) -> None:
+    """A NaN or infinite sigma is a caller bug: raise, do not score ``nan``.
+
+    Today ``max(nan, 0.5)`` is ``nan``, so every sample comparison is false and
+    the row silently scores 0.0 while ``+inf`` silently deletes the row.
+    """
+    with pytest.raises(ValueError):
+        correlate([edge(T0, True, 100.0, 35.0)], now=NOW, row_noise_w={CT: bad})
+
+
+def test_negative_row_noise_is_unknown_not_a_quiet_channel() -> None:
+    """A negative sigma is not a measurement: it scores exactly as *unknown*.
+
+    Today ``max(-5.0, 0.5)`` collapses to the 0.5 W divisor floor, which is the
+    same reading a genuinely noiseless channel gets -- the opposite of
+    conservative.
+    """
+    unknown = top(jitter_row(), {})
+    negative = top(jitter_row(), {CT: -5.0})
+    noiseless = top(jitter_row(), {CT: 0.0})
+
+    assert unknown is not None and negative is not None and noiseless is not None
+    assert negative.confidence == pytest.approx(unknown.confidence), (
+        "a negative sigma must land on the same score as an absent estimate"
+    )
+    assert negative.confidence < noiseless.confidence, (
+        "a negative sigma must never be read as a noiseless channel: "
+        f"negative={negative.confidence:.3f} noiseless={noiseless.confidence:.3f}"
+    )
+
+
+def test_absent_noise_mapping_is_unknown_not_noiseless() -> None:
+    """``row_noise_w=None`` is absent data (HB §18), never "0 W of noise"."""
+    observation = [edge(T0, True, 100.0, 35.0)]
+
+    absent = top(observation, {})
+    none_mapping = top(observation, None)
+    noiseless = top(observation, {CT: 0.0})
+
+    assert absent is not None and none_mapping is not None and noiseless is not None
+    assert none_mapping.confidence == pytest.approx(absent.confidence)
+    assert none_mapping.confidence < noiseless.confidence
+
+
+def test_a_none_noise_value_does_not_crash_the_report() -> None:
+    """``estimate_row_noise`` legitimately returns ``None``; ``correlate`` must accept it.
+
+    Today a ``None`` value reaches ``min_response_sigmas * noise`` in the gate
+    path and raises ``TypeError``, so one thin row breaks the whole discovery.
+    """
+    noise = estimate_row_noise({CT: [(T0, 100.0), (T0 + timedelta(seconds=1), 100.0)]})
+    assert noise[CT] is None
+
+    report = correlate([edge(T0, True, 100.0, 35.0)], now=NOW, row_noise_w=noise)
+
+    assert [match.ct_id for match in report.matches] == [CT]
+    assert report.matches[0].typical_w == pytest.approx(35.0)
+
+
+def test_a_non_finite_reading_is_a_missing_reading() -> None:
+    """``nan``/``inf`` watts contribute nothing: not a step, not a zero, not a gate pass."""
+    observations = [edge(T0 + index * STEP, True, 100.0, 35.0) for index in range(8)]
+    observations[2] = EntityObservation(
+        entity_id=ENTITY,
+        at=T0 + 2 * STEP,
+        was_on=True,
+        before_w={CT: 100.0},
+        after_w={CT: float("nan")},
+    )
+
+    report = correlate(observations, now=NOW, row_noise_w={CT: 1.0})
+
+    assert report.matches, "the seven usable transitions must still be ranked"
+    for match in report.matches:
+        assert math.isfinite(match.confidence)
+        assert math.isfinite(match.typical_w)
+    assert report.matches[0].typical_w == pytest.approx(35.0)
+    assert report.candidates, "the usable transitions must still be gated normally"
+    for candidate in report.candidates:
+        assert math.isfinite(candidate.typical_on_w)
+        assert math.isfinite(candidate.typical_off_w)
+        assert math.isfinite(candidate.specificity_z)
+
+
+def test_estimate_row_noise_ignores_non_finite_readings() -> None:
+    """A bridge can publish ``nan``; the jitter estimate must stay a number or None."""
+    readings = [
+        (T0 + timedelta(seconds=30 * index), 100.0 + (10.0 if index % 2 else 0.0))
+        for index in range(10)
+    ]
+    readings[4] = (readings[4][0], float("nan"))
+    readings[5] = (readings[5][0], float("inf"))
+
+    noise = estimate_row_noise({CT: readings})
+
+    assert noise[CT] is not None
+    assert math.isfinite(noise[CT])
+    assert noise[CT] >= 0.0
+
+
+# --------------------------------------------------------------------------
+# S-5  A naive timestamp is skipped, not a TypeError.
+# --------------------------------------------------------------------------
+
+
+def test_a_naive_transition_is_skipped_not_a_crash() -> None:
+    """An unzoned ``at`` cannot be aged against an aware ``now``, so it is skipped.
+
+    Today it raises ``TypeError: can't subtract offset-naive and offset-aware
+    datetimes`` and the whole discovery request fails.
+    """
+    naive = EntityObservation(
+        entity_id=ENTITY,
+        at=T0.replace(tzinfo=None),
+        was_on=True,
+        before_w={CT: 100.0},
+        after_w={CT: 60.0},
+    )
+
+    report = correlate([naive, edge(T0 + STEP, True, 100.0, 35.0)], now=NOW, row_noise_w={CT: 2.0})
+
+    assert report.skipped.get("naive_timestamp") == 1
+    assert [match.ct_id for match in report.matches] == [CT]
+    assert report.matches[0].typical_w == pytest.approx(35.0), (
+        "only the aware transition is evidence"
+    )
+
+
+def test_a_naive_now_is_read_as_utc() -> None:
+    """``now`` is a clock reading, not evidence: an unzoned one means UTC."""
+    observations = [edge(T0, True, 100.0, 35.0)]
+
+    aware_now = matches(observations, {CT: 2.0})
+    naive_now = correlate(observations, now=NOW.replace(tzinfo=None), row_noise_w={CT: 2.0}).matches
+
+    assert [m.confidence for m in naive_now] == [m.confidence for m in aware_now]
