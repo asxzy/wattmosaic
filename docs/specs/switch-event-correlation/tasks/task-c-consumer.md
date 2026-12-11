@@ -74,16 +74,23 @@ asserts the route payload. Where a ranked field genuinely does not exist
 the ranked equivalent and keep the key name so the panel does not break — or
 report `None` with a note. Do not invent a number.
 
-### 3. Decide what `report.candidates` becomes
+### 3. `report.candidates` stays for now — do not delete it
 
-The design doc OPEN-5 asks this. Read the requirement in CLAUDE.md: *"no
-compatibility layers"* (HB §16). Preferred: remove `candidates` and the
-gate-only helpers that produce it (`_withhold_co_toggling`, `CtCandidate`,
-and the accept/reject gates), and move all callers to `matches` in one change.
-That is a larger diff and must keep every behaviour genuinely pinned.
+The design doc OPEN-5 asks whether `candidates` should go. It **must** go
+eventually (CLAUDE.md: *"no compatibility layers"*, HB §16), but **not in this
+task**: you are forbidden from editing `correlation.py`, and `candidates` is
+produced there. Task D retires the gate path once the kernel work lands.
 
-If you keep `candidates` as a shim, you must justify it in the report and in a
-comment, and you must not leave two sources of truth where one can drift.
+So in this task: leave `CtCandidate`, `_withhold_co_toggling`, and the gates
+untouched, and make `plan_placements` read `matches`. `candidates` becomes a
+producer with no production consumer. Do not leave it *half*-wired — that is,
+do not let `plan_placements` fall back to `candidates` when `matches` is empty,
+which would create exactly the two drifting sources of truth HB §16 warns about.
+There must be one code path, and it reads `matches`.
+
+Add a short comment at the `candidates` declaration in `correlation.py`? **No —
+you may not edit that file.** Note it in your report instead, so Task D picks it
+up.
 
 `unresolved` must stay truthful: with ranking, an entity is "unresolved" only
 when **no** hypothesis clears the display floor — the report should still carry
@@ -140,11 +147,11 @@ instead of "nothing".
 
 ## Report back
 
-- Which of OPEN-5 you chose (`candidates` removed vs kept as a shim) and why.
 - The exact new `plan_placements` decision order, and the floor's default.
 - Which existing assertions you rewrote and the truthful reason for each.
 - The single-placement measurement (entity, reader, `on_w`) from the acceptance
   test, as a number.
+- Anything you found that needs `correlation.py` changed, for Task D.
 
 Commit in Conventional Commits, e.g.
 `feat(placement): place devices from confidence-ranked matches`.
