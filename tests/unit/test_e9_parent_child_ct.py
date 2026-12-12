@@ -59,6 +59,24 @@ What this contract pins
    the child, nothing else running) -> places on the child, no tie involved.
 6. A three-reader chain (root > parent > child) places on the deepest row,
    because that is the one the fixture sits on.
+
+The direction comes from the **level**
+-------------------------------------
+An equal-delta tie measures no *delta* direction: both rows step by the same
+watts.  But the user's invariant is about the row *level* -- **"parent current
+ALWAYS larger than child"** -- and that is measured in every observation's
+``before_w``/``after_w``.  The parent reads 2000 W and the child 300 W at every
+instant, at rest and during the toggle.  So the declaration says *these two are
+nested* and the level says *which one is outer*; neither alone is enough:
+
+* without the declaration, two independent circuits also differ in level, so
+  level alone would call a sibling scene a hierarchy (the R-6 guard);
+* without the level, an equal-delta tie cannot tell a correct declaration from
+  an inverted one, and the answer depends on which id sorts first -- the defect
+  this file now pins.
+
+An inverted declaration (the larger row declared as the child) contradicts the
+levels and stays refused.
 """
 
 from __future__ import annotations
@@ -402,46 +420,90 @@ def test_one_undeclared_rival_keeps_an_open_pair_ambiguous() -> None:
     )
 
 
-def test_an_equal_delta_tie_is_refused_when_the_outer_row_ranks_first() -> None:
-    """A declaration cannot rescue a tie whose *outer* row the ranking chose.
+def test_the_level_settles_the_tie_whatever_order_the_ids_sort_in() -> None:
+    """The **level** decides which tied row is the parent, not the id order.
 
     ``correlate`` breaks an equal-confidence tie on ``ct_id``, and an endpoint id
-    has no relation to depth.  Renaming the chain so the root sorts first is
-    therefore the same physical install with the outer row ranked first -- and
-    here the correct answer is the refusal, not a placement.  Nothing in an
-    equal-delta tie says which of the two is physically outer: the declaration
-    orders them, but a caller could equally have declared the pair inverted, and
-    watts alone cannot tell the two declarations apart (see
-    :func:`...auto_placement._prune_declared_ancestors`).  Placing the ranked
-    first row keeps an inverted declaration from landing on the outer clamp, and
-    the refusal is unresolved rather than wrong.
+    has no relation to depth, so whether the outer row sorts first is arbitrary.
+    A fix that anchors on "the row the ranking chose" therefore works for
+    ``ct_panel``/``ct_branch1`` and refuses ``ct_main``/``ct_sub`` -- the *same*
+    physical install, decided by spelling.  That is the defect this test pins.
 
-    This pins the limit of the fix deliberately: it resolves the install the user
-    described (child ranked first) and refuses the ambiguous ordering, rather than
-    guessing by size.
+    The direction is not missing.  The user's invariant is explicit: **"parent
+    current ALWAYS larger than child"**.  That is a fact about the row *level*,
+    and every :class:`EntityObservation` carries the levels either side of the
+    transition in ``before_w``/``after_w``.  The parent reads 2000 W and the
+    child 300 W at every instant; both step by the same 60 W.  The declaration
+    says *these two are nested*, and the level says *which one is outer*.
+
+    So the four spellings below are one install and must give one answer: the
+    child, at 60 W -- and in particular the two where the outer row sorts first
+    must not refuse.
     """
-    outer, inner = "ct_a_outer", "ct_c_inner"
+    for outer, inner in (
+        ("ct_main", "ct_sub"),  # outer sorts first: refused before the level rule
+        ("ct_sub", "ct_main"),  # inner sorts first: worked before the level rule
+        ("ct_a_outer", "ct_c_inner"),  # outer sorts first
+        ("ct_alpha", "ct_zulu"),  # extreme: outer first
+    ):
+        report = correlate(
+            cycles(
+                {outer: 60.0, inner: 60.0},
+                base={outer: PARENT_BASE_W, inner: CHILD_BASE_W},
+            ),
+            now=NOW,
+            row_noise_w={outer: 1.0, inner: 1.0},
+        )
+
+        plan = _place(
+            report,
+            readers=reader_roles(_branch_spec(outer, inner)),
+            child_of={inner: outer},
+        )
+
+        placed = _placed_pairs(plan)
+        assert placed == [(ENTITY, 60.0)], (
+            f"parent={outer!r} child={inner!r}: the levels say which row is outer, "
+            f"so this must place 60 W on the child whichever id sorts first; got "
+            f"{placed!r} refused={dict(plan.refused)!r}"
+        )
+        assert plan.accepted[0].reader_id == inner, (
+            f"parent={outer!r} child={inner!r}: placed on "
+            f"{plan.accepted[0].reader_id!r}, which is the outer row"
+        )
+
+
+def test_an_inverted_declaration_is_refused_by_the_level() -> None:
+    """A declaration that contradicts the levels is not evidence, so it refuses.
+
+    The physical parent reads 2000 W and the child 300 W.  Declaring the *smaller*
+    row as the parent is the opposite of what the levels say, and levels are the
+    one thing that can tell a correct declaration from an inverted one.  The
+    honest answer is the R-3 refusal: the wiring contradicts the measurement, so
+    neither row is identified.  Crediting either would be a guess -- and crediting
+    the outer clamp is the nested-CT double count this repository forbids.
+
+    This is the guard that keeps the level rule from becoming "trust whatever the
+    caller declared".  The previous version of this file accepted the refusal here
+    only by *also* refusing the correct ordering; the level rule must refuse the
+    inverted one while placing the correct one.
+    """
+    # ``ct_parent`` reads 2000 W, ``ct_child`` reads 300 W.
     report = correlate(
-        cycles(
-            {outer: 60.0, inner: 60.0},
-            base={outer: PARENT_BASE_W, inner: CHILD_BASE_W},
-        ),
+        cycles({PARENT: 60.0, CHILD: 60.0}, base=_two_clamps()),
         now=NOW,
-        row_noise_w={outer: 1.0, inner: 1.0},
-    )
-    assert report.matches[0].ct_id == outer, (
-        "this fixture is only meaningful if the outer row ranks first; got "
-        f"{[(m.ct_id, round(m.confidence, 3)) for m in report.matches]!r}"
+        row_noise_w={PARENT: 1.0, CHILD: 1.0},
     )
 
-    plan = _place(
-        report,
-        readers=reader_roles(_branch_spec(outer, inner)),
-        child_of={inner: outer},
-    )
+    # Inverted: the outer (and larger) row declared as the child of the smaller.
+    plan = _place(report, child_of={PARENT: CHILD})
 
     assert plan.accepted == (), (
-        f"a tie whose outer row ranks first stays ambiguous; got {_placed_pairs(plan)!r}"
+        "a declaration that contradicts the measured levels must not place "
+        f"anything; got {_placed_pairs(plan)!r}"
     )
-    assert "moved identically" in plan.refused.get(ENTITY, "")
+    assert "moved identically" in plan.refused.get(ENTITY, ""), (
+        f"an inverted declaration keeps the R-3 refusal; got "
+        f"{plan.refused.get(ENTITY)!r}"
+    )
 
