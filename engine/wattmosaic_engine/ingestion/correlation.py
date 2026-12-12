@@ -212,6 +212,20 @@ CONTAINMENT_RIVAL_FLOOR = 0.75
 #: against an absolute multiple of this floor (design §8a R-1).
 SIGMA_FLOOR_W = 0.5
 
+#: How closely a measured running peak must match an edge step before the two
+#: are read as stages of one fixture, as a fraction of the larger.  A staged
+#: load's edges legitimately differ by an order of magnitude, so this is a
+#: *match* test ("is this edge one of the stages the peak measured?"), not a
+#: similarity threshold.  10 % absorbs the row's noise and the usual drift
+#: between a stage's steady draw and the instant it is sampled, while staying
+#: far below the gap between two real stages (300 W vs 3000 W is 90 %).
+STAGE_AGREEMENT_TOLERANCE = 0.1
+
+#: The symmetry value a match reports when a direction was never measured.
+#: Neutral on purpose: an unmeasured edge is not a disagreement, and the score's
+#: ``(0.6 + 0.4 * symmetry)`` term must not fall for an absence (design §8a S-1).
+_NEUTRAL_SYMMETRY = 0.75
+
 #: The sigma, in watts, that stands in for a reader whose jitter was never
 #: estimated.  :func:`estimate_row_noise` returns ``None`` when a row has fewer
 #: than three successive differences in the window -- the *common* case for a
@@ -237,7 +251,15 @@ STRENGTH_SIGMAS = 3.0
 
 #: Domains whose *state* proves runtime for a fixture.  A mode entity is never
 #: evidence (ADR-0012).
-CANDIDATE_DOMAINS = frozenset({"light", "switch", "fan", "input_boolean"})
+#:
+#: ``binary_sensor`` is admitted here for the runtime signs only -- a furnace
+#: burner, a pump, a compressor -- and :func:`~wattmosaic_engine.entity_evidence.
+#: is_power_indicating` is the filter that keeps presence sensors
+#: (``motion``/``occupancy``/``opening``) out of discovery.  A home has more
+#: motion sensors than lights, and every one of them co-moves with *something*.
+CANDIDATE_DOMAINS = frozenset(
+    {"light", "switch", "fan", "input_boolean", "binary_sensor"}
+)
 #: States that mean "off" and "on".  Anything else (``unavailable``,
 #: ``unknown``, ``restored``) is not a transition and is skipped, because an
 #: offline sensor says nothing about the load (ADR-0015).
@@ -265,6 +287,17 @@ class EntityObservation:
     #: fixture was drawing its watts at this level", which is the only way an
     #: off transition contributes a dimming point.
     previous_level: float | None = None
+    #: Largest draw measured on any row while the entity was **on**, in watts,
+    #: by ct_id.  This is the peak operating stage of a device that changes its
+    #: own draw while its HA state stays put -- a hot tub's heater, a furnace's
+    #: burner, a compressor.  ``None`` means the interval between this transition
+    #: and the next was never measured, which is absence, not zero (HB §18).
+    #:
+    #: It is deliberately *not* the step across the edge: an edge samples
+    #: whichever stage the device happened to be in at that second, so a heater
+    #: that was idling when the switch closed reads as the idle draw.  The peak
+    #: of the whole ON interval is the draw such a device actually sustains.
+    on_interval_peak_w: Mapping[str, float] | None = None
 
 
 def _is_dimmable(curve: Sequence[tuple[float, float]]) -> bool:
@@ -328,22 +361,38 @@ class CtCandidate:
     #: a dimmer and the history contained brightness.  Empty means "no dimming
     #: evidence", which is not the same as "not a dimmer".
     dimming_curve: tuple[tuple[float, float], ...] = field(default_factory=tuple)
+    #: Largest draw measured on this row while the entity was **on**, above the
+    #: row's pre-ON baseline, in watts.  ``None`` means no ON interval was
+    #: measured.  The peak operating stage of a device that varies its own draw
+    #: while its state stands still (design §2.5).
+    running_peak_w: float | None = None
 
     @property
     def typical_w(self) -> float:
         """Best single estimate of what this fixture draws.
 
-        For a dimmer, the draw at *full* output: the curve already describes
-        every other level, so collapsing it to a median would report a value the
-        fixture never actually held and make ``on_w`` wrong at 100 %.
+        Three cases, in the same order and with the same sources as
+        :attr:`SwitchMatch.typical_w`, so the gate path and the ranked path
+        cannot drift:
 
-        For a switch, the *smaller* of the two directions: turning off is the
-        cleaner measurement (no inrush, no warm-up), so when they disagree the
-        lower value is the more conservative claim about the load.
+        1. **A dimmer** reports the draw at *full* output: the curve already
+           describes every other level, so collapsing it to a median would
+           report a value the fixture never actually held and make ``on_w``
+           wrong at 100 %.
+        2. **A staged load** reports its running peak.  Its two edges sample
+           whichever stage each one happened to catch -- a tub's idle draw
+           rising and its heater falling -- so ``min(on, off)`` would name its
+           standby draw as its headline.
+        3. **A single-stage switch** reports the *smaller* of the two
+           directions: turning off is the cleaner measurement (no inrush, no
+           warm-up), so when they disagree the lower value is the more
+           conservative claim about the load.
         """
         full_output = _dimmable_full_output(self.dimming_curve)
         if full_output is not None:
             return full_output
+        if self.running_peak_w is not None and self.running_peak_w > 0.0:
+            return float(self.running_peak_w)
         values = [v for v in (self.typical_on_w, self.typical_off_w) if v > 0.0]
         return min(values) if values else 0.0
 
@@ -462,6 +511,16 @@ class SwitchMatch:
     #: should report.  Nothing in the score reads this field, which is why adding
     #: it cannot move a ranking (design §8a R-1).
     dimming_curve: tuple[tuple[float, float], ...] = ()
+    #: Largest draw measured on this row while the fixture was **on**, in watts,
+    #: or ``None`` when no ON interval was measured.  This is the operating peak
+    #: of a device that varies its own draw while its state stands still -- a
+    #: hot tub's heater, a furnace's burner, a compressor (design §2.5).
+    #:
+    #: Used to report such a device at what it draws while working, never at the
+    #: stage an edge happened to catch.  A single-stage switch has a peak equal
+    #: to its one level, so nothing moves for it.  Nothing in the score reads
+    #: this field.
+    running_peak_w: float | None = None
     #: True when at least one of this row's containment relations is
     #: **uncorroborated**: watts alone cannot tell a real hierarchy from two
     #: independent circuits switched by one scene (design §8a R-6).
@@ -515,23 +574,32 @@ class SwitchMatch:
         return bool(self.contained_readers)
 
     def __post_init__(self) -> None:
-        """Report a dimmable fixture's draw at full output (see :attr:`typical_w`).
+        """Report the draw a consumer should use as this fixture's wattage.
 
-        The constructor's ``typical_w`` is the conservative measured step -- the
-        median of the sampled levels, which is what the ranking scores.  When a
-        curve of two or more measured points was attached, the fixture was seen
-        at more than one output and the largest point *is* the draw at full
-        output, so that is what a consumer must be told.  The rule is
-        :func:`_dimmable_full_output`, the same one :attr:`CtCandidate.typical_w`
-        applies, so the gate path and the ranked path cannot drift.
+        Two rules, in this order, and both only ever *replace* ``typical_w``:
 
-        Only ``typical_w`` is replaced.  ``confidence`` and every component
-        behind it stay exactly as measured, because the wattage is reported, not
-        ranked.
+        1. **A dimmable fixture** reports the draw at *full* output.  When a
+           curve of two or more measured points was attached, the fixture was
+           seen at more than one output and the largest point *is* the draw at
+           full output (:func:`_dimmable_full_output`, the same rule
+           :attr:`CtCandidate.typical_w` applies, so the two paths cannot drift).
+        2. **A staged fixture** reports its running peak.  When the ON interval
+           was measured, the largest draw seen while the entity was on is what
+           the device sustains; the median across edges samples whichever stage
+           each edge happened to catch (design §2.5).
+
+        A dimmer takes precedence: its curve *is* its level mapping, and the
+        peak of a partially dimmed session is not a full-output claim.
+
+        ``confidence`` and every component behind it stay exactly as measured,
+        because the wattage is reported, not ranked.
         """
         full_output = _dimmable_full_output(self.dimming_curve)
         if full_output is not None:
             object.__setattr__(self, "typical_w", full_output)
+            return
+        if self.running_peak_w is not None and self.running_peak_w > 0.0:
+            object.__setattr__(self, "typical_w", float(self.running_peak_w))
 
 
 @dataclass(slots=True, frozen=True)
@@ -718,6 +786,57 @@ def _dimming_curve(
     return tuple(
         (level, _median(values)) for level, values in sorted(by_level.items())
     )
+
+
+def _running_peak(
+    observations: Sequence[EntityObservation], ct_id: str
+) -> float | None:
+    """Largest draw measured while the fixture was on, above its OFF baseline.
+
+    A device that changes its own draw while its Home Assistant state stands
+    still -- a hot tub heater, a furnace burner, a compressor -- is measured
+    across its whole ON interval rather than across the single edge that
+    happened to open it.  An edge samples whichever stage the device was in at
+    that second, which for such a load is often the *idle* stage; the peak of
+    the interval is what it actually sustains while running.
+
+    The peak is a *contribution*, not a row total: the row also carries whatever
+    else is on the circuit, so the value just before the ON transition is
+    subtracted.  That baseline is the same one the edge step already uses, so a
+    plain single-stage switch's peak equals its measured step exactly and
+    nothing moves for it.
+
+    ``None`` when no ON interval had both a measured peak and a measured
+    baseline -- an interval nobody measured is absence, not a zero draw
+    (HB §18).
+
+    **A neighbour that switches on and stays on during the session is not
+    separable here.**  The baseline is one instant, so a load that joins the
+    circuit after the fixture turned on is included in the peak (measured: a
+    1500 W neighbour joining a 3000 W session reports 4500 W).  Nothing in a
+    single row says how much of that is the fixture, and subtracting an
+    unmeasured share would be a guess.  The pair then trips the stage-agreement
+    test instead -- the peak matches neither edge -- so the match keeps its
+    plain symmetry and falls below the auto-place floor rather than being placed
+    at a mixed number.  The refusal is the honest outcome; a second CT is the
+    fix, not a constant.
+    """
+    peaks: list[float] = []
+    for observation in observations:
+        if not observation.was_on or observation.on_interval_peak_w is None:
+            continue
+        peak = observation.on_interval_peak_w.get(ct_id)
+        baseline = observation.before_w.get(ct_id)
+        if peak is None or baseline is None:
+            continue
+        peak_w = _finite_float(peak)
+        baseline_w = _finite_float(baseline)
+        if peak_w is None or baseline_w is None:
+            continue
+        contribution = peak_w - baseline_w
+        if contribution > 0.0:
+            peaks.append(contribution)
+    return max(peaks) if peaks else None
 
 
 def _independent_transitions(
@@ -1092,7 +1211,21 @@ def _on_off_symmetry(typical_on_w: float, typical_off_w: float) -> float:
     Zero or negative input yields ``0.0`` rather than a divide-by-zero or a
     negative ratio: neither direction was measured, so nothing is claimed.  The
     caller treats that as a failed gate, which is the conservative reading.
+
+    ``None`` for either direction means it was not measured, which is a
+    different statement from "it disagreed": the caller then keeps its neutral
+    value instead of penalising the fixture for an absence.
+
+    A **staged** load is the one case where disagreement is expected rather than
+    suspicious.  A hot tub that idles when switched on and is heating when
+    switched off steps by its idle draw on the way up and its heater on the way
+    down, so its two edges legitimately differ by an order of magnitude.  When
+    the measured running peak agrees with whichever edge it matches, the
+    fixture's OFF edge measured *a* stage and the disagreement is the stage
+    schedule, not a confound (:func:`_stage_consistent_symmetry`).
     """
+    if typical_on_w is None or typical_off_w is None:
+        return _NEUTRAL_SYMMETRY
     if typical_on_w <= 0.0 or typical_off_w <= 0.0:
         return 0.0
     smaller = min(typical_on_w, typical_off_w)
@@ -1100,6 +1233,44 @@ def _on_off_symmetry(typical_on_w: float, typical_off_w: float) -> float:
     if larger <= 0.0:
         return 0.0
     return smaller / larger
+
+
+def _stage_consistent_symmetry(
+    on_w: float | None,
+    off_w: float | None,
+    running_peak_w: float | None,
+    *,
+    tolerance: float = STAGE_AGREEMENT_TOLERANCE,
+) -> float:
+    """Symmetry for a fixture whose ON and OFF edges are different stages.
+
+    The plain test (:func:`_on_off_symmetry`) asks whether the two edges measured
+    the same wattage, because for a single-stage load a disagreement means one
+    edge met a confound.  A **staged** load breaks that premise honestly: a tub
+    that idles when switched on steps by its idle draw rising and its heater
+    falling.
+
+    The evidence that separates the two cases is the running peak.  When the peak
+    agrees with *either* edge, both edges are stages of the one fixture and the
+    fixture is as symmetric as it is possible to be -- so the term is ``1.0``,
+    which is what a single-stage load with matching edges also scores.  When the
+    peak agrees with neither, the edges are measuring something else and the
+    plain ratio stands unchanged.
+
+    ``running_peak_w is None`` means no ON interval was ever measured, so there
+    is no stage evidence and the plain test decides.
+    """
+    if on_w is None or off_w is None:
+        return _NEUTRAL_SYMMETRY
+    plain = _on_off_symmetry(on_w, off_w)
+    if running_peak_w is None or running_peak_w <= 0.0:
+        return plain
+    for edge in (on_w, off_w):
+        if edge > 0.0 and abs(edge - running_peak_w) <= tolerance * max(
+            edge, running_peak_w
+        ):
+            return 1.0
+    return plain
 
 
 def _specificity_z(
@@ -1414,7 +1585,18 @@ def correlate(
         # absence.  ``symmetry`` stays 0.0 in that case, which the candidate
         # reports as "not measured".
         symmetric_directions = typical_on_w > 0.0 and typical_off_w > 0.0
-        symmetry = _on_off_symmetry(typical_on_w, typical_off_w)
+        running_peak = _running_peak(independent, ct_id)
+        # Same rule as the ranked path: a staged load's two edges legitimately
+        # measure different stages, and the running peak is the evidence that
+        # says so.  Sharing the helper is what stops the gate refusing a fixture
+        # the ranked path places (design §2.5).  An unmeasured direction still
+        # reports ``0.0`` -- "not measured" -- which the gate already reads as a
+        # reason not to compare, never as a disagreement.
+        symmetry = (
+            _stage_consistent_symmetry(typical_on_w, typical_off_w, running_peak)
+            if symmetric_directions
+            else 0.0
+        )
         if symmetric_directions and symmetry < min_on_off_symmetry:
             unresolved[entity_id] = "asymmetric_response"
             continue
@@ -1459,6 +1641,7 @@ def correlate(
                     f"row moved {specificity_z:.0f}x more than any other circuit",
                 ),
                 dimming_curve=_dimming_curve(independent, ct_id),
+                running_peak_w=running_peak,
             )
         )
 
@@ -1684,12 +1867,12 @@ def _rank_matches(
             specificity = _containment_specificity(
                 typical_w, contained[ct_id], answered, credibility
             )
-            on_w = abs(_median(evidence.on_side))
-            off_w = abs(_median(evidence.off_side))
-            if evidence.on_side and evidence.off_side and max(on_w, off_w) > 0.0:
-                symmetry = min(on_w, off_w) / max(on_w, off_w)
-            else:
-                symmetry = 0.75
+            #: ``None`` when that direction was never measured: absence, not a
+            #: zero step, and not "the two disagreed" either (HB §18).
+            on_w = abs(_median(evidence.on_side)) if evidence.on_side else None
+            off_w = abs(_median(evidence.off_side)) if evidence.off_side else None
+            running_peak = _running_peak(independent, ct_id)
+            symmetry = _stage_consistent_symmetry(on_w, off_w, running_peak)
             # Physical pairs, not edges: one cycle is one corroboration (R-2).
             # The scale is one *pair*, so a single independent toggle is already
             # substantial evidence and three cycles saturate -- what matters is
@@ -1726,6 +1909,7 @@ def _rank_matches(
                     contained_by=contains.get(ct_id, ()),
                     containment_open=containment_open.get(ct_id, False),
                     dimming_curve=_dimming_curve(independent, ct_id),
+                    running_peak_w=_running_peak(independent, ct_id),
                 )
             )
         matches.extend(entity_matches)
@@ -1840,6 +2024,60 @@ def _withhold_co_toggling(
     return tuple(c for c in candidates if c.entity_id not in withheld)
 
 
+def _peak_during(
+    readings: Sequence[tuple[datetime, float]],
+    stamps: Sequence[datetime],
+    start: datetime,
+    end: datetime,
+) -> float | None:
+    """Largest finite row value in ``[start, end)``, or ``None`` if unmeasured.
+
+    Half-open on the right so a reading stamped exactly at the OFF transition --
+    the value *after* the device stopped -- does not count, while one stamped at
+    the ON transition, which is the stage the device moved into, does.
+    ``None`` when no reading lands in the window: an interval nobody measured is
+    absence, never a zero draw (HB §18).
+    """
+    if not readings or end <= start:
+        return None
+    first = bisect_left(stamps, start)
+    last = bisect_left(stamps, end)
+    finite = [
+        value
+        for value in (_finite_float(item[1]) for item in readings[first:last])
+        if value is not None
+    ]
+    if not finite:
+        return None
+    return max(finite)
+
+
+def _interval_peaks(
+    ordered_rows: Mapping[str, Sequence[tuple[datetime, float]]],
+    row_stamps: Mapping[str, Sequence[datetime]],
+    start: datetime,
+    end: datetime | None,
+) -> Mapping[str, float] | None:
+    """Per-row largest draw measured while an entity was on, ``None`` if never.
+
+    ``end`` is the instant the session closed.  ``None`` means the history ended
+    with the device still on, so the interval was never measured to its end and
+    no peak is claimed -- an open end is not a measurement.
+
+    A ``None`` return is the whole-map case: no row had a usable reading inside
+    the interval, which is absence rather than a zero draw.
+    """
+    if end is None:
+        return None
+    peaks: dict[str, float] = {}
+    for ct_id, readings in ordered_rows.items():
+        stamps = row_stamps[ct_id]
+        peak = _peak_during(readings, stamps, start, end)
+        if peak is not None:
+            peaks[ct_id] = peak
+    return peaks or None
+
+
 def observations_from_history(
     *,
     entity_states: Mapping[str, Sequence[tuple[datetime, str]]],
@@ -1904,28 +2142,35 @@ def observations_from_history(
     out: list[EntityObservation] = []
     for entity_id, states in entity_states.items():
         ordered = sorted(states, key=lambda item: item[0])
+        # One entry per *state change*, carrying the level in force at that
+        # instant.  Built first so an ON transition can look ahead to the
+        # transition that closes its session: a staged load's peak is a property
+        # of the whole ON interval, not of the edge the transition landed on.
+        changes: list[tuple[datetime, bool, float | None]] = []
         previous_on: bool | None = None
-        previous_level: float | None = None
         for at, raw_state in ordered:
             is_on = _state_is_on(raw_state)
             if is_on is None:
+                # ``unavailable`` / ``unknown`` is not a transition and not a
+                # session boundary: the device's state is simply unknown, and
+                # closing a session on it would end the interval at a moment
+                # nobody measured (ADR-0015).
                 continue
             level = _level_at_or_before(entity_id, at)
             if previous_on is None:
                 # The first reading is a starting point, not a transition.
                 previous_on = is_on
-                previous_level = level
                 continue
             if is_on == previous_on:
                 # A brightness change at the same on/off state is not a
-                # transition, but it *is* a new level for the next one.
-                if level is not None:
-                    previous_level = level
+                # transition.  The level in force is re-read per change below,
+                # so nothing has to be carried here.
                 continue
-            before_level = previous_level
+            changes.append((at, is_on, level))
             previous_on = is_on
-            previous_level = level
 
+        for index, (at, is_on, level) in enumerate(changes):
+            before_level = changes[index - 1][2] if index > 0 else None
             before: dict[str, float] = {}
             after: dict[str, float] = {}
             for ct_id, readings in ordered_rows.items():
@@ -1955,6 +2200,16 @@ def observations_from_history(
             # at all carries no information.
             if not before or not after:
                 continue
+            peak = (
+                _interval_peaks(
+                    ordered_rows,
+                    row_stamps,
+                    at,
+                    changes[index + 1][0] if index + 1 < len(changes) else None,
+                )
+                if is_on
+                else None
+            )
             out.append(
                 EntityObservation(
                     entity_id=entity_id,
@@ -1964,6 +2219,7 @@ def observations_from_history(
                     after_w=after,
                     level=level,
                     previous_level=before_level,
+                    on_interval_peak_w=peak,
                 )
             )
     return out

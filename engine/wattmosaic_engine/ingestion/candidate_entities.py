@@ -62,7 +62,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..entity_evidence import classify_entity, domain_of
+from ..entity_evidence import classify_entity, domain_of, is_power_indicating
 from .correlation import CANDIDATE_DOMAINS
 from .normalize import is_own_entity
 
@@ -251,6 +251,18 @@ def candidate_state_entities(
             refused[entity_id] = REASON_MODE_ENTITY
             continue
         if evidence.role != "load" or domain not in CANDIDATE_DOMAINS:
+            refused[entity_id] = REASON_NOT_A_LOAD_DOMAIN
+            continue
+        # A ``binary_sensor`` is a candidate only when its device class names a
+        # machine doing work.  ``motion``/``occupancy``/``opening`` are presence
+        # evidence: their state says someone is there, not that watts are
+        # flowing, and admitting them would put every motion sensor on the
+        # install into discovery as a fixture whose "load" is noise.  A
+        # ``heat``/``running``/``cool`` sensor is the opposite -- it is the only
+        # signal a furnace, a pump or a compressor exposes (ADR-0012).
+        if not is_power_indicating(
+            entity_id, device_class=_device_class(state), domain=domain
+        ):
             refused[entity_id] = REASON_NOT_A_LOAD_DOMAIN
             continue
 

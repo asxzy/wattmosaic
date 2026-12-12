@@ -100,7 +100,7 @@ class SwitchMatch:
     # -- the components, so a UI can explain a rank without recomputing it --
     response_rate: float         # share of transitions explained, right direction
     agreement: float             # of those that responded, share in the right direction
-    typical_w: float             # robust median step; a dimmer's draw at full output
+    typical_w: float             # robust median step; a dimmer's draw at full output; a staged load's running peak
     strength: float              # typical_w expressed as a saturating function of sigma
     specificity: float           # this row vs the other rows that moved
     symmetry: float              # |on| vs |off| agreement; neutral when unmeasured
@@ -217,6 +217,77 @@ honest reading of the evidence available: nothing measured a higher output, and
 the reported curve is normalised to the largest sampled point, so the pair stays
 self-consistent. A non-linear dimmer (50 % → 20 W, 100 % → 60 W) reports 60 W
 correctly, because the largest point *is* full output whenever it was sampled.
+
+---
+
+### 2.5 Landed: a dynamic-watts load reports its running peak
+
+A dimmer's draw follows a *reported* level (§2.4). A hot tub, a furnace and a
+fridge do something harder: they change their own draw while their Home Assistant
+state never moves. A tub sits at 300 W and pulls 3000 W when the heater runs, and
+its `switch` says `on` for the whole session.
+
+The ranked path samples an **edge** — the row delta across the instant the entity
+transitioned. For a staged load that edge is one *stage*, chosen by whatever the
+device happened to be doing at that second:
+
+| history | before | after |
+|---|---:|---:|
+| one 150-min session, heater alternating 300 / 3000 W, ON edge in an idle block | 1650 W, **refused** (conf 0.534) | **3000 W**, conf 0.834 |
+| two 60-min sessions | 300 W | **3000 W**, conf 0.939 |
+| four 30-min sessions | 1650 W, **refused** (conf 0.635) | **3000 W**, conf 0.992 |
+| single-stage pump, 60 W | 60 W | **60 W** (unchanged) |
+| tub that only ever drew 300 W | 300 W | **300 W** (no invented peak) |
+
+`EntityObservation.on_interval_peak_w` now carries, per row, the largest draw
+measured **while the entity was on** — the interval from the ON transition to the
+one that closes it. `SwitchMatch.running_peak_w` is the largest such peak above
+the row's pre-ON baseline, and `typical_w` reports it when it exists. The baseline
+is subtracted because a row also carries its neighbours: with it, a single-stage
+switch's peak equals its measured step *exactly*, which is why row 4 does not
+move at all.
+
+Three parts are deliberate:
+
+* **`on_w` is reported, never ranked.** The score is still the same published
+  product of its components, with nothing added for this rule.
+* **One component does move, and only for a staged fixture.** `symmetry` asks
+  whether the ON and OFF edges measured the same watts, because for a
+  single-stage load a disagreement means one edge met a confound. A staged load
+  breaks that premise honestly: the tub steps by 300 W rising and 3000 W falling.
+  `_stage_consistent_symmetry` resolves it — when the running peak matches
+  *either* edge (within `STAGE_AGREEMENT_TOLERANCE = 10 %`), both edges are
+  stages of the one fixture and the term is `1.0`. When the peak matches
+  *neither*, the edges are measuring something else and the plain ratio stands
+  unchanged, so this did not become a blanket excuse for a disagreement. A 10 %
+  match tolerance sits far below the gap between two real stages (300 W vs
+  3000 W is 90 %).
+* **One rule, both paths.** The gate (`report.candidates`) and the ranked path
+  (`report.matches`) share `_stage_consistent_symmetry` and `_running_peak`, the
+  way they already share `_dimmable_full_output` (§2.4). Without that they
+  disagreed on the *same* history: the ranked path placed the tub at 3000 W
+  while the gate refused it as `asymmetric_response`, so the fixture was
+  simultaneously placeable and unplaceable. Measured on four 30-minute sessions,
+  before the share and after it:
+
+  | | gate | ranked |
+  |---|---|---|
+  | before | refused `asymmetric_response` | 3000 W, conf 0.992 |
+  | after | 3000 W, symmetry 1.0 | 3000 W, conf 0.992 |
+* **A furnace is now discoverable.** `binary_sensor` joins `CANDIDATE_DOMAINS`,
+  filtered by `entity_evidence.is_power_indicating`: `heat`, `cool`, `heating`,
+  `cooling`, `running`, `power` and `plug` are runtime signs, while `motion`,
+  `occupancy` and `opening` are presence evidence and stay refused. A home has
+  more motion sensors than lights, and every one of them co-moves with
+  *something*.
+
+**One honest limitation, measured rather than hidden.** A neighbour that switches
+on *during* a session is not separable from a single row: its watts are inside
+the measured peak, and nothing says how much is the fixture's. Measured, a 1500 W
+neighbour joining a 3000 W session reports 4500 W — and then fails the
+stage-agreement test, because 4500 W matches neither edge, so the pair keeps its
+plain symmetry and falls below the auto-place floor. The refusal is the honest
+outcome. A second CT is the fix, not a constant.
 
 ---
 

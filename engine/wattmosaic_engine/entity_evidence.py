@@ -82,6 +82,29 @@ LOAD_DEVICE_CLASSES = frozenset(
     }
 )
 
+#: ``binary_sensor`` device classes that prove a device is **drawing power**.
+#:
+#: A subset of :data:`LOAD_DEVICE_CLASSES` on purpose.  ``motion``,
+#: ``occupancy`` and ``opening`` say someone or something is *present*; a room
+#: with a person in it draws nothing, and a door stands open with the heating
+#: off.  Treating those as runtime would make every motion sensor on an install
+#: a candidate fixture whose only "load" is the correlation search finding
+#: noise.  The classes kept here all name a machine doing work: a burner
+#: (``heat``), a compressor (``cool``), a pump or motor (``running``), or a
+#: metered circuit (``power``/``plug``).  This is what makes a furnace whose
+#: only runtime signal is a ``binary_sensor`` discoverable (ADR-0012).
+RUNTIME_BINARY_SENSOR_DEVICE_CLASSES = frozenset(
+    {
+        "running",
+        "heat",
+        "cool",
+        "heating",
+        "cooling",
+        "power",
+        "plug",
+    }
+)
+
 #: Device types for which a climate-like entity is *expected* to be a mode.
 COMPLEX_DEVICE_TYPES = frozenset(
     {
@@ -189,14 +212,44 @@ def is_mode_domain(entity_id: str | None) -> bool:
     return domain_of(entity_id) in MODE_ONLY_DOMAINS
 
 
+def is_power_indicating(
+    entity_id: str,
+    *,
+    device_class: str | None = None,
+    domain: str | None = None,
+) -> bool:
+    """True when this entity's state proves a **machine is doing work**.
+
+    Separates two questions that :func:`classify_entity` deliberately merges:
+    "may this entity prove runtime?" (a load signal at all) and "does its state
+    mean a load is drawing power?".  A ``motion``/``occupancy``/``opening``
+    binary sensor is a load signal in the first sense -- it is runtime context
+    for a room -- but it is never evidence that watts are flowing, so it must
+    not become a discovery candidate whose "load" is a correlation with noise.
+
+    A ``binary_sensor`` qualifies only for a class in
+    :data:`RUNTIME_BINARY_SENSOR_DEVICE_CLASSES`.  Every other candidate domain
+    (``light``, ``switch``, ``fan``, ...) already means "the state *is* the
+    load", so it qualifies here; a caller admits it through
+    ``CANDIDATE_DOMAINS`` and this check is only the binary-sensor refinement.
+    """
+    resolved = domain or domain_of(entity_id)
+    if resolved == "binary_sensor":
+        dc = (device_class or "").strip().lower()
+        return dc in RUNTIME_BINARY_SENSOR_DEVICE_CLASSES
+    return True
+
+
 __all__ = [
     "COMPLEX_DEVICE_TYPES",
     "EntityEvidence",
     "LOAD_DEVICE_CLASSES",
     "LOAD_DOMAINS",
     "MODE_ONLY_DOMAINS",
+    "RUNTIME_BINARY_SENSOR_DEVICE_CLASSES",
     "classify_entity",
     "domain_of",
     "is_mode_domain",
+    "is_power_indicating",
     "select_runtime_entities",
 ]
