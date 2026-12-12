@@ -27,7 +27,6 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
-
 from wattmosaic_engine.disaggregation.auto_placement import (
     ROLE_BRANCH,
     PlacementPlan,
