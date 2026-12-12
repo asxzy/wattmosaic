@@ -106,24 +106,30 @@ def test_the_child_that_carries_the_load_outranks_its_containing_parent() -> Non
 
 
 def test_a_bigger_containing_parent_is_not_credited_with_the_siblings_watts() -> None:
-    """End to end: whatever row is chosen, the wattage must not be the parent's.
+    """End to end: whatever the plan does, the wattage must never be the parent's.
 
-    Either the planner places the fixture on the child at ~15 W, or it declines
-    and reports the ambiguity.  Placing ~45 W on a 15 W fixture is the failure
-    this test exists to prevent.
+    Two rows stepped by different amounts on the same transitions.  That is
+    either a parent that also carries a sibling (the correct answer is the child
+    at ~15 W) or two independent circuits switched by one scene (any pick is a
+    guess).  With no declared ``main``/``panel_feed`` anchor the evidence cannot
+    tell them apart, so R-6 makes the planner refuse and name the pair rather
+    than place either row.  What it must never do is credit the parent's 45 W.
     """
     report = correlate(
         nested_observations(), now=NOW, row_noise_w={PARENT: 1.0, CHILD: 1.0}
     )
     plan: PlacementPlan = plan_placements(report=report, readers=readers())
 
-    assert plan.accepted, f"nothing was placed; refused={dict(plan.refused)!r}"
-    placement = plan.accepted[0]
-    assert placement.on_w == pytest.approx(FIXTURE_W, rel=0.25), (
-        f"placed {placement.on_w:.0f} W on the child row for a {FIXTURE_W:.0f} W "
-        f"fixture (reader={placement.reader_id}); the {SIBLING_W:.0f} W sibling "
-        "load that also moved on the parent was attributed to this fixture"
-    )
+    if plan.accepted:
+        # A future change that *can* separate the two cases may place the child.
+        assert plan.accepted[0].on_w == pytest.approx(FIXTURE_W, rel=0.25), (
+            f"placed {plan.accepted[0].on_w:.0f} W for a {FIXTURE_W:.0f} W fixture "
+            f"(reader={plan.accepted[0].reader_id}); the {SIBLING_W:.0f} W sibling "
+            "load that also moved on the parent was attributed to this fixture"
+        )
+    else:
+        assert plan.refused.get(ENTITY), "refused without a reason"
+        assert PARENT in plan.refused[ENTITY] and CHILD in plan.refused[ENTITY]
 
 
 def test_a_genuinely_specific_child_still_wins_when_the_parent_also_moves_little() -> None:

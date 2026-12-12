@@ -631,6 +631,75 @@ Two values are deliberately *not* changed: `tied_with` (the equal case, still th
 consumer's hard gate) and the planner's `ROLE_MAIN` refusal. R-5 adds a relation,
 it does not weaken either guarantee.
 
+### R-6 (blocker) A containment measured from watts alone inverts a sibling scene
+
+Found by probing R-5's own fix, and the *same* relation read from the other end.
+`correlate()` has only watts and timestamps, so two **independent branch
+circuits switched by one scene** produce exactly the signature R-5 calls
+containment: the larger row stepped by more on every shared transition. Because a
+container is penalised, `specificity` then *always* prefers the smaller row.
+Measured for a fixture that is a 60 W device on its own circuit `ct_own` plus an
+unrelated 20 W load on `ct_other`, both switched by the same scene:
+
+| commit | row | conf | `typical_w` | placed |
+|---|---|---:|---:|---|
+| `0743fe2` (before R-5) | `ct_own` | 0.783 | 60 | `ct_own` 60 W — correct |
+| `96b2766` (after R-5) | `ct_other` | 0.939 | 20 | `ct_other` 20 W — **regression** |
+
+Both rows answer every transition, `strength` 1.000, `symmetry` 1.000,
+`corroboration` 0.865, and the larger steps by exactly 3× the smaller. R-5 credits
+the smaller row 1.000 specificity and the larger 0.667, so the ranking confidently
+places **20 W on a 60 W fixture**. That is the same class of wrong number as R-5,
+inverted: before, the container was credited a sibling's watts; now the sibling is
+credited the fixture's circuit.
+
+**The evidence is genuinely indistinguishable, and that is measurable.** The R-6
+fixture (60 W / 20 W) and R-5's own fixture (45 W / 15 W) differ only in row names
+and a 4/3 scale: every component is bit-identical (0.939099 / 0.782583, `strength`
+1.0 / 1.0, `specificity` 1.0 / 0.667, `corroboration` 0.864665 / 0.864665) and the
+size ratio is 3.0 in both. No rule over this evidence can place R-5's child and
+refuse R-6's scene-mate, because the two cases *are* the same case. R-5 was
+therefore only correct because a genuine hierarchy was assumed, not because the
+evidence showed one.
+
+**Fix — a bare pair is a hypothesis, a chain is a hierarchy.** The only shape that
+separates the two in watts alone is a **chain**: a hierarchy sums loads along three
+or more readers (`main` > subpanel > branch), while a scene is two circuits moving
+together. So the relation is *measured* as before (`_contained_readers`, the score
+and `specificity` are unchanged), and its corroboration is measured separately:
+
+* `_containment_open` walks the containment graph. A relation that sits in a
+  directed path of length two — `A > B > C` — is corroborated, and R-5's ranking
+  stands: the smallest carrying branch is placed.
+* A relation that is only ever a **bare pair** is *open*. Both ends are marked
+  (`SwitchMatch.containment_open`, plus `contained_by` as the relation read from
+  the other end, because the top-ranked row is normally the smaller one and
+  `contained_readers` says nothing about it). `identifiable` is then `False`.
+* `plan_placements` refuses an open pair before the floor, naming both rows and
+  saying the evidence cannot tell a parent circuit from two circuits switched
+  together. A refusal with a truthful reason is the same first-class outcome R-3
+  established for a tie, and the gate path's `ambiguous_rows` for the same
+  situation; R-6 adds no third mechanism.
+
+Roles are the one piece of real topology the planner already holds, so they settle
+a bare pair that watts cannot: a `main`/`panel_feed` row is refused by the existing
+role gate (its total is never credited), and a branch inside a declared `main` row
+is placed at its own step. Nothing in the kernel reads a role, a name or a size —
+only the shape of the relation the evidence established
+(`test_z3a_no_scenario_names.py`).
+
+What R-6 changes for existing behaviour, stated plainly. A bare two-row
+containment no longer resolves to a placement. That is R-5's
+`test_e6_containment_attribution.py` child case and
+`test_e6_ranking_independence.py::test_genuinely_unequal_readers_still_order_strictly`,
+which asserted the child (or the 60 W parent) was *placed*; both now assert the
+ordering is unchanged and that the placement is refused with both rows named,
+because the fixture they use is the R-6 fixture. The three-or-more-row chain
+keeps R-5's win, so a real hierarchy still places the smallest carrying branch
+(`test_e6_containment_ambiguity.py::test_a_three_row_chain_is_corroborated_and_places_the_carrying_branch`).
+The single-CT install is untouched: with one reader there is no relation to be
+open (`test_e6_single_ct_single_device.py`).
+
 ---
 
 ## 9. Implementation order
@@ -645,7 +714,12 @@ it does not weaken either guarantee.
    (`SwitchMatch.contained_readers`): a row that strictly contains another on the
    same transitions is an ancestor, not the load, and is discounted by what the
    contained row explains. The tie is the equal case and containment the superset
-   case of the same relation, so §3b builds on one notion, not two.
+   case of the same relation, so §3b builds on one notion, not two. **R-6** then
+   made that relation a *hypothesis* unless it is corroborated by a chain: a bare
+   pair of rows is a hierarchy or a scene and the evidence does not say which, so
+   `SwitchMatch.containment_open` marks it and `plan_placements` refuses it unless
+   a declared `main` row anchors it. A chain of three or more still places the
+   smallest carrying branch.
 1. `correlate()` had already landed (additively) returning ranked `matches` from
    `_rank_matches()` while `candidates` / `unresolved` keep the gate output
    byte-identical.

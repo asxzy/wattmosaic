@@ -351,8 +351,13 @@ def test_genuinely_unequal_readers_still_order_strictly() -> None:
 
     A parent row that moves 60 W while the child inside it moves 15 W is not a
     containment tie -- the extra 45 W is a load that is *not* on the child, so
-    the parent is the better hypothesis and must outrank it strictly.  A
-    blanket "a superset never wins" penalty would wrongly flatten this.
+    the parent ranks strictly higher.  R-6 does not flatten that ordering: the
+    two scores stay different.  What R-6 adds is that *which* row the load is on
+    is not settled by a two-row containment, because two independent circuits on
+    one scene look the same, so the planner refuses rather than placing the
+    parent's 60 W -- the old behaviour this test used to pin.
+
+    The ordering half of the guard is unchanged and still asserted here.
     """
     off = dict(BASE_W)
     on = {**BASE_W, "ct_parent": BASE_W["ct_parent"] + 60.0, "ct_child": BASE_W["ct_child"] + 15.0}
@@ -367,18 +372,27 @@ def test_genuinely_unequal_readers_still_order_strictly() -> None:
 
     assert parent.tied_with == (), parent.tied_with
     assert child.tied_with == (), child.tied_with
-    assert parent.identifiable is True
-    assert child.identifiable is True
     assert parent.confidence > child.confidence + 1e-6, (
         f"a 60 W parent step ({parent.confidence:.3f}) and a 15 W child step "
         f"({child.confidence:.3f}) were flattened into a tie"
     )
     assert report.matches[0].ct_id == "ct_parent"
+    # Different steps are measured, not declared: the pair is an open containment,
+    # not a tie, and neither row identifies the load on its own (design §8a R-6).
+    assert parent.containment_open is True
+    assert child.containment_open is True
+    assert parent.identifiable is False
+    assert child.identifiable is False
 
     plan = plan_placements(
         report=report, readers=_branch_roles("ct_parent", "ct_child", "ct_quiet_a")
     )
-    assert [placement.reader_id for placement in plan.accepted] == ["ct_parent"]
+    assert plan.accepted == (), (
+        "a two-row containment was resolved onto "
+        f"{[p.reader_id for p in plan.accepted]!r} although the evidence cannot say "
+        "whether it is a hierarchy or a scene"
+    )
+    assert "cannot tell which" in plan.refused[ENTITY], plan.refused[ENTITY]
 
 
 def test_a_match_with_no_rival_is_identifiable_by_default() -> None:

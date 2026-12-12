@@ -374,29 +374,74 @@ class SwitchMatch:
     #: this row's step that the largest contained rival explains -- and the
     #: marker is carried so a consumer can say *why* a row ranked where it did
     #: instead of re-deriving the relation from the raw watts.
+    #:
+    #: **Measured is not established.**  Watts alone cannot tell a parent circuit
+    #: from two independent circuits switched by one scene: the larger row
+    #: "contains" the smaller on every shared transition in both cases (design §8a
+    #: R-6).  So this tuple records what the history *measured*, and
+    #: :attr:`containment_open` records that the relation is not yet corroborated
+    #: as a hierarchy.  A consumer must not use either member of an open relation
+    #: to decide *which* row the load is on; ``plan_placements`` refuses it unless
+    #: declared topology anchors the relation (a ``main``/``panel_feed`` row).
     contained_readers: tuple[str, ...] = ()
+    #: Readers that strictly contain this one -- the same measured relation seen
+    #: from the other end.  Empty is the ordinary case.
+    #:
+    #: It exists because the *direction* matters to the consumer: the top-ranked
+    #: row is normally the smaller, more specific one, and the fact that exposes
+    #: its ambiguity is that something else stepped by more on every transition.
+    #: ``contained_readers`` alone would say that about no row in the pair.  Like
+    #: its mirror it is a measurement, not a verdict; read
+    #: :attr:`containment_open` (design §8a R-6).
+    contained_by: tuple[str, ...] = ()
+    #: True when at least one of this row's containment relations is
+    #: **uncorroborated**: watts alone cannot tell a real hierarchy from two
+    #: independent circuits switched by one scene (design §8a R-6).
+    #:
+    #: A relation is corroborated only when it is an edge in a chain of **three or
+    #: more** readers -- something contains this row, this row contains a third,
+    #: or the row beneath contains a third -- because that is the one shape a
+    #: scene does not produce: a scene is two circuits moving together, while a
+    #: hierarchy sums loads along a chain.  A bare pair is therefore *open*, and
+    #: both of its rows are non-identifiable: the larger may be the parent of the
+    #: smaller, or the two may be unrelated loads on one switch, and the history
+    #: does not say which.  Marking it is the honest answer; picking either row is
+    #: a guess (HB §18, DEC-19).
+    containment_open: bool = False
 
     @property
     def identifiable(self) -> bool:
-        """True when no other reader moved the same way on the same transitions.
+        """True when the history separates this reader from its rivals.
 
         This is the consumer's gate, and it is deliberately a property rather
-        than another score: identifiability is not a matter of degree here.  A
-        tied match is a *hypothesis set* -- "the load is on one of these rows" --
-        and writing any single row from it is the nested-CT double count this
-        repository forbids (CLAUDE.md invariants, HB §18).
+        than another score: identifiability is not a matter of degree here.  Two
+        different measurements make it ``False``, for two different reasons, and
+        both are "the load could be on one of these rows and the evidence does
+        not say which":
+
+        * a **tie** (:attr:`tied_with`) -- the rows moved by the same watts, so
+          one event cannot say which carries the load (design §8a R-3);
+        * an **open containment** (:attr:`containment_open`) -- the rows moved by
+          *different* watts, and from watts alone that is either a real
+          hierarchy or two independent circuits switched by one scene (design §8a
+          R-6).
+
+        Writing any single row from either set is the double count or the wrong
+        circuit this repository forbids (CLAUDE.md invariants, HB §18).
         """
-        return not self.tied_with
+        return not self.tied_with and not self.containment_open
 
     @property
     def is_container(self) -> bool:
         """True when this row's step strictly contains another row's throughout.
 
         That is the measured signature of an ancestor: on the same transitions,
-        this row moved by more than a reader beneath it, every time.  The extra
-        watts belong to something the contained row does not carry, so this row
-        is a *worse* attribution for the fixture than the row it contains
-        (design §8a R-5).
+        this row moved by more than a reader beneath it, every time.
+
+        It is a *measurement*, not a verdict.  The same signature is what two
+        independent circuits on one scene produce, so ``is_container`` alone must
+        not decide an attribution: read :attr:`containment_open` and
+        :attr:`identifiable` before placing (design §8a R-5, R-6).
         """
         return bool(self.contained_readers)
 
@@ -741,6 +786,101 @@ def _contained_readers(
             and _strictly_greater(answered[outer], answered[inner])
         ]
         out[outer] = tuple(beneath)
+    return out
+
+
+def _transposes_to(
+    contained: Mapping[str, Sequence[str]],
+) -> dict[str, tuple[str, ...]]:
+    """Invert the containment relation: ``ct_id -> the readers that contain it``.
+
+    The relation is directed, so a consumer looking at the *top-ranked* row (the
+    smaller, more specific one) cannot see from ``contained_readers`` alone that
+    something else stepped by more on every transition.  This mirror gives each
+    row the rivals that contain it, and the two tuples are always consistent by
+    construction (design §8a R-6).
+    """
+    out: dict[str, list[str]] = {outer: [] for outer in contained}
+    for outer, inners in contained.items():
+        for inner in inners:
+            out.setdefault(inner, []).append(outer)
+    return {ct_id: tuple(sorted(items)) for ct_id, items in out.items()}
+
+
+def _has_chain(contained: Mapping[str, Sequence[str]]) -> bool:
+    """True when the relation contains a directed path of length two.
+
+    A path ``A > B > C`` means three readers stepped in a consistent, strictly
+    ordered chain: the shape a real hierarchy (``main`` > subpanel > branch)
+    produces by summing loads, and the shape a scene cannot produce, because a
+    scene is circuits moving *together* rather than nested.  A bare pair is a
+    path of length one -- a parent/child pair and two scene-mates are
+    indistinguishable at that length (design §8a R-6).
+    """
+    return any(contained.get(inner) for inners in contained.values() for inner in inners)
+
+
+def _containment_open(
+    contained: Mapping[str, Sequence[str]],
+    answered: Mapping[str, Mapping[int, float]],
+) -> dict[str, bool]:
+    """``ct_id -> whether its containment relations are uncorroborated``.
+
+    Watts and timestamps cannot tell a real hierarchy from two independent
+    branch circuits switched by one scene: in both, the larger row steps by more
+    than the smaller on every shared transition.  Task D's ``specificity`` reads
+    that as "a container" and so always prefers the smaller row of a pair --
+    right for a hierarchy, wrong for a scene (design §8a R-6).
+
+    The only shape that separates the two in this evidence is a **chain**: three
+    or more readers in a consistent strict order, which a hierarchy produces by
+    summing loads and a two-circuit scene cannot.  So a row is *open* when it
+    participates in a containment relation that sits in no chain, and both ends
+    of a bare pair are open -- the larger may be a parent or a scene-mate, and
+    the smaller may be a child or a scene-mate.  Marking it is the honest
+    answer; picking either row is a guess (HB §18, DEC-19).
+
+    Nothing here reads roles, entity ids, sizes or the number of transitions:
+    only the *shape* of the relation the evidence established.  A threshold on
+    watts would encode one household's wiring (test_z3a_no_scenario_names.py).
+    """
+    contains = _transposes_to(contained)
+    # Connected components of the undirected relation.  A chain anywhere in a
+    # component corroborates every relation in it: the readers are demonstrably
+    # nested, not merely co-moving.
+    parent: dict[str, str] = {ct_id: ct_id for ct_id in answered}
+
+    def _find(node: str) -> str:
+        root = node
+        while parent[root] != root:
+            root = parent[root]
+        while parent[node] != root:
+            parent[node], node = root, parent[node]
+        return root
+
+    def _union(left: str, right: str) -> None:
+        root_left, root_right = _find(left), _find(right)
+        if root_left != root_right:
+            parent[root_right] = root_left
+
+    for outer, inners in contained.items():
+        for inner in inners:
+            _union(outer, inner)
+    members: dict[str, list[str]] = {}
+    for ct_id in answered:
+        members.setdefault(_find(ct_id), []).append(ct_id)
+    corroborated: dict[str, bool] = {}
+    for root, group in members.items():
+        chain = _has_chain(
+            {outer: [inner for inner in contained.get(outer, ()) if _find(inner) == root]
+             for outer in group}
+        )
+        for ct_id in group:
+            corroborated[ct_id] = chain
+    out: dict[str, bool] = {}
+    for ct_id in answered:
+        touches = bool(contained.get(ct_id)) or bool(contains.get(ct_id))
+        out[ct_id] = touches and not corroborated[ct_id]
     return out
 
 
@@ -1402,6 +1542,12 @@ def _rank_matches(
             )
         contained = _contained_readers(answered)
         ties = _tied_readers(answered) if len(answered) > 1 else {}
+        #: ``ct_id -> whether its containment relation is an uncorroborated pair``.
+        #: Measured once for the whole set, like the relation itself: whether the
+        #: evidence supports a hierarchy is a property of the readers, not of one
+        #: row's score (design §8a R-6).
+        containment_open = _containment_open(contained, answered)
+        contains = _transposes_to(contained)
         #: ``ct_id -> how sure the pooled evidence is that its step is a load``.
         #: Used to discount what a contained row can *explain* of its container's
         #: step: a step inside its own noise explains little, so an unrelated
@@ -1460,6 +1606,8 @@ def _rank_matches(
                     measured_transitions=evidence.measured,
                     tied_with=ties.get(ct_id, ()),
                     contained_readers=contained[ct_id],
+                    contained_by=contains.get(ct_id, ()),
+                    containment_open=containment_open.get(ct_id, False),
                 )
             )
         matches.extend(entity_matches)

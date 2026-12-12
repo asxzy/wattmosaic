@@ -1152,6 +1152,13 @@ def _ranked_payload(plan: PlacementPlan) -> list[dict[str, Any]]:
                 # *why* a row ranked where it did (design §8a R-5).
                 "is_container": match.is_container,
                 "contained_readers": list(match.contained_readers),
+                # Additive: the same relation seen from the other end, and whether
+                # watts alone can establish a hierarchy at all.  An *open* pair is
+                # a hierarchy or a scene and the panel must present the rows as a
+                # set the user declares, never as a confident pick (design §8a
+                # R-6).
+                "contained_by": list(match.contained_by),
+                "containment_open": match.containment_open,
                 "placed": entity_id in placed,
                 "reason": plan.refused.get(entity_id),
             }
