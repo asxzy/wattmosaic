@@ -210,18 +210,17 @@ def confidence_vector_for_match(match: SwitchMatch) -> ConfidenceVectorV3:
     never a fabricated number (HB §18).
 
     ``identifiability`` is ``None`` when the match is a tie
-    (:attr:`SwitchMatch.tied_with`) or an uncorroborated containment
-    (:attr:`SwitchMatch.containment_open`).  The history then names several rows
-    the load could be on and does not identify one of them, so reporting
+    (:attr:`SwitchMatch.tied_with`).  The history then names several rows the
+    load could be on and does not identify one of them, so reporting
     ``specificity`` here -- which stays high precisely because the tied rows'
     steps cancel out of its median -- would be a confidence nobody measured
-    (design §8a R-3, R-6, DEC-19).
+    (design §8a R-3, DEC-19).
     """
     return ConfidenceVectorV3(
         measurement_quality=_unit(match.strength),
         event_association=_unit(match.response_rate),
         topology_consistency=_unit(match.agreement),
-        identifiability=None if not match.identifiable else _unit(match.specificity),
+        identifiability=None if match.tied_with else _unit(match.specificity),
         sample_coverage=_unit(match.corroboration),
     )
 
@@ -232,36 +231,6 @@ def _unit(value: float) -> float | None:
     if number != number:  # NaN
         return None
     return min(1.0, max(0.0, number))
-
-
-def _anchored_by_role(
-    match: SwitchMatch,
-    *,
-    readers: Mapping[str, str],
-) -> bool:
-    """True when declared reader roles explain an uncorroborated containment pair.
-
-    A relation measured from watts alone is ambiguous between a hierarchy and a
-    scene (design §8a R-6).  Roles are the one piece of real topology the
-    planner holds, and they settle it in two ways:
-
-    * **this row is the whole installation.**  A ``main``/``panel_feed`` row
-      contains every branch by declaration, so its step being larger carries no
-      information about *which* branch the fixture is on.  Returning ``True``
-      here lets the ordinary role gate refuse it with its own truthful reason
-      ("measures the whole installation") instead of the generic ambiguity one;
-    * **the row that contains this one is the whole installation.**  Then this
-      row is a branch inside a declared aggregate and the relation really is a
-      hierarchy: the main row sums loads the branch does not carry, and placing
-      the fixture on the branch at its own step is correct.
-
-    A pair of branch rows is *not* anchored: two branch circuits switched by one
-    scene look exactly like a parent and child, and no declared value separates
-    them.
-    """
-    if readers.get(match.ct_id) == ROLE_MAIN:
-        return True
-    return any(readers.get(ct_id) == ROLE_MAIN for ct_id in match.contained_by)
 
 
 def _ranked_matches_for_entity(
@@ -300,20 +269,14 @@ def plan_placements(
     For each entity, its best hypothesis (the first, because the list is sorted)
     is placed only when **all** of these hold, in this order:
 
-    0. **the hypothesis is identifiable** -- ``match.identifiable``.  Two
-       measurements make a match non-identifiable, and neither is a question of
-       degree, so lowering the floor can never make either placeable:
-
-       * a **tie** (``tied_with``) -- several readers moved *identically*, so one
-         event cannot say which of them carries the load: a parent reader and the
-         child reader inside it both see the same step, and writing either one is
-         the nested-CT double count the repository forbids (CLAUDE.md invariants,
-         design §8a R-3, DEC-10, DEC-19);
-       * an **open containment** (``containment_open``) -- readers stepped by
-         *different* amounts, which from watts alone is either a real hierarchy
-         or two independent circuits switched by one scene.  Only a declared
-         ``main``/``panel_feed`` anchor settles it (design §8a R-6);
-
+    0. **the hypothesis is identifiable** -- ``match.identifiable``.  A match with
+       ``tied_with`` names a *set* of readers that moved identically, so one
+       event cannot say which of them carries the load: a parent reader and the
+       child reader inside it both see the same step, and writing either one is
+       the nested-CT double count the repository forbids (CLAUDE.md invariants,
+       design §8a R-3, DEC-10, DEC-19).  This is checked before the floor because
+       it is not a question of degree: lowering the floor can never make a tie
+       placeable;
     1. **the auto-place floor** -- ``confidence >= min_confidence``.  A weaker
        hypothesis is ranked and reported, never written (OPEN-1);
     2. **the reader still exists** in ``readers``;
@@ -363,28 +326,6 @@ def plan_placements(
                 f"CT rows {reader_id!r} and {rivals} moved identically on the same "
                 "transitions, so this evidence cannot tell which of them carries "
                 "the load; declare the wiring by hand"
-            )
-            unresolved[entity_id] = reason
-            refused[entity_id] = reason
-            continue
-
-        if best.containment_open and not _anchored_by_role(best, readers=readers):
-            # Two rows stepped by *different* watts on the same transitions.  That
-            # is either a real hierarchy (a parent that carries the child plus a
-            # sibling) or two independent circuits switched by one scene, and from
-            # watts alone -- which is all ``correlate`` sees -- the two are
-            # indistinguishable (design §8a R-6).  The team's answer for
-            # indistinguishable evidence is a refusal that names both rows rather
-            # than a confident pick, because the *smaller* row is the more specific
-            # one and would otherwise be credited with a scene-mate's circuit.
-            rivals = ", ".join(repr(ct_id) for ct_id in best.contained_by) or ", ".join(
-                repr(ct_id) for ct_id in best.contained_readers
-            )
-            reason = (
-                f"CT rows {reader_id!r} and {rivals} stepped by different amounts "
-                "on the same transitions, which is either a parent circuit that "
-                "carries this one or two independent circuits switched together; "
-                "the evidence cannot tell which, so declare the wiring by hand"
             )
             unresolved[entity_id] = reason
             refused[entity_id] = reason
