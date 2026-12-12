@@ -356,3 +356,92 @@ def test_a_three_reader_chain_places_on_the_deepest_row() -> None:
         f"matches={[(m.ct_id, m.tied_with) for m in report.matches]!r}"
     )
     assert plan.accepted[0].reader_id == CHILD, plan.accepted[0].reader_id
+
+
+# --------------------------------------------------------------------------
+# 7-8: what the prune must *not* do, measured rather than assumed.
+# --------------------------------------------------------------------------
+
+
+def test_one_undeclared_rival_keeps_an_open_pair_ambiguous() -> None:
+    """The containment anchor needs **every** larger row declared, not just one.
+
+    Here the child is ordered under ``ct_parent`` but a second row stepped by
+    even more and nothing declares it.  That second pair is still a hierarchy
+    *or* a scene, and no declaration settles it, so the refusal stands.  Without
+    this, one declared edge would quietly resolve every rival the report named --
+    the class of over-reach that turns one declaration into a licence to guess.
+    """
+    stranger = "ct_stranger"
+    report = correlate(
+        cycles(
+            {PARENT: 100.0, CHILD: 60.0, stranger: 95.0},
+            base={PARENT: PARENT_BASE_W, CHILD: CHILD_BASE_W, stranger: 4000.0},
+        ),
+        now=NOW,
+        row_noise_w={PARENT: 1.0, CHILD: 1.0, stranger: 1.0},
+    )
+    by_ct = {match.ct_id: match for match in report.matches}
+    assert by_ct[CHILD].containment_open, (
+        "this fixture requires the child to be in an open containment; got "
+        f"{[(m.ct_id, m.containment_open) for m in report.matches]!r}"
+    )
+
+    plan = _place(
+        report,
+        readers=reader_roles(_branch_spec(PARENT, CHILD, stranger)),
+        child_of={CHILD: PARENT},
+    )
+
+    assert plan.accepted == (), (
+        f"an undeclared larger row keeps the pair ambiguous; got {_placed_pairs(plan)!r}"
+    )
+    assert "stepped by different amounts" in plan.refused.get(ENTITY, ""), (
+        f"the R-6 refusal must stand for the undeclared pair; got "
+        f"{plan.refused.get(ENTITY)!r}"
+    )
+
+
+def test_an_equal_delta_tie_is_refused_when_the_outer_row_ranks_first() -> None:
+    """A declaration cannot rescue a tie whose *outer* row the ranking chose.
+
+    ``correlate`` breaks an equal-confidence tie on ``ct_id``, and an endpoint id
+    has no relation to depth.  Renaming the chain so the root sorts first is
+    therefore the same physical install with the outer row ranked first -- and
+    here the correct answer is the refusal, not a placement.  Nothing in an
+    equal-delta tie says which of the two is physically outer: the declaration
+    orders them, but a caller could equally have declared the pair inverted, and
+    watts alone cannot tell the two declarations apart (see
+    :func:`...auto_placement._prune_declared_ancestors`).  Placing the ranked
+    first row keeps an inverted declaration from landing on the outer clamp, and
+    the refusal is unresolved rather than wrong.
+
+    This pins the limit of the fix deliberately: it resolves the install the user
+    described (child ranked first) and refuses the ambiguous ordering, rather than
+    guessing by size.
+    """
+    outer, inner = "ct_a_outer", "ct_c_inner"
+    report = correlate(
+        cycles(
+            {outer: 60.0, inner: 60.0},
+            base={outer: PARENT_BASE_W, inner: CHILD_BASE_W},
+        ),
+        now=NOW,
+        row_noise_w={outer: 1.0, inner: 1.0},
+    )
+    assert report.matches[0].ct_id == outer, (
+        "this fixture is only meaningful if the outer row ranks first; got "
+        f"{[(m.ct_id, round(m.confidence, 3)) for m in report.matches]!r}"
+    )
+
+    plan = _place(
+        report,
+        readers=reader_roles(_branch_spec(outer, inner)),
+        child_of={inner: outer},
+    )
+
+    assert plan.accepted == (), (
+        f"a tie whose outer row ranks first stays ambiguous; got {_placed_pairs(plan)!r}"
+    )
+    assert "moved identically" in plan.refused.get(ENTITY, "")
+

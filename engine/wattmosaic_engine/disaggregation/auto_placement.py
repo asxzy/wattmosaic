@@ -303,16 +303,90 @@ def _unit(value: float) -> float | None:
     return min(1.0, max(0.0, number))
 
 
+def _declared_ancestors(ct_id: str, child_of: Mapping[str, str]) -> tuple[str, ...]:
+    """``ct_id``'s declared ancestors, nearest first, for the ``child_of`` wiring.
+
+    ``child_of`` maps a child reader to its declared parent, so a chain
+    ``root > parent > child`` is ``{child: parent, parent: root}``.  Walking it
+    gives the rows that contain ``ct_id`` by declaration -- the same transitive
+    order :meth:`~wattmosaic_engine.electrical.topology_graph.TopologyGraph.ancestors`
+    reads from the CONTAINS edges, kept here as a plain mapping so the planner
+    needs no graph.  A cycle stops the walk rather than looping: a malformed
+    declaration is not evidence about anything.
+    """
+    chain: list[str] = []
+    seen = {ct_id}
+    current = child_of.get(ct_id)
+    while current is not None and current not in seen:
+        chain.append(current)
+        seen.add(current)
+        current = child_of.get(current)
+    return tuple(chain)
+
+
+def _prune_declared_ancestors(
+    placeable: Sequence[str],
+    hypotheses: Sequence[SwitchMatch],
+    child_of: Mapping[str, str],
+) -> tuple[list[str], tuple[str, ...]]:
+    """Drop the declared ancestors of the row this tie would otherwise place on.
+
+    A tie is a set of rows that moved identically, and a declared parent/child
+    edge says which of them is the specific one: the child sits *inside* the
+    parent, so the parent's identical step is containment, not a second load
+    (design §8a R-3).  Removing the declared ancestors leaves the child, which
+    places at its own measured step -- never the ancestor's, which contains other
+    circuits (the nested-CT double count, CLAUDE.md invariants).
+
+    The anchor is the row the **evidence** selected -- the highest-ranked
+    surviving hypothesis -- and never the row the declaration prefers.  That
+    asymmetry is deliberate, and it is forced by what the declaration can and
+    cannot say.  An equal-delta tie measures no direction at all, so from the
+    wiring alone a correct declaration (``{child: parent}``) and an inverted one
+    (``{parent: child}``) are indistinguishable: both order the pair, and nothing
+    in the watts says which order is physically right.  Pruning by declaration
+    order alone would therefore place an *inverted* declaration on the outer row
+    -- the double count this module exists to prevent.  Anchoring on the evidence
+    means a declaration can only ever remove rivals of the row the watts already
+    chose, so an inverted one removes nothing and the pair keeps the R-3 refusal.
+
+    Consequence, and it is the honest one: when an equal-confidence tie puts the
+    *outer* row first (the sort breaks ties on ``ct_id``, which has no relation to
+    depth), nothing is beneath it to prune and the pair refuses.  Refusing is
+    unresolved, not wrong; placing the outer row would be wrong.
+
+    Two unrelated rows that move together stay two survivors, so the R-3 refusal
+    stands exactly as the guarantee requires.
+
+    Returns the surviving rows and the ancestors that were removed, so the
+    placement can say which row corroborated rather than carried.
+    """
+    if len(placeable) < 2 or not child_of:
+        return list(placeable), ()
+    survivors = set(placeable)
+    anchor = next((item.ct_id for item in hypotheses if item.ct_id in survivors), None)
+    if anchor is None:
+        return list(placeable), ()
+    ancestors = tuple(
+        ancestor for ancestor in _declared_ancestors(anchor, child_of) if ancestor in survivors
+    )
+    if not ancestors:
+        return list(placeable), ()
+    return [ct_id for ct_id in placeable if ct_id not in ancestors], ancestors
+
+
 def _anchored_by_role(
     match: SwitchMatch,
     *,
     readers: Mapping[str, str],
+    child_of: Mapping[str, str] | None = None,
 ) -> bool:
-    """True when declared reader roles explain an uncorroborated containment pair.
+    """True when declared topology explains an uncorroborated containment pair.
 
     A relation measured from watts alone is ambiguous between a hierarchy and a
-    scene (design §8a R-6).  Roles are the one piece of real topology the
-    planner holds, and they settle it in two ways:
+    scene (design §8a R-6).  Declared topology is the one piece of real structure
+    the planner holds, and it settles the pair in three ways (the first two are
+    reader roles, the third is a declared CONTAINS edge):
 
     * **this row is the whole installation.**  A ``main``/``panel_feed`` row
       contains every branch by declaration, so its step being larger carries no
@@ -322,15 +396,38 @@ def _anchored_by_role(
     * **the row that contains this one is the whole installation.**  Then this
       row is a branch inside a declared aggregate and the relation really is a
       hierarchy: the main row sums loads the branch does not carry, and placing
-      the fixture on the branch at its own step is correct.
+      the fixture on the branch at its own step is correct;
+    * **the declared wiring orders the pair.**  Two ordinary ``ct``/``branch``
+      rows carry no role that separates them, so only an edge can: when a
+      declared ``child_of`` chain makes one row the other's ancestor, the pair is
+      a hierarchy and the deeper row is the circuit the fixture is on.  This is
+      the third anchor, and it is one-way -- the declaration must order the pair
+      *in the direction the containment was measured*, never resolve a pair the
+      wiring leaves unordered.  A ``contained_by`` row that is not a declared
+      ancestor is not anchored, so the pair still refuses.
 
-    A pair of branch rows is *not* anchored: two branch circuits switched by one
-    scene look exactly like a parent and child, and no declared value separates
-    them.
+    A pair of branch rows that no declaration orders is *not* anchored: two
+    branch circuits switched by one scene look exactly like a parent and child,
+    and no declared value separates them (design §8a R-3, R-6).
     """
     if readers.get(match.ct_id) == ROLE_MAIN:
         return True
-    return any(readers.get(ct_id) == ROLE_MAIN for ct_id in match.contained_by)
+    if any(readers.get(ct_id) == ROLE_MAIN for ct_id in match.contained_by):
+        return True
+    # Only a declared edge can order two branch rows.  ``contained_by`` is the
+    # measured direction (those rows stepped by *more* on the same transitions),
+    # so requiring **each of them** to be a declared ancestor is exactly "the
+    # declaration orders the pair the way the watts did".  Every one, not any
+    # one: a row that stepped more and was *not* declared leaves that pair
+    # unordered, so the relation is still ambiguous and must still refuse.  And
+    # the check runs one way only -- a top-ranked *container* whose contained row
+    # is its declared child is not anchored, because placing on the container is
+    # the nested-CT double count.
+    containers = match.contained_by
+    if not containers:
+        return False
+    ancestors = set(_declared_ancestors(match.ct_id, child_of or {}))
+    return all(ct_id in ancestors for ct_id in containers)
 
 
 def _placeable(ct_id: str, *, readers: Mapping[str, str]) -> bool:
@@ -494,6 +591,7 @@ def _placement_row(
     hypotheses: Sequence[SwitchMatch],
     *,
     readers: Mapping[str, str],
+    child_of: Mapping[str, str] | None = None,
 ) -> SwitchMatch | None:
     """The hypothesis whose row :func:`plan_placements` would place on, if any.
 
@@ -502,9 +600,9 @@ def _placement_row(
     it, a scene on that branch moves both rows identically, so every member's
     best hypothesis is a **tie** -- and ``hypotheses[0]`` is often the main row,
     which can never hold a fixture.  The planner prunes the rows it may not write
-    (``_placeable``) and places on the one that remains; a group that did not do
-    the same would report the scene nowhere at all, which is the double count
-    replaced by silence.
+    (``_placeable``) and the declared ancestors of the row it keeps, and places on
+    the one that remains; a group that did not do the same would report the scene
+    nowhere at all, which is the double count replaced by silence.
 
     ``None`` means the evidence does not identify one placeable row for this
     fixture (an unresolvable tie, an open containment, no placeable row), and a
@@ -516,11 +614,12 @@ def _placement_row(
             return None
         candidates = _tie_closure(best, hypotheses)
         placeable = [ct_id for ct_id in candidates if _placeable(ct_id, readers=readers)]
+        placeable, _ancestors = _prune_declared_ancestors(placeable, hypotheses, child_of or {})
         if len(placeable) != 1:
             return None
         return next((item for item in hypotheses if item.ct_id == placeable[0]), None)
     if best.containment_open:
-        return best if _anchored_by_role(best, readers=readers) else None
+        return best if _anchored_by_role(best, readers=readers, child_of=child_of) else None
     return best if best.identifiable else None
 
 
@@ -532,6 +631,7 @@ def _co_toggle_placement_groups(
     known_entities: Collection[str],
     min_confidence: float,
     observations: Sequence[EntityObservation],
+    child_of: Mapping[str, str] | None = None,
 ) -> tuple[tuple[PlacementGroup, ...], dict[str, tuple[str, ...]]]:
     """Fixtures on one row that fire together, as one measured group.
 
@@ -580,7 +680,7 @@ def _co_toggle_placement_groups(
             # A fixture the user already wired is left exactly as it is; a group
             # is a proposal about *this* run, and it must not swallow one.
             continue
-        match = _placement_row(hypotheses, readers=readers)
+        match = _placement_row(hypotheses, readers=readers, child_of=child_of)
         if match is None:
             continue
         reader_id = match.ct_id
@@ -707,6 +807,7 @@ def plan_placements(
     labels: Mapping[str, str] | None = None,
     min_confidence: float = AUTO_PLACE_FLOOR,
     observations: Sequence[EntityObservation] = (),
+    child_of: Mapping[str, str] | None = None,
 ) -> PlacementPlan:
     """Decide which ranked hypotheses may become devices.
 
@@ -731,7 +832,8 @@ def plan_placements(
        * an **open containment** (``containment_open``) -- readers stepped by
          *different* amounts, which from watts alone is either a real hierarchy
          or two independent circuits switched by one scene.  Only a declared
-         ``main``/``panel_feed`` anchor settles it (design §8a R-6);
+         anchor settles it: a ``main``/``panel_feed`` role, or a declared
+         parent/child edge (design §8a R-6);
 
        A tie is a set of *candidate rows*, though, and step 3 bars some rows
        outright.  So before the tie is called ambiguous, the rows the planner
@@ -744,6 +846,22 @@ def plan_placements(
        declared role explains -- nothing can be pruned there, so the ordinary
        refusal stands rather than a guess.  ``correlate`` still reports the tie
        either way; it reads no roles (DEC-19);
+
+       A **declared parent/child edge** is the second, independent prune, and the
+       one that matters for two clamps that are both ordinary ``branch`` rows.
+       The declared ancestors of the row the tie would place on are not rivals:
+       when the child ranks first, the parent's identical step is containment and
+       the child is the circuit the fixture is on (design §8a R-3).  The
+       ancestors are followed transitively, so ``root > parent > child`` places
+       on the deepest row, and only the surviving row's own ``typical_w`` is
+       credited -- never an ancestor's, whose total contains loads the child does
+       not carry.  This is driven by ``child_of`` and not by "pick the smaller
+       row": **an undeclared pair keeps the R-3 refusal**, because two independent
+       circuits switched by one scene look exactly like a parent and child from
+       watts alone.  It also never promotes a lower-ranked row, which is what
+       keeps an inverted declaration from landing on the outer clamp -- see
+       :func:`_prune_declared_ancestors` for why an equal-delta tie cannot tell a
+       correct declaration from an inverted one;
 
     1. **the auto-place floor** -- ``confidence >= min_confidence``.  A weaker
        hypothesis is ranked and reported, never written (OPEN-1);
@@ -766,10 +884,19 @@ def plan_placements(
     ``report`` was built from, and is used to recover the measured dimming curve
     for a placed fixture and to establish co-toggling groups.  Omitting it costs a
     dimmer its curve and a scene its group, never its placement.
+
+    ``child_of`` is the declared wiring: ``child ct_id -> parent ct_id``, built
+    from the CONTAINS edges the topology already holds.  It is a *declaration*,
+    not a measurement -- ``correlate`` never sees it -- and it is the second
+    anchor next to :func:`_placeable`'s role gate: an ancestor is pruned from a
+    tie and admitted as an explanation of an open containment pair.  Omitting it
+    changes nothing for an install whose wiring nobody declared, and an
+    undeclared pair therefore keeps the R-3 refusal.
     """
     owned = dict(owned_readers or {})
     known_entities = set(user_entities)
     label_for = labels or {}
+    wiring = dict(child_of or {})
     by_entity = _ranked_matches_for_entity(report)
     accepted: list[Placement] = []
     refused: dict[str, str] = {}
@@ -790,6 +917,7 @@ def plan_placements(
         known_entities=known_entities,
         min_confidence=min_confidence,
         observations=observations,
+        child_of=wiring,
     )
     grouped_entities = {member.entity_id for group in groups for member in group.members}
     for group in groups:
@@ -844,17 +972,30 @@ def plan_placements(
             # the same pruning ``_anchored_by_role`` already applies to an open
             # containment pair (design §8a R-3).
             #
-            # The pruning is driven by ``readers`` and nothing else, and the two
-            # cases with nothing to prune are both left exactly as they were: with
-            # no roles declared nothing is placeable and the ordinary role refusal
-            # below stands (no guess); with two placeable rows the R-3 refusal is
-            # reproduced verbatim.  That is the guarantee this must not weaken.
+            # The pruning is driven by ``readers`` and the declared wiring, and the
+            # cases with nothing to prune are left exactly as they were: with no
+            # roles declared nothing is placeable and the ordinary role refusal
+            # below stands (no guess); with two placeable branch rows and no
+            # declared edge between them the R-3 refusal is reproduced verbatim.
+            # That is the guarantee this must not weaken.
+            #
+            # A **declared parent/child edge** is the second prune, and it is the
+            # one that resolves two ordinary clamped circuits: the child sits
+            # inside the parent, so the parent's identical step is containment and
+            # the child is the circuit the fixture is on.  Removing the declared
+            # ancestors of the row that would be placed leaves the child, which
+            # places at its own step.  It never promotes a lower-ranked row -- with
+            # an inverted or absent declaration nothing is beneath the chosen row,
+            # so the refusal stands exactly as R-3 requires for an undeclared pair.
             candidates = _tie_closure(best, hypotheses)
             placeable = [ct_id for ct_id in candidates if _placeable(ct_id, readers=readers)]
             # A tie no *declared* role explains is not pruned at all: this is the
             # one case where the old refusal is the whole answer, and it must not
             # be replaced by a role message about a row nobody described.
             declared = any(ct_id in readers for ct_id in candidates)
+            placeable, ancestor_rivals = _prune_declared_ancestors(
+                placeable, hypotheses, wiring
+            )
             if len(placeable) > 1 or not declared:
                 # R-3 unchanged: two or more rows that could carry the load moved
                 # identically, so the history genuinely does not identify one.
@@ -877,18 +1018,36 @@ def plan_placements(
                 best = survivor
                 ranked[entity_id] = best
                 reader_id = best.ct_id
-                unplaceable = [ct_id for ct_id in candidates if ct_id not in placeable]
-                tied_note = (
-                    "the tied rival "
-                    f"{_role_phrase(unplaceable, readers=readers)} moved identically on "
-                    "the same transitions, but a row that cannot be placed is not a rival"
-                )
+                unplaceable = [
+                    ct_id
+                    for ct_id in candidates
+                    if ct_id not in placeable and ct_id not in ancestor_rivals
+                ]
+                notes: list[str] = []
+                if unplaceable:
+                    notes.append(
+                        "the tied rival "
+                        f"{_role_phrase(unplaceable, readers=readers)} moved identically "
+                        "on the same transitions, but a row that cannot be placed is not "
+                        "a rival"
+                    )
+                if ancestor_rivals:
+                    listed = ", ".join(repr(ct_id) for ct_id in ancestor_rivals)
+                    notes.append(
+                        f"the declared ancestor {listed} moved identically on the same "
+                        f"transitions, which is containment: the fixture is on "
+                        f"{reader_id!r}, so the ancestor's step corroborates this one and "
+                        "is never credited as a second load"
+                    )
+                tied_note = "; ".join(notes) if notes else None
             # Otherwise nothing in the tie can be placed at all, and the flow falls
             # through to the ordinary role gate, which refuses with the truthful
             # reason for this row ("measures the whole installation" / "is not a
             # load row") instead of an ambiguity between rows that are all barred.
 
-        if best.containment_open and not _anchored_by_role(best, readers=readers):
+        if best.containment_open and not _anchored_by_role(
+            best, readers=readers, child_of=wiring
+        ):
             # Two rows stepped by *different* watts on the same transitions.  That
             # is either a real hierarchy (a parent that carries the child plus a
             # sibling) or two independent circuits switched by one scene, and from

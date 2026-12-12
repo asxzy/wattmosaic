@@ -649,6 +649,37 @@ hand"` to `ct_branch` placed at 60 W, while two tied branch rows still refuse.
 same fact there, and the group hypothesis is the pooled form of the same
 non-identifiability.
 
+**A declared parent/child edge is the second anchor, and it is the only one that
+separates two `branch` rows.** Roles settle a feed/branch pair; two ordinary
+`ct`/`branch` clamps have no role that distinguishes them, and that is precisely
+the install the user described ("parent current ALWAYS larger than child"): a
+sub-panel clamp and the circuit clamp inside it. `plan_placements` therefore takes
+`child_of` (`child ct_id -> parent ct_id`, built from the ledger's real CONTAINS
+edges -- `structural`/`confirmed`, never a `candidate` proposal). A tied row that
+is a **declared ancestor** of another tied row is not a rival: the child sits
+inside the parent, so the parent's identical step is containment and the child is
+the circuit the fixture is on. The ancestors are followed transitively, so
+`root > parent > child` leaves the deepest row, and only its own `typical_w` is
+credited -- never an ancestor's, whose total contains circuits the child does not
+carry. The same declaration anchors an **open containment** too (R-6): a pair
+whose measured direction the wiring orders is a hierarchy, not a scene.
+
+Two limits are deliberate, and both are the R-3 guarantee rather than an
+oversight:
+
+| case | outcome |
+|---|---|
+| two tied `branch` rows, **no** declared edge | R-3 refusal verbatim — two unrelated circuits on one scene are indistinguishable from a parent and child |
+| two tied `branch` rows, declared edge, child ranked first | the child places at its own step |
+| two tied `branch` rows, declared edge, **outer** row ranked first | refusal — an equal-delta tie measures no direction, so a correct declaration and an inverted one order the pair identically and only the ranking breaks the symmetry; placing the ranked row is what keeps an inverted declaration off the outer clamp |
+| open pair, one larger row declared and one not | refusal — the undeclared pair is still unordered |
+
+The prune is anchored on the row the **evidence** selected, never on the row the
+declaration prefers. That is what keeps an inverted declaration from moving the
+device onto the outer row: `test_declaring_the_wrong_row_as_parent_does_not_let_the_wrong_row_place`
+passes because nothing is beneath the chosen row to prune. An unresolved tie is
+honest; a placement on the wrong circuit is not.
+
 ### S-1 (substantive) `response_rate` denominators ignore sampling
 
 A change-only CT (many channels publish only on change) is present in some

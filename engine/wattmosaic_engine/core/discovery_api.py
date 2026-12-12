@@ -51,6 +51,49 @@ TOPOLOGY_RETRY_INTERVAL_S = 60.0
 HISTORY_ALIGNED_STEP_S = MEMORY_STEP_S
 HISTORY_ALIGNED_MAX_S = MEMORY_WINDOW_S
 
+#: Edge lifecycles this module treats as real topology.  ``STRUCTURAL`` replaced
+#: the old ``CONFIRMED`` in contract 4.0, and a ledger written before the rename
+#: still carries ``confirmed``, so both spellings are read as one value -- the
+#: same pair :meth:`discover_topology_from_history` and its summary already reads.
+REAL_TOPOLOGY_LIFECYCLES = ("structural", "confirmed")
+
+
+def declared_child_of(edges: Iterable[object]) -> dict[str, str]:
+    """``child ct_id -> parent ct_id`` from the topology's CONTAINS edges.
+
+    This is the declared wiring, in the shape
+    :func:`~wattmosaic_engine.disaggregation.auto_placement.plan_placements`
+    takes as ``child_of``: a child names the reader that contains it.  Only
+    CONTAINS edges whose lifecycle this module already treats as real qualify --
+    a CANDIDATE or PROVISIONAL edge is a proposal, and letting one prune a tie
+    would resolve the ambiguity R-3 protects with something nobody declared
+    (design §8a R-3).
+
+    A malformed edge (a self edge, or an empty endpoint id) is skipped rather
+    than carried: it orders nothing, and the planner's ancestor walk must never
+    see a cycle it would have to defend against.  When several edges name the same
+    child, the first declared one wins -- the graph would have rejected the pair
+    as conflicted, and this function only reproduces the declaration it is given.
+    """
+    out: dict[str, str] = {}
+    for edge in edges:
+        relation = _edge_text(edge, "relation")
+        lifecycle = _edge_text(edge, "lifecycle")
+        if relation != "contains" or lifecycle not in REAL_TOPOLOGY_LIFECYCLES:
+            continue
+        parent = str(getattr(edge, "source_endpoint_id", "") or "")
+        child = str(getattr(edge, "target_endpoint_id", "") or "")
+        if not parent or not child or parent == child:
+            continue
+        out.setdefault(child, parent)
+    return out
+
+
+def _edge_text(edge: object, field: str) -> str:
+    """One edge attribute as its enum value, so a str-Enum and a str agree."""
+    value = getattr(edge, field, None)
+    return str(getattr(value, "value", value) or "")
+
 
 class DiscoveryApiMixin:
     """Behaviour for one responsibility of :class:`EngineCore`."""
@@ -336,8 +379,8 @@ class DiscoveryApiMixin:
                 known = tuple(
                     (e.source_endpoint_id, e.target_endpoint_id)
                     for e in live.edges
-                    if str(getattr(e.relation, "value", e.relation)) == "contains"
-                    and str(getattr(e.lifecycle, "value", e.lifecycle)) in ("structural", "confirmed")
+                    if _edge_text(e, "relation") == "contains"
+                    and _edge_text(e, "lifecycle") in REAL_TOPOLOGY_LIFECYCLES
                 )
             seed = TopologyInferenceView(
                 edges=authority,
@@ -427,8 +470,8 @@ class DiscoveryApiMixin:
             confirmed = sorted(
                 (e.source_endpoint_id, e.target_endpoint_id)
                 for e in merged.edges
-                if str(getattr(e.lifecycle, "value", e.lifecycle)) in ("structural", "confirmed")
-                and str(getattr(e.relation, "value", e.relation)) == "contains"
+                if _edge_text(e, "lifecycle") in REAL_TOPOLOGY_LIFECYCLES
+                and _edge_text(e, "relation") == "contains"
             )
             return {"counts": counts, "changed": changed, "confirmed": confirmed}
 
@@ -755,6 +798,15 @@ class DiscoveryApiMixin:
             # that switch is the user's standing decision.
             allow_apply = apply is True and bool(self.config.auto_placement)
             labels = {candidate.entity_id: candidate.friendly_name for candidate in candidates}
+            # The declared wiring: `child -> parent` from the CONTAINS edges the
+            # topology ledger already holds, so a tie between two ordinary branch
+            # clamps is pruned by what the user declared rather than by "pick the
+            # smaller row" (design §8a R-3).  Read under the ledger lock, because a
+            # concurrent history merge or group fold swaps the view; an engine with
+            # no ledger yet simply has nothing declared.
+            with self._ledger_lock:
+                view = getattr(self, "topology_inference", None)
+                wiring = declared_child_of(view.edges if view is not None else ())
             plan = plan_placements(
                 report=report,
                 readers=roles,
@@ -764,6 +816,7 @@ class DiscoveryApiMixin:
                 # The same transitions the report was built from: the ranked
                 # match carries the score, not the per-level dimming curve.
                 observations=observations,
+                child_of=wiring,
             )
 
             def _channel_label(ct_id: str) -> tuple[str, str | None]:
