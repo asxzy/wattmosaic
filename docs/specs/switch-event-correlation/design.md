@@ -206,6 +206,12 @@ The change is to **share one grouping** between the two consumers:
    same group", expressed as a restriction on the ranking, not a filter on the
    output.
 
+   R-3's `SwitchMatch.tied_with` is the per-row form of the same fact and is
+   already landed: rows that moved identically on the same transitions are
+   marked as a set, and the planner refuses to place any of them. §3b pooling
+   builds on that marker rather than adding a second notion of "these moved
+   together".
+
 Because the grouping is derived from coincidence of transition instants (not
 from watts and not from a threshold on load size), it is exactly the "the group
 can be disaggregated later separately" case: a scene of six recessed lights is
@@ -398,6 +404,17 @@ independent corroborations when it is one physical measurement.
 ranking path, and count pairs (one rising + one falling edge of the same cycle)
 rather than edges — i.e. share the existing helper, do not reimplement it.
 
+**Landed.** `_independent_transitions` is now the one definition of "one event"
+in `ingestion/correlation.py`: the gate path and `_rank_matches` both call it,
+so a retry burst collapses to one transition in both. Independence is chained on
+the immediately *preceding* transition, so four reports spanning three seconds
+are one event rather than two. `corroboration` counts physical pairs through the
+existing `_count_pairs`, so it saturates at one pair per physical toggle.
+Measured after: the retry burst and the flicker score **0.834** and **0.751**
+against two real cycles' **0.939**, and `corroboration` now counts toggles —
+0.632 for one cycle, 0.865 for two, 0.950 for three — so reporting one event
+four times adds nothing.
+
 ### R-3 (blocker) The ranking cannot express "these rows moved together"
 
 With a parent and a child CT (`ct_main` ⊃ `ct_sub`) and one load on the child,
@@ -414,6 +431,35 @@ asserts a *strict* ordering between unequal cases; equal cases are unconstrained
 the tie explicitly (equal confidence, `bounded` bounds downstream) or add a
 containment term so a row that is a strict superset of another never outranks it.
 This is the same mechanism §3b needs, so it should not be solved twice.
+
+**Landed — the tie is expressed, and the evidence decides it.** `SwitchMatch`
+gained two additive, defaulted members: `tied_with` (the readers this one cannot
+be told apart from) and the `identifiable` property (`not tied_with`). Ties are
+read from the *steps*, not from the score: two readers are tied when they
+answered essentially the same transitions and, on those transitions, their steps
+agree within `max(TIE_TOL_W, TIE_REL_TOL × max(a, b))` (2 W, or 20 % — above the
+5.7–9.0 % median disagreement measured for two monitors on one wire). That is
+deliberately independent of `confidence`, because a parent row jitters more than
+a branch row and therefore scores lower for the same physical step; treating that
+as a location difference would pick the quieter row.
+
+The score itself is untouched, so a pair that moved *differently* still orders
+strictly: a parent step of 60 W against a child step of 15 W is not a tie,
+because the extra 45 W is load the child does not carry.
+
+What a consumer must do: **never place a match with `tied_with` set.** A tied
+match names a set of rows, and the honest answer is a group with no per-row
+attribution (DEC-19, HB §18). `plan_placements` enforces it before the
+auto-place floor — a tie is not a matter of degree, so lowering the floor can
+never make it placeable — and refuses in words that name both rows.
+`confidence_vector_for_match` reports `identifiability=None` for a tied match
+rather than the specificity it measured (which stays high precisely because the
+tied rows' steps cancel out of its median); `_ranked_payload` carries
+`identifiable` and `tied_with` so the panel can present the set.
+
+§3b reuses `tied_with` as its per-row marker: "these rows moved together" is the
+same fact there, and the group hypothesis is the pooled form of the same
+non-identifiability.
 
 ### S-1 (substantive) `response_rate` denominators ignore sampling
 
@@ -498,17 +544,15 @@ containment work (§3b), not a scoring tweak.
 
 ## 9. Implementation order
 
-0. **Fix R-1, R-2, R-3 first** (§8a). They are invariant violations, and R-1 in
-   particular changes the *shape* of the score (per-sample threshold →
-   aggregate-significance test), so building the group work on top of the current
-   formula would mean fitting §3 to a denominator that measures the sensor.
-   R-2 is a straight reuse of `MIN_PAIR_GAP_S` / `_count_pairs`; R-3 shares its
-   containment term with §3b. S-1 and S-3 are small denominator fixes in the same
-   pass.
-1. **Landed (additive).** `correlate()` now returns ranked `matches` computed by
+0. **Landed — R-1, R-2, R-3 and S-1/S-3/S-4/S-5.** R-1 replaced the per-sample
+   floor with an aggregate-significance test; R-2 shares
+   `_independent_transitions` / `_count_pairs` with the gate path; R-3 expresses
+   an honest tie (`SwitchMatch.tied_with`) instead of breaking it on a string
+   comparison, and `plan_placements` refuses to place a tied match. R-3's marker
+   is the mechanism §3b reuses, as planned.
+1. `correlate()` had already landed (additively) returning ranked `matches` from
    `_rank_matches()` while `candidates` / `unresolved` keep the gate output
-   byte-identical, so placement and the panel text are untouched. The §8a
-   defects are still open in the ranking path: step 0 comes first.
+   byte-identical.
 2. Hoist `_co_toggle_groups` out of `group_fit` into a shared pure helper; tag
    `SwitchMatch.group_id`; implement §3a pooling.
 3. Rewire `plan_placements` to consume the ranked list with one auto-place floor.

@@ -1138,6 +1138,13 @@ def _ranked_payload(plan: PlacementPlan) -> list[dict[str, Any]]:
                 "strength": match.strength,
                 "specificity": match.specificity,
                 "corroboration": match.corroboration,
+                # Additive: whether the history identifies this reader at all.
+                # A non-empty ``tied_with`` means other readers moved identically
+                # on the same transitions (a nested parent/child pair), so the
+                # best match is a *set* of candidates and the panel must show it
+                # as one rather than as a confident row (design §8a R-3).
+                "identifiable": match.identifiable,
+                "tied_with": list(match.tied_with),
                 "placed": entity_id in placed,
                 "reason": plan.refused.get(entity_id),
             }

@@ -208,12 +208,19 @@ def confidence_vector_for_match(match: SwitchMatch) -> ConfidenceVectorV3:
     components the ranking measures.  ``model_fit`` and ``freshness`` stay
     ``None`` because the ranking never assesses them -- absent is ``None``,
     never a fabricated number (HB §18).
+
+    ``identifiability`` is ``None`` when the match is a tie
+    (:attr:`SwitchMatch.tied_with`).  The history then names several rows the
+    load could be on and does not identify one of them, so reporting
+    ``specificity`` here -- which stays high precisely because the tied rows'
+    steps cancel out of its median -- would be a confidence nobody measured
+    (design §8a R-3, DEC-19).
     """
     return ConfidenceVectorV3(
         measurement_quality=_unit(match.strength),
         event_association=_unit(match.response_rate),
         topology_consistency=_unit(match.agreement),
-        identifiability=_unit(match.specificity),
+        identifiability=None if match.tied_with else _unit(match.specificity),
         sample_coverage=_unit(match.corroboration),
     )
 
@@ -262,6 +269,14 @@ def plan_placements(
     For each entity, its best hypothesis (the first, because the list is sorted)
     is placed only when **all** of these hold, in this order:
 
+    0. **the hypothesis is identifiable** -- ``match.identifiable``.  A match with
+       ``tied_with`` names a *set* of readers that moved identically, so one
+       event cannot say which of them carries the load: a parent reader and the
+       child reader inside it both see the same step, and writing either one is
+       the nested-CT double count the repository forbids (CLAUDE.md invariants,
+       design §8a R-3, DEC-10, DEC-19).  This is checked before the floor because
+       it is not a question of degree: lowering the floor can never make a tie
+       placeable;
     1. **the auto-place floor** -- ``confidence >= min_confidence``.  A weaker
        hypothesis is ranked and reported, never written (OPEN-1);
     2. **the reader still exists** in ``readers``;
@@ -297,6 +312,24 @@ def plan_placements(
         best = hypotheses[0]
         ranked[entity_id] = best
         reader_id = best.ct_id
+
+        if best.tied_with:
+            # Not a weaker answer -- an *undecided* one.  Several readers moved
+            # identically on the same transitions (a parent row contains the child
+            # row it is compared with), so the history does not say which one the
+            # load is on.  Placing any of them is the nested-CT double count this
+            # module exists to prevent, and the user can declare the wiring by
+            # hand.  Reported as both refused (this run declined to write it) and
+            # unresolved (the evidence does not identify a row).
+            rivals = ", ".join(repr(ct_id) for ct_id in best.tied_with)
+            reason = (
+                f"CT rows {reader_id!r} and {rivals} moved identically on the same "
+                "transitions, so this evidence cannot tell which of them carries "
+                "the load; declare the wiring by hand"
+            )
+            unresolved[entity_id] = reason
+            refused[entity_id] = reason
+            continue
 
         if best.confidence < min_confidence:
             reason = (

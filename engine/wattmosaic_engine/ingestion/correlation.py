@@ -57,7 +57,7 @@ from __future__ import annotations
 import math
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -150,7 +150,32 @@ CO_TOGGLE_SHARE = 0.8
 #: replaced, so a very old correlation is not evidence about today.
 MAX_AGE_S = 60 * 60 * 24 * 14
 #: Minimum separation between two transitions of one entity to be independent.
+#: A HAP/Zigbee retry re-delivers the same state change within a couple of
+#: seconds, and a flicker is one physical event split by report jitter, so
+#: transitions closer together than this are **one measurement**.  Both the gate
+#: path and the ranking path collapse them through
+#: :func:`_independent_transitions`, which is the only definition of "one event"
+#: in this module (design §8a R-2).
 MIN_PAIR_GAP_S = 2.0
+
+#: Two readers whose measured steps agree to within this fraction are not
+#: telling the evidence apart.  A parent reader and the child reader inside it
+#: see the same load, so they step by the same watts; so do two monitors on one
+#: wire, which the reference install measured disagreeing by 5.7-9.0 % (median,
+#: ``electrical/nesting_math.py`` :data:`DUPLICATE_REL_DIFF_MAX`).  20 % sits
+#: above that measurement disagreement, so agreeing rows are not separated by
+#: sensor error -- and a load at 20 % of the winning step is not separable from
+#: that error either.
+TIE_REL_TOL = 0.20
+#: Absolute floor for the same comparison, in watts: at 1-2 W the relative
+#: tolerance is below a CT's own resolution, and two rows that both moved 1.4 W
+#: have not been shown to carry different loads.
+TIE_TOL_W = 2.0
+#: Share of transitions on which two readers' steps must agree before they are
+#: reported as indistinguishable.  One contaminated transition should not break
+#: a genuine containment tie, but a load that sits outside the child and moves
+#: at most transitions is a real difference.
+TIE_SHARE = 0.8
 
 #: Lower bound on the per-reader sigma used by the confidence-ranked path, in
 #: watts.  Load-bearing: ``row_noise_w`` is legitimately ``0.0`` (a noise-free or
@@ -311,6 +336,30 @@ class SwitchMatch:
     #: i.e. the denominator behind ``response_rate``.  ``0`` only for a
     #: hand-built match, which is why it defaults rather than being required.
     measured_transitions: int = 0
+    #: Readers this one cannot be told apart from, on this entity's transitions.
+    #: Empty means "no rival moved the same way", which is the ordinary case.
+    #:
+    #: A non-empty tuple is the honest answer for a parent reader and the child
+    #: reader inside it: with one load on the child, both rows move by exactly
+    #: the same watts, and one event cannot say which of the two the load is on.
+    #: It is a *tie*, not a penalty: the scores may differ (a main row jitters
+    #: more, so it scores lower on ``strength``), and that difference is
+    #: measurement quality, not location.  A consumer must read
+    #: :attr:`identifiable` before placing this match; place nothing when it is
+    #: ``False`` (design §8a R-3, DEC-10, DEC-19).
+    tied_with: tuple[str, ...] = ()
+
+    @property
+    def identifiable(self) -> bool:
+        """True when no other reader moved the same way on the same transitions.
+
+        This is the consumer's gate, and it is deliberately a property rather
+        than another score: identifiability is not a matter of degree here.  A
+        tied match is a *hypothesis set* -- "the load is on one of these rows" --
+        and writing any single row from it is the nested-CT double count this
+        repository forbids (CLAUDE.md invariants, HB §18).
+        """
+        return not self.tied_with
 
 
 @dataclass(slots=True, frozen=True)
@@ -497,6 +546,98 @@ def _dimming_curve(
     return tuple(
         (level, _median(values)) for level, values in sorted(by_level.items())
     )
+
+
+def _independent_transitions(
+    entity_observations: Sequence[EntityObservation],
+) -> list[EntityObservation]:
+    """Keep one transition per physical event.
+
+    A HAP/Zigbee retry re-sends the same state change within a couple of seconds,
+    and a flicker is one event split by report jitter.  A transition that lands
+    within :data:`MIN_PAIR_GAP_S` of the one *before* it belongs to the same
+    burst, so it is dropped.  Chaining on the immediately preceding transition --
+    rather than on the last kept one -- is what makes a four-report burst
+    spanning three seconds one event instead of two.
+
+    This is the one definition of "one event" in this module: the gate path and
+    the ranking path both call it, so they cannot drift apart.  Counting edges
+    instead let a retry burst outrank the single cycle it reports (design §8a
+    R-2).  The input must already be time-ordered within the entity, which
+    :func:`correlate` guarantees by sorting on ``(entity_id, at)``.
+    """
+    independent: list[EntityObservation] = []
+    previous: EntityObservation | None = None
+    for observation in entity_observations:
+        close = (
+            previous is not None
+            and (observation.at - previous.at).total_seconds() < MIN_PAIR_GAP_S
+        )
+        # ``previous`` always advances, so a chain of close reports stays one
+        # event even when the chain spans more than ``MIN_PAIR_GAP_S`` in total.
+        previous = observation
+        if not close:
+            independent.append(observation)
+    return independent
+
+
+def _tied_readers(
+    answered: Mapping[str, Mapping[int, float]],
+) -> dict[str, tuple[str, ...]]:
+    """``ct_id -> the readers this one cannot be told apart from``.
+
+    Two readers are indistinguishable when the history has no evidence that
+    separates them: they answered the *same* transitions and moved by the *same*
+    watts on them.  That is exactly the signature of a parent reader and the
+    child reader inside it -- the parent equals the child plus everything else on
+    the circuit, so when nothing else moves the two rows move identically and one
+    event cannot say which one the load is on.
+
+    Ties are read from the *evidence*, not from the score.  A parent row usually
+    jitters more than a branch row, so the same physical step scores it lower on
+    ``strength``; that difference is measurement quality, not location, and it
+    must not turn an unidentifiable pair into a confident answer for whichever
+    row happened to jitter less.
+
+    The comparison is deliberately permissive in one direction only: it never
+    invents a separation that the watts do not show (a difference of more than
+    :data:`TIE_REL_TOL` is a real difference -- the parent carried load the child
+    did not), and it requires the two readers to have answered essentially the
+    same set of transitions (:data:`TIE_SHARE`), so a child that answered a
+    subset of the parent's transitions is *weaker* evidence, not a tie.
+    """
+    readers = sorted(answered)
+    peers: dict[str, list[str]] = {ct_id: [] for ct_id in readers}
+    for index, first in enumerate(readers):
+        for second in readers[index + 1 :]:
+            if not _same_movement(answered[first], answered[second]):
+                continue
+            peers[first].append(second)
+            peers[second].append(first)
+    return {ct_id: tuple(items) for ct_id, items in peers.items()}
+
+
+def _same_movement(left: Mapping[int, float], right: Mapping[int, float]) -> bool:
+    """True when two readers' measured steps agree, transition by transition.
+
+    Agreement is ``|a - b| <= max(TIE_TOL_W, TIE_REL_TOL * max(a, b))``: relative
+    for a real load, absolute for a couple of watts where 20 % is below a CT's
+    own resolution.  The share of agreeing transitions is measured against the
+    *larger* of the two answered sets, so answering a subset of the other's
+    transitions counts against a tie rather than for it.
+    """
+    if not left or not right:
+        return False
+    shared = set(left) & set(right)
+    if not shared:
+        return False
+    agreeing = 0
+    for index in shared:
+        first, second = abs(left[index]), abs(right[index])
+        larger = max(first, second)
+        if larger - min(first, second) <= max(TIE_TOL_W, TIE_REL_TOL * larger):
+            agreeing += 1
+    return agreeing / max(len(left), len(right)) >= TIE_SHARE
 
 
 def _count_pairs(
@@ -779,16 +920,9 @@ def correlate(
 
     for entity_id, entity_observations in sorted(by_entity.items()):
         # Independent pairs only: two transitions within MIN_PAIR_GAP_S are one
-        # event split in two by a burst of state reports.
-        independent: list[EntityObservation] = []
-        last_at: datetime | None = None
-        for observation in entity_observations:
-            if last_at is not None:
-                gap = (observation.at - last_at).total_seconds()
-                if gap < MIN_PAIR_GAP_S:
-                    continue
-            independent.append(observation)
-            last_at = observation.at
+        # event split in two by a burst of state reports.  The ranking path
+        # shares this helper, so "one event" means the same thing in both.
+        independent = _independent_transitions(entity_observations)
 
         if not independent:
             unresolved[entity_id] = "no_independent_transitions"
@@ -1048,31 +1182,52 @@ def _rank_matches(
     for the readings it never took (S-1); ``corroboration`` carries the
     sample-size penalty.  An unestimated sigma is conservative, not the divisor
     floor (S-3).
+
+    Independence comes from :func:`_independent_transitions` -- the *same*
+    helper the gate path uses, so a retry burst is one event in both -- and
+    ``corroboration`` counts physical on/off **pairs** via :func:`_count_pairs`,
+    exactly as the gate path does (design §8a R-2).
+
+    Readers that moved identically on the same transitions are reported as a tie
+    (:attr:`SwitchMatch.tied_with`) rather than separated by the sort key.  The
+    evidence, not the score, decides that: a nested parent row scores lower than
+    its child only because it jitters more (design §8a R-3).
     """
     matches: list[SwitchMatch] = []
     for entity_id, entity_observations in by_entity.items():
         if not entity_observations:
             continue
+        # One transition per physical event: a retry burst and a flicker are one
+        # measurement, not four and not three.  Shared with the gate path.
+        independent = _independent_transitions(entity_observations)
+        if not independent:
+            continue
         readers = sorted(
             {
                 ct_id
-                for observation in entity_observations
+                for observation in independent
                 for ct_id in set(observation.before_w) & set(observation.after_w)
             }
         )
+        #: ``ct_id -> {transition index: absolute step}`` for the steps that moved
+        #: in the switch's own direction.  Two rows carrying the same load show
+        #: the same matrix, which is what the tie marker is read from.
+        answered: dict[str, dict[int, float]] = {}
+        entity_matches: list[SwitchMatch] = []
         for ct_id in readers:
             sigma = _row_sigma(noise.get(ct_id))
-            expected, contrary, measured = _measured_steps(entity_observations, ct_id)
+            expected, contrary, measured = _measured_steps(independent, ct_id)
             if measured == 0 or not expected:
                 # Never measured, or never once in the expected direction: there
                 # is no hypothesis to rank.  A zero-step reader lands here too,
                 # which keeps a device that draws nothing silent.
                 continue
             right = len(expected)
+            steps: dict[int, float] = {}
             others: list[float] = []
             on_side: list[float] = []
             off_side: list[float] = []
-            for observation in entity_observations:
+            for index, observation in enumerate(independent):
                 delta = _step(observation.before_w, observation.after_w, ct_id)
                 if delta is None:
                     continue
@@ -1085,6 +1240,7 @@ def _rank_matches(
                 if delta * (1.0 if observation.was_on else -1.0) <= 0.0:
                     continue
                 (on_side if observation.was_on else off_side).append(abs(delta))
+                steps[index] = abs(delta)
 
             response_rate = right / measured
             agreement = right / (right + contrary)
@@ -1098,7 +1254,16 @@ def _rank_matches(
                 symmetry = min(on_w, off_w) / max(on_w, off_w)
             else:
                 symmetry = 0.75
-            corroboration = 1.0 - math.exp(-right / 2.0)
+            # Physical pairs, not edges: one cycle is one corroboration (R-2).
+            # The scale is one *pair*, so a single independent toggle is already
+            # substantial evidence and three cycles saturate -- what matters is
+            # that a burst of reports adds nothing.
+            agreed_rows = [
+                (observation.was_on, {ct_id} if index in steps else set())
+                for index, observation in enumerate(independent)
+            ]
+            pairs = _count_pairs(agreed_rows, ct_id)
+            corroboration = 1.0 - math.exp(-pairs)
             confidence = (
                 math.sqrt(response_rate)
                 * math.sqrt(strength)
@@ -1107,7 +1272,8 @@ def _rank_matches(
                 * (0.6 + 0.4 * symmetry)
                 * (0.55 + 0.45 * corroboration)
             )
-            matches.append(
+            answered[ct_id] = steps
+            entity_matches.append(
                 SwitchMatch(
                     entity_id=entity_id,
                     ct_id=ct_id,
@@ -1122,8 +1288,20 @@ def _rank_matches(
                     measured_transitions=measured,
                 )
             )
+        if len(answered) > 1:
+            ties = _tied_readers(answered)
+            entity_matches = [
+                match if not ties.get(match.ct_id) else _with_ties(match, ties[match.ct_id])
+                for match in entity_matches
+            ]
+        matches.extend(entity_matches)
     matches.sort(key=lambda m: (-m.confidence, m.entity_id, m.ct_id))
     return tuple(matches)
+
+
+def _with_ties(match: SwitchMatch, tied_with: tuple[str, ...]) -> SwitchMatch:
+    """A copy of ``match`` carrying the readers it cannot be told apart from."""
+    return replace(match, tied_with=tied_with)
 
 
 def _withhold_co_toggling(
