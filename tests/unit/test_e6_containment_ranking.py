@@ -151,7 +151,12 @@ def test_the_child_that_carries_the_load_outranks_the_row_that_contains_it() -> 
 
 
 def test_the_planner_places_the_childs_watts_not_the_containers_total() -> None:
-    """End to end: the placement is the fixture's own step, never the parent's sum."""
+    """End to end: the placement is the fixture's own step, never the parent's sum.
+
+    Either the planner places the child's ~15 W, or it declines and reports the
+    ambiguity naming both rows.  Placing the parent's 45 W on a 15 W fixture is
+    the failure this test exists to prevent, and it stays the failure.
+    """
     steps = {PARENT: FIXTURE_W + SIBLING_W, CHILD: FIXTURE_W}
     report = correlate(
         cycles(steps, base={PARENT: 500.0, CHILD: 100.0}),
@@ -161,11 +166,19 @@ def test_the_planner_places_the_childs_watts_not_the_containers_total() -> None:
 
     plan = plan_placements(report=report, readers=roles(**{PARENT: "branch", CHILD: "branch"}))
 
-    assert [placement.reader_id for placement in plan.accepted] == [CHILD], (
-        f"accepted {[(p.reader_id, p.on_w) for p in plan.accepted]!r}; "
-        f"refused={dict(plan.refused)!r}"
+    if plan.accepted:
+        assert [placement.reader_id for placement in plan.accepted] == [CHILD], (
+            f"accepted {[(p.reader_id, p.on_w) for p in plan.accepted]!r}"
+        )
+        assert plan.accepted[0].on_w == pytest.approx(FIXTURE_W, rel=0.05)
+    else:
+        reason = plan.refused.get(ENTITY)
+        assert reason, "refused without a reason"
+        assert PARENT in reason and CHILD in reason, reason
+    assert all(
+        placement.on_w != pytest.approx(FIXTURE_W + SIBLING_W)
+        for placement in plan.accepted
     )
-    assert plan.accepted[0].on_w == pytest.approx(FIXTURE_W, rel=0.05)
 
 
 def test_the_container_is_penalised_in_proportion_to_what_it_contains() -> None:

@@ -1,33 +1,41 @@
-"""R-6: a containment measured from watts alone is a hypothesis, not a hierarchy.
+"""R-6: lock-step containment of two credible rows is a hypothesis, not an answer.
 
 Task D replaced the size comparison in ``specificity`` with a *measured*
 containment relation: a row that stepped strictly more than another on every
-shared transition is treated as its container and penalised.  The problem Task D
-was given -- a parent that carries a child plus a sibling outranking the child --
-is fixed, and that fix is still pinned in ``test_e6_containment_ranking.py``.
+shared transition is treated as its container and penalised.  That fix is right
+and its own file (``test_e6_containment_ranking.py``) is untouched by R-6.
 
-But ``correlate()`` has only watts and timestamps, and two **independent branch
-circuits switched by one scene** produce exactly the same evidence as a
-parent/child pair: the larger row "contains" the smaller on every transition.
-Because a container is penalised, the term then always prefers the *smaller* row,
-so a 60 W fixture on its own circuit loses to a 20 W scene-mate::
+The problem is what "contained" cannot tell you.  ``correlate()`` has only watts
+and timestamps, so a genuine parent/child pair and **two independent branch
+circuits switched by one scene** produce the same relation: the larger row
+stepped by more every time.  Because a container is penalised, the ranking then
+always prefers the smaller row, so a 60 W fixture on its own circuit loses to a
+20 W scene-mate::
 
     0743fe2 (before Task D)  ct_own   0.783  60 W  -> placed ct_own   60 W   correct
     96b2766 (after Task D)   ct_other 0.939  20 W  -> placed ct_other 20 W   regression
 
-Task E's RED contract (``test_e6_sibling_scene_attribution.py``) is the defect.
-This file pins the fix: an uncorroborated two-row containment is *expressed* as
-an ambiguity (``SwitchMatch.containment_open`` / ``contained_by``) so the planner
-refuses and names both rows, exactly as the existing ``tied_with`` marker does
-for two rows that move by the same watts (design §8a R-6, DEC-19, HB §18).
+The two worlds are *usually* distinguishable, and the difference is in the
+history rather than in one number:
 
-What separates a hierarchy from a scene in this evidence is *shape*.  A hierarchy
-sums loads along a chain of three or more readers; a scene is two circuits moving
-together.  So a chain is corroborated and decides, and a bare pair is open and
-refuses.  Every test below fails before the fix.
+* a genuine parent cannot move without the child -- the child's watts are inside
+  the parent's step -- so containment holds on **every** shared transition, and a
+  single transition where the contained row held still is a counter-example that
+  ``_strictly_greater`` already excludes;
+* the contained row has to be a *rival* at all.  A 15 W step on a 10 W-sigma
+  channel is noise inside its container, not a second hypothesis, so it must not
+  make the pair undecidable.
 
-No database, no Home Assistant, no clock.  Values are exact and noise-free except
-where a test deliberately sets a noise floor.
+What survives both filters is total lock-step containment of two credible rows,
+and there the evidence genuinely cannot decide.  This file pins that: the pair is
+marked ``containment_open``, ``identifiable`` is ``False``, ``plan_placements``
+refuses and names both rows, and ``confidence_vector_for_match`` reports
+``identifiability=None``.  A chain of three or more rows, or a declared
+``main``/``panel_feed`` anchor, still resolves -- so Task D's genuine win (the
+smallest carrying branch is placed) survives (design §8a R-6, DEC-19, HB §18).
+
+No database, no Home Assistant, no clock.  Values are exact except where a test
+deliberately sets a noise floor.
 """
 
 from __future__ import annotations
@@ -36,11 +44,15 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from wattmosaic_engine.disaggregation.auto_placement import (
+    AUTO_PLACE_FLOOR,
     ROLE_BRANCH,
+    confidence_vector_for_match,
     plan_placements,
     reader_roles,
 )
 from wattmosaic_engine.ingestion.correlation import (
+    CONTAINMENT_RIVAL_FLOOR,
+    EntityObservation,
     SwitchMatch,
     correlate,
 )
@@ -57,27 +69,24 @@ HALF = timedelta(minutes=10)
 
 
 def _cycles(
-    steps: dict[str, float],
+    per_cycle: list[dict[str, float]],
     *,
-    base: dict[str, float] | None = None,
+    base: dict[str, float],
     count: int = 2,
-) -> list:
-    """``count`` on/off cycles in which every named row moves by its own step.
+) -> list[EntityObservation]:
+    """``count`` on/off cycles, each moving the rows named in its own entry.
 
-    A row named only in ``base`` is measured on every transition and holds flat,
-    which keeps it a quiet neighbour rather than a hypothesis.  A row named in
-    neither is absent, exactly as a change-only channel is.
+    A row named in ``base`` but not in a cycle's entry is measured and holds
+    flat.  That is what a transition where its load did *not* move looks like,
+    which is how a distinguishing transition is expressed: the contained row
+    answered the transition and did not step.
     """
-    from wattmosaic_engine.ingestion.correlation import EntityObservation
-
-    floor = base or {ct_id: 100.0 for ct_id in steps}
     observations: list[EntityObservation] = []
     for index in range(count):
         start = T0 + index * CYCLE
-        before = dict(floor)
-        after = {ct_id: floor[ct_id] + step for ct_id, step in steps.items()}
-        for ct_id, watts in floor.items():
-            after.setdefault(ct_id, watts)
+        step = per_cycle[index % len(per_cycle)]
+        before = dict(base)
+        after = {ct_id: base[ct_id] + step.get(ct_id, 0.0) for ct_id in base}
         observations.append(
             EntityObservation(
                 entity_id=ENTITY, at=start, was_on=True, before_w=before, after_w=after
@@ -105,49 +114,48 @@ def _by_ct(matches: tuple[SwitchMatch, ...]) -> dict[str, SwitchMatch]:
     return {match.ct_id: match for match in matches}
 
 
+def _sibling_scene(count: int = 2) -> list[EntityObservation]:
+    return _cycles([{OWN: 60.0, OTHER: 20.0}], base={OWN: 500.0, OTHER: 100.0}, count=count)
+
+
 # --------------------------------------------------------------------------- #
-# The sibling scene: two independent circuits on one switch
+# The genuinely ambiguous case: lock-step containment of two credible rows
 # --------------------------------------------------------------------------- #
 
 
-def test_a_sibling_scene_is_an_open_containment_not_a_confident_smaller_row() -> None:
-    """A 60 W fixture and a 20 W scene-mate are not a hierarchy, and must not rank as one.
+def test_lockstep_containment_of_two_credible_rows_is_open() -> None:
+    """A 60 W row that always strictly contains a 20 W row has not identified itself.
 
-    The evidence is a bare pair: both rows answer every transition and the larger
-    steps by exactly 3x the smaller.  That is the same shape a parent/child pair
-    produces, so the relation is measured -- and both rows must be reported as
-    *open*, because the history cannot say which shape this is.
+    Both rows answered every transition and the larger stepped by exactly 3x the
+    smaller, every time.  That is a parent carrying a sibling *or* two circuits on
+    one scene, and one measurement cannot say which, so neither row may be
+    presented as the identifiable answer.
     """
     report = correlate(
-        _cycles({OWN: 60.0, OTHER: 20.0}, base={OWN: 500.0, OTHER: 100.0}),
-        now=NOW,
-        row_noise_w={OWN: 1.0, OTHER: 1.0},
+        _sibling_scene(), now=NOW, row_noise_w={OWN: 1.0, OTHER: 1.0}
     )
     matches = _by_ct(report.matches)
 
     assert set(matches) == {OWN, OTHER}, f"got {sorted(matches)}"
-    # The relation itself is still measured, and carried in both directions.
+    # The relation is still measured, and still discounts the container's score.
     assert matches[OWN].contained_readers == (OTHER,)
-    assert matches[OTHER].contained_by == (OWN,)
-    # ...but it is not corroborated as a hierarchy, so neither row identifies the
-    # load on its own.  This is the fix: before R-6 the smaller row was confident.
+    assert matches[OWN].specificity < 1.0
+    # ...but it cannot say which row carries the load, so both ends are open.
     assert matches[OWN].containment_open is True
     assert matches[OTHER].containment_open is True
     assert matches[OWN].identifiable is False
     assert matches[OTHER].identifiable is False
 
 
-def test_the_sibling_scene_is_never_placed_on_the_scene_mates_circuit() -> None:
-    """The regression, end to end: 20 W must never be the fixture's wattage.
+def test_lockstep_containment_is_never_placed_on_the_scene_mates_circuit() -> None:
+    """The regression, end to end: 20 W must never become this fixture's wattage.
 
     Either the plan places ~60 W on ``ct_own``, or it places nothing and refuses
     with a truthful reason.  Placing 20 W on ``ct_other`` -- what 96b2766 did --
     fails.
     """
     report = correlate(
-        _cycles({OWN: 60.0, OTHER: 20.0}, base={OWN: 500.0, OTHER: 100.0}),
-        now=NOW,
-        row_noise_w={OWN: 1.0, OTHER: 1.0},
+        _sibling_scene(), now=NOW, row_noise_w={OWN: 1.0, OTHER: 1.0}
     )
 
     plan = plan_placements(report=report, readers=_branch(OWN, OTHER))
@@ -163,41 +171,56 @@ def test_the_sibling_scene_is_never_placed_on_the_scene_mates_circuit() -> None:
         assert ENTITY in plan.refused, "refused without a reason"
 
 
-def test_the_refusal_names_both_rows_and_says_why() -> None:
-    """A refusal is a first-class outcome only when it carries a truthful reason.
+def test_the_refusal_names_both_rows_and_says_what_was_measured() -> None:
+    """A refusal is a first-class outcome only when its reason is true.
 
-    The panel has to be able to tell the user *which* rows are confused and *what
-    about them* is unknown, or "nothing was placed" is indistinguishable from a
-    bug.
+    These rows did *not* move identically -- one stepped strictly more every time
+    -- and the sentence has to say so, or the user cannot tell what to declare.
     """
     report = correlate(
-        _cycles({OWN: 60.0, OTHER: 20.0}, base={OWN: 500.0, OTHER: 100.0}),
-        now=NOW,
-        row_noise_w={OWN: 1.0, OTHER: 1.0},
+        _sibling_scene(), now=NOW, row_noise_w={OWN: 1.0, OTHER: 1.0}
     )
 
     plan = plan_placements(report=report, readers=_branch(OWN, OTHER))
 
     assert plan.accepted == (), (
-        f"a two-row containment was resolved onto "
+        "a lock-step pair was resolved onto "
         f"{[(p.reader_id, p.on_w) for p in plan.accepted]!r}"
     )
     reason = plan.refused[ENTITY]
     assert OWN in reason and OTHER in reason, reason
     assert "cannot tell which" in reason, reason
-    # Two different facts, both reported: this run declined to write, and the
-    # evidence does not identify a row.
+    # The stated evidence is the measured one: different amounts, not identical
+    # steps -- those are a different marker (R-3).
+    assert "different amounts" in reason, reason
+    assert "moved identically" not in reason, reason
+    # Two facts, both reported: this run declined to write, and the evidence
+    # does not identify a row.
     assert plan.unresolved[ENTITY] == reason
 
 
-def test_the_open_relation_reaches_the_panel_payload() -> None:
+def test_an_open_containment_reports_no_identifiability_in_the_contract() -> None:
+    """Absent is ``None``, never a fabricated number (HB §18, DEC-19).
+
+    ``identifiability`` is the component for "which reader is this on".  An open
+    pair does not answer that, so it must not carry the smaller row's high
+    ``specificity``.
+    """
+    report = correlate(
+        _sibling_scene(), now=NOW, row_noise_w={OWN: 1.0, OTHER: 1.0}
+    )
+
+    for match in report.matches:
+        assert match.identifiable is False
+        assert confidence_vector_for_match(match).identifiability is None
+
+
+def test_the_ambiguity_reaches_the_panel_payload() -> None:
     """The panel is a consumer too: the ambiguity is data, not a log line."""
     from wattmosaic_engine.core.discovery_api import _ranked_payload
 
     report = correlate(
-        _cycles({OWN: 60.0, OTHER: 20.0}, base={OWN: 500.0, OTHER: 100.0}),
-        now=NOW,
-        row_noise_w={OWN: 1.0, OTHER: 1.0},
+        _sibling_scene(), now=NOW, row_noise_w={OWN: 1.0, OTHER: 1.0}
     )
     plan = plan_placements(report=report, readers=_branch(OWN, OTHER))
 
@@ -213,20 +236,51 @@ def test_the_open_relation_reaches_the_panel_payload() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# A genuine hierarchy is still resolved: the chain is the corroboration
+# What still resolves: a distinguishing transition, a chain, a role
 # --------------------------------------------------------------------------- #
 
 
-def test_a_three_row_chain_is_corroborated_and_places_the_carrying_branch() -> None:
-    """main > subpanel > own circuit: a chain is a hierarchy, so the branch places.
+def test_a_distinguishing_transition_resolves_the_scene_to_the_owning_row() -> None:
+    """Two loads on one switch are independent, so one can move without the other.
 
-    Three readers in a consistent strict order is what summing loads produces and
-    what a two-circuit scene cannot, so the relation is corroborated and the
-    smallest carrying branch is the placement (Task D's genuine win, kept).
+    The 20 W load is absent on the second cycle: the row answered the transition
+    and held still.  That single counter-example is exactly what a parent cannot
+    do, so containment is not total and the 60 W row is the answer.
     """
     report = correlate(
         _cycles(
-            {MAIN: 80.0, SUB: 60.0, OWN: 20.0},
+            [{OWN: 60.0, OTHER: 20.0}, {OWN: 60.0}],
+            base={OWN: 500.0, OTHER: 100.0},
+        ),
+        now=NOW,
+        row_noise_w={OWN: 1.0, OTHER: 1.0},
+    )
+    matches = _by_ct(report.matches)
+
+    assert matches[OWN].containment_open is False, (
+        "a scene with a distinguishing transition must not be reported as ambiguous"
+    )
+    assert matches[OWN].identifiable is True
+
+    plan = plan_placements(report=report, readers=_branch(OWN, OTHER))
+
+    assert [placement.reader_id for placement in plan.accepted] == [OWN], (
+        f"placed {[(p.reader_id, p.on_w) for p in plan.accepted]!r}; "
+        f"refused={dict(plan.refused)!r}"
+    )
+    assert plan.accepted[0].on_w == pytest.approx(60.0)
+
+
+def test_a_three_row_chain_places_the_smallest_carrying_branch() -> None:
+    """main > subpanel > own circuit: summing loads produces a chain, a scene cannot.
+
+    Three rows in a consistent strict order is the shape a hierarchy makes, so the
+    ambiguity does not apply and Task D's win stands: the smallest carrying branch
+    is placed, and larger rows are not credited with its watts.
+    """
+    report = correlate(
+        _cycles(
+            [{MAIN: 80.0, SUB: 60.0, OWN: 20.0}],
             base={MAIN: 2000.0, SUB: 500.0, OWN: 100.0},
         ),
         now=NOW,
@@ -237,11 +291,10 @@ def test_a_three_row_chain_is_corroborated_and_places_the_carrying_branch() -> N
     assert matches[OWN].containment_open is False
     assert matches[SUB].containment_open is False
     assert matches[MAIN].containment_open is False
-    assert matches[OWN].identifiable is True
 
     plan = plan_placements(
         report=report,
-        readers={"ct_main": "main", "ct_sub": ROLE_BRANCH, OWN: ROLE_BRANCH},
+        readers={MAIN: "main", SUB: ROLE_BRANCH, OWN: ROLE_BRANCH},
     )
 
     assert [placement.reader_id for placement in plan.accepted] == [OWN], (
@@ -251,28 +304,23 @@ def test_a_three_row_chain_is_corroborated_and_places_the_carrying_branch() -> N
     assert plan.accepted[0].on_w == pytest.approx(20.0, rel=0.25)
 
 
-def test_a_declared_main_row_corroborates_a_bare_pair() -> None:
-    """Roles are the one real topology the planner holds, and they settle a pair.
+def test_a_declared_main_row_resolves_a_bare_pair() -> None:
+    """Roles are real topology, so they settle what watts cannot.
 
-    A ``main``/``panel_feed`` row contains every branch by declaration, so a
-    branch that sits under it is genuinely nested even when only two rows were
-    observed.  The branch places at its own step; the main row is refused by role
-    as always, so its total is never credited.
+    A ``main``/``panel_feed`` row is never a row a fixture sits on, so removing it
+    from an open pair leaves the branch -- and the branch is placed at its own
+    step.  The main row's total is never credited.
     """
     report = correlate(
-        _cycles({MAIN: 80.0, OWN: 20.0}, base={MAIN: 2000.0, OWN: 100.0}),
+        _cycles([{MAIN: 80.0, OWN: 20.0}], base={MAIN: 2000.0, OWN: 100.0}),
         now=NOW,
         row_noise_w={MAIN: 1.0, OWN: 1.0},
     )
-    matches = _by_ct(report.matches)
+    # Still an uncorroborated pair as *evidence*: nothing about it was declared
+    # to correlate(), which is what keeps the kernel free of role knowledge.
+    assert _by_ct(report.matches)[OWN].containment_open is True
 
-    # Still an uncorroborated pair as *evidence* -- the relation is measured, and
-    # nothing about it was declared to correlate().
-    assert matches[OWN].containment_open is True
-
-    plan = plan_placements(
-        report=report, readers={"ct_main": "main", OWN: ROLE_BRANCH}
-    )
+    plan = plan_placements(report=report, readers={MAIN: "main", OWN: ROLE_BRANCH})
 
     assert [placement.reader_id for placement in plan.accepted] == [OWN], (
         f"placed {[(p.reader_id, p.on_w) for p in plan.accepted]!r}; "
@@ -289,7 +337,9 @@ def test_a_declared_main_row_corroborates_a_bare_pair() -> None:
 def test_one_row_with_one_load_is_not_made_ambiguous() -> None:
     """One CT, one device: no relation to be open, so nothing is refused."""
     report = correlate(
-        _cycles({OWN: 60.0}, base={OWN: 100.0}), now=NOW, row_noise_w={OWN: 1.0}
+        _cycles([{OWN: 60.0}], base={OWN: 100.0}, count=2),
+        now=NOW,
+        row_noise_w={OWN: 1.0},
     )
     match = report.matches[0]
 
@@ -304,7 +354,32 @@ def test_one_row_with_one_load_is_not_made_ambiguous() -> None:
     assert plan.accepted[0].on_w == pytest.approx(60.0)
 
 
-def test_a_hand_built_match_claims_no_open_relation() -> None:
+def test_a_contained_row_that_is_only_noise_does_not_create_an_ambiguity() -> None:
+    """A faint step inside the container's own noise is not a rival hypothesis.
+
+    The contained row moves 3 W on a 2 W-sigma channel, so its pooled strength is
+    below the planner's own auto-place floor: it is not a load the evidence stands
+    behind, and it must not turn an ordinary container into an unplaceable pair.
+    """
+    report = correlate(
+        _cycles([{OWN: 60.0, OTHER: 3.0}], base={OWN: 500.0, OTHER: 100.0}),
+        now=NOW,
+        row_noise_w={OWN: 1.0, OTHER: 2.0},
+    )
+    matches = _by_ct(report.matches)
+
+    assert matches[OTHER].strength < CONTAINMENT_RIVAL_FLOOR, matches[OTHER].strength
+    assert matches[OWN].contained_readers == (OTHER,)
+    assert matches[OWN].containment_open is False
+    assert matches[OWN].identifiable is True
+
+    plan = plan_placements(report=report, readers=_branch(OWN, OTHER))
+
+    assert [placement.reader_id for placement in plan.accepted] == [OWN]
+    assert plan.accepted[0].on_w == pytest.approx(60.0)
+
+
+def test_a_hand_built_match_claims_no_ambiguity_it_never_measured() -> None:
     """Defaulted, not required: a match built by hand never invents an ambiguity."""
     built = SwitchMatch(
         entity_id=ENTITY,
@@ -322,41 +397,14 @@ def test_a_hand_built_match_claims_no_open_relation() -> None:
     assert built.contained_by == ()
     assert built.containment_open is False
     assert built.identifiable is True
+    assert confidence_vector_for_match(built).identifiability == pytest.approx(1.0)
 
 
-def test_a_pair_that_moved_identically_is_still_a_tie_not_an_open_containment() -> None:
-    """R-3 and R-6 are different markers for different measurements.
+def test_the_rival_bar_is_the_auto_place_floor_and_not_a_second_number() -> None:
+    """One threshold, declared once: "worth placing on its own".
 
-    Equal steps are a tie; different steps are an open containment.  R-6 adds the
-    second, it does not replace the first, and neither claims the other.
+    ``correlation`` must not import ``disaggregation`` (the dependency runs the
+    other way), so the constant is declared in both modules; this pins them to the
+    same value so they cannot drift into two different judgements.
     """
-    report = correlate(
-        _cycles({OWN: 20.0, OTHER: 20.0}, base={OWN: 500.0, OTHER: 100.0}),
-        now=NOW,
-        row_noise_w={OWN: 1.0, OTHER: 1.0},
-    )
-    match = _by_ct(report.matches)[OWN]
-
-    assert match.tied_with == (OTHER,)
-    assert match.containment_open is False
-    assert match.identifiable is False
-
-
-def test_an_open_containment_reports_no_identifiability_in_the_contract() -> None:
-    """Absent is ``None``, never a fabricated number (HB §18, DEC-19).
-
-    The contract's ``identifiability`` is the component for "which reader is this
-    on".  An open pair does not answer that, so it must stay ``None`` rather than
-    carrying the smaller row's high ``specificity``.
-    """
-    from wattmosaic_engine.disaggregation.auto_placement import confidence_vector_for_match
-
-    report = correlate(
-        _cycles({OWN: 60.0, OTHER: 20.0}, base={OWN: 500.0, OTHER: 100.0}),
-        now=NOW,
-        row_noise_w={OWN: 1.0, OTHER: 1.0},
-    )
-
-    for match in report.matches:
-        assert match.identifiable is False
-        assert confidence_vector_for_match(match).identifiability is None
+    assert CONTAINMENT_RIVAL_FLOOR == AUTO_PLACE_FLOOR

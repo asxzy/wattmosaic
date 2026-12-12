@@ -111,19 +111,28 @@ def test_a_bigger_containing_parent_is_not_credited_with_the_siblings_watts() ->
     Either the planner places the fixture on the child at ~15 W, or it declines
     and reports the ambiguity.  Placing ~45 W on a 15 W fixture is the failure
     this test exists to prevent.
+
+    This pair is total lock-step containment -- the parent stepped more on every
+    shared transition and there is no distinguishing transition -- so R-6 reports
+    it as indistinguishable and the planner refuses, naming both rows.  Both
+    outcomes are accepted here; the parent's total never is.
     """
     report = correlate(
         nested_observations(), now=NOW, row_noise_w={PARENT: 1.0, CHILD: 1.0}
     )
     plan: PlacementPlan = plan_placements(report=report, readers=readers())
 
-    assert plan.accepted, f"nothing was placed; refused={dict(plan.refused)!r}"
-    placement = plan.accepted[0]
-    assert placement.on_w == pytest.approx(FIXTURE_W, rel=0.25), (
-        f"placed {placement.on_w:.0f} W on the child row for a {FIXTURE_W:.0f} W "
-        f"fixture (reader={placement.reader_id}); the {SIBLING_W:.0f} W sibling "
-        "load that also moved on the parent was attributed to this fixture"
-    )
+    if plan.accepted:
+        placement = plan.accepted[0]
+        assert placement.on_w == pytest.approx(FIXTURE_W, rel=0.25), (
+            f"placed {placement.on_w:.0f} W on the child row for a {FIXTURE_W:.0f} W "
+            f"fixture (reader={placement.reader_id}); the {SIBLING_W:.0f} W sibling "
+            "load that also moved on the parent was attributed to this fixture"
+        )
+    else:
+        reason = plan.refused.get(ENTITY)
+        assert reason, "refused without a reason"
+        assert PARENT in reason and CHILD in reason, reason
 
 
 def test_a_genuinely_specific_child_still_wins_when_the_parent_also_moves_little() -> None:
