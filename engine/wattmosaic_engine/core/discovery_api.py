@@ -778,6 +778,15 @@ class DiscoveryApiMixin:
             # advisory pass can exclude them: the same fixture must not appear with
             # both a measured wattage (Placed) and a fitted one (Group).
             placed_entity_ids = {placement.entity_id for placement in plan.accepted}
+            # Fixtures the ranked path proved are one co-toggling group.  They are
+            # a *measured* group already -- one row step, one total -- so they are
+            # reported from the plan below and never placed, never given an
+            # individual wattage, and never re-fitted as a tier-B group.
+            co_toggle_members = {
+                entity_id
+                for group in plan.groups
+                for entity_id in group.member_entity_ids
+            }
             if include_groups and fit_shared_rows is not None:
                 # Contract §4 forbids a group on a main row, and
                 # keeps those rows out of the fit entirely: a main aggregate contains
@@ -829,6 +838,13 @@ class DiscoveryApiMixin:
                     # the same watts twice (once measured, once fitted) and would
                     # make the advisory card contradict the Placed card.  The
                     # aggregate fit is the weaker claim, so it yields.
+                    #
+                    # A fixture the ranked path already proved is one co-toggling
+                    # group yields for the same reason in the other direction: its
+                    # group is a *measured* total from one row step, which is
+                    # strictly better evidence than a fitted coefficient.  Reporting
+                    # it here too would put one fixture in two groups with two
+                    # numbers.
                     members = [
                         {
                             "entity_id": member.entity_id,
@@ -837,10 +853,16 @@ class DiscoveryApiMixin:
                         }
                         for member in group.members
                         if member.entity_id not in placed_entity_ids
+                        and member.entity_id not in co_toggle_members
                     ]
                     if not members:
                         continue
-                    kept = [m for m in group.members if m.entity_id not in placed_entity_ids]
+                    kept = [
+                        m
+                        for m in group.members
+                        if m.entity_id not in placed_entity_ids
+                        and m.entity_id not in co_toggle_members
+                    ]
                     for member in kept:
                         # A single-fixture group is *identified* by the aggregate
                         # fit, so "it co-toggles with another fixture" would be
@@ -878,12 +900,62 @@ class DiscoveryApiMixin:
                             "individually_identifiable": group.individually_identifiable,
                             "members": members,
                             "evidence": list(group.evidence),
+                            # Additive, and the same key the ranked path's
+                            # co-toggle groups carry: which analysis established
+                            # this group.  Two very different claims can appear in
+                            # one list (a measured step at one event, or a
+                            # coefficient separated by a long-window fit), and a
+                            # caller must be able to tell them apart.
+                            "source": "aggregate_fit",
                         }
                     )
             elif include_groups:
                 notes.append(
                     "group fitting is not installed; fixtures that co-toggle cannot be "
                     "reported even as advisory groups"
+                )
+
+            # The ranked path's own co-toggling groups: several fixtures that fire
+            # together on one row, reported as one measured load at the step the
+            # CT actually saw.  Additive to the frozen shape and independent of
+            # tier B -- a short, clean event proves these, while the aggregate fit
+            # needs a long window and an R² margin over a rotated null.  It is
+            # also always reported, even with ``include_groups`` false: the
+            # grouping is what *decides* the members are not placed, so hiding the
+            # group would leave their refusal without its measurement.
+            for measured in plan.groups:
+                ct_label, panel_name = _channel_label(measured.reader_id)
+                groups.append(
+                    {
+                        "ct_id": measured.reader_id,
+                        "ct_label": ct_label,
+                        "panel_name": panel_name,
+                        "total_w": measured.total_w,
+                        # No aggregate fit produced this group, so its statistics
+                        # are absent -- ``None``, never a fabricated number (HB §18).
+                        "r2": None,
+                        "r2_null_p95": None,
+                        "r2_margin": None,
+                        # The row measured the sum and never the parts, so no
+                        # member's wattage is identifiable.  That is a measurement
+                        # statement, not a constant: it is derivable from the
+                        # members, every one of which carries ``estimated_w=None``.
+                        "individually_identifiable": False,
+                        "members": [
+                            {
+                                "entity_id": member.entity_id,
+                                "name": labels.get(member.entity_id, member.entity_id),
+                                "estimated_w": member.estimated_w,
+                            }
+                            for member in measured.members
+                        ],
+                        "evidence": list(measured.evidence),
+                        # Additive: how this group was established.  A caller that
+                        # does not read it is unaffected; the panel can say the
+                        # members toggle together rather than that a fit separated
+                        # them.
+                        "source": "co_toggle",
+                    }
                 )
 
             accepted: list[dict[str, Any]] = []
@@ -1123,6 +1195,7 @@ def _ranked_payload(plan: PlacementPlan) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     placed = {placement.entity_id for placement in plan.accepted}
     for entity_id, match in plan.ranked.items():
+        group = plan.group_for_entity(entity_id)
         entries.append(
             {
                 "entity_id": entity_id,
@@ -1131,7 +1204,12 @@ def _ranked_payload(plan: PlacementPlan) -> list[dict[str, Any]]:
                 "confidence_components": (
                     confidence_vector_for_match(match).model_dump()
                 ),
-                "typical_w": match.typical_w,
+                # A grouped fixture's own step was never measured: the row moved
+                # by the group's sum, which every member's score sees whole.  So
+                # the per-member number is absent -- ``None``, never the shared
+                # step restated as if it were this fixture's (HB §18).  The step
+                # itself is reported once, by the group.
+                "typical_w": None if group is not None else match.typical_w,
                 "response_rate": match.response_rate,
                 "agreement": match.agreement,
                 "symmetry": match.symmetry,
@@ -1160,6 +1238,13 @@ def _ranked_payload(plan: PlacementPlan) -> list[dict[str, Any]]:
                 "contained_by": list(match.contained_by),
                 "containment_open": match.containment_open,
                 "placed": entity_id in placed,
+                # Additive: the group this fixture belongs to, if any.  A grouped
+                # fixture is never ``placed``; the group carries its measured
+                # total instead, so the panel shows one row rather than N rows
+                # each claiming the whole step.
+                "grouped_with": (
+                    list(group.member_entity_ids) if group is not None else []
+                ),
                 "reason": plan.refused.get(entity_id),
             }
         )

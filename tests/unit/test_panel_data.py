@@ -1033,3 +1033,108 @@ def test_discovery_status_outcome_maps_states() -> None:
     assert out["failed"]["done"] is True
     assert out["failed"]["error"] == "CT row measures the whole installation"
     assert out["failedObject"]["error"] == "engine exploded"
+
+
+# A co-toggle group as ``/discover/placements`` now reports it: one measured
+# step, no aggregate fit, no per-member wattage.
+SAMPLE_CO_TOGGLE_GROUP = {
+    "ct_id": "ct1",
+    "ct_label": "ct1",
+    "panel_name": None,
+    "total_w": 100.0,
+    "r2": None,
+    "r2_null_p95": None,
+    "r2_margin": None,
+    "individually_identifiable": False,
+    "members": [
+        {"entity_id": "light.island", "name": "Island Lights", "estimated_w": None},
+        {"entity_id": "light.porch", "name": "Porch Light", "estimated_w": None},
+    ],
+    "evidence": [
+        "2 fixtures co-toggle within 5 s and share one switch, so the row moved once by their total",
+        "measured together at 100.0 W on 'ct1'; the row never measured a member on its own",
+    ],
+    "source": "co_toggle",
+}
+
+SAMPLE_AGGREGATE_GROUP = {
+    "ct_id": "ct1",
+    "ct_label": "ct1",
+    "panel_name": None,
+    "total_w": 363.8,
+    "r2": 0.79,
+    "r2_null_p95": 0.14,
+    "r2_margin": 0.65,
+    "individually_identifiable": False,
+    "members": [
+        {"entity_id": "light.hall", "name": "Hall", "estimated_w": None},
+    ],
+    "evidence": ["stub evidence"],
+}
+
+
+def _render_groups(groups: list[dict[str, object]]) -> dict[str, str]:
+    if not node_path():
+        pytest.skip("node is not installed; the panel does not need it at runtime")
+    program = (
+        "import { discoverGroupRow, discoverGroupsNote } from './view-discover.js';\n"
+        f"const GROUPS = {lit(groups)};\n"
+        "const rows = GROUPS.map((g) => (discoverGroupRow(g) || {textContent:''}).textContent);\n"
+        "const note = discoverGroupsNote(GROUPS);\n"
+        "console.log(JSON.stringify({\n"
+        "  rows: rows.join(' | '),\n"
+        "  note: note ? note.textContent : '',\n"
+        "}));\n"
+    )
+    return run_esm(program, shim=DOM_SHIM)
+
+
+def test_a_measured_group_is_rendered_without_fit_statistics() -> None:
+    """A co-toggle group has no R²; the panel must not invent one.
+
+    The aggregate fit carries R², its null p95 and the margin over that null.  A
+    measured group has none of the three -- no fit produced it -- so rendering
+    them unconditionally would print "R² null" and a margin against a
+    distribution that was never computed (HB §18).
+    """
+    rendered = _render_groups([SAMPLE_CO_TOGGLE_GROUP])
+
+    assert "100.0 W" in rendered["rows"], rendered["rows"]
+    for word in ("R²", "null", "margin over null", "undefined", "NaN"):
+        assert word not in rendered["rows"], (word, rendered["rows"])
+    # The members are named and carry no wattage of their own.
+    assert "Island Lights" in rendered["rows"] and "Porch Light" in rendered["rows"]
+
+
+def test_a_measured_group_is_described_as_measured_not_as_a_failed_fit() -> None:
+    """Better evidence must not be described as worse evidence.
+
+    "Not individually identifiable" is the aggregate fit's disclaimer: the fit
+    could not separate a coefficient.  A co-toggle group *measured* the sum in one
+    event, so a note that read as a fit failure would be a false description.
+    """
+    rendered = _render_groups([SAMPLE_CO_TOGGLE_GROUP])
+
+    note = rendered["note"]
+    assert "measured" in note.lower(), note
+    assert "measured as one load" in note.lower(), note
+    # And it says the split is not invented, rather than that a fit failed.
+    assert "not individually identifiable" not in note.lower(), note
+
+
+def test_an_aggregate_group_keeps_its_fit_statistics_and_its_own_note() -> None:
+    """The tier-B rendering is unchanged by the co-toggle path landing."""
+    rendered = _render_groups([SAMPLE_AGGREGATE_GROUP])
+
+    assert "R²" in rendered["rows"], rendered["rows"]
+    assert "margin over null" in rendered["rows"], rendered["rows"]
+    assert "Not individually identifiable" in rendered["note"], rendered["note"]
+
+
+def test_a_mixed_group_list_describes_both_claims() -> None:
+    """One section, two different claims: the note must not merge them."""
+    rendered = _render_groups([SAMPLE_CO_TOGGLE_GROUP, SAMPLE_AGGREGATE_GROUP])
+
+    note = rendered["note"]
+    assert "measured" in note.lower(), note
+    assert "aggregate fit" in note.lower(), note

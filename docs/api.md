@@ -476,7 +476,11 @@ request:
 
 - `apply` defaults to **false**.
 - `include_groups` defaults to **true**; it controls only the tier-B advisory
-  groups, which never become devices.
+  groups (the long-window aggregate fit), which never become devices. A group
+  the ranked path proves from one measured event (`source: "co_toggle"`) is
+  always reported: it is what *decides* its members are not placed, so hiding it
+  would leave their refusal without its measurement. Neither kind becomes a
+  device.
 - `lookback_hours` must be finite, greater than `0` and at most `2160`
   (90 days); anything else is `400`.
 - `max_candidates` must be a positive integer. A run that had more candidates
@@ -543,9 +547,20 @@ Response (frozen shape; `accepted`, `refused`, `groups`, `withheld` and
 - `accepted[].applied` reflects whether *that* device was actually written.
   When the write is declined (opt-in disabled, or `apply: false`) the analysis is
   still returned, with a `detail` explaining the refusal.
-- `groups` is always present, and empty when `include_groups` is false or group
-  fitting is unavailable. A group is **evidence only**: its members'
-  individual wattages are not identifiable, so no device is created from one.
+- `groups` is always present. It is empty when there is nothing to report; it is
+  not emptied by `include_groups: false`, which suppresses only the tier-B
+  aggregate fit. A group is **evidence only**: its members' individual wattages
+  are not identifiable, so no device is created from one.
+- Each entry in `groups` carries, additively, a `source`: `"co_toggle"` for a
+  group the ranked path proved from one measured event (the members switched
+  together and the row moved once by their sum), or `"aggregate_fit"` for a
+  tier-B group separated by a long-window fit. A `"co_toggle"` group has
+  `r2`, `r2_null_p95` and `r2_margin` set to `null` — no fit produced it — and
+  its `total_w` is the measured step, never a sum of per-member guesses. Its
+  members are always listed, each with `estimated_w: null`. A grouped entity
+  never appears in `accepted`, its `ranked[]` entry has `typical_w: null`, and
+  its entry gains `grouped_with` (the member ids), so no ranked row claims the
+  whole shared step.
 - `withheld` names candidates that were seen but not offered as a device.
 - `refused` names candidates declined by a rule, with the reason. A refusal is
   never silent.

@@ -41,6 +41,7 @@ import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
 
 from wattmosaic_engine.contracts import (
     ConfidenceVectorV3,
@@ -53,12 +54,17 @@ from wattmosaic_engine.contracts import (
     TopologyEdgeState,
 )
 from wattmosaic_engine.ingestion.correlation import (
+    CO_TOGGLE_S,
     CONTAINMENT_RIVAL_FLOOR,
     CorrelationReport,
     EntityObservation,
     SwitchMatch,
     _dimming_curve,
+    _median,
+    _step,
 )
+
+from .group_fit import _co_toggle_groups
 
 #: Prefix for a device this module creates, so a reader can tell a correlated
 #: fixture from a declared device without consulting any other store.
@@ -120,6 +126,51 @@ class Placement:
 
 
 @dataclass(slots=True, frozen=True)
+class PlacementGroupMember:
+    """One fixture inside a group whose total was measured and whose part was not.
+
+    ``estimated_w`` is **always** ``None``: the row moved once, by the group's
+    sum, so no member's own draw was ever measured.  Absent is ``None``, never
+    ``0`` (HB §18).
+    """
+
+    entity_id: str
+    #: Always None: the row measured the sum, never the part (HB §18).
+    estimated_w: float | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class PlacementGroup:
+    """Several fixtures that fire together on one row, as one measured load.
+
+    A scene, a double-gang switch, a Zigbee group and a motion rule all move the
+    row **once, by the members' sum**.  Nothing in the history can split that
+    sum, so the honest answer is one group at the measured total, with every
+    member's own wattage absent (HB §18, DEC-10, DEC-19).  Placing the members
+    individually would credit the same step once per member -- the nested-CT
+    double count (CLAUDE.md invariants).
+
+    A group is evidence, never a device: no :class:`Placement` is written for a
+    member, exactly as tier B's advisory groups never become devices.
+    """
+
+    reader_id: str
+    #: The measured step on ``reader_id`` at the members' shared transitions.
+    #: Never the sum of the members' own guesses -- that sum *is* the double
+    #: count this class exists to prevent.
+    total_w: float
+    #: Every member, sorted by entity id so the output is reproducible.
+    members: tuple[PlacementGroupMember, ...]
+    #: Human-readable justification.  Shown, never parsed.
+    evidence: tuple[str, ...] = field(default_factory=tuple)
+
+    @property
+    def member_entity_ids(self) -> tuple[str, ...]:
+        """Member ids, sorted and stable, for the ``(device_1, device_2, ...)`` output."""
+        return tuple(sorted(member.entity_id for member in self.members))
+
+
+@dataclass(slots=True, frozen=True)
 class PlacementPlan:
     """What auto placement would do, and why it declines the rest."""
 
@@ -136,9 +187,20 @@ class PlacementPlan:
     #: cleared the floor but was refused for a double-count guard is reported
     #: in :attr:`refused` instead -- those are two different facts.
     unresolved: Mapping[str, str] = field(default_factory=dict)
+    #: Fixtures that fire together on one row, reported as one measured group.
+    #: Additive: an empty tuple is the ordinary case, and a group is evidence
+    #: only -- its members are never placed (see :class:`PlacementGroup`).
+    groups: tuple[PlacementGroup, ...] = field(default_factory=tuple)
 
     def device_ids(self) -> tuple[str, ...]:
         return tuple(p.device_id for p in self.accepted)
+
+    def group_for_entity(self, entity_id: str) -> PlacementGroup | None:
+        """The group ``entity_id`` belongs to, or ``None`` when it is not grouped."""
+        for group in self.groups:
+            if entity_id in group.member_entity_ids:
+                return group
+        return None
 
 
 def auto_device_id(entity_id: str) -> str:
@@ -333,6 +395,294 @@ def _tie_closure(
     return tuple(seen)
 
 
+def _co_toggle_instants(
+    observations: Sequence[EntityObservation],
+) -> dict[str, list[datetime]]:
+    """``entity_id -> every instant it changed state``, ascending.
+
+    :func:`~wattmosaic_engine.ingestion.correlation.observations_from_history`
+    emits one observation per state *change*, so every observation's ``at`` is a
+    transition instant.  This is the same discriminator
+    :func:`~wattmosaic_engine.ingestion.correlation._withhold_co_toggling` uses;
+    it is read here, not re-derived from watts.
+    """
+    out: dict[str, list[datetime]] = {}
+    for observation in sorted(observations, key=lambda item: (item.entity_id, item.at)):
+        out.setdefault(observation.entity_id, []).append(observation.at)
+    return out
+
+
+def _shared_transitions(
+    entity_id: str,
+    *,
+    members: Sequence[str],
+    instants: Mapping[str, Sequence[datetime]],
+) -> list[datetime]:
+    """This entity's transitions that land within ``CO_TOGGLE_S`` of a co-member's.
+
+    A scene fires every member together, so the row's step at those instants is
+    the *group's* step.  A member's solo transitions are deliberately excluded:
+    they measured that fixture alone, and folding them into the group total would
+    mix one fixture's watts into the scene's sum.
+
+    Only the group's own members are compared against, never every fixture in the
+    recording: a fixture outside the component that happened to fire near one
+    transition would otherwise fold a stranger's watts into the total.
+    """
+    others = [
+        at for other in members if other != entity_id for at in instants.get(other, ())
+    ]
+    return [
+        at
+        for at in instants.get(entity_id, ())
+        if any(abs((at - other).total_seconds()) <= CO_TOGGLE_S for other in others)
+    ]
+
+
+def _instant_array(instants: Sequence[datetime]) -> Any:
+    """One entity's transition instants as the float array tier B expects."""
+    import numpy as np
+
+    return np.array([at.timestamp() for at in instants], dtype=float)
+
+
+def _group_total_w(
+    members: Sequence[str],
+    *,
+    reader_id: str,
+    instants: Mapping[str, Sequence[datetime]],
+    observations: Sequence[EntityObservation],
+) -> float | None:
+    """The measured step on ``reader_id`` at the group's shared transitions.
+
+    This is the one number a group may report, and it comes from the row itself:
+    the median absolute step of the measured transitions the members made
+    **together**.  It is never ``sum(member.typical_w)`` -- that sum is the
+    double count restated (CLAUDE.md invariants, HB §18).
+
+    Only steps in the transition's own direction are pooled, exactly as
+    :func:`~wattmosaic_engine.ingestion.correlation._measured_steps` does for one
+    fixture's score: a step the wrong way is a confounded instant (something else
+    moved the row), and folding it into the total would report a mixture as the
+    scene's draw.
+    """
+    shared = {
+        entity_id: set(
+            _shared_transitions(entity_id, members=members, instants=instants)
+        )
+        for entity_id in members
+    }
+    steps: list[float] = []
+    for observation in observations:
+        if observation.entity_id not in shared:
+            continue
+        if observation.at not in shared[observation.entity_id]:
+            continue
+        delta = _step(observation.before_w, observation.after_w, reader_id)
+        if delta is None:
+            continue
+        if delta * (1.0 if observation.was_on else -1.0) <= 0.0:
+            continue
+        steps.append(abs(delta))
+    if not steps:
+        return None
+    total = _median(steps)
+    return total if total > 0.0 else None
+
+
+def _placement_row(
+    hypotheses: Sequence[SwitchMatch],
+    *,
+    readers: Mapping[str, str],
+) -> SwitchMatch | None:
+    """The hypothesis whose row :func:`plan_placements` would place on, if any.
+
+    Grouping has to resolve the row the planner resolves, or the commonest install
+    would never group anything: with a ``main`` clamp and the ``branch`` inside
+    it, a scene on that branch moves both rows identically, so every member's
+    best hypothesis is a **tie** -- and ``hypotheses[0]`` is often the main row,
+    which can never hold a fixture.  The planner prunes the rows it may not write
+    (``_placeable``) and places on the one that remains; a group that did not do
+    the same would report the scene nowhere at all, which is the double count
+    replaced by silence.
+
+    ``None`` means the evidence does not identify one placeable row for this
+    fixture (an unresolvable tie, an open containment, no placeable row), and a
+    group must not assert a location the evidence refuses.
+    """
+    best = hypotheses[0]
+    if best.tied_with:
+        if best.containment_open:
+            return None
+        candidates = _tie_closure(best, hypotheses)
+        placeable = [ct_id for ct_id in candidates if _placeable(ct_id, readers=readers)]
+        if len(placeable) != 1:
+            return None
+        return next((item for item in hypotheses if item.ct_id == placeable[0]), None)
+    if best.containment_open:
+        return best if _anchored_by_role(best, readers=readers) else None
+    return best if best.identifiable else None
+
+
+def _co_toggle_placement_groups(
+    *,
+    by_entity: Mapping[str, tuple[SwitchMatch, ...]],
+    readers: Mapping[str, str],
+    owned: Mapping[str, str],
+    known_entities: Collection[str],
+    min_confidence: float,
+    observations: Sequence[EntityObservation],
+) -> tuple[tuple[PlacementGroup, ...], dict[str, tuple[str, ...]]]:
+    """Fixtures on one row that fire together, as one measured group.
+
+    This is the consumer-side counterpart of
+    :func:`~wattmosaic_engine.ingestion.correlation._withhold_co_toggling`.  That
+    guard drops co-toggling fixtures from the *gate* path because one row step
+    paid twice is the double count this repository forbids; the ranked path reads
+    the same transition instants and answers with the shape the user asked for --
+    ``(device_1, device_2, ...)`` at the measured total ``X``.
+
+    Group membership is decided by **timing only**, through
+    :func:`~wattmosaic_engine.disaggregation.group_fit._co_toggle_groups` (the
+    existing union-find, so a three-light scene is one component rather than a
+    pair plus a singleton) and the shared ``CO_TOGGLE_S`` / ``CO_TOGGLE_SHARE``
+    constants.  Two fixtures that merely share a circuit switch at unrelated
+    instants and stay separate, which is the separable case.
+
+    Only fixtures the planner could itself place can join a group: the row has
+    to survive the same gates (identifiable, above the floor, a declared branch
+    row, not owned, not already linked by a person), and the row it survives on
+    is the row the planner would write (:func:`_placement_row`).  A group naming a
+    fixture the history refuses to place would assert a location the evidence
+    does not support -- and a group is never emitted on a ``main``/``panel_feed``
+    row, exactly as tier B forbids one (contract §4).  A singleton is not a group
+    -- it is the ordinary single placement.
+
+    Returns the groups and, separately, the co-toggling fixtures for which no
+    measured total could be recovered.  Those are not groups (there is no number
+    to report) but they must not be placed individually either, so the caller
+    refuses them rather than dropping the fact (HB §18).
+    """
+    if len(by_entity) < 2 or not observations:
+        return (), {}
+
+    # The union-find lives in the tier-B module.  It is imported at module level
+    # on purpose: tier B is a hard dependency here (``numpy``/``scipy`` are in
+    # ``[project].dependencies``), and a guarded fallback would be *worse* than no
+    # grouping -- with it, every member of a scene would be placed at the whole
+    # step, which is precisely the double count this function exists to prevent.
+    # No group is the honest answer when grouping cannot run; a silent N-fold
+    # credit is not.
+    instants = _co_toggle_instants(observations)
+    by_row: dict[str, list[str]] = {}
+    for entity_id, hypotheses in by_entity.items():
+        if entity_id in known_entities:
+            # A fixture the user already wired is left exactly as it is; a group
+            # is a proposal about *this* run, and it must not swallow one.
+            continue
+        match = _placement_row(hypotheses, readers=readers)
+        if match is None:
+            continue
+        reader_id = match.ct_id
+        if not _placeable(reader_id, readers=readers) or reader_id in owned:
+            continue
+        if match.confidence < min_confidence or match.typical_w <= 0.0:
+            continue
+        if not instants.get(entity_id):
+            continue
+        by_row.setdefault(reader_id, []).append(entity_id)
+
+    groups: list[PlacementGroup] = []
+    withheld_without_total: dict[str, list[str]] = {}
+    for reader_id in sorted(by_row):
+        entity_ids = sorted(by_row[reader_id])
+        if len(entity_ids) < 2:
+            continue
+        withheld_without_total.setdefault(reader_id, [])
+        components = _co_toggle_groups(
+            {
+                entity_id: _instant_array(instants[entity_id])
+                for entity_id in entity_ids
+            }
+        )
+        for component in components:
+            members = sorted(component)
+            if len(members) < 2:
+                continue
+            total_w = _group_total_w(
+                members,
+                reader_id=reader_id,
+                instants=instants,
+                observations=observations,
+            )
+            if total_w is None:
+                # The members fire together but no shared instant produced a
+                # usable measured step (a gap, or a confounded edge every time).
+                # Placing them anyway would credit the whole step to each one,
+                # which is the double count.  They are therefore refused with a
+                # reason that says the measurement is missing -- absent, not
+                # guessed (HB §18, DEC-19).
+                withheld_without_total[reader_id].extend(members)
+                continue
+            groups.append(
+                PlacementGroup(
+                    reader_id=reader_id,
+                    total_w=total_w,
+                    members=tuple(PlacementGroupMember(entity_id=e) for e in members),
+                    evidence=(
+                        f"{len(members)} fixtures co-toggle within {CO_TOGGLE_S:g} s and "
+                        "share one switch, so the row moved once by their total",
+                        f"measured together at {total_w:.1f} W on {reader_id!r}; "
+                        "the row never measured a member on its own",
+                        "the split between the members is not identifiable, so no "
+                        "individual wattage is reported (absent, not zero)",
+                    ),
+                )
+            )
+    groups.sort(key=lambda group: (group.reader_id, group.member_entity_ids))
+    return tuple(groups), {
+        reader_id: tuple(sorted(members))
+        for reader_id, members in withheld_without_total.items()
+        if members
+    }
+
+
+def _unmeasured_group_reason(reader_id: str, members: Sequence[str], *, entity_id: str) -> str:
+    """Why a co-toggling member with no measured group total is not placed.
+
+    The members fire together, so one step paid once exists in principle -- but no
+    transition produced a usable measurement of it (a gap on the row, or an edge
+    confounded by something else moving).  Crediting the whole step to each member
+    is the double count; guessing a total is fabrication.  Refused, with the
+    measurement named as missing (HB §18, DEC-19).
+    """
+    others = ", ".join(repr(other) for other in sorted(members) if other != entity_id)
+    return (
+        f"co-toggles with {others} on CT row {reader_id!r}, but no shared transition "
+        "produced a usable measured step, so neither a group total nor a member's "
+        "own wattage can be reported; declare the wiring by hand"
+    )
+
+
+def _group_reason(group: PlacementGroup, *, entity_id: str) -> str:
+    """Why one member of a co-toggling group was not placed as an individual.
+
+    A sentence, not a code: the panel renders placement refusals verbatim
+    (``withheldReason`` passes prose through), and the reason has to name the
+    group's own total so the user can see the measurement the members share.
+    The fixture's own id is left out of the "co-toggles with" list -- it is the
+    subject of the sentence, not one of its partners.
+    """
+    others = ", ".join(
+        repr(other) for other in group.member_entity_ids if other != entity_id
+    )
+    return (
+        f"co-toggles with {others} on CT row {group.reader_id!r}: the row moved "
+        f"once by their total of {group.total_w:.1f} W, so no member's own "
+        "wattage was measured; the group is reported as one measured load"
+    )
+
+
 def _ranked_matches_for_entity(
     report: CorrelationReport,
 ) -> dict[str, tuple[SwitchMatch, ...]]:
@@ -413,9 +763,9 @@ def plan_placements(
 
     ``min_confidence`` is the single configurable auto-place floor; its default
     is :data:`AUTO_PLACE_FLOOR`.  ``observations`` is the same transition set
-    ``report`` was built from, and is used only to recover the measured dimming
-    curve for a placed fixture.  Omitting it costs a dimmer its curve, never its
-    placement.
+    ``report`` was built from, and is used to recover the measured dimming curve
+    for a placed fixture and to establish co-toggling groups.  Omitting it costs a
+    dimmer its curve and a scene its group, never its placement.
     """
     owned = dict(owned_readers or {})
     known_entities = set(user_entities)
@@ -426,11 +776,54 @@ def plan_placements(
     ranked: dict[str, SwitchMatch] = {}
     unresolved: dict[str, str] = {}
 
+    # Fixtures that fire together on one row are one measured load, decided
+    # before anything is placed so a member can never also become a device.
+    # Grouping is a *consumer* decision, exactly as the tie and containment
+    # refusals are: ``correlate()`` still reports every member's own match
+    # (DEC-19).  The members' individual wattages are unknowable, so calling the
+    # group a group is the only honest answer -- placing each member at the whole
+    # step is the double count (CLAUDE.md invariants, HB §18, DEC-10).
+    groups, unmeasured = _co_toggle_placement_groups(
+        by_entity=by_entity,
+        readers=readers,
+        owned=owned,
+        known_entities=known_entities,
+        min_confidence=min_confidence,
+        observations=observations,
+    )
+    grouped_entities = {member.entity_id for group in groups for member in group.members}
+    for group in groups:
+        for member in group.members:
+            # A refusal, not an absence: dropping a fixture from ``accepted``
+            # without saying why is the silent drop this module forbids.  It is
+            # not ``unresolved`` either -- that means "the ranking found nothing
+            # strong enough", and here the evidence is strong; it simply measures
+            # the sum rather than the part.
+            refused[member.entity_id] = _group_reason(group, entity_id=member.entity_id)
+    for reader_id, members in unmeasured.items():
+        # Co-toggling fixtures whose shared step was never measured.  There is no
+        # group total to report and no member's own wattage was measured either,
+        # so they are refused -- placing them would credit the whole step to each
+        # one (HB §18, DEC-19).
+        for entity_id in members:
+            grouped_entities.add(entity_id)
+            refused[entity_id] = _unmeasured_group_reason(
+                reader_id, members, entity_id=entity_id
+            )
+
     for entity_id, hypotheses in by_entity.items():
         best = hypotheses[0]
         ranked[entity_id] = best
         reader_id = best.ct_id
         tied_note: str | None = None
+
+        if entity_id in grouped_entities:
+            # One physical event moved the row once, by the members' sum.  The
+            # group already reports that step as a group; placing this member
+            # here would credit the same watts a second time (CLAUDE.md
+            # invariants, HB §18, DEC-10).  The match stays in ``ranked`` -- it
+            # is what ranked the fixture -- but it never becomes a device.
+            continue
 
         if best.tied_with:
             # Not a weaker answer -- an *undecided* one.  Several readers moved
@@ -585,6 +978,7 @@ def plan_placements(
         refused=refused,
         ranked=ranked,
         unresolved=unresolved,
+        groups=groups,
     )
 
 
@@ -672,6 +1066,8 @@ __all__ = [
     "AUTO_DEVICE_PREFIX",
     "AUTO_PLACE_FLOOR",
     "Placement",
+    "PlacementGroup",
+    "PlacementGroupMember",
     "PlacementPlan",
     "ROLE_BRANCH",
     "ROLE_MAIN",

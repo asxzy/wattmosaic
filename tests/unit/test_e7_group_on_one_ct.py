@@ -405,3 +405,255 @@ def test_an_entity_in_no_group_has_no_group() -> None:
 
     assert _group_for(plan, "light.solo") is None
     assert _group_for(plan, "light.absent") is None
+
+
+# --------------------------------------------------------------------------
+# 8+: appended coverage for the consumer contract
+# --------------------------------------------------------------------------
+
+
+def test_a_grouped_member_is_reported_as_refused_with_the_group_total() -> None:
+    """Nothing is dropped silently: a grouped member's absence is explained.
+
+    ``accepted`` no longer holds it, so the only place the panel can say why is
+    the refusal map.  The reason is a sentence with the group's measured total in
+    it -- not a bare code -- because the panel renders it verbatim.
+    """
+    at = T0 + MINUTE * 20
+    end = at + MINUTE * 10
+
+    _, _, plan = _discover({"light.a": (at, end), "light.b": (at, end)}, [(at, end, 100.0)])
+
+    assert set(plan.refused) >= {"light.a", "light.b"}
+    for entity_id, other in (("light.a", "light.b"), ("light.b", "light.a")):
+        reason = plan.refused[entity_id]
+        assert "100.0 W" in reason, reason
+        # It names the fixtures it co-toggles with -- the subject of the
+        # sentence is this fixture, so it is not listed among its own partners.
+        assert other in reason, reason
+        assert f"'{entity_id}'" not in reason, reason
+    # A grouped member is not *unresolved*: the evidence is strong, it measures a
+    # sum.  Saying "the ranking found nothing" would be a different, false claim.
+    assert "light.a" not in plan.unresolved and "light.b" not in plan.unresolved
+
+
+def test_the_group_is_attributed_to_the_row_that_moved() -> None:
+    """A group names its reader, and every member names the same one."""
+    at = T0 + MINUTE * 20
+    end = at + MINUTE * 10
+
+    _, _, plan = _discover({"light.a": (at, end), "light.b": (at, end)}, [(at, end, 100.0)])
+
+    (group,) = plan.groups
+    assert group.reader_id == CT_ID
+    assert plan.group_for_entity("light.b") is group
+    assert plan.group_for_entity("light.solo_not_there") is None
+
+
+def test_group_members_are_ordered_independently_of_insertion() -> None:
+    """The member order is sorted, so two runs render the same names in the same places."""
+    at = T0 + MINUTE * 20
+    end = at + MINUTE * 10
+
+    _, _, forward = _discover(
+        {"light.a": (at, end), "light.m": (at, end), "light.z": (at, end)},
+        [(at, end, 90.0)],
+    )
+
+    ids = forward.group_for_entity("light.a").member_entity_ids
+    assert ids == ("light.a", "light.m", "light.z")
+    assert list(ids) == sorted(ids)
+    assert forward.accepted == ()
+
+
+def test_a_scene_member_is_absent_not_zero_in_the_group() -> None:
+    """Re-stated as a numeric guarantee: no member carries ``0.0`` or a share."""
+    at = T0 + MINUTE * 20
+    end = at + MINUTE * 10
+
+    _, _, plan = _discover(
+        {"light.a": (at, end), "light.b": (at, end), "light.c": (at, end)},
+        [(at, end, 125.0)],
+    )
+
+    group = plan.group_for_entity("light.b")
+    assert group is not None
+    assert group.total_w == 125.0
+    for member in group.members:
+        assert member.estimated_w is None
+        assert member.estimated_w != 0.0
+
+
+# --------------------------------------------------------------------------
+# The commonest install: a panel feed clamp and the branch clamp inside it.
+# --------------------------------------------------------------------------
+
+
+def _tied_scene_observations(
+    entities: tuple[str, ...],
+    *,
+    watts: float,
+    cycles: int = 3,
+) -> list:
+    """A scene on a branch, with the panel feed moving by the same watts.
+
+    Both rows step by ``watts`` because the branch is *inside* the feed, which is
+    what makes ``correlate()`` mark every member's best hypothesis a tie.
+    """
+    from wattmosaic_engine.ingestion.correlation import EntityObservation
+
+    main, branch = "ct_main", "ct_branch"
+    base = {main: 2000.0, branch: 300.0}
+    observations = []
+    for index in range(cycles):
+        on_at = T0 + MINUTE * (20 * index)
+        off_at = on_at + MINUTE * 10
+        up = {main: base[main] + watts, branch: base[branch] + watts}
+        for entity_id in entities:
+            observations.append(
+                EntityObservation(
+                    entity_id=entity_id,
+                    at=on_at,
+                    was_on=True,
+                    before_w=dict(base),
+                    after_w=dict(up),
+                )
+            )
+            observations.append(
+                EntityObservation(
+                    entity_id=entity_id,
+                    at=off_at,
+                    was_on=False,
+                    before_w=dict(up),
+                    after_w=dict(base),
+                )
+            )
+    return observations
+
+
+def _feed_and_branch():
+    return reader_roles(
+        [
+            {"endpoint_id": "ct_main", "kind": "panel_main", "scope": "panel_feed"},
+            {"endpoint_id": "ct_branch", "kind": "ct", "scope": "branch"},
+        ]
+    )
+
+
+def test_a_scene_on_a_branch_is_grouped_even_though_the_feed_sees_it_too() -> None:
+    """Two CTs, a scene: the feed and the branch move together.
+
+    Every member's best hypothesis is a **tie** with the panel feed, and the feed
+    can never hold a fixture.  Grouping has to resolve the row the planner
+    resolves -- prune the feed, group on the branch -- or the commonest install is
+    the one case with no answer at all: neither group nor placement, which is the
+    double count replaced by silence.
+    """
+    entities = ("light.a", "light.b")
+    observations = _tied_scene_observations(entities, watts=100.0)
+    report = correlate(
+        observations,
+        now=T0 + timedelta(days=1),
+        row_noise_w={"ct_main": 1.0, "ct_branch": 1.0},
+    )
+    # The evidence really is a tie, and the kernel still reports it: this is a
+    # consumer decision, not a re-measurement (DEC-19).
+    assert any(m.tied_with for m in report.matches), [
+        (m.entity_id, m.ct_id, m.tied_with) for m in report.matches
+    ]
+
+    plan = plan_placements(
+        report=report,
+        readers=_feed_and_branch(),
+        observations=observations,
+    )
+
+    assert plan.accepted == (), [(p.entity_id, p.reader_id, p.on_w) for p in plan.accepted]
+    (group,) = plan.groups
+    assert group.reader_id == "ct_branch", (
+        "the group must be reported on the row that can hold a fixture, never on "
+        f"the panel feed; got {group.reader_id!r}"
+    )
+    assert group.member_entity_ids == entities
+    assert group.total_w == 100.0, group.total_w
+
+
+def test_a_scene_of_three_on_a_tied_branch_is_still_one_group() -> None:
+    """The three-member case on the commonest install: still one component."""
+    entities = ("light.a", "light.b", "light.c")
+    observations = _tied_scene_observations(entities, watts=125.0)
+    report = correlate(
+        observations,
+        now=T0 + timedelta(days=1),
+        row_noise_w={"ct_main": 1.0, "ct_branch": 1.0},
+    )
+
+    plan = plan_placements(
+        report=report,
+        readers=_feed_and_branch(),
+        observations=observations,
+    )
+
+    assert plan.accepted == ()
+    (group,) = plan.groups
+    assert group.reader_id == "ct_branch"
+    assert group.member_entity_ids == entities
+    assert group.total_w == 125.0, group.total_w
+
+
+def test_co_toggling_members_with_no_measured_step_are_refused_not_placed() -> None:
+    """The last way to double count: know they group, but have no total to report.
+
+    Grouping is decided from timing, so it can fire even when the row never
+    produced a usable step at those instants (a gap, or an edge confounded every
+    time).  A group needs a number and there is none, so it is **not** a group --
+    and placing the members anyway would credit the whole step to each one. They
+    are refused with the missing measurement named: absent, never guessed
+    (HB §18, DEC-19).
+
+    Built directly against the helper because ``correlate`` cannot emit a match
+    without a measured step; this pins the branch that keeps that fact honest.
+    """
+    from wattmosaic_engine.disaggregation.auto_placement import (
+        _co_toggle_placement_groups,
+    )
+    from wattmosaic_engine.ingestion.correlation import EntityObservation, SwitchMatch
+
+    at = T0 + MINUTE * 20
+    observations = [
+        EntityObservation(
+            entity_id=entity_id,
+            at=at,
+            was_on=True,
+            before_w={"ct_living": BASE_W},
+            after_w={"ct_living": BASE_W},
+        )
+        for entity_id in ("light.a", "light.b")
+    ]
+    def _match(entity_id: str) -> SwitchMatch:
+        return SwitchMatch(
+            entity_id=entity_id,
+            ct_id=CT_ID,
+            confidence=0.9,
+            response_rate=1.0,
+            agreement=1.0,
+            typical_w=100.0,
+            strength=1.0,
+            specificity=1.0,
+            symmetry=1.0,
+            corroboration=1.0,
+        )
+
+    by_entity = {"light.a": (_match("light.a"),), "light.b": (_match("light.b"),)}
+
+    groups, unmeasured = _co_toggle_placement_groups(
+        by_entity=by_entity,
+        readers=reader_roles([{"endpoint_id": CT_ID, "kind": "ct", "scope": "branch"}]),
+        owned={},
+        known_entities=set(),
+        min_confidence=0.0,
+        observations=observations,
+    )
+
+    assert groups == ()
+    assert unmeasured == {CT_ID: ("light.a", "light.b")}

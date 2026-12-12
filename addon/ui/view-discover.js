@@ -911,13 +911,39 @@ const memberWatts = (member) => {
  */
 function discoverGroupsNote(groups) {
   if (!groups.length) return null;
-  const unidentified = groups.filter((group) => !groupIdentifiable(group));
+  const measured = groups.filter((group) => groupSource(group) === 'co_toggle');
+  const fitted = groups.filter((group) => groupSource(group) !== 'co_toggle');
+  const unidentified = fitted.filter((group) => !groupIdentifiable(group));
+  // A co-toggle group needs its own sentence: it is not a fit that failed to
+  // separate, it is a *measurement* that could never separate.  Reading it as an
+  // unidentified coefficient would describe better evidence as worse.
+  const measuredText = 'The fixtures switched together, so the CT moved once by their combined draw. That total is a measured step; no member has a wattage of its own, and the split is not invented. A group is evidence only and never becomes a device.';
+  if (measured.length && !fitted.length) {
+    return el('div', { class: 'notice', dataset: { tone: 'info' }, style: 'margin-bottom:12px' }, [
+      el('div', { class: 'banner-icon', 'aria-hidden': 'true' }, 'i'),
+      el('div', {}, [
+        el('strong', {}, 'Measured together'),
+        el('p', {}, `${measured.length === 1 ? 'This group was' : 'These groups were'} measured as one load. ${measuredText}`),
+      ]),
+    ]);
+  }
+  if (measured.length) {
+    // Two different claims in one section.  The measured groups are described
+    // as measurements, and the fit's groups keep their own note.
+    return el('div', { class: 'notice', dataset: { tone: 'info' }, style: 'margin-bottom:12px' }, [
+      el('div', { class: 'banner-icon', 'aria-hidden': 'true' }, 'i'),
+      el('div', {}, [
+        el('strong', {}, `${measured.length} measured together, ${fitted.length} from the aggregate fit`),
+        el('p', {}, `${measuredText} The other ${fitted.length === 1 ? 'group is' : 'groups are'} advisory evidence from the aggregate fit and never become devices either.`),
+      ]),
+    ]);
+  }
   if (!unidentified.length) {
     return el('p', { class: 'stat-hint' },
       'Every group here is marked identified by the aggregate fit, so its fitted draw is a separated coefficient rather than an unexplained aggregate. A group is advisory evidence only and never becomes a device.');
   }
-  const mixed = unidentified.length < groups.length;
-  const identifiedCount = groups.length - unidentified.length;
+  const mixed = unidentified.length < fitted.length;
+  const identifiedCount = fitted.length - unidentified.length;
   // The body describes what each badge means and what is on screen.  It never
   // claims a split that was measured, and it never claims the warning applies
   // to an identified row.  "Identified" is the engine's statement, not ours.
@@ -930,12 +956,12 @@ function discoverGroupsNote(groups) {
     : '';
   const body = mixed
     ? `The ${unidentified.length} ${unidentified.length === 1 ? 'group' : 'groups'} badged grouped ${unidentified.length === 1 ? 'has' : 'have'} no identified per-fixture wattage, so only the group total is shown. The ${identifiedCount} ${identifiedCount === 1 ? 'group' : 'groups'} badged identified ${identifiedCount === 1 ? 'carries' : 'carry'} a coefficient the aggregate fit separated. No group becomes a device.`
-    : `${groups.length === 1 ? 'This group has' : 'None of these groups has'} no identified per-fixture wattage, so only the group total is shown.${coToggle} No device is created.`;
+    : `${fitted.length === 1 ? 'This group has' : 'None of these groups has'} no identified per-fixture wattage, so only the group total is shown.${coToggle} No device is created.`;
   return el('div', { class: 'notice', dataset: { tone: 'warn' }, style: 'margin-bottom:12px' }, [
     el('div', { class: 'banner-icon', 'aria-hidden': 'true' }, 'i'),
     el('div', {}, [
       el('strong', {}, mixed
-        ? `Not individually identifiable for ${unidentified.length} of ${groups.length} groups`
+        ? `Not individually identifiable for ${unidentified.length} of ${fitted.length} groups`
         : 'Not individually identifiable'),
       el('p', {}, body),
     ]),
@@ -956,7 +982,12 @@ function identifiedTitle(soloW) {
 // "toggle together" when the row holds fewer than two of them -- there is
 // nothing to toggle with.  The honest claim is the absence of a separated
 // coefficient, so only the group total is shown.
-const groupedTitle = (members) => {
+const groupedTitle = (members, source = 'aggregate_fit') => {
+  if (source === 'co_toggle') {
+    return members.length > 1
+      ? 'The members switched together, so the row moved once by their sum; the total is that measured step and the split is not identifiable'
+      : 'The engine reported this group from a measured step, but only one fixture is named, so no split is claimed';
+  }
   if (members.length > 1) return 'The members toggle together; the split is not measured';
   if (members.length === 1) {
     return 'The engine did not report an identified coefficient for this fixture, so only the group total is shown';
@@ -964,13 +995,27 @@ const groupedTitle = (members) => {
   return 'The engine did not identify a per-fixture coefficient for this group, so only the group total is shown';
 };
 
+// Why this group exists, in one phrase.  A co-toggle group is *measured*: one
+// event moved the row once by the members' sum, so the total is a step, not a
+// fitted coefficient.  An aggregate-fit group is the long-window alternative and
+// carries R² statistics.  The two are never described as if they were the same
+// claim.
+const groupSource = (group) =>
+  group && group.source === 'co_toggle' ? 'co_toggle' : 'aggregate_fit';
+
 function discoverGroupRow(group) {
   const members = Array.isArray(group.members) ? group.members : [];
   const identified = groupIdentifiable(group);
-  const margin = group.r2_margin !== undefined && group.r2_margin !== null
+  const source = groupSource(group);
+  // R² statistics come from the aggregate fit and are absent -- ``null`` -- on a
+  // co-toggle group.  Reading them unconditionally would render "R² null" and a
+  // margin over a null distribution that was never computed (HB §18).
+  const margin = source === 'aggregate_fit' && group.r2_margin !== undefined && group.r2_margin !== null
     ? `${num(group.r2_margin, 2)} margin over null`
     : null;
-  const r2 = group.r2 !== undefined && group.r2 !== null ? `R² ${num(group.r2, 3)}` : null;
+  const r2 = source === 'aggregate_fit' && group.r2 !== undefined && group.r2 !== null
+    ? `R² ${num(group.r2, 3)}`
+    : null;
   const evidence = Array.isArray(group.evidence) ? group.evidence : [];
   // Only a *single-member* group may carry a per-member figure, and only when
   // the engine actually reported one.  The frozen contract sets
@@ -990,7 +1035,7 @@ function discoverGroupRow(group) {
         soloW !== null ? el('span', { class: 'discover-fact' }, 'group total') : null,
         identified
           ? badge('identified', 'ok', { title: identifiedTitle(soloW) })
-          : badge('grouped', 'warn', { title: groupedTitle(members) }),
+          : badge('grouped', 'warn', { title: groupedTitle(members, source) }),
       ]),
       el('div', { class: 'discover-meta' }, facts
         .map((fact) => el('span', { class: 'discover-fact' }, fact))),

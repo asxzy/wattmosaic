@@ -220,6 +220,48 @@ can be disaggregated later separately" case: a scene of six recessed lights is
 one regressor now, and splitting it later is a refinement of one group
 hypothesis rather than a re-discovery.
 
+### 3.1 Landed: the ranked path carries the co-toggle group
+
+The ranked path (`plan_placements`, which reads `report.matches`) now performs
+the grouping itself, and it is the only consumer that writes devices, so the
+answer a user sees for a scene is a **group**, not N placements:
+
+* **Membership is timing only**, through the existing
+  `group_fit._co_toggle_groups` union-find and the same constants the gate
+  path's `_withhold_co_toggling` guard uses: `CO_TOGGLE_S = 5 s` and
+  `CO_TOGGLE_SHARE = 0.8`. Transitive closure is deliberate -- a three-light
+  scene is one component, not a pair plus a singleton.
+* **The total is the measured step.** `PlacementGroup.total_w` is the median
+  absolute step on that row at the members' *shared* transitions. It is never
+  `sum(member.typical_w)`: that sum is the double count restated.
+* **A member's wattage is `None`.** The row moved once, by the sum, so no
+  member's own draw was measured. Absent, never `0` (HB §18, DEC-19).
+* **A grouped member is never placed**, and appending is the only change:
+  `PlacementPlan.groups` is additive, `correlate()` still reports every member's
+  match, and `SwitchMatch` is untouched. The refusal is reported in `refused`
+  with the group's own total, so nothing is dropped silently.
+* **A singleton is not a group.** One fixture alone is the ordinary single
+  placement; fixtures that switch at unrelated instants stay separate and place
+  individually at their own measured watts.
+* **Grouping uses the row the planner would write.** A scene on a branch also
+  moves the panel feed, so every member's best hypothesis is a *tie* and
+  `hypotheses[0]` is often the `main` row, which can never hold a fixture.
+  Grouping prunes the unplaceable rows exactly as the tie path does and groups on
+  the surviving branch. Skipping that step would give the commonest install
+  (feed clamp + branch clamp) no answer at all -- neither group nor placement,
+  which is the double count replaced by silence. Membership is also gated by the
+  same requirements placement has (identifiable, above the floor, not owned, not
+  already wired by a person), so a group never asserts a location the evidence
+  refuses.
+
+`discovery_api` carries the groups through as the `source: "co_toggle"` entries
+in the response's existing `groups` list, with `r2`/`r2_null_p95`/`r2_margin`
+`null` because no aggregate fit produced them, and with each grouped entity's
+`ranked[].typical_w` `null` so no ranked row claims the whole step. Tier B
+(`fit_shared_rows`) yields to any fixture the ranked path already grouped: the
+measured total is the stronger claim, and one fixture must not appear in two
+groups with two different numbers.
+
 ---
 
 ## 4. How the ranking reaches the matrix
