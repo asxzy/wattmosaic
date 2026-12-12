@@ -1145,6 +1145,13 @@ def _ranked_payload(plan: PlacementPlan) -> list[dict[str, Any]]:
                 # as one rather than as a confident row (design §8a R-3).
                 "identifiable": match.identifiable,
                 "tied_with": list(match.tied_with),
+                # Additive: readers whose steps this one strictly contains on the
+                # same transitions.  That is the measured signature of an ancestor
+                # -- the row is a superset of a real circuit -- so ``specificity``
+                # already discounts it.  Carrying the marker lets the panel say
+                # *why* a row ranked where it did (design §8a R-5).
+                "is_container": match.is_container,
+                "contained_readers": list(match.contained_readers),
                 "placed": entity_id in placed,
                 "reason": plan.refused.get(entity_id),
             }

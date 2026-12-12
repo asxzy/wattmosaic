@@ -57,7 +57,7 @@ from __future__ import annotations
 import math
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
@@ -175,6 +175,13 @@ TIE_TOL_W = 2.0
 #: reported as indistinguishable.  One contaminated transition should not break
 #: a genuine containment tie, but a load that sits outside the child and moves
 #: at most transitions is a real difference.
+#:
+#: The same share bounds the *containment* relation (design §8a R-5): one row
+#: contains another only when the two answered essentially the same transitions,
+#: because a row that answered a subset is weaker evidence rather than an
+#: ancestor.  Sharing the constant is deliberate -- "the same set of transitions"
+#: has one definition in this module, whether the steps are equal (a tie) or
+#: strictly ordered (containment).
 TIE_SHARE = 0.8
 
 #: Lower bound on the per-reader sigma used by the confidence-ranked path, in
@@ -326,7 +333,11 @@ class SwitchMatch:
     #: sigma``.  Aggregate, so repeating a small step on a noisy row raises the
     #: score instead of merely confirming a per-sample pass/fail.
     strength: float
-    #: How much larger this step is than other readers' steps at the same instants.
+    #: How much of this row's step nothing beneath it explains: ``1`` for a row
+    #: that contains no other reader, lower when it strictly contains one (the
+    #: extra watts belong to a load the contained row does not carry).  Not the
+    #: size of the step: being larger than a peer is evidence of an ancestor, not
+    #: of a specific load (design §8a R-5).
     specificity: float
     #: ON vs OFF step agreement; ``0.75`` (neutral) when only one direction was seen.
     symmetry: float
@@ -347,7 +358,23 @@ class SwitchMatch:
     #: measurement quality, not location.  A consumer must read
     #: :attr:`identifiable` before placing this match; place nothing when it is
     #: ``False`` (design §8a R-3, DEC-10, DEC-19).
+    #:
+    #: ``identifiability`` is the one component a tie may not claim, and it is
+    #: the one the contract uses for "which reader is this on".  ``None`` is
+    #: absent, never a fabricated 1.0 (HB §18, DEC-19).
     tied_with: tuple[str, ...] = ()
+    #: Readers whose steps this one *strictly contains* on the same transitions:
+    #: on every transition both answered, this row moved by more.  The empty
+    #: tuple is the ordinary case -- "no reader beneath this one was observed".
+    #:
+    #: It is a *containment relation*, not a penalty flag: the extra watts belong
+    #: to whatever the contained row does not carry, so this row is an ancestor
+    #: of a real circuit rather than the circuit itself (design §8a R-5).  The
+    #: score already reflects it -- ``specificity`` is discounted by the share of
+    #: this row's step that the largest contained rival explains -- and the
+    #: marker is carried so a consumer can say *why* a row ranked where it did
+    #: instead of re-deriving the relation from the raw watts.
+    contained_readers: tuple[str, ...] = ()
 
     @property
     def identifiable(self) -> bool:
@@ -360,6 +387,18 @@ class SwitchMatch:
         repository forbids (CLAUDE.md invariants, HB §18).
         """
         return not self.tied_with
+
+    @property
+    def is_container(self) -> bool:
+        """True when this row's step strictly contains another row's throughout.
+
+        That is the measured signature of an ancestor: on the same transitions,
+        this row moved by more than a reader beneath it, every time.  The extra
+        watts belong to something the contained row does not carry, so this row
+        is a *worse* attribution for the fixture than the row it contains
+        (design §8a R-5).
+        """
+        return bool(self.contained_readers)
 
 
 @dataclass(slots=True, frozen=True)
@@ -638,6 +677,115 @@ def _same_movement(left: Mapping[int, float], right: Mapping[int, float]) -> boo
         if larger - min(first, second) <= max(TIE_TOL_W, TIE_REL_TOL * larger):
             agreeing += 1
     return agreeing / max(len(left), len(right)) >= TIE_SHARE
+
+
+def _shared_transition_share(left: Mapping[int, float], right: Mapping[int, float]) -> float:
+    """Share of the two readers' answered transitions that both of them answered.
+
+    Measured against the *larger* set, so a reader that saw only part of the
+    history is weaker evidence rather than a candidate ancestor.  :data:`TIE_SHARE`
+    is the bar: "the same transitions" has one definition in this module, and a
+    tie (equal steps) and containment (strictly ordered steps) both rest on it.
+    """
+    if not left or not right:
+        return 0.0
+    shared = set(left) & set(right)
+    if not shared:
+        return 0.0
+    return len(shared) / max(len(left), len(right))
+
+
+def _strictly_greater(left: Mapping[int, float], right: Mapping[int, float]) -> bool:
+    """True when ``left`` moved by more than ``right`` on **every** shared transition.
+
+    "More" has to clear the same tolerance a tie respects: a difference of a
+    couple of watts, or of less than 20 %, is measurement disagreement rather
+    than a load that one row carries and the other does not.  A row that is only
+    *sometimes* larger is an independent load sharing an edge, not a container,
+    and is left to the strength term (design §8a R-5).
+    """
+    shared = set(left) & set(right)
+    if not shared:
+        return False
+    for index in shared:
+        larger, smaller = abs(left[index]), abs(right[index])
+        if larger - smaller <= max(TIE_TOL_W, TIE_REL_TOL * larger):
+            return False
+    return True
+
+
+def _contained_readers(
+    answered: Mapping[str, Mapping[int, float]],
+) -> dict[str, tuple[str, ...]]:
+    """``ct_id -> the readers whose steps it strictly contains``.
+
+    This is the *containment* relation: a parent CT carrying a child CT plus a
+    sibling steps by more than the child on every transition, while both
+    answered the same events.  The extra watts are a load the child does not
+    carry, so the parent is an ancestor of a real circuit rather than the
+    circuit itself (design §8a R-5, the strict form of the R-3 tie).
+
+    Nothing here reads topology -- ``correlate`` has only watts and timestamps --
+    so the relation is *measured*, never declared.  It is deliberately one-way:
+    only the larger row contains the smaller, never the reverse, which is what
+    keeps the relation from flattening genuinely unequal readers.
+    """
+    readers = sorted(answered)
+    out: dict[str, tuple[str, ...]] = {}
+    for outer in readers:
+        beneath = [
+            inner
+            for inner in readers
+            if inner != outer
+            and _shared_transition_share(answered[outer], answered[inner]) >= TIE_SHARE
+            and _strictly_greater(answered[outer], answered[inner])
+        ]
+        out[outer] = tuple(beneath)
+    return out
+
+
+def _containment_specificity(
+    typical_w: float,
+    contained: Sequence[str],
+    answered: Mapping[str, Mapping[int, float]],
+    credibility: Mapping[str, float],
+) -> float:
+    """How much of this row's step a row beneath it does **not** explain.
+
+    ``specificity`` answers "is this row the circuit the fixture is on, or the
+    container around it?".  The only evidence that separates the two from watts
+    alone is that a container moved by more than the row beneath it: the extra
+    watts belong to something the smaller row does not carry.
+
+    The score is therefore the *unexplained* share of this row's own step,
+    ``1 - explained / own``.  ``explained`` is the contained row's step weighted
+    by :func:`_aggregate_strength` -- how sure the pooled evidence is that the
+    contained step is a real load rather than jitter.  A contained step that sits
+    inside its own noise explains only the fraction of itself the evidence
+    supports, so a coincidence between an unrelated flicker and this row's step
+    does not turn this row into a "container" (design §8a R-5).
+
+    A row that contains nothing is fully specific (``1.0``) -- and, crucially, a
+    row that is itself *contained* by a bigger one is **not** penalised for the
+    bigger row's extra watts, because those are not this row's.  That asymmetry is
+    the fix: the old ``1 - other_median / typical`` penalised the smaller row by
+    the larger one's step, so exactly-right child rows scored ``0.0`` and their
+    containers scored high (design §8a R-5).
+
+    ``contained`` is the reader's :func:`_contained_readers` entry, so only a
+    rival the row *strictly* contains can lower the term.  When several are
+    contained, the largest credible one sets the floor on what is already
+    explained.
+    """
+    if typical_w <= 0.0:
+        return 0.0
+    if not contained:
+        return 1.0
+    explained = max(
+        _median(list(answered[inner].values())) * credibility.get(inner, 0.0)
+        for inner in contained
+    )
+    return max(0.0, 1.0 - explained / typical_w)
 
 
 def _count_pairs(
@@ -1192,6 +1340,13 @@ def _rank_matches(
     (:attr:`SwitchMatch.tied_with`) rather than separated by the sort key.  The
     evidence, not the score, decides that: a nested parent row scores lower than
     its child only because it jitters more (design §8a R-3).
+
+    Readers that moved *differently* but on the same transitions are a
+    containment relation, and it is measured before anything is scored
+    (:func:`_contained_readers`).  ``specificity`` then credits only the part of
+    a row's step that no smaller row beneath it explains, so a container is
+    never rewarded for being larger and the smaller row is never punished for
+    its parent's extra watts (design §8a R-5).
     """
     matches: list[SwitchMatch] = []
     for entity_id, entity_observations in by_entity.items():
@@ -1211,46 +1366,64 @@ def _rank_matches(
         )
         #: ``ct_id -> {transition index: absolute step}`` for the steps that moved
         #: in the switch's own direction.  Two rows carrying the same load show
-        #: the same matrix, which is what the tie marker is read from.
+        #: the same matrix, which is what the tie marker is read from; a row that
+        #: moved *more* on those same entries is what containment is read from.
         answered: dict[str, dict[int, float]] = {}
-        entity_matches: list[SwitchMatch] = []
+        #: Per-reader evidence, gathered before any score exists: the containment
+        #: relation is a property of the readers as a set, so no score can be
+        #: computed while it is still being discovered.
+        measured_rows: dict[str, _ReaderEvidence] = {}
         for ct_id in readers:
-            sigma = _row_sigma(noise.get(ct_id))
             expected, contrary, measured = _measured_steps(independent, ct_id)
             if measured == 0 or not expected:
                 # Never measured, or never once in the expected direction: there
                 # is no hypothesis to rank.  A zero-step reader lands here too,
                 # which keeps a device that draws nothing silent.
                 continue
-            right = len(expected)
             steps: dict[int, float] = {}
-            others: list[float] = []
             on_side: list[float] = []
             off_side: list[float] = []
             for index, observation in enumerate(independent):
                 delta = _step(observation.before_w, observation.after_w, ct_id)
                 if delta is None:
                     continue
-                for other in set(observation.before_w) & set(observation.after_w):
-                    if other == ct_id:
-                        continue
-                    peer = _step(observation.before_w, observation.after_w, other)
-                    if peer is not None:
-                        others.append(abs(peer))
                 if delta * (1.0 if observation.was_on else -1.0) <= 0.0:
                     continue
                 (on_side if observation.was_on else off_side).append(abs(delta))
                 steps[index] = abs(delta)
+            answered[ct_id] = steps
+            measured_rows[ct_id] = _ReaderEvidence(
+                expected=expected,
+                contrary=contrary,
+                measured=measured,
+                sigma=_row_sigma(noise.get(ct_id)),
+                on_side=on_side,
+                off_side=off_side,
+            )
+        contained = _contained_readers(answered)
+        ties = _tied_readers(answered) if len(answered) > 1 else {}
+        #: ``ct_id -> how sure the pooled evidence is that its step is a load``.
+        #: Used to discount what a contained row can *explain* of its container's
+        #: step: a step inside its own noise explains little, so an unrelated
+        #: flicker cannot make a row look like an ancestor.
+        credibility = {
+            ct_id: _aggregate_strength(item.expected, item.sigma)
+            for ct_id, item in measured_rows.items()
+        }
 
-            response_rate = right / measured
-            agreement = right / (right + contrary)
-            typical_w = _median(expected)
-            strength = _aggregate_strength(expected, sigma)
-            other_median = _median(others)
-            specificity = 1.0 if other_median <= 0.0 else max(0.0, 1.0 - other_median / typical_w)
-            on_w = abs(_median(on_side))
-            off_w = abs(_median(off_side))
-            if on_side and off_side and max(on_w, off_w) > 0.0:
+        entity_matches: list[SwitchMatch] = []
+        for ct_id, evidence in measured_rows.items():
+            right = len(evidence.expected)
+            response_rate = right / evidence.measured
+            agreement = right / (right + evidence.contrary)
+            typical_w = _median(evidence.expected)
+            strength = _aggregate_strength(evidence.expected, evidence.sigma)
+            specificity = _containment_specificity(
+                typical_w, contained[ct_id], answered, credibility
+            )
+            on_w = abs(_median(evidence.on_side))
+            off_w = abs(_median(evidence.off_side))
+            if evidence.on_side and evidence.off_side and max(on_w, off_w) > 0.0:
                 symmetry = min(on_w, off_w) / max(on_w, off_w)
             else:
                 symmetry = 0.75
@@ -1259,7 +1432,7 @@ def _rank_matches(
             # substantial evidence and three cycles saturate -- what matters is
             # that a burst of reports adds nothing.
             agreed_rows = [
-                (observation.was_on, {ct_id} if index in steps else set())
+                (observation.was_on, {ct_id} if index in answered[ct_id] else set())
                 for index, observation in enumerate(independent)
             ]
             pairs = _count_pairs(agreed_rows, ct_id)
@@ -1272,7 +1445,6 @@ def _rank_matches(
                 * (0.6 + 0.4 * symmetry)
                 * (0.55 + 0.45 * corroboration)
             )
-            answered[ct_id] = steps
             entity_matches.append(
                 SwitchMatch(
                     entity_id=entity_id,
@@ -1285,23 +1457,36 @@ def _rank_matches(
                     specificity=specificity,
                     symmetry=symmetry,
                     corroboration=corroboration,
-                    measured_transitions=measured,
+                    measured_transitions=evidence.measured,
+                    tied_with=ties.get(ct_id, ()),
+                    contained_readers=contained[ct_id],
                 )
             )
-        if len(answered) > 1:
-            ties = _tied_readers(answered)
-            entity_matches = [
-                match if not ties.get(match.ct_id) else _with_ties(match, ties[match.ct_id])
-                for match in entity_matches
-            ]
         matches.extend(entity_matches)
     matches.sort(key=lambda m: (-m.confidence, m.entity_id, m.ct_id))
     return tuple(matches)
 
 
-def _with_ties(match: SwitchMatch, tied_with: tuple[str, ...]) -> SwitchMatch:
-    """A copy of ``match`` carrying the readers it cannot be told apart from."""
-    return replace(match, tied_with=tied_with)
+@dataclass(slots=True, frozen=True)
+class _ReaderEvidence:
+    """One reader's measured response to one entity, before it is scored.
+
+    Gathered in a first pass so the containment relation between readers can be
+    measured as a property of the *set* rather than inferred while each row is
+    scored in isolation (design §8a R-5).
+    """
+
+    #: Steps in the switch's own direction, signed positive, one per transition.
+    expected: list[float]
+    #: Transitions with a finite step in the *wrong* direction.
+    contrary: int
+    #: Transitions with a finite reading on both sides -- the honest denominator.
+    measured: int
+    #: The divisor this reader's steps are judged against, in watts.
+    sigma: float
+    #: Steps on the ON and OFF transitions separately, for the symmetry term.
+    on_side: list[float]
+    off_side: list[float]
 
 
 def _withhold_co_toggling(

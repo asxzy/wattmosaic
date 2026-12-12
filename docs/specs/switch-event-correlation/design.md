@@ -1,9 +1,11 @@
 # Switch-event correlation: confidence ranking, not gate filtering
 
-Status: **partially implemented (rev 3)** — the ranked path landed *additively*:
+Status: **partially implemented (rev 4)** — the ranked path landed *additively*:
 `correlate()` now returns `report.matches` (`SwitchMatch`, sorted by descending
 `confidence`) alongside the unchanged gate output (`candidates`, `unresolved`).
-The gates still drive placement, and §9 step 0 (R-1/R-2/R-3 from §8a) is next.
+The gates still drive placement, and §9 step 0 (R-1/R-2/R-3/R-5 from §8a) is
+landed: a tie is expressed, and a row that *contains* another is never rewarded
+for being larger.
 Owner: unassigned. Applies on top of contract 3.0 (`CONTRACT_VERSION = "3.0.0"`).
 Supersedes rev 1 and rev 2.
 
@@ -115,7 +117,7 @@ saturating, so no single axis can dominate and there is no cliff anywhere.
 response_rate   = pairs_with_response / pairs
 agreement       = right_direction / (right_direction + wrong_direction)
 strength        = 1 − exp(−typical_w / (4σ))                  # 0.63 at 4σ, 0.98 at 16σ
-specificity     = 1 − other_median / typical_w                 # 0 when tied, →1 when alone
+specificity     = 1 − contained_w / typical_w                    # 1 unless it contains another row (§8a R-5)
 symmetry        = min(|on|,|off|) / max(|on|,|off|)            # 0.5 default when unmeasured
 corroboration   = 1 − exp(−pairs / 2)                          # 0.39 at 1 pair, 0.95 at 6
 
@@ -489,9 +491,11 @@ state, and the 0.5 offset means its total influence is only 2× (0.5 → 1.0):
 | fixture alone, main CT only | 1.00 |
 
 It also cannot distinguish "genuinely alone" from "nothing else is metered".
-It is not useless — it is the term that will catch R-3 once containment is
-expressed — but on its own it is a weak axis and should not be described as the
-discriminator it was meant to be.
+R-5 (§8a) replaced its *size* comparison with a measured containment relation, so
+it now discriminates exactly where it can be right — a row that contains another
+— while staying at 1.00 in the quiet-house cases above. It is still not a
+discriminator for "nothing else is metered", and it should not be described as
+one.
 
 ### S-3 (minor) Unknown noise is treated as *very quiet*
 
@@ -540,6 +544,93 @@ row — every device really is downstream of it — but it means a ranked list a
 cannot tell a main row from a dedicated circuit. Resolving that is the group /
 containment work (§3b), not a scoring tweak.
 
+### R-5 (blocker) `specificity` rewarded a container for being larger
+
+Found by probing R-3's own fix. The tie marker fires only when two rows step by
+*the same* watts. A parent row normally steps by **more**, because it contains
+the child plus its siblings, so the tie never fires and the parent wins the
+ranking outright. Measured at `0743fe2` with a fixture alone on `ct_child` at
+15 W and a 30 W sibling switched on the same scene on `ct_parent`:
+
+| row | conf | `typical_w` | strength | `specificity` | symmetry | corroboration |
+|---|---:|---:|---:|---:|---:|---:|
+| `ct_parent` | 0.783 | 45 | 1.000 | 0.667 | 1.000 | 0.865 |
+| `ct_child` | 0.470 | 15 | 1.000 | **0.000** | 1.000 | 0.865 |
+
+`specificity = 1 − other_median / typical_w` rewards being *bigger than the row
+it is compared with*, which is the signature of a container, not of a specific
+load:
+
+* child: `typical=15`, peer (parent) `=45` → `1 − 45/15` clamps to **0.0**
+* parent: `typical=45`, peer (child) `=15` → `1 − 15/45` = **0.667**
+
+The child is exactly right and scores zero; the parent is wrong by 3× and scores
+0.667. `strength`, `symmetry` and `corroboration` are identical for both rows, so
+this is the **only** differentiating term — and it is inverted. No calibration
+fixes an inverted comparison: `plan_placements` placed **45 W on a 15 W fixture**,
+on the parent row. That is over-attribution — not the nested double count R-3
+prevents, but the same class of wrong number.
+
+**Fix — specificity scores what the row does *not* contain.** The tie is
+generalised into a *containment relation*, measured the only way `correlate()`
+can measure it (it sees watts and timestamps, never topology):
+:func:`_contained_readers` reports, for each reader, the rivals whose steps it
+**strictly** exceeded on every shared transition while both answered essentially
+the same events (the existing `TIE_SHARE`). A row that is only sometimes larger
+is an independent load sharing an edge, not a container, and is left to
+`strength`. The term is then the unexplained share of the row's own step:
+
+```
+specificity = 1 − (contained_step × strength(contained)) / typical_w
+```
+
+with `1.0` when the row contains nothing. `strength(contained)` weights the
+contained row's step by how sure the pooled evidence is that it is a real load, so
+an unrelated flicker inside its own noise cannot make a neighbour look like an
+ancestor.
+
+The asymmetry is the fix. A row that contains nothing is fully specific; a row
+that is itself *contained* is **not** penalised for its parent's extra watts,
+because those are not its load. The old term penalised the smaller row by the
+larger one's step, which is exactly backwards.
+
+Measured after, same fixture:
+
+| row | conf | `typical_w` | strength | `specificity` | contained |
+|---|---:|---:|---:|---:|---|
+| `ct_child` | 0.939 | 15 | 1.000 | **1.000** | — |
+| `ct_parent` | 0.783 | 45 | 1.000 | 0.667 | `ct_child` |
+
+`plan_placements` now places **15 W on `ct_child`**. The relation is carried on
+the match as `SwitchMatch.contained_readers` (defaulted, plus the `is_container`
+property), and `_ranked_payload` reports it, so a consumer can say *why* a row
+ranked where it did instead of re-deriving it from raw watts.
+
+Three guards, all pinned in `tests/unit/test_e6_containment_ranking.py`:
+
+* **anti-flattening.** A row is only discounted by what a rival's step explains,
+  and only that rival is required to answer the same events. The R-3 case of a
+  60 W parent against a 15 W child still orders strictly and still places the
+  parent (0.793 vs 0.523); a 60 W step against a 3 W trickle still places the
+  60 W row (0.924 vs 0.747). The *smaller* row never wins by being small.
+* **coverage is not containment.** A row that answered fewer transitions is
+  weaker evidence, not a child, so a change-only channel cannot turn every
+  complete row into a "container" (`TIE_SHARE`, shared with the tie).
+* **a main row is still refused.** A whole-house row contains every branch, so it
+  can legitimately rank first (measured: `ct_main` 0.917 vs a 6 W branch's 0.646
+  on the same scene). `plan_placements` refuses it by role — "measures the whole
+  installation" — and its 60 W total is never credited to the fixture.
+* **the genuinely ambiguous case refuses.** A sibling *inside* measurement
+  tolerance (15 W fixture on the child, 17 W on the parent) is not a measurable
+  containment, so it stays a tie: both rows score 0.939, neither is marked as a
+  container, and `plan_placements` refuses with "moved identically … cannot tell
+  which of them carries the load". Placing either would be a guess, and placing
+  the parent's 17 W would credit the sibling to this fixture (HB §18).
+
+Two values are deliberately *not* changed: `tied_with` (the equal case, still the
+consumer's hard gate) and the planner's `ROLE_MAIN` refusal. R-5 adds a relation,
+it does not weaken either guarantee.
+
 ---
 
 ## 9. Implementation order
@@ -549,7 +640,12 @@ containment work (§3b), not a scoring tweak.
    `_independent_transitions` / `_count_pairs` with the gate path; R-3 expresses
    an honest tie (`SwitchMatch.tied_with`) instead of breaking it on a string
    comparison, and `plan_placements` refuses to place a tied match. R-3's marker
-   is the mechanism §3b reuses, as planned.
+   is the mechanism §3b reuses, as planned. **R-5** then replaced the
+   size-comparison in `specificity` with a measured *containment* relation
+   (`SwitchMatch.contained_readers`): a row that strictly contains another on the
+   same transitions is an ancestor, not the load, and is discounted by what the
+   contained row explains. The tie is the equal case and containment the superset
+   case of the same relation, so §3b builds on one notion, not two.
 1. `correlate()` had already landed (additively) returning ranked `matches` from
    `_rank_matches()` while `candidates` / `unresolved` keep the gate output
    byte-identical.
