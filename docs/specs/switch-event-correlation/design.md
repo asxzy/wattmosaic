@@ -459,6 +459,33 @@ rather than the specificity it measured (which stays high precisely because the
 tied rows' steps cancel out of its median); `_ranked_payload` carries
 `identifiable` and `tied_with` so the panel can present the set.
 
+**A tie is pruned by placeability before it is reported as ambiguous.** R-3
+forbids placing one of several rows that moved identically *when more than one of
+them could carry the load*. A row the planner is barred from writing was never a
+candidate, so calling it a rival asks the user to declare by hand the one thing
+the roles already declare. The commonest install makes this visible: one
+`main`/`panel_feed` clamp on the feed and one `branch` clamp on the fixture's
+circuit. The branch is *inside* the feed, so both rows move by exactly the same
+watts on every toggle and `correlate()` marks them tied — correct evidence, and
+unchanged, because the kernel reads no roles. The consumer then prunes from the
+tie every row it could never place (undeclared in `readers`, `main`/`panel_feed`,
+non-branch) using the same role gate that already refuses such a row by name:
+
+| placeable rows left after the prune | outcome |
+|---|---|
+| one | it places at **its own** measured step, and the placement evidence names the pruned row as the declared whole-installation row (the feed's total is never credited) |
+| two or more | the R-3 refusal verbatim, with `unresolved` set — the evidence really cannot decide |
+| none | the existing role refusal ("measures the whole installation" / "not a load row") |
+
+This is the same pruning `_anchored_by_role` already applies to an open
+containment pair, not a second mechanism, and it is driven by `readers` rather
+than by assuming roles exist: a tie no declared role explains is not pruned at
+all, so it keeps the R-3 refusal instead of a guess. Two tied branch rows are
+untouched — that is R-3's guarantee, and a row that *can* be placed is always a
+rival. Measured before and after in `tests/unit/test_e6_main_row_tie.py`: main
+60 W + branch 60 W went from `REFUSED "…moved identically… declare the wiring by
+hand"` to `ct_branch` placed at 60 W, while two tied branch rows still refuse.
+
 §3b reuses `tied_with` as its per-row marker: "these rows moved together" is the
 same fact there, and the group hypothesis is the pooled form of the same
 non-identifiability.

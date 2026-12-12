@@ -234,3 +234,136 @@ def test_a_role_free_tie_is_unchanged() -> None:
     assert plan.accepted == (), (
         f"placed {[(p.reader_id, p.on_w) for p in plan.accepted]!r} with no roles"
     )
+
+
+def test_the_surviving_row_places_even_when_the_main_row_sorts_first() -> None:
+    """The prune must not depend on which tied row won the alphabetical sort.
+
+    A tie is broken on ``ct_id``, so whether the ``main`` row or the branch comes
+    first is a spelling accident.  When the ``main`` row sorts first it is still
+    the row that cannot be placed, and the branch is still the answer.
+    """
+    main = "ct_a_main"  # sorts before the branch on purpose
+    report = correlate(
+        cycles({main: WAIT_W, BRANCH: WAIT_W}, base={main: 2000.0, BRANCH: 300.0}),
+        now=NOW,
+        row_noise_w={main: 1.0, BRANCH: 1.0},
+    )
+    assert report.matches[0].ct_id == main, (
+        f"this fixture is meant to rank the main row first, got "
+        f"{[(m.ct_id, round(m.confidence, 3)) for m in report.matches]}"
+    )
+
+    plan = plan_placements(
+        report=report,
+        readers=reader_roles(
+            [
+                {"endpoint_id": main, "kind": "panel_main", "scope": "panel_feed"},
+                {"endpoint_id": BRANCH, "kind": "ct", "scope": "branch"},
+            ]
+        ),
+    )
+
+    assert [placement.reader_id for placement in plan.accepted] == [BRANCH], (
+        f"placed {[(p.reader_id, p.on_w) for p in plan.accepted]!r}; "
+        f"refused={dict(plan.refused)!r}"
+    )
+    assert plan.accepted[0].on_w == pytest.approx(WAIT_W)
+
+
+def test_the_placement_credits_the_survivors_own_step_not_the_pruned_rows() -> None:
+    """Pruning removes a rival; it never makes the two numbers interchangeable.
+
+    Two rows move "identically" within the tie tolerance, so their medians are
+    close but not the same.  What is written is the surviving row's own measured
+    step, because the pruned row's is the aggregate the role gate exists to keep
+    out of a fixture.
+    """
+    main = "ct_a_main"
+    branch_w = 56.0
+    report = correlate(
+        cycles({main: WAIT_W, BRANCH: branch_w}, base={main: 2000.0, BRANCH: 300.0}),
+        now=NOW,
+        row_noise_w={main: 1.0, BRANCH: 1.0},
+    )
+    by_ct = {match.ct_id: match for match in report.matches}
+    assert by_ct[BRANCH].tied_with == (main,), (
+        f"this fixture is meant to be a tie, got {by_ct[BRANCH].tied_with!r}"
+    )
+
+    plan = plan_placements(
+        report=report,
+        readers=reader_roles(
+            [
+                {"endpoint_id": main, "kind": "panel_main", "scope": "panel_feed"},
+                {"endpoint_id": BRANCH, "kind": "ct", "scope": "branch"},
+            ]
+        ),
+    )
+
+    assert plan.accepted, f"nothing placed; refused={dict(plan.refused)!r}"
+    placement = plan.accepted[0]
+    assert placement.reader_id == BRANCH
+    # The branch's own median (56 W), not the feed's (60 W).
+    assert placement.on_w == pytest.approx(branch_w, abs=1.0)
+
+
+def test_a_tie_between_two_unplaceable_rows_keeps_the_role_refusal() -> None:
+    """With nothing placeable left, the role gate refuses -- not the ambiguity.
+
+    A ``main`` row and a plug can move together, and neither is a circuit a
+    fixture may be placed on.  The truthful answer is the role refusal ("measures
+    the whole installation"), not "declare the wiring by hand": there is no wiring
+    to declare that would make either row usable.
+    """
+    report = correlate(
+        cycles({MAIN: WAIT_W, "plug_x": WAIT_W}, base={MAIN: 2000.0, "plug_x": 80.0}),
+        now=NOW,
+        row_noise_w={MAIN: 1.0, "plug_x": 1.0},
+    )
+
+    plan = plan_placements(
+        report=report,
+        readers=reader_roles(
+            [
+                {"endpoint_id": MAIN, "kind": "panel_main", "scope": "panel_feed"},
+                {"endpoint_id": "plug_x", "kind": "plug", "scope": "plug"},
+            ]
+        ),
+    )
+
+    assert plan.accepted == ()
+    # Whichever of the two rows ranks first, the role gate states the role.
+    assert "measures the whole installation" in plan.refused[ENTITY] or (
+        "is not a load row" in plan.refused[ENTITY]
+    ), plan.refused[ENTITY]
+
+
+def test_a_tie_with_two_branches_and_a_main_still_refuses() -> None:
+    """Pruning the ``main`` row must not resolve a tie that still has two rivals.
+
+    Three rows move by the same watts: a feed and two branches.  Removing the feed
+    leaves two branch rows, which is exactly the R-3 case that must keep refusing
+    -- and the message still names the rows that moved identically.
+    """
+    other = "ct_branch2"
+    report = correlate(
+        cycles(
+            {MAIN: WAIT_W, BRANCH: WAIT_W, other: WAIT_W},
+            base={MAIN: 2000.0, BRANCH: 300.0, other: 150.0},
+        ),
+        now=NOW,
+        row_noise_w={MAIN: 1.0, BRANCH: 1.0, other: 1.0},
+    )
+
+    plan = plan_placements(
+        report=report,
+        readers=feed_and_branch() | {other: "branch"},
+    )
+
+    assert plan.accepted == (), (
+        f"a tie between two placeable rows was guessed onto "
+        f"{[(p.reader_id, p.on_w) for p in plan.accepted]!r}"
+    )
+    assert ENTITY in plan.unresolved
+    assert "moved identically" in plan.refused[ENTITY]

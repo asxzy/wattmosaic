@@ -271,6 +271,68 @@ def _anchored_by_role(
     return any(readers.get(ct_id) == ROLE_MAIN for ct_id in match.contained_by)
 
 
+def _placeable(ct_id: str, *, readers: Mapping[str, str]) -> bool:
+    """True when the planner may ever write a fixture on ``ct_id``.
+
+    This is the role gate of :func:`plan_placements` steps 3-4 in one predicate:
+    the row has to be declared (a row absent from ``readers`` cannot be checked,
+    so it is never assumed placeable) and it has to be a ``branch`` circuit.  A
+    ``main``/``panel_feed`` row measures the whole installation and a plug or
+    appliance monitor is not a circuit, so neither can hold a fixture -- and
+    neither can be credited one (the nested-CT double count, design §8a R-3).
+
+    It exists so "a row that cannot be placed is not a rival" is one rule rather
+    than a special case per refusal: the tie path prunes with it before calling
+    a tie ambiguous, and the role gate below refuses with the same predicate's
+    words.
+    """
+    return readers.get(ct_id) == ROLE_BRANCH
+
+
+def _role_phrase(ct_ids: Sequence[str], *, readers: Mapping[str, str]) -> str:
+    """Human-readable reason a set of rows cannot be placed, for the evidence.
+
+    Shown, never parsed.  A row the planner is barred from writing is barred for
+    one of three reasons and they read very differently to a person ("measures the
+    whole installation" is the two-CT install; "no longer exists" is a stale
+    report), so the phrase names the role from ``readers`` rather than saying
+    "not placeable".
+    """
+    parts: list[str] = []
+    for ct_id in ct_ids:
+        role = readers.get(ct_id)
+        if role is None:
+            parts.append(f"{ct_id!r} (no longer exists)")
+        elif role == ROLE_MAIN:
+            parts.append(f"{ct_id!r} (the declared whole-installation row)")
+        else:
+            parts.append(f"{ct_id!r} (not a load row)")
+    return ", ".join(parts)
+
+
+def _tie_closure(
+    best: SwitchMatch,
+    hypotheses: Sequence[SwitchMatch],
+) -> tuple[str, ...]:
+    """Every row that moved identically with ``best``, following the relation.
+
+    The tie is measured pairwise, and pairwise agreement is not transitive: with
+    real jitter two rows can each agree with a third while disagreeing with each
+    other by more than the tolerance.  Pruning has to see the whole group, or a
+    chain could be split by removing one row and leave two rows that still cannot
+    be told apart looking like a single answer (design §8a R-3).
+    """
+    ties: dict[str, tuple[str, ...]] = {item.ct_id: item.tied_with for item in hypotheses}
+    seen = [best.ct_id]
+    pending = [best.ct_id]
+    while pending:
+        for rival in ties.get(pending.pop(), ()):
+            if rival not in seen:
+                seen.append(rival)
+                pending.append(rival)
+    return tuple(seen)
+
+
 def _ranked_matches_for_entity(
     report: CorrelationReport,
 ) -> dict[str, tuple[SwitchMatch, ...]]:
@@ -321,6 +383,18 @@ def plan_placements(
          or two independent circuits switched by one scene.  Only a declared
          ``main``/``panel_feed`` anchor settles it (design §8a R-6);
 
+       A tie is a set of *candidate rows*, though, and step 3 bars some rows
+       outright.  So before the tie is called ambiguous, the rows the planner
+       could never write (:func:`_placeable`: undeclared, ``main``/``panel_feed``,
+       or ``other``) are pruned from it.  One placeable row left means the tie was
+       never a choice between usable hypotheses -- the ordinary two-CT install,
+       where a ``main`` clamp and the ``branch`` inside it move together -- and
+       the branch places at its own measured watts.  Two or more placeable rows
+       keep the refusal verbatim: that is R-3's guarantee.  So does a tie no
+       declared role explains -- nothing can be pruned there, so the ordinary
+       refusal stands rather than a guess.  ``correlate`` still reports the tie
+       either way; it reads no roles (DEC-19);
+
     1. **the auto-place floor** -- ``confidence >= min_confidence``.  A weaker
        hypothesis is ranked and reported, never written (OPEN-1);
     2. **the reader still exists** in ``readers``;
@@ -356,6 +430,7 @@ def plan_placements(
         best = hypotheses[0]
         ranked[entity_id] = best
         reader_id = best.ct_id
+        tied_note: str | None = None
 
         if best.tied_with:
             # Not a weaker answer -- an *undecided* one.  Several readers moved
@@ -365,15 +440,60 @@ def plan_placements(
             # module exists to prevent, and the user can declare the wiring by
             # hand.  Reported as both refused (this run declined to write it) and
             # unresolved (the evidence does not identify a row).
-            rivals = ", ".join(repr(ct_id) for ct_id in best.tied_with)
-            reason = (
-                f"CT rows {reader_id!r} and {rivals} moved identically on the same "
-                "transitions, so this evidence cannot tell which of them carries "
-                "the load; declare the wiring by hand"
-            )
-            unresolved[entity_id] = reason
-            refused[entity_id] = reason
-            continue
+            #
+            # But a tie is a set of *candidate rows*, and a row the planner is
+            # forbidden to write was never a candidate: the commonest install is
+            # one ``main``/``panel_feed`` clamp plus one ``branch`` clamp, and the
+            # branch inside the feed moves by exactly the feed's watts, so the two
+            # tie on every fixture on that branch.  The ``main`` row can never hold
+            # a fixture (step 3 refuses it by name and its total is never
+            # credited), so pruning it leaves one hypothesis and no ambiguity --
+            # the same pruning ``_anchored_by_role`` already applies to an open
+            # containment pair (design §8a R-3).
+            #
+            # The pruning is driven by ``readers`` and nothing else, and the two
+            # cases with nothing to prune are both left exactly as they were: with
+            # no roles declared nothing is placeable and the ordinary role refusal
+            # below stands (no guess); with two placeable rows the R-3 refusal is
+            # reproduced verbatim.  That is the guarantee this must not weaken.
+            candidates = _tie_closure(best, hypotheses)
+            placeable = [ct_id for ct_id in candidates if _placeable(ct_id, readers=readers)]
+            # A tie no *declared* role explains is not pruned at all: this is the
+            # one case where the old refusal is the whole answer, and it must not
+            # be replaced by a role message about a row nobody described.
+            declared = any(ct_id in readers for ct_id in candidates)
+            if len(placeable) > 1 or not declared:
+                # R-3 unchanged: two or more rows that could carry the load moved
+                # identically, so the history genuinely does not identify one.
+                rivals = ", ".join(repr(ct_id) for ct_id in candidates[1:])
+                reason = (
+                    f"CT rows {reader_id!r} and {rivals} moved identically on the same "
+                    "transitions, so this evidence cannot tell which of them carries "
+                    "the load; declare the wiring by hand"
+                )
+                unresolved[entity_id] = reason
+                refused[entity_id] = reason
+                continue
+            # The top match is broken alphabetically, so the row that survives the
+            # prune is often *not* ``hypotheses[0]``: a ``main`` row can sort ahead
+            # of the very branch that is the answer.  Place on the surviving row's
+            # own match, at its own step -- never the pruned row's number, which is
+            # the whole-installation aggregate this gate exists to keep out.
+            survivor = next((item for item in hypotheses if item.ct_id in placeable), None)
+            if len(placeable) == 1 and survivor is not None:
+                best = survivor
+                ranked[entity_id] = best
+                reader_id = best.ct_id
+                unplaceable = [ct_id for ct_id in candidates if ct_id not in placeable]
+                tied_note = (
+                    "the tied rival "
+                    f"{_role_phrase(unplaceable, readers=readers)} moved identically on "
+                    "the same transitions, but a row that cannot be placed is not a rival"
+                )
+            # Otherwise nothing in the tie can be placed at all, and the flow falls
+            # through to the ordinary role gate, which refuses with the truthful
+            # reason for this row ("measures the whole installation" / "is not a
+            # load row") instead of an ambiguity between rows that are all barred.
 
         if best.containment_open and not _anchored_by_role(best, readers=readers):
             # Two rows stepped by *different* watts on the same transitions.  That
@@ -453,6 +573,7 @@ def plan_placements(
                     f"{best.agreement:.0%} of the times it was measured",
                     f"{best.response_rate:.0%} of its transitions moved this row",
                     f"measured {best.typical_w:.2f} W",
+                    *((tied_note,) if tied_note else ()),
                 ),
                 name=label_for.get(entity_id) or None,
                 match=best,
