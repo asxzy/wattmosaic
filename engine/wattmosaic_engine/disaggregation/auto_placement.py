@@ -989,12 +989,12 @@ def _curve_for_entity(
 ) -> tuple[tuple[float, float], ...] | None:
     """The relative dimming curve for one placed fixture, or ``None``.
 
-    :class:`SwitchMatch` carries no curve: the ranking scores *whether* this row
-    answered, and a per-level curve is a property of the transitions, not of the
-    score.  So the curve is recovered from the same observations the report was
-    built from, using the kernel's own ``_dimming_curve`` (a measured point per
-    off-transition that reported a level) so the two cannot disagree about what
-    a dimmer is.
+    :class:`SwitchMatch` now carries the measured ``(level, watts)`` curve, but
+    the *placement* needs it in ``fraction_of_full_on`` form -- the shape the
+    panel and the learned model consume.  So the curve is converted here with
+    the kernel's own :func:`relative_dimming_curve` over :func:`_dimming_curve`
+    (a measured point per off-transition that reported a level), so the two
+    cannot disagree about what a dimmer is.
     """
     mine = [item for item in observations if item.entity_id == entity_id]
     if not mine:

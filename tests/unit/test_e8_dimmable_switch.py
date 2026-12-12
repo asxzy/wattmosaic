@@ -55,6 +55,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from wattmosaic_engine.disaggregation.auto_placement import (
     plan_placements,
     reader_roles,
@@ -321,3 +322,169 @@ def test_a_plain_switch_is_unaffected_by_the_dimmer_rule() -> None:
         f"a plain switch reports no level, so it cannot have a curve; got "
         f"{placement.dimming_curve!r}"
     )
+
+
+# --------------------------------------------------------------------------
+# 5: appended -- the rule itself, and the paths that share it.
+#
+# These are additive coverage for the fix above; the contract tests are the
+# five above them and are unmodified.
+# --------------------------------------------------------------------------
+
+
+def _hand_match(*, typical_w: float, curve: tuple[tuple[float, float], ...] = ()):
+    from wattmosaic_engine.ingestion.correlation import SwitchMatch
+
+    return SwitchMatch(
+        entity_id="light.dimmer",
+        ct_id=CT_ID,
+        confidence=0.9,
+        response_rate=1.0,
+        agreement=1.0,
+        typical_w=typical_w,
+        strength=1.0,
+        specificity=1.0,
+        symmetry=1.0,
+        corroboration=0.6,
+        dimming_curve=curve,
+    )
+
+
+def test_a_dimmable_match_reports_its_full_output_from_the_curve() -> None:
+    """The rule is in the match, so a consumer reading only it is still right.
+
+    ``typical_w`` is the number every consumer reports, so a dimmable match must
+    already carry the full-output draw rather than leaving each caller to pick a
+    point out of the curve itself.
+    """
+    match = _hand_match(
+        typical_w=30.0, curve=((0.25, 15.0), (0.5, 30.0), (1.0, 60.0))
+    )
+
+    assert match.typical_w == pytest.approx(60.0)
+
+
+def test_a_match_with_no_curve_keeps_the_measured_step() -> None:
+    """No curve must never be read as "assume full output"."""
+    match = _hand_match(typical_w=24.0)
+
+    assert match.typical_w == pytest.approx(24.0)
+    assert match.dimming_curve == ()
+
+
+def test_a_single_point_curve_is_not_a_dimming_shape() -> None:
+    """One measured level is one measurement; it cannot claim a full-on figure."""
+    match = _hand_match(typical_w=24.0, curve=((0.4, 24.0),))
+
+    assert match.typical_w == pytest.approx(24.0), (
+        "one point is a measurement of that level, not a guess at full output"
+    )
+
+
+def test_the_ranked_and_gated_paths_apply_the_same_dimming_rule() -> None:
+    """One rule, two dataclasses: the two paths must not drift apart.
+
+    ``CtCandidate.typical_w`` is the gate path's documented rule; the ranked path
+    now has the same field and must reach the same number from the same curve.
+    """
+    from wattmosaic_engine.ingestion.correlation import CtCandidate
+
+    curve = ((0.4, 24.0), (0.5, 30.0), (1.0, 60.0))
+    candidate = CtCandidate(
+        entity_id="light.dimmer",
+        ct_id=CT_ID,
+        corroborations=3,
+        agreement=1.0,
+        typical_on_w=42.0,
+        typical_off_w=42.0,
+        dimming_curve=curve,
+    )
+    match = _hand_match(typical_w=42.0, curve=curve)
+
+    assert candidate.is_dimmable is True
+    assert match.typical_w == pytest.approx(candidate.typical_w)
+
+
+def test_a_dimmer_never_driven_to_full_reports_its_largest_measured_level() -> None:
+    """40 % and 60 % only: 36 W is the largest point observed, never a guess up.
+
+    The rule is "the draw at full output", and with no full-output sample the
+    honest reading is the largest output the history actually held. Inventing a
+    higher figure would be a number the evidence does not contain, which is the
+    defect this task fixes rather than a new licence to extrapolate.
+    """
+    low = T0 + MINUTE * 20
+    high = T0 + MINUTE * 50
+
+    _, report, plan = _discover(
+        {
+            "light.dimmer": (
+                _dimmer_payload(low, low + MINUTE * 10, brightness=102)
+                + _dimmer_payload(high, high + MINUTE * 10, brightness=153)
+            )
+        },
+        [(low, low + MINUTE * 10, 24.0), (high, high + MINUTE * 10, 36.0)],
+    )
+
+    placement = _placed(plan)
+    assert placement.on_w == pytest.approx(36.0, rel=0.05)
+    assert report.matches[0].typical_w == pytest.approx(36.0, rel=0.05)
+    # The curve is normalised to the largest sampled point, so it stays a real
+    # mapping of what was measured rather than a claim about an unvisited level.
+    assert placement.dimming_curve is not None
+    assert max(fraction for _, fraction in placement.dimming_curve) == pytest.approx(1.0)
+
+
+def test_a_non_linear_dimmer_still_reports_its_full_output() -> None:
+    """50 % -> 20 W, 100 % -> 60 W: the answer is 60 W, not an interpolated 40 W.
+
+    The rule reads the *largest measured watts*, never a linear fit through the
+    points, so a fixture that is not linear in level is reported correctly.
+    """
+    half = T0 + MINUTE * 20
+    full = T0 + MINUTE * 50
+
+    _, _, plan = _discover(
+        {
+            "light.dimmer": (
+                _dimmer_payload(half, half + MINUTE * 10, brightness=128)
+                + _dimmer_payload(full, full + MINUTE * 10, brightness=255)
+            )
+        },
+        [(half, half + MINUTE * 10, 20.0), (full, full + MINUTE * 10, 60.0)],
+    )
+
+    placement = _placed(plan)
+    assert placement.on_w == pytest.approx(60.0, rel=0.05), (
+        f"a non-linear dimmer still draws its full 60 W at full output; got "
+        f"{placement.on_w!r}. A linear reading of the curve would report 40 W."
+    )
+
+
+def test_the_dimmed_switch_rule_does_not_change_the_ranking_score() -> None:
+    """The three-level fixture's confidence is the score, not the wattage.
+
+    ``typical_w`` is reported, never ranked: the score must be exactly the value
+    the ranked path produced before the dimming rule existed (0.977596 at
+    ``c8185e9``), so no threshold measured against it moves.
+    """
+    first = T0 + MINUTE * 20
+    second = T0 + MINUTE * 50
+    third = T0 + MINUTE * 80
+
+    _, report, _ = _discover(
+        {
+            "light.dimmer": (
+                _dimmer_payload(first, first + MINUTE * 10, brightness=64)
+                + _dimmer_payload(second, second + MINUTE * 10, brightness=128)
+                + _dimmer_payload(third, third + MINUTE * 10, brightness=255)
+            )
+        },
+        [
+            (first, first + MINUTE * 10, 15.0),
+            (second, second + MINUTE * 10, 30.0),
+            (third, third + MINUTE * 10, 60.0),
+        ],
+    )
+
+    assert report.matches[0].confidence == pytest.approx(0.977596, abs=1e-6)

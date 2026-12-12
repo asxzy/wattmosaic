@@ -267,6 +267,38 @@ class EntityObservation:
     previous_level: float | None = None
 
 
+def _is_dimmable(curve: Sequence[tuple[float, float]]) -> bool:
+    """True only when the measured curve describes a *shape*, not one level.
+
+    Two or more measured ``(level, watts)`` points means the fixture was seen at
+    more than one output, so the curve can say what it draws at each of them.  A
+    single point is one measurement of one level, which is not a dimming shape,
+    and a plain on/off switch reports no level at all and therefore no point.
+    """
+    return len(curve) >= 2
+
+
+def _dimmable_full_output(
+    curve: Sequence[tuple[float, float]],
+) -> float | None:
+    """The draw at *full* output when ``curve`` measured a shape, else ``None``.
+
+    This is the one definition of "a dimmable match", shared by the gate path
+    (:attr:`CtCandidate`) and the ranked path (:attr:`SwitchMatch`) so the two
+    cannot drift: at least two measured ``(level, watts)`` points means the
+    fixture was seen at more than one output, and the largest measured draw is
+    the one at full output.  One point is one level, not a shape -- reporting
+    full output from it would invent a wattage nobody observed.
+
+    A dimmer's curve already describes every other level, so collapsing it to a
+    median would report a value the fixture never actually held and make
+    ``on_w`` wrong at 100 %.
+    """
+    if not _is_dimmable(curve):
+        return None
+    return max(watts for _, watts in curve)
+
+
 @dataclass(slots=True, frozen=True)
 class CtCandidate:
     """A switch the history says sits on one CT row."""
@@ -309,15 +341,16 @@ class CtCandidate:
         cleaner measurement (no inrush, no warm-up), so when they disagree the
         lower value is the more conservative claim about the load.
         """
-        if self.is_dimmable:
-            return max(watts for _, watts in self.dimming_curve)
+        full_output = _dimmable_full_output(self.dimming_curve)
+        if full_output is not None:
+            return full_output
         values = [v for v in (self.typical_on_w, self.typical_off_w) if v > 0.0]
         return min(values) if values else 0.0
 
     @property
     def is_dimmable(self) -> bool:
         """True only when measured output varied with a measured level."""
-        return len(self.dimming_curve) >= 2
+        return _is_dimmable(self.dimming_curve)
 
 
 @dataclass(slots=True, frozen=True)
@@ -341,10 +374,16 @@ class SwitchMatch:
     response_rate: float
     #: ``right / (right + wrong)``: responses in the expected direction.
     agreement: float
-    #: Median expected-direction step, in watts.  Not censored by any per-sample
-    #: threshold: it is the load as measured, so a 25 W load on a 10 W row is
-    #: reported as 25 W rather than as the 34 W a noise-floor survivor set
-    #: averages (design §8a R-1).
+    #: The load as measured, in watts -- the number a consumer reports as this
+    #: fixture's draw.  For an ordinary switch that is the median
+    #: expected-direction step, uncensored by any per-sample threshold, so a 25 W
+    #: load on a 10 W row is reported as 25 W rather than as the 34 W a
+    #: noise-floor survivor set averages (design §8a R-1).  For a **dimmable**
+    #: match (``len(dimming_curve) >= 2``) it is the draw at *full* output, the
+    #: same rule :attr:`CtCandidate.typical_w` applies: the curve already
+    #: describes every other level, so reporting the median of the sampled levels
+    #: would name a value the fixture never held and under-count every
+    #: full-output hour.  It is a *reported* wattage, never a ranking input.
     typical_w: float
     #: How far the *pooled* step stands above the reader's noise:
     #: ``1 - exp(-(z / STRENGTH_SIGMAS) ** 2)`` for ``z = mean_step * sqrt(n) /
@@ -411,6 +450,18 @@ class SwitchMatch:
     #: its mirror it is a measurement, not a verdict; read
     #: :attr:`containment_open` (design §8a R-6).
     contained_by: tuple[str, ...] = ()
+    #: Measured ``(level_fraction, watts)`` points, ascending, when the entity is
+    #: a dimmer and the history contained brightness.  Empty means "no dimming
+    #: evidence", which is not the same as "not a dimmer": a plain on/off switch
+    #: reports no level at all, so it has no curve and its ``typical_w`` stays the
+    #: measured step.
+    #:
+    #: The curve is what makes ``typical_w`` a *reported* wattage rather than a
+    #: ranking input: with two or more points the fixture was seen at more than
+    #: one output, so its full-output draw is measured and is what a consumer
+    #: should report.  Nothing in the score reads this field, which is why adding
+    #: it cannot move a ranking (design §8a R-1).
+    dimming_curve: tuple[tuple[float, float], ...] = ()
     #: True when at least one of this row's containment relations is
     #: **uncorroborated**: watts alone cannot tell a real hierarchy from two
     #: independent circuits switched by one scene (design §8a R-6).
@@ -462,6 +513,25 @@ class SwitchMatch:
         :attr:`identifiable` before placing (design §8a R-5, R-6).
         """
         return bool(self.contained_readers)
+
+    def __post_init__(self) -> None:
+        """Report a dimmable fixture's draw at full output (see :attr:`typical_w`).
+
+        The constructor's ``typical_w`` is the conservative measured step -- the
+        median of the sampled levels, which is what the ranking scores.  When a
+        curve of two or more measured points was attached, the fixture was seen
+        at more than one output and the largest point *is* the draw at full
+        output, so that is what a consumer must be told.  The rule is
+        :func:`_dimmable_full_output`, the same one :attr:`CtCandidate.typical_w`
+        applies, so the gate path and the ranked path cannot drift.
+
+        Only ``typical_w`` is replaced.  ``confidence`` and every component
+        behind it stay exactly as measured, because the wattage is reported, not
+        ranked.
+        """
+        full_output = _dimmable_full_output(self.dimming_curve)
+        if full_output is not None:
+            object.__setattr__(self, "typical_w", full_output)
 
 
 @dataclass(slots=True, frozen=True)
@@ -1655,6 +1725,7 @@ def _rank_matches(
                     contained_readers=contained[ct_id],
                     contained_by=contains.get(ct_id, ()),
                     containment_open=containment_open.get(ct_id, False),
+                    dimming_curve=_dimming_curve(independent, ct_id),
                 )
             )
         matches.extend(entity_matches)

@@ -100,7 +100,7 @@ class SwitchMatch:
     # -- the components, so a UI can explain a rank without recomputing it --
     response_rate: float         # share of transitions explained, right direction
     agreement: float             # of those that responded, share in the right direction
-    typical_w: float             # robust median step
+    typical_w: float             # robust median step; a dimmer's draw at full output
     strength: float              # typical_w expressed as a saturating function of sigma
     specificity: float           # this row vs the other rows that moved
     symmetry: float              # |on| vs |off| agreement; neutral when unmeasured
@@ -171,6 +171,52 @@ The subpanel is not *wrong* — it really does move. It is just far less specifi
 Today the `AMBIGUITY_SHARE` gate would delete **both**; ranking keeps both and
 lets the matrix show the branch as CONFIRMED and the subpanel as a weaker,
 expected-observability ancestor.
+
+### 2.4 Landed: the ranked path carries the dimming curve
+
+The gate path's `CtCandidate` has carried a measured `dimming_curve` and applied
+a full-output rule for it, but `SwitchMatch` did not, so `_rank_matches` could
+only report `_median(evidence.expected)` — the median across whichever levels the
+history happened to sample. For a dimmer that is a number the fixture never held:
+
+| history | full-output draw | `typical_w` before | after |
+|---|---:|---:|---:|
+| 25 % / 50 % / 100 % → 15 / 30 / 60 W | 60 W | 30 W | **60 W** |
+| 40 % / 100 % → 24 / 60 W | 60 W | 42 W | **60 W** |
+| 40 % only → 24 W | not observed | 24 W | **24 W** (no curve) |
+| plain on/off → 60 W | 60 W | 60 W | **60 W** (no curve) |
+
+`SwitchMatch` now carries `dimming_curve: tuple[tuple[float, float], ...] = ()`,
+populated in `_rank_matches` with the same `_dimming_curve(independent, ct_id)`
+the gate path uses, and a **dimmable match reports its full-output draw** as
+`typical_w`: with two or more measured points the largest measured draw is the
+one at full output. The rule lives in one module-level helper,
+`_dimmable_full_output`, which both `CtCandidate.typical_w` and `SwitchMatch`
+use, so the two paths cannot drift.
+
+Three things are deliberate:
+
+* **The score does not move.** `confidence`, `strength`, `specificity`,
+  `corroboration`, `tied_with` and `containment_open` are computed exactly as
+  before; `typical_w` is a reported wattage, not a ranking input. All four rows
+  above have identical confidence before and after (0.977596 / 0.939099 /
+  0.939099 / 0.834454).
+* **One level is not a dimmer.** A fixture sampled at a single level has no
+  shape, so it gets no curve and its `on_w` is its measured draw at that level —
+  never a guess at a full-on figure nobody observed. `len(curve) >= 2` is the
+  whole condition, the same test `CtCandidate.is_dimmable` uses.
+* **`on_w` follows for free.** `plan_placements` already writes
+  `on_w=float(best.typical_w)`; no second pathway was added for the headline
+  number.
+
+Known limitation, not hidden: the rule reports the **largest measured point**,
+which is the draw at full output only when the history actually drove the
+fixture to full. A dimmer sampled at 40 % and 60 % only (24 W and 36 W) reports
+36 W — the largest level observed, not its true full-output draw. That is the
+honest reading of the evidence available: nothing measured a higher output, and
+the reported curve is normalised to the largest sampled point, so the pair stays
+self-consistent. A non-linear dimmer (50 % → 20 W, 100 % → 60 W) reports 60 W
+correctly, because the largest point *is* full output whenever it was sampled.
 
 ---
 
