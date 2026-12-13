@@ -664,8 +664,8 @@ credited -- never an ancestor's, whose total contains circuits the child does no
 carry. The same declaration anchors an **open containment** too (R-6): a pair
 whose measured direction the wiring orders is a hierarchy, not a scene.
 
-Two limits are deliberate, and both are the R-3 guarantee rather than an
-oversight:
+The limits are deliberate, and every one of them is the R-3 guarantee rather
+than an oversight:
 
 | case | outcome |
 |---|---|
