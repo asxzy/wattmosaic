@@ -670,15 +670,54 @@ oversight:
 | case | outcome |
 |---|---|
 | two tied `branch` rows, **no** declared edge | R-3 refusal verbatim — two unrelated circuits on one scene are indistinguishable from a parent and child |
-| two tied `branch` rows, declared edge, child ranked first | the child places at its own step |
-| two tied `branch` rows, declared edge, **outer** row ranked first | refusal — an equal-delta tie measures no direction, so a correct declaration and an inverted one order the pair identically and only the ranking breaks the symmetry; placing the ranked row is what keeps an inverted declaration off the outer clamp |
+| two tied `branch` rows, declared edge, levels order the pair **with** the declaration | the child places at its own step |
+| two tied `branch` rows, declared edge, levels order the pair **against** the declaration | refusal — the wiring contradicts the measurement, so neither row is identified |
+| two tied `branch` rows, declared edge, levels **do not order** the pair (equal or overlapping) | the ranking's row decides the prune, exactly as before the level rule — no new case is placed on a guess |
 | open pair, one larger row declared and one not | refusal — the undeclared pair is still unordered |
 
-The prune is anchored on the row the **evidence** selected, never on the row the
-declaration prefers. That is what keeps an inverted declaration from moving the
-device onto the outer row: `test_declaring_the_wrong_row_as_parent_does_not_let_the_wrong_row_place`
-passes because nothing is beneath the chosen row to prune. An unresolved tie is
-honest; a placement on the wrong circuit is not.
+**The direction is the row *level*, not the delta and not the id order.** An
+equal-delta tie measures no delta direction: both rows step by the same watts. It
+does not follow that the pair has no direction at all, because the user's
+invariant is about the row *level* — "parent current ALWAYS larger than child".
+A sub-panel clamp reads the whole sub-panel and the circuit clamp inside it reads
+a part, so at every instant (before the toggle, during it, after) the outer row
+is the larger of the two. `EntityObservation.before_w`/`after_w` already carry
+those levels on both edges of every transition.
+
+The two facts are independent and neither is sufficient:
+
+* **the declaration** says *these two are nested*. Without it, two branch
+  circuits switched by one scene also differ in level, so a level test alone
+  would call siblings a hierarchy — that is the R-6 guard, and an undeclared pair
+  still refuses however far apart its levels are;
+* **the level** says *which of the nested pair is outer*. Without it, a correct
+  declaration and an inverted one are indistinguishable, because both order the
+  pair and the deltas are identical.
+
+`plan_placements` therefore reads the levels for every declared pair among the
+tied rows (`_level_outer`): the row that reads **higher at every reading both
+rows report** is the outer one, and a difference within
+`max(TIE_TOL_W, TIE_REL_TOL × the larger level)` — the same tolerance that
+decides whether two *steps* are telling the evidence apart — is not an ordering.
+Equal levels, overlapping levels and any ambiguous reading make the pair
+unordered, and an unordered pair keeps whatever the ranking said: nothing new is
+placed on a guess.
+
+**This replaced Task I's id-order dependence.** Task I anchored the prune on "the
+row the evidence ranked first", defended as the only safe rule because "an
+equal-delta tie measures no direction". But `correlate()` breaks an
+equal-confidence tie on `ct_id`, and an endpoint id has no relation to depth, so
+the same physical install placed or refused according to spelling: parent
+`ct_sub` / child `ct_main` placed 60 W on `ct_main`, while parent `ct_main` /
+child `ct_sub` — the obvious naming — refused. The level removes that dependence:
+all four spellings of one install (2000 W parent, 300 W child, both stepping
+60 W) now place 60 W on the child.
+
+The prune stays anchored on **declared edges and measured levels only**, never on
+the row the declaration prefers in the abstract. That is what keeps an inverted
+declaration from moving the device onto the outer row: when the declared ancestor
+is the *lower* row the prune does nothing and the pair keeps the R-3 refusal. An
+unresolved tie is honest; a placement on the wrong circuit is not.
 
 ### S-1 (substantive) `response_rate` denominators ignore sampling
 

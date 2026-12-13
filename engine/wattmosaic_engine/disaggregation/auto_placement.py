@@ -56,10 +56,13 @@ from wattmosaic_engine.contracts import (
 from wattmosaic_engine.ingestion.correlation import (
     CO_TOGGLE_S,
     CONTAINMENT_RIVAL_FLOOR,
+    TIE_REL_TOL,
+    TIE_TOL_W,
     CorrelationReport,
     EntityObservation,
     SwitchMatch,
     _dimming_curve,
+    _finite_float,
     _median,
     _step,
 )
@@ -324,12 +327,60 @@ def _declared_ancestors(ct_id: str, child_of: Mapping[str, str]) -> tuple[str, .
     return tuple(chain)
 
 
+def _level_outer(
+    observations: Sequence[EntityObservation],
+    first: str,
+    second: str,
+) -> str | None:
+    """Which of two rows reads **higher at every shared reading**, or ``None``.
+
+    A row's *level* is its total power, not the step it took: a sub-panel clamp
+    reads the whole sub-panel and the circuit clamp inside it reads a part, so at
+    every instant the outer row is the larger of the two -- before a toggle,
+    during it and after.  That is measured, and it is the one fact an equal-delta
+    tie cannot supply: two rows that step by the same watts still sit at
+    different levels, and the higher one is the container.
+
+    Both edges of every observation are read, because a row is measured twice per
+    transition and the level must hold across both.  Only readings **both** rows
+    report are compared; a missing or non-finite value is not evidence.
+
+    Strictness is deliberate.  A difference within ``max(TIE_TOL_W,
+    TIE_REL_TOL x the larger level)`` -- the same tolerance that decides whether
+    two *steps* are telling the evidence apart -- is not an ordering, and one
+    such reading anywhere makes the whole pair unordered.  Equal levels (two
+    identical branches) and levels that overlap across observations therefore
+    return ``None``: the level rule never guesses a direction from noise.
+    """
+    first_higher = 0
+    second_higher = 0
+    for observation in observations:
+        for levels in (observation.before_w, observation.after_w):
+            left = _finite_float(levels.get(first)) if first in levels else None
+            right = _finite_float(levels.get(second)) if second in levels else None
+            if left is None or right is None:
+                continue
+            tolerance = max(TIE_TOL_W, TIE_REL_TOL * max(abs(left), abs(right)))
+            if left - right > tolerance:
+                first_higher += 1
+            elif right - left > tolerance:
+                second_higher += 1
+            else:
+                return None
+    if first_higher and not second_higher:
+        return first
+    if second_higher and not first_higher:
+        return second
+    return None
+
+
 def _prune_declared_ancestors(
     placeable: Sequence[str],
     hypotheses: Sequence[SwitchMatch],
     child_of: Mapping[str, str],
+    observations: Sequence[EntityObservation] = (),
 ) -> tuple[list[str], tuple[str, ...]]:
-    """Drop the declared ancestors of the row this tie would otherwise place on.
+    """Drop the declared ancestors the **measured levels** place above a tied row.
 
     A tie is a set of rows that moved identically, and a declared parent/child
     edge says which of them is the specific one: the child sits *inside* the
@@ -338,25 +389,41 @@ def _prune_declared_ancestors(
     places at its own measured step -- never the ancestor's, which contains other
     circuits (the nested-CT double count, CLAUDE.md invariants).
 
-    The anchor is the row the **evidence** selected -- the highest-ranked
-    surviving hypothesis -- and never the row the declaration prefers.  That
-    asymmetry is deliberate, and it is forced by what the declaration can and
-    cannot say.  An equal-delta tie measures no direction at all, so from the
-    wiring alone a correct declaration (``{child: parent}``) and an inverted one
-    (``{parent: child}``) are indistinguishable: both order the pair, and nothing
-    in the watts says which order is physically right.  Pruning by declaration
-    order alone would therefore place an *inverted* declaration on the outer row
-    -- the double count this module exists to prevent.  Anchoring on the evidence
-    means a declaration can only ever remove rivals of the row the watts already
-    chose, so an inverted one removes nothing and the pair keeps the R-3 refusal.
+    **Declaration says nested; the level says which way round.**  The two facts
+    are independent and neither is sufficient:
 
-    Consequence, and it is the honest one: when an equal-confidence tie puts the
-    *outer* row first (the sort breaks ties on ``ct_id``, which has no relation to
-    depth), nothing is beneath it to prune and the pair refuses.  Refusing is
-    unresolved, not wrong; placing the outer row would be wrong.
+    * without the declaration, two branch circuits switched by one scene also
+      differ in level, so a level test alone would call siblings a hierarchy --
+      that is the R-6 guard, and an undeclared pair therefore still refuses;
+    * without the level, an equal-delta tie cannot tell a correct declaration
+      (``{child: parent}``) from an inverted one (``{parent: child}``), because
+      both order the pair and the deltas are identical.  That is why the previous
+      version of this function anchored on "the row the evidence ranked first":
+      it was safe against an inverted declaration, but the ranking breaks an
+      equal-confidence tie on ``ct_id``, which has no relation to depth, so the
+      same physical install placed or refused depending on how its endpoints were
+      named.  :func:`_level_outer` removes that dependence.
+
+    So, for every declared pair among the tied rows:
+
+    * **levels agree with the declaration** (the declared ancestor reads higher
+      at every shared reading): the pair is nested, the ancestor is pruned and
+      the deeper row places at its own ``typical_w``;
+    * **levels contradict it** (the declared ancestor is the *lower* row): the
+      declaration is not evidence.  Nothing is pruned and the pair keeps the R-3
+      refusal -- crediting either row would be a guess, and crediting the outer
+      one is the double count this module exists to prevent;
+    * **levels do not order the pair** (equal, overlapping, or within noise):
+      the previous behaviour is kept -- prune only from the row the ranking
+      chose -- so no new case is placed on a guess.
+
+    The ancestor walk stays transitive: ``root > parent > child`` prunes every
+    row the levels put above the deepest one, and only that row's own step is
+    credited.
 
     Two unrelated rows that move together stay two survivors, so the R-3 refusal
-    stands exactly as the guarantee requires.
+    stands exactly as the guarantee requires.  No declaration means no pruning at
+    all, however far apart the levels are.
 
     Returns the surviving rows and the ancestors that were removed, so the
     placement can say which row corroborated rather than carried.
@@ -367,12 +434,34 @@ def _prune_declared_ancestors(
     anchor = next((item.ct_id for item in hypotheses if item.ct_id in survivors), None)
     if anchor is None:
         return list(placeable), ()
-    ancestors = tuple(
-        ancestor for ancestor in _declared_ancestors(anchor, child_of) if ancestor in survivors
-    )
-    if not ancestors:
+    prune: set[str] = set()
+    contradicted = False
+    for child in sorted(survivors):
+        for ancestor in _declared_ancestors(child, child_of):
+            if ancestor not in survivors:
+                continue
+            higher = _level_outer(observations, child, ancestor)
+            if higher is None:
+                # No measured ordering: keep the previous rule and prune only
+                # from the row the ranking chose, so nothing new is placed on a
+                # guess.
+                if ancestor in _declared_ancestors(anchor, child_of):
+                    prune.add(ancestor)
+            elif higher == ancestor:
+                # Declaration and level agree: the pair is nested, and the
+                # ancestor's identical step is containment.
+                prune.add(ancestor)
+            else:
+                # The declared ancestor reads *lower* than its declared child.
+                # The wiring contradicts the measurement, so neither row is
+                # identified and the R-3 refusal is the answer.
+                contradicted = True
+    if contradicted or not prune:
         return list(placeable), ()
-    return [ct_id for ct_id in placeable if ct_id not in ancestors], ancestors
+    return (
+        [ct_id for ct_id in placeable if ct_id not in prune],
+        tuple(ct_id for ct_id in placeable if ct_id in prune),
+    )
 
 
 def _anchored_by_role(
@@ -592,6 +681,7 @@ def _placement_row(
     *,
     readers: Mapping[str, str],
     child_of: Mapping[str, str] | None = None,
+    observations: Sequence[EntityObservation] = (),
 ) -> SwitchMatch | None:
     """The hypothesis whose row :func:`plan_placements` would place on, if any.
 
@@ -614,7 +704,9 @@ def _placement_row(
             return None
         candidates = _tie_closure(best, hypotheses)
         placeable = [ct_id for ct_id in candidates if _placeable(ct_id, readers=readers)]
-        placeable, _ancestors = _prune_declared_ancestors(placeable, hypotheses, child_of or {})
+        placeable, _ancestors = _prune_declared_ancestors(
+            placeable, hypotheses, child_of or {}, observations
+        )
         if len(placeable) != 1:
             return None
         return next((item for item in hypotheses if item.ct_id == placeable[0]), None)
@@ -680,7 +772,9 @@ def _co_toggle_placement_groups(
             # A fixture the user already wired is left exactly as it is; a group
             # is a proposal about *this* run, and it must not swallow one.
             continue
-        match = _placement_row(hypotheses, readers=readers, child_of=child_of)
+        match = _placement_row(
+            hypotheses, readers=readers, child_of=child_of, observations=observations
+        )
         if match is None:
             continue
         reader_id = match.ct_id
@@ -850,18 +944,21 @@ def plan_placements(
        A **declared parent/child edge** is the second, independent prune, and the
        one that matters for two clamps that are both ordinary ``branch`` rows.
        The declared ancestors of the row the tie would place on are not rivals:
-       when the child ranks first, the parent's identical step is containment and
-       the child is the circuit the fixture is on (design §8a R-3).  The
-       ancestors are followed transitively, so ``root > parent > child`` places
-       on the deepest row, and only the surviving row's own ``typical_w`` is
-       credited -- never an ancestor's, whose total contains loads the child does
-       not carry.  This is driven by ``child_of`` and not by "pick the smaller
-       row": **an undeclared pair keeps the R-3 refusal**, because two independent
-       circuits switched by one scene look exactly like a parent and child from
-       watts alone.  It also never promotes a lower-ranked row, which is what
-       keeps an inverted declaration from landing on the outer clamp -- see
-       :func:`_prune_declared_ancestors` for why an equal-delta tie cannot tell a
-       correct declaration from an inverted one;
+       the child sits inside the parent, so the parent's identical step is
+       containment and the child is the circuit the fixture is on (design §8a
+       R-3).  *Which* of the pair is outer is the **measured level**: the parent
+       reads higher at every shared reading, so a declared ancestor is pruned only
+       when the levels agree with the declaration, and a declaration the levels
+       contradict prunes nothing and keeps the refusal.  The rank order of the two
+       hypotheses plays no part -- an equal-confidence tie is broken on ``ct_id``,
+       which has no relation to depth.  The ancestors are followed transitively,
+       so ``root > parent > child`` places on the deepest row, and only the
+       surviving row's own ``typical_w`` is credited -- never an ancestor's, whose
+       total contains loads the child does not carry.  This is driven by
+       ``child_of`` and not by "pick the smaller row": **an undeclared pair keeps
+       the R-3 refusal**, because two independent circuits switched by one scene
+       look exactly like a parent and child from watts alone -- and they differ in
+       level too.  See :func:`_prune_declared_ancestors`;
 
     1. **the auto-place floor** -- ``confidence >= min_confidence``.  A weaker
        hypothesis is ranked and reported, never written (OPEN-1);
@@ -982,11 +1079,12 @@ def plan_placements(
             # A **declared parent/child edge** is the second prune, and it is the
             # one that resolves two ordinary clamped circuits: the child sits
             # inside the parent, so the parent's identical step is containment and
-            # the child is the circuit the fixture is on.  Removing the declared
-            # ancestors of the row that would be placed leaves the child, which
-            # places at its own step.  It never promotes a lower-ranked row -- with
-            # an inverted or absent declaration nothing is beneath the chosen row,
-            # so the refusal stands exactly as R-3 requires for an undeclared pair.
+            # the child is the circuit the fixture is on.  Which of the pair is
+            # outer is decided by the *measured level* -- the parent reads higher
+            # at every instant -- and never by the ranking's ``ct_id`` tiebreak,
+            # which has no relation to depth.  A declaration the levels contradict
+            # prunes nothing and keeps the refusal.  See
+            # :func:`_prune_declared_ancestors`.
             candidates = _tie_closure(best, hypotheses)
             placeable = [ct_id for ct_id in candidates if _placeable(ct_id, readers=readers)]
             # A tie no *declared* role explains is not pruned at all: this is the
@@ -994,7 +1092,7 @@ def plan_placements(
             # be replaced by a role message about a row nobody described.
             declared = any(ct_id in readers for ct_id in candidates)
             placeable, ancestor_rivals = _prune_declared_ancestors(
-                placeable, hypotheses, wiring
+                placeable, hypotheses, wiring, observations
             )
             if len(placeable) > 1 or not declared:
                 # R-3 unchanged: two or more rows that could carry the load moved

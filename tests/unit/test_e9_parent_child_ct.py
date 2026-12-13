@@ -147,16 +147,19 @@ def _branch_spec(*ct_ids: str) -> list[dict[str, object]]:
     return [{"endpoint_id": ct_id, "kind": "ct", "scope": "branch"} for ct_id in ct_ids]
 
 
-def _place(report, *, readers=None, child_of=None, **kwargs):
+def _place(report, *, readers=None, child_of=None, observations=(), **kwargs):
     """Call ``plan_placements``, passing the declared topology when it accepts one.
 
-    ``child_of`` is the declared parent/child wiring (``child -> parent``).  The
-    parameter does not exist yet, and several tests here are *guards* that must
-    already hold (an undeclared pair still refuses; a device alone on a child
-    still places) -- they should fail for a behavioural reason if they fail, not
-    because the new keyword is missing.  So the keyword is offered when the
-    planner accepts it and omitted otherwise, and the guard tests are meaningful
-    both before and after the change.
+    ``child_of`` is the declared parent/child wiring (``child -> parent``).
+    ``observations`` is the same transition set ``report`` was built from: it is
+    where the row *levels* live (``before_w``/``after_w``), and the level is what
+    says which of a tied pair is the outer row.
+
+    Several tests here are *guards* that must already hold (an undeclared pair
+    still refuses; a device alone on a child still places) -- they should fail for
+    a behavioural reason if they fail, not because the new keyword is missing.  So
+    the keywords are offered when the planner accepts them and omitted otherwise,
+    and the guard tests are meaningful both before and after the change.
     """
     resolved = (
         reader_roles(_branch_spec(PARENT, CHILD, GRAND, SIBLING_ROW))
@@ -168,6 +171,7 @@ def _place(report, *, readers=None, child_of=None, **kwargs):
             report=report,
             readers=resolved,
             child_of=child_of or {},
+            observations=observations,
             **kwargs,
         )
     except TypeError as error:
@@ -195,13 +199,14 @@ def test_a_device_on_a_declared_child_places_on_the_child_not_the_parent() -> No
     is containment, not a second device.  Placing on the parent would be the
     nested-CT double count.
     """
+    observations = cycles({PARENT: 60.0, CHILD: 60.0}, base=_two_clamps())
     report = correlate(
-        cycles({PARENT: 60.0, CHILD: 60.0}, base=_two_clamps()),
+        observations,
         now=NOW,
         row_noise_w={PARENT: 1.0, CHILD: 1.0},
     )
 
-    plan = _place(report, child_of={CHILD: PARENT})
+    plan = _place(report, child_of={CHILD: PARENT}, observations=observations)
 
     placed = _placed_pairs(plan)
     assert placed == [(ENTITY, 60.0)], (
@@ -221,13 +226,14 @@ def test_the_parents_watts_are_never_credited_as_a_second_device() -> None:
     describes.  Crediting it as well would report 120 W of load from a 60 W
     device, which is the double count this repository forbids.
     """
+    observations = cycles({PARENT: 60.0, CHILD: 60.0}, base=_two_clamps())
     report = correlate(
-        cycles({PARENT: 60.0, CHILD: 60.0}, base=_two_clamps()),
+        observations,
         now=NOW,
         row_noise_w={PARENT: 1.0, CHILD: 1.0},
     )
 
-    plan = _place(report, child_of={CHILD: PARENT})
+    plan = _place(report, child_of={CHILD: PARENT}, observations=observations)
 
     credited = sum(p.on_w for p in plan.accepted)
     assert credited == 60.0, (
@@ -254,13 +260,14 @@ def test_a_parent_carrying_a_sibling_still_places_on_the_child_at_its_own_delta(
     The declared parent/child edge settles it, and the answer is the child's own
     60 W -- not the parent's 100 W, which contains the sibling's load.
     """
+    observations = cycles({PARENT: 100.0, CHILD: 60.0}, base=_two_clamps())
     report = correlate(
-        cycles({PARENT: 100.0, CHILD: 60.0}, base=_two_clamps()),
+        observations,
         now=NOW,
         row_noise_w={PARENT: 1.0, CHILD: 1.0},
     )
 
-    plan = _place(report, child_of={CHILD: PARENT})
+    plan = _place(report, child_of={CHILD: PARENT}, observations=observations)
 
     placed = _placed_pairs(plan)
     assert placed == [(ENTITY, 60.0)], (
@@ -282,13 +289,16 @@ def test_two_unrelated_rows_that_move_together_still_refuse() -> None:
     circuits switched by one scene look exactly like a parent and child from
     watts alone, and guessing would put the load on the wrong circuit.
     """
+    observations = cycles(
+        {PARENT: 60.0, CHILD: 60.0}, base={PARENT: 300.0, CHILD: 200.0}
+    )
     report = correlate(
-        cycles({PARENT: 60.0, CHILD: 60.0}, base={PARENT: 300.0, CHILD: 200.0}),
+        observations,
         now=NOW,
         row_noise_w={PARENT: 1.0, CHILD: 1.0},
     )
 
-    plan = _place(report, child_of={})
+    plan = _place(report, child_of={}, observations=observations)
 
     assert plan.accepted == (), (
         f"with no declared relation this pair is genuinely ambiguous and must not "
@@ -308,13 +318,14 @@ def test_declaring_the_wrong_row_as_parent_does_not_let_the_wrong_row_place() ->
     still places there at 60 W -- the declaration must not make the planner
     credit the outer row.
     """
+    observations = cycles({PARENT: 60.0, CHILD: 60.0}, base=_two_clamps())
     report = correlate(
-        cycles({PARENT: 60.0, CHILD: 60.0}, base=_two_clamps()),
+        observations,
         now=NOW,
         row_noise_w={PARENT: 1.0, CHILD: 1.0},
     )
 
-    plan = _place(report, child_of={PARENT: CHILD})
+    plan = _place(report, child_of={PARENT: CHILD}, observations=observations)
 
     placed = [p.reader_id for p in plan.accepted]
     assert placed in ([], [CHILD]), (
@@ -334,13 +345,14 @@ def test_a_device_alone_on_a_child_is_placed_with_no_tie_involved() -> None:
     This is the simplest nested install, and it must keep working.  It also
     proves the fix does not make the planner *depend* on a tie being present.
     """
+    observations = cycles({PARENT: 0.0, CHILD: 60.0}, base=_two_clamps())
     report = correlate(
-        cycles({PARENT: 0.0, CHILD: 60.0}, base=_two_clamps()),
+        observations,
         now=NOW,
         row_noise_w={PARENT: 1.0, CHILD: 1.0},
     )
 
-    plan = _place(report, child_of={CHILD: PARENT})
+    plan = _place(report, child_of={CHILD: PARENT}, observations=observations)
 
     placed = _placed_pairs(plan)
     assert placed == [(ENTITY, 60.0)], (
@@ -356,16 +368,19 @@ def test_a_three_reader_chain_places_on_the_deepest_row() -> None:
     more specifically than the deepest row.  Placing anywhere above the child
     would credit a row that contains other circuits.
     """
+    observations = cycles(
+        {GRAND: 60.0, PARENT: 60.0, CHILD: 60.0},
+        base={GRAND: 5000.0, PARENT: PARENT_BASE_W, CHILD: CHILD_BASE_W},
+    )
     report = correlate(
-        cycles(
-            {GRAND: 60.0, PARENT: 60.0, CHILD: 60.0},
-            base={GRAND: 5000.0, PARENT: PARENT_BASE_W, CHILD: CHILD_BASE_W},
-        ),
+        observations,
         now=NOW,
         row_noise_w={GRAND: 1.0, PARENT: 1.0, CHILD: 1.0},
     )
 
-    plan = _place(report, child_of={CHILD: PARENT, PARENT: GRAND})
+    plan = _place(
+        report, child_of={CHILD: PARENT, PARENT: GRAND}, observations=observations
+    )
 
     placed = _placed_pairs(plan)
     assert placed == [(ENTITY, 60.0)], (
@@ -391,11 +406,12 @@ def test_one_undeclared_rival_keeps_an_open_pair_ambiguous() -> None:
     the class of over-reach that turns one declaration into a licence to guess.
     """
     stranger = "ct_stranger"
+    observations = cycles(
+        {PARENT: 100.0, CHILD: 60.0, stranger: 95.0},
+        base={PARENT: PARENT_BASE_W, CHILD: CHILD_BASE_W, stranger: 4000.0},
+    )
     report = correlate(
-        cycles(
-            {PARENT: 100.0, CHILD: 60.0, stranger: 95.0},
-            base={PARENT: PARENT_BASE_W, CHILD: CHILD_BASE_W, stranger: 4000.0},
-        ),
+        observations,
         now=NOW,
         row_noise_w={PARENT: 1.0, CHILD: 1.0, stranger: 1.0},
     )
@@ -409,6 +425,7 @@ def test_one_undeclared_rival_keeps_an_open_pair_ambiguous() -> None:
         report,
         readers=reader_roles(_branch_spec(PARENT, CHILD, stranger)),
         child_of={CHILD: PARENT},
+        observations=observations,
     )
 
     assert plan.accepted == (), (
@@ -446,11 +463,12 @@ def test_the_level_settles_the_tie_whatever_order_the_ids_sort_in() -> None:
         ("ct_a_outer", "ct_c_inner"),  # outer sorts first
         ("ct_alpha", "ct_zulu"),  # extreme: outer first
     ):
+        observations = cycles(
+            {outer: 60.0, inner: 60.0},
+            base={outer: PARENT_BASE_W, inner: CHILD_BASE_W},
+        )
         report = correlate(
-            cycles(
-                {outer: 60.0, inner: 60.0},
-                base={outer: PARENT_BASE_W, inner: CHILD_BASE_W},
-            ),
+            observations,
             now=NOW,
             row_noise_w={outer: 1.0, inner: 1.0},
         )
@@ -459,6 +477,7 @@ def test_the_level_settles_the_tie_whatever_order_the_ids_sort_in() -> None:
             report,
             readers=reader_roles(_branch_spec(outer, inner)),
             child_of={inner: outer},
+            observations=observations,
         )
 
         placed = _placed_pairs(plan)
@@ -489,14 +508,15 @@ def test_an_inverted_declaration_is_refused_by_the_level() -> None:
     inverted one while placing the correct one.
     """
     # ``ct_parent`` reads 2000 W, ``ct_child`` reads 300 W.
+    observations = cycles({PARENT: 60.0, CHILD: 60.0}, base=_two_clamps())
     report = correlate(
-        cycles({PARENT: 60.0, CHILD: 60.0}, base=_two_clamps()),
+        observations,
         now=NOW,
         row_noise_w={PARENT: 1.0, CHILD: 1.0},
     )
 
     # Inverted: the outer (and larger) row declared as the child of the smaller.
-    plan = _place(report, child_of={PARENT: CHILD})
+    plan = _place(report, child_of={PARENT: CHILD}, observations=observations)
 
     assert plan.accepted == (), (
         "a declaration that contradicts the measured levels must not place "
