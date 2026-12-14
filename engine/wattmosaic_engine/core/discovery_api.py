@@ -1003,6 +1003,13 @@ class DiscoveryApiMixin:
                             for member in measured.members
                         ],
                         "evidence": list(measured.evidence),
+                        # Additive: the shared step this total was taken from, for
+                        # a **residual** group -- a scene whose other members were
+                        # also measured switching on their own and are placed at
+                        # their own watts.  ``None`` for an ordinary group, whose
+                        # ``total_w`` *is* the measured step (HB §18: absent, not
+                        # a copy of the number beside it).
+                        "residual_of_w": measured.residual_of_w,
                         # Additive: how this group was established.  A caller that
                         # does not read it is unaffected; the panel can say the
                         # members toggle together rather than that a fit separated
@@ -1246,9 +1253,10 @@ def _ranked_payload(plan: PlacementPlan) -> list[dict[str, Any]]:
     on ct_lighting, below your auto-place floor" instead of "nothing".
     """
     entries: list[dict[str, Any]] = []
-    placed = {placement.entity_id for placement in plan.accepted}
+    placed = {placement.entity_id: placement for placement in plan.accepted}
     for entity_id, match in plan.ranked.items():
         group = plan.group_for_entity(entity_id)
+        placement = placed.get(entity_id)
         entries.append(
             {
                 "entity_id": entity_id,
@@ -1261,8 +1269,15 @@ def _ranked_payload(plan: PlacementPlan) -> list[dict[str, Any]]:
                 # by the group's sum, which every member's score sees whole.  So
                 # the per-member number is absent -- ``None``, never the shared
                 # step restated as if it were this fixture's (HB §18).  The step
-                # itself is reported once, by the group.
-                "typical_w": None if group is not None else match.typical_w,
+                # itself is reported once, by the group.  A placed fixture reports
+                # the wattage it was placed at, which is its own measured solo
+                # step when individual evidence outranked a co-toggle group --
+                # never the pooled number that also saw the scene's shared step.
+                "typical_w": (
+                    placement.on_w
+                    if placement is not None
+                    else None if group is not None else match.typical_w
+                ),
                 "response_rate": match.response_rate,
                 "agreement": match.agreement,
                 "symmetry": match.symmetry,
