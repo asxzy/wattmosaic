@@ -56,8 +56,6 @@ from wattmosaic_engine.contracts import (
 from wattmosaic_engine.ingestion.correlation import (
     CO_TOGGLE_S,
     CONTAINMENT_RIVAL_FLOOR,
-    TIE_REL_TOL,
-    TIE_TOL_W,
     CorrelationReport,
     EntityObservation,
     SwitchMatch,
@@ -65,6 +63,7 @@ from wattmosaic_engine.ingestion.correlation import (
     _finite_float,
     _median,
     _step,
+    tie_tolerance_w,
 )
 
 from .group_fit import _co_toggle_groups
@@ -166,6 +165,17 @@ class PlacementGroup:
     members: tuple[PlacementGroupMember, ...]
     #: Human-readable justification.  Shown, never parsed.
     evidence: tuple[str, ...] = field(default_factory=tuple)
+    #: The shared step this total was derived from, when the group is a
+    #: **residual**: a scene in which one or more members were also measured
+    #: switching on their own.  Those members are placed individually at their own
+    #: measured watts, so only the rest of the scene's step belongs to the group:
+    #: ``total_w == residual_of_w - sum(placed members' own measured watts)``.
+    #: ``None`` for the ordinary group, whose ``total_w`` *is* the measured step.
+    #:
+    #: Additive and never a second number: it records the measurement the residual
+    #: was taken from, so a caller can explain the subtraction instead of
+    #: presenting 60 W as if the row had ever moved by 60 W on its own.
+    residual_of_w: float | None = None
 
     @property
     def member_entity_ids(self) -> tuple[str, ...]:
@@ -345,12 +355,13 @@ def _level_outer(
     transition and the level must hold across both.  Only readings **both** rows
     report are compared; a missing or non-finite value is not evidence.
 
-    Strictness is deliberate.  A difference within ``max(TIE_TOL_W,
-    TIE_REL_TOL x the larger level)`` -- the same tolerance that decides whether
-    two *steps* are telling the evidence apart -- is not an ordering, and one
-    such reading anywhere makes the whole pair unordered.  Equal levels (two
-    identical branches) and levels that overlap across observations therefore
-    return ``None``: the level rule never guesses a direction from noise.
+    Strictness is deliberate.  A difference within :func:`tie_tolerance_w` of
+    the larger level -- a bounded *absolute* number of watts, the same tolerance
+    that decides whether two *steps* are telling the evidence apart -- is not an
+    ordering, and one such reading anywhere makes the whole pair unordered.
+    Equal levels (two identical branches) and levels that overlap across
+    observations therefore return ``None``: the level rule never guesses a
+    direction from noise.
     """
     first_higher = 0
     second_higher = 0
@@ -360,7 +371,7 @@ def _level_outer(
             right = _finite_float(levels.get(second)) if second in levels else None
             if left is None or right is None:
                 continue
-            tolerance = max(TIE_TOL_W, TIE_REL_TOL * max(abs(left), abs(right)))
+            tolerance = tie_tolerance_w(max(abs(left), abs(right)))
             if left - right > tolerance:
                 first_higher += 1
             elif right - left > tolerance:
@@ -581,6 +592,100 @@ def _tie_closure(
     return tuple(seen)
 
 
+def _solo_transitions(
+    entity_id: str,
+    *,
+    members: Sequence[str],
+    instants: Mapping[str, Sequence[datetime]],
+) -> list[datetime]:
+    """This entity's transitions that **no** co-member made at the same time.
+
+    ``_shared_transitions`` answers "which instants did the group fire together",
+    and its complement is the other half of the same measurement: at these
+    instants this fixture switched and none of its scene-mates did, so whatever
+    the row moved by was this fixture's own draw.
+
+    Only the component's own members are compared against.  A fixture outside the
+    group switching nearby would make an otherwise solo instant look shared, and
+    the point of a solo instant is that it isolates *this* member.
+
+    A transition is *not* evidence on its own -- the row still has to have moved
+    (see :func:`_solo_step_w`).  Timing says "this instant could be solo"; the
+    measurement decides whether it is.
+    """
+    shared = set(_shared_transitions(entity_id, members=members, instants=instants))
+    return [at for at in instants.get(entity_id, ()) if at not in shared]
+
+
+def _solo_step_w(
+    entity_id: str,
+    *,
+    reader_id: str,
+    members: Sequence[str],
+    instants: Mapping[str, Sequence[datetime]],
+    observations: Sequence[EntityObservation],
+) -> float | None:
+    """The watts this fixture drew when it switched **on its own**, or ``None``.
+
+    This is the individual device's own measurement, and it is the number the
+    user asked to be reported: a scene member that was also operated
+    independently has a step nothing else explains, and discarding it because the
+    same fixture also fires with a group would throw away real evidence.
+
+    Only solo instants count, and only steps in the transition's own direction --
+    the same rule :func:`_group_total_w` and
+    :func:`~wattmosaic_engine.ingestion.correlation._measured_steps` apply.  A
+    step the wrong way is a confounded instant (something else moved the row), and
+    a missing or zero step is not a measurement at all: absent, never zero
+    (HB §18, DEC-19).  The pool is the median, so one odd instant cannot move it.
+
+    ``None`` means "this fixture's own draw was never measured", which is the
+    ordinary scene member -- not "it draws nothing".
+    """
+    solo = set(
+        _solo_transitions(entity_id, members=members, instants=instants)
+    )
+    if not solo:
+        return None
+    steps: list[float] = []
+    for observation in observations:
+        if observation.entity_id != entity_id or observation.at not in solo:
+            continue
+        delta = _step(observation.before_w, observation.after_w, reader_id)
+        if delta is None:
+            continue
+        if delta * (1.0 if observation.was_on else -1.0) <= 0.0:
+            continue
+        steps.append(abs(delta))
+    if not steps:
+        return None
+    watts = _median(steps)
+    return watts if watts > 0.0 else None
+
+
+@dataclass(slots=True)
+class _GroupingDecisions:
+    """What grouping decided about fixtures that end up *outside* its groups.
+
+    The function returns a 2-tuple by contract (the groups, and the members whose
+    shared step was never measured), and a direct caller reads exactly that.  Two
+    by-products still have to reach :func:`plan_placements` without widening it:
+
+    * ``solo_w`` -- members measured switching on their own, as
+      ``entity_id -> (reader_id, watts)``.  They are placed at their own watts,
+      never grouped, and the group keeps only the residual.
+    * ``refused`` -- remainders that may not become a group at all because the
+      residual is not positive.  That is *not* "the shared step was never
+      measured", so it needs its own sentence rather than the unmeasured one.
+
+    A plain out-parameter object keeps both facts explicit instead of smuggling
+    them through a module global or a wider return shape.
+    """
+
+    solo_w: dict[str, tuple[str, float]] = field(default_factory=dict)
+    refused: dict[str, str] = field(default_factory=dict)
+
+
 def _co_toggle_instants(
     observations: Sequence[EntityObservation],
 ) -> dict[str, list[datetime]]:
@@ -724,6 +829,7 @@ def _co_toggle_placement_groups(
     min_confidence: float,
     observations: Sequence[EntityObservation],
     child_of: Mapping[str, str] | None = None,
+    decisions: _GroupingDecisions | None = None,
 ) -> tuple[tuple[PlacementGroup, ...], dict[str, tuple[str, ...]]]:
     """Fixtures on one row that fire together, as one measured group.
 
@@ -754,6 +860,22 @@ def _co_toggle_placement_groups(
     measured total could be recovered.  Those are not groups (there is no number
     to report) but they must not be placed individually either, so the caller
     refuses them rather than dropping the fact (HB §18).
+
+    **Individual evidence outranks the group.**  Timing alone builds the
+    component, but a member with transitions nobody shared and a finite positive
+    step on those is a *measured individual device*: its own watts are reported
+    and it leaves the group (:func:`_solo_step_w`).  What remains of the scene is
+    then a **residual** group at ``shared total - sum(placed members' own watts)``,
+    because the row's one step has already been partly accounted for.  That keeps
+    both halves of the contract: the individual device is the ending goal, and the
+    watts attributed to a row still never exceed the step it moved by.  A residual
+    that is not positive is refused with the missing measurement named
+    (:func:`_residual_group_reason`), never guessed.
+
+    When ``decisions`` is supplied, the solo members and the non-positive
+    remainders are recorded on it for :func:`plan_placements`, which places the
+    former and refuses the latter.  The returned 2-tuple keeps its shape, so a
+    caller that only wants the groups is unaffected.
     """
     if len(by_entity) < 2 or not observations:
         return (), {}
@@ -799,34 +921,127 @@ def _co_toggle_placement_groups(
                 for entity_id in entity_ids
             }
         )
+        # A row whose union-find produced only singletons has **no group**: those
+        # fixtures are the separable case, and their ranked match is already the
+        # individual answer.  The one exception is a fixture that still shares an
+        # occasional instant with a co-row fixture (below the union share) and was
+        # also measured on its own: its own solo steps, not the pooled median that
+        # mixes the shared scene step in, are its wattage.  That lift is only taken
+        # when the row has no group at all, because subtracting it from a group's
+        # total that does not contain it would break the row's watt budget.
+        has_group = any(len(component) >= 2 for component in components)
         for component in components:
             members = sorted(component)
             if len(members) < 2:
+                entity_id = members[0]
+                if has_group:
+                    continue
+                if not _shared_transitions(
+                    entity_id, members=entity_ids, instants=instants
+                ):
+                    continue
+                watts = _solo_step_w(
+                    entity_id,
+                    reader_id=reader_id,
+                    members=entity_ids,
+                    instants=instants,
+                    observations=observations,
+                )
+                if watts is not None and decisions is not None:
+                    decisions.solo_w[entity_id] = (reader_id, watts)
                 continue
-            total_w = _group_total_w(
+            # Individual evidence outranks the group.  A member that moved the
+            # row on its own has its own measured wattage; it is placed at that
+            # number and leaves the group, so the same fixture is never in two
+            # answers (and never refused for a group it is not part of).
+            solo_w = {
+                entity_id: (reader_id, watts)
+                for entity_id in members
+                if (
+                    watts := _solo_step_w(
+                        entity_id,
+                        reader_id=reader_id,
+                        members=entity_ids,
+                        instants=instants,
+                        observations=observations,
+                    )
+                )
+                is not None
+            }
+            remaining = [entity_id for entity_id in members if entity_id not in solo_w]
+            if decisions is not None:
+                decisions.solo_w.update(solo_w)
+            if not remaining:
+                # Every member was measured on its own: there is no intermediate
+                # result left to report, only placed devices.
+                continue
+            shared_total = _group_total_w(
                 members,
                 reader_id=reader_id,
                 instants=instants,
                 observations=observations,
             )
-            if total_w is None:
+            if shared_total is None:
                 # The members fire together but no shared instant produced a
                 # usable measured step (a gap, or a confounded edge every time).
                 # Placing them anyway would credit the whole step to each one,
                 # which is the double count.  They are therefore refused with a
                 # reason that says the measurement is missing -- absent, not
                 # guessed (HB §18, DEC-19).
-                withheld_without_total[reader_id].extend(members)
+                withheld_without_total[reader_id].extend(remaining)
+                continue
+            if solo_w:
+                # The shared step has already bought the placed members' own
+                # watts; only the residual can belong to the rest.  A residual
+                # that is not positive is not a "0 W group": it means the
+                # individual measurements account for the whole step and no
+                # group number can be reported (HB §18, DEC-19).
+                residual_w = shared_total - sum(w for _r, w in solo_w.values())
+                if residual_w <= 0.0:
+                    reason = _residual_group_reason(
+                        reader_id,
+                        members,
+                        solo_w=solo_w,
+                        shared_total_w=shared_total,
+                    )
+                    if decisions is not None:
+                        for entity_id in remaining:
+                            decisions.refused[entity_id] = reason
+                    continue
+                placed_notes = ", ".join(
+                    f"{entity_id!r} measured {solo_w[entity_id][1]:.1f} W alone"
+                    for entity_id in sorted(solo_w)
+                )
+                groups.append(
+                    PlacementGroup(
+                        reader_id=reader_id,
+                        total_w=residual_w,
+                        members=tuple(
+                            PlacementGroupMember(entity_id=e) for e in remaining
+                        ),
+                        evidence=(
+                            f"{len(members)} fixtures co-toggle within {CO_TOGGLE_S:g} s and "
+                            "share one switch, so the row moved once by their total",
+                            f"measured together at {shared_total:.1f} W on {reader_id!r}",
+                            f"individual evidence outranks the group: {placed_notes}; "
+                            f"the group keeps only the remaining {residual_w:.1f} W residual "
+                            f"of that {shared_total:.1f} W shared step",
+                            "the split between the remaining members is not identifiable, "
+                            "so no individual wattage is reported for them (absent, not zero)",
+                        ),
+                        residual_of_w=shared_total,
+                    )
+                )
                 continue
             groups.append(
                 PlacementGroup(
                     reader_id=reader_id,
-                    total_w=total_w,
-                    members=tuple(PlacementGroupMember(entity_id=e) for e in members),
+                    total_w=shared_total,
+                    members=tuple(PlacementGroupMember(entity_id=e) for e in remaining),
                     evidence=(
-                        f"{len(members)} fixtures co-toggle within {CO_TOGGLE_S:g} s and "
+                        f"{len(remaining)} fixtures co-toggle within {CO_TOGGLE_S:g} s and "
                         "share one switch, so the row moved once by their total",
-                        f"measured together at {total_w:.1f} W on {reader_id!r}; "
+                        f"measured together at {shared_total:.1f} W on {reader_id!r}; "
                         "the row never measured a member on its own",
                         "the split between the members is not identifiable, so no "
                         "individual wattage is reported (absent, not zero)",
@@ -839,6 +1054,35 @@ def _co_toggle_placement_groups(
         for reader_id, members in withheld_without_total.items()
         if members
     }
+
+
+def _residual_group_reason(
+    reader_id: str,
+    members: Sequence[str],
+    *,
+    solo_w: Mapping[str, tuple[str, float]],
+    shared_total_w: float,
+) -> str:
+    """Why a co-toggling remainder with no positive residual is not placed.
+
+    Some members were measured on their own and account for the whole shared step
+    (or more, if the row was noisy), so there is no wattage left to attribute to
+    the rest.  Reporting the shared total again would count the placed members'
+    watts twice; reporting 0 W would turn an absent figure into a number (HB §18).
+    Refused, naming the measurements that produced the subtraction.
+    """
+    placed_notes = ", ".join(
+        f"{entity_id!r} measured {solo_w[entity_id][1]:.1f} W on its own"
+        for entity_id in sorted(solo_w)
+        if entity_id in members
+    )
+    return (
+        f"co-toggles with {placed_notes} on CT row {reader_id!r}; those "
+        f"individually measured steps account for the whole {shared_total_w:.1f} W "
+        "shared step, leaving no positive residual for the remaining members, so "
+        "no group total and no member's own wattage can be reported; declare the "
+        "wiring by hand"
+    )
 
 
 def _unmeasured_group_reason(reader_id: str, members: Sequence[str], *, entity_id: str) -> str:
@@ -866,10 +1110,31 @@ def _group_reason(group: PlacementGroup, *, entity_id: str) -> str:
     group's own total so the user can see the measurement the members share.
     The fixture's own id is left out of the "co-toggles with" list -- it is the
     subject of the sentence, not one of its partners.
+
+    A **residual** group also names the shared step it was taken from and that the
+    placed members' own measurements were subtracted; calling the residual "the
+    total the row moved by" would misstate the measurement.
     """
     others = ", ".join(
         repr(other) for other in group.member_entity_ids if other != entity_id
     )
+    if group.residual_of_w is not None:
+        if others:
+            return (
+                f"co-toggles with {others} on CT row {group.reader_id!r}: the row "
+                f"moved once by their shared step of {group.residual_of_w:.1f} W, "
+                "but the individually measured members are placed at their own "
+                f"steps, leaving a residual group of {group.total_w:.1f} W for the "
+                "remaining members, so no remaining member's own wattage is "
+                "identifiable"
+            )
+        return (
+            f"co-toggles with a group on CT row {group.reader_id!r} whose members "
+            f"were measured on their own; the shared step of "
+            f"{group.residual_of_w:.1f} W leaves a residual of "
+            f"{group.total_w:.1f} W for this fixture, so its own wattage is not "
+            "identifiable"
+        )
     return (
         f"co-toggles with {others} on CT row {group.reader_id!r}: the row moved "
         f"once by their total of {group.total_w:.1f} W, so no member's own "
@@ -1007,6 +1272,12 @@ def plan_placements(
     # (DEC-19).  The members' individual wattages are unknowable, so calling the
     # group a group is the only honest answer -- placing each member at the whole
     # step is the double count (CLAUDE.md invariants, HB §18, DEC-10).
+    #
+    # The exception is a member that was *also* measured switching on its own: its
+    # own step is real individual evidence, and the individual device is the
+    # ending goal.  Those come back on ``grouping`` and are placed at their own
+    # watts below, while the group keeps only the residual.
+    grouping = _GroupingDecisions()
     groups, unmeasured = _co_toggle_placement_groups(
         by_entity=by_entity,
         readers=readers,
@@ -1015,6 +1286,7 @@ def plan_placements(
         min_confidence=min_confidence,
         observations=observations,
         child_of=wiring,
+        decisions=grouping,
     )
     grouped_entities = {member.entity_id for group in groups for member in group.members}
     for group in groups:
@@ -1035,12 +1307,77 @@ def plan_placements(
             refused[entity_id] = _unmeasured_group_reason(
                 reader_id, members, entity_id=entity_id
             )
+    for entity_id, reason in grouping.refused.items():
+        # A remainder whose residual is not positive: the members' own measured
+        # steps already account for the shared step, so there is nothing left to
+        # group and re-reporting the shared total would count them twice.
+        grouped_entities.add(entity_id)
+        refused[entity_id] = reason
 
     for entity_id, hypotheses in by_entity.items():
         best = hypotheses[0]
         ranked[entity_id] = best
         reader_id = best.ct_id
         tied_note: str | None = None
+
+        if entity_id in grouping.solo_w:
+            # This fixture co-toggles with a group *and* was measured switching on
+            # its own.  The solo step is its own wattage -- the individual device
+            # is the ending goal -- and grouping already excluded it from every
+            # group (the remainder is a residual at most).  Place it on the row
+            # the solo step was measured on, at the median solo draw, after the
+            # same row gates every placement passes.  ``_placement_row`` resolves a
+            # tie with the panel feed exactly as it did for grouping, so this is
+            # the same row and the same anchor; only the wattage differs, and it
+            # is the one thing that was measured on this fixture alone.
+            solo_reader, solo_w = grouping.solo_w[entity_id]
+            solo_match = _placement_row(
+                hypotheses,
+                readers=readers,
+                child_of=wiring,
+                observations=observations,
+            )
+            role = readers.get(solo_reader)
+            owner = owned.get(solo_reader)
+            if (
+                solo_match is not None
+                and solo_match.ct_id == solo_reader
+                and solo_match.confidence >= min_confidence
+                and role == ROLE_BRANCH
+                and owner is None
+                and entity_id not in known_entities
+            ):
+                accepted.append(
+                    Placement(
+                        device_id=auto_device_id(entity_id),
+                        entity_id=entity_id,
+                        reader_id=solo_reader,
+                        on_w=float(solo_w),
+                        dimming_curve=_curve_for_entity(
+                            observations, entity_id, solo_reader
+                        ),
+                        evidence=(
+                            f"co-toggles with a scene on CT row {solo_reader!r}, but was "
+                            "also measured switching on its own",
+                            f"placed at its own measured solo step of {solo_w:.2f} W",
+                            "individual evidence outranks the co-toggle group",
+                        ),
+                        name=label_for.get(entity_id) or None,
+                        match=solo_match,
+                    )
+                )
+            else:
+                # The solo wattage was measured, but the ordinary placement gates
+                # refuse this row (tied/undeclared/owned/floor).  Never fall
+                # through to the pooled match: that number includes the scene's
+                # shared step, and the residual group already subtracted this
+                # fixture's solo watts from it.
+                refused[entity_id] = (
+                    f"co-toggles with a scene on CT row {solo_reader!r} while also "
+                    f"measured switching on its own at {solo_w:.2f} W, but that row "
+                    "cannot be placed automatically; declare the wiring by hand"
+                )
+            continue
 
         if entity_id in grouped_entities:
             # One physical event moved the row once, by the members' sum.  The

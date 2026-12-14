@@ -158,19 +158,55 @@ MAX_AGE_S = 60 * 60 * 24 * 14
 #: in this module (design §8a R-2).
 MIN_PAIR_GAP_S = 2.0
 
-#: Two readers whose measured steps agree to within this fraction are not
-#: telling the evidence apart.  A parent reader and the child reader inside it
-#: see the same load, so they step by the same watts; so do two monitors on one
-#: wire, which the reference install measured disagreeing by 5.7-9.0 % (median,
-#: ``electrical/nesting_math.py`` :data:`DUPLICATE_REL_DIFF_MAX`).  20 % sits
-#: above that measurement disagreement, so agreeing rows are not separated by
-#: sensor error -- and a load at 20 % of the winning step is not separable from
-#: that error either.
+#: Two readers whose measured steps agree to within this fraction of the step
+#: are not telling the evidence apart -- but only up to the absolute cap below.
+#: A parent reader and the child reader inside it see the same load, so they step
+#: by the same watts; so do two monitors on one wire, which the reference install
+#: measured disagreeing by 5.7-9.0 % (median, ``electrical/nesting_math.py``
+#: :data:`DUPLICATE_REL_DIFF_MAX`).  The share is bounded by
+#: :func:`tie_tolerance_w` because a *percentage* of a large step grows without
+#: bound: at 2 kW a 20 % rule accepts a 400 W disagreement as "the same
+#: movement", which is a real difference in load, not sensor error.
 TIE_REL_TOL = 0.20
 #: Absolute floor for the same comparison, in watts: at 1-2 W the relative
 #: tolerance is below a CT's own resolution, and two rows that both moved 1.4 W
 #: have not been shown to carry different loads.
 TIE_TOL_W = 2.0
+#: Absolute ceiling, in watts, on the tie/containment tolerance.  A CT and the
+#: sub-meter on the same circuit disagree by a small *absolute* value, so above
+#: a modest load the tolerance stops growing with the step.  The cap is a floor
+#: for a bounded linear band: at a large step the tolerance is at least this
+#: wide, and at most :data:`TIE_ABS_CAP_W` plus :data:`TIE_ABS_RATE` of the step.
+TIE_ABS_CAP_W = 50.0
+#: Small linear growth of the bounded tolerance band with the step, so a very
+#: large step is not held to a fixed 50 W when its CT's own error is a little
+#: wider.  1 % of the step keeps the tolerance in absolute watts: 70 W at 7 kW,
+#: never 20 % (1400 W) of it.
+TIE_ABS_RATE = 0.01
+
+
+def tie_tolerance_w(level: float) -> float:
+    """The absolute tolerance, in watts, for comparing two rows at ``level``.
+
+    Agreeing rows are permitted to differ by a small amount: a CT and a
+    sub-meter on the same circuit disagree by a few percent and a few watts, not
+    a share of the load.  The formula is the one definition used by the tie test,
+    the containment test and the level-ordering test::
+
+        max(TIE_TOL_W,
+            min(TIE_REL_TOL * level,
+                max(TIE_ABS_CAP_W, TIE_ABS_RATE * level)))
+
+    Below :data:`TIE_ABS_CAP_W` the relative share is bounded by the absolute
+    cap, so a 2 kW step tolerates 50 W rather than 400 W; above it the band
+    grows only at :data:`TIE_ABS_RATE`.  The :data:`TIE_TOL_W` floor keeps a
+    couple of watts of CT resolution from separating rows that did not move.
+    """
+    magnitude = abs(float(level))
+    bounded = max(TIE_ABS_CAP_W, TIE_ABS_RATE * magnitude)
+    return max(TIE_TOL_W, min(TIE_REL_TOL * magnitude, bounded))
+
+
 #: Share of transitions on which two readers' steps must agree before they are
 #: reported as indistinguishable.  One contaminated transition should not break
 #: a genuine containment tie, but a load that sits outside the child and moves
@@ -891,10 +927,10 @@ def _tied_readers(
     row happened to jitter less.
 
     The comparison is deliberately permissive in one direction only: it never
-    invents a separation that the watts do not show (a difference of more than
-    :data:`TIE_REL_TOL` is a real difference -- the parent carried load the child
-    did not), and it requires the two readers to have answered essentially the
-    same set of transitions (:data:`TIE_SHARE`), so a child that answered a
+    invents a separation that the watts do not show (a difference beyond
+    :func:`tie_tolerance_w` is a real difference -- the parent carried load the
+    child did not), and it requires the two readers to have answered essentially
+    the same set of transitions (:data:`TIE_SHARE`), so a child that answered a
     subset of the parent's transitions is *weaker* evidence, not a tie.
     """
     readers = sorted(answered)
@@ -911,11 +947,12 @@ def _tied_readers(
 def _same_movement(left: Mapping[int, float], right: Mapping[int, float]) -> bool:
     """True when two readers' measured steps agree, transition by transition.
 
-    Agreement is ``|a - b| <= max(TIE_TOL_W, TIE_REL_TOL * max(a, b))``: relative
-    for a real load, absolute for a couple of watts where 20 % is below a CT's
-    own resolution.  The share of agreeing transitions is measured against the
-    *larger* of the two answered sets, so answering a subset of the other's
-    transitions counts against a tie rather than for it.
+    Agreement is ``|a - b| <= tie_tolerance_w(max(a, b))``: relative for a real
+    load, absolute for a couple of watts where the relative share is below a CT's
+    own resolution, and bounded in absolute watts for a large step.  The share of
+    agreeing transitions is measured against the *larger* of the two answered
+    sets, so answering a subset of the other's transitions counts against a tie
+    rather than for it.
     """
     if not left or not right:
         return False
@@ -926,7 +963,7 @@ def _same_movement(left: Mapping[int, float], right: Mapping[int, float]) -> boo
     for index in shared:
         first, second = abs(left[index]), abs(right[index])
         larger = max(first, second)
-        if larger - min(first, second) <= max(TIE_TOL_W, TIE_REL_TOL * larger):
+        if larger - min(first, second) <= tie_tolerance_w(larger):
             agreeing += 1
     return agreeing / max(len(left), len(right)) >= TIE_SHARE
 
@@ -950,18 +987,20 @@ def _shared_transition_share(left: Mapping[int, float], right: Mapping[int, floa
 def _strictly_greater(left: Mapping[int, float], right: Mapping[int, float]) -> bool:
     """True when ``left`` moved by more than ``right`` on **every** shared transition.
 
-    "More" has to clear the same tolerance a tie respects: a difference of a
-    couple of watts, or of less than 20 %, is measurement disagreement rather
-    than a load that one row carries and the other does not.  A row that is only
-    *sometimes* larger is an independent load sharing an edge, not a container,
-    and is left to the strength term (design §8a R-5).
+    "More" has to clear the same tolerance a tie respects (:func:`tie_tolerance_w`):
+    a difference of a couple of watts, or inside the bounded absolute band, is
+    measurement disagreement rather than a load that one row carries and the other
+    does not.  A row that is only *sometimes* larger is an independent load
+    sharing an edge, not a container, and is left to the strength term
+    (design §8a R-5).  The tolerance is read from ``abs(left)`` -- the candidate
+    container's own step -- so the argument order is significant.
     """
     shared = set(left) & set(right)
     if not shared:
         return False
     for index in shared:
         larger, smaller = abs(left[index]), abs(right[index])
-        if larger - smaller <= max(TIE_TOL_W, TIE_REL_TOL * larger):
+        if larger - smaller <= tie_tolerance_w(larger):
             return False
     return True
 
