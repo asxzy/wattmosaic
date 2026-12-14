@@ -56,8 +56,6 @@ from wattmosaic_engine.contracts import (
 from wattmosaic_engine.ingestion.correlation import (
     CO_TOGGLE_S,
     CONTAINMENT_RIVAL_FLOOR,
-    TIE_REL_TOL,
-    TIE_TOL_W,
     CorrelationReport,
     EntityObservation,
     SwitchMatch,
@@ -65,6 +63,7 @@ from wattmosaic_engine.ingestion.correlation import (
     _finite_float,
     _median,
     _step,
+    tie_tolerance_w,
 )
 
 from .group_fit import _co_toggle_groups
@@ -345,12 +344,13 @@ def _level_outer(
     transition and the level must hold across both.  Only readings **both** rows
     report are compared; a missing or non-finite value is not evidence.
 
-    Strictness is deliberate.  A difference within ``max(TIE_TOL_W,
-    TIE_REL_TOL x the larger level)`` -- the same tolerance that decides whether
-    two *steps* are telling the evidence apart -- is not an ordering, and one
-    such reading anywhere makes the whole pair unordered.  Equal levels (two
-    identical branches) and levels that overlap across observations therefore
-    return ``None``: the level rule never guesses a direction from noise.
+    Strictness is deliberate.  A difference within :func:`tie_tolerance_w` of
+    the larger level -- a bounded *absolute* number of watts, the same tolerance
+    that decides whether two *steps* are telling the evidence apart -- is not an
+    ordering, and one such reading anywhere makes the whole pair unordered.
+    Equal levels (two identical branches) and levels that overlap across
+    observations therefore return ``None``: the level rule never guesses a
+    direction from noise.
     """
     first_higher = 0
     second_higher = 0
@@ -360,7 +360,7 @@ def _level_outer(
             right = _finite_float(levels.get(second)) if second in levels else None
             if left is None or right is None:
                 continue
-            tolerance = max(TIE_TOL_W, TIE_REL_TOL * max(abs(left), abs(right)))
+            tolerance = tie_tolerance_w(max(abs(left), abs(right)))
             if left - right > tolerance:
                 first_higher += 1
             elif right - left > tolerance:
