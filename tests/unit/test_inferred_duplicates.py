@@ -59,8 +59,15 @@ def test_co_sampled_pair_is_not_a_duplicate() -> None:
 def test_each_reader_is_others_best_match() -> None:
     """A third reader that matches one copy better breaks the mutual pair."""
     a = _days()
-    copy = [0.97 * x + 10 for x in a]
-    closer = [0.995 * x + 2 for x in a]
+    # Give each copy its own independent noise.  If both were exact affine
+    # transforms of `main` their correlations would all be 1.0 in exact
+    # arithmetic, so which pair looked like the "best match" would depend on
+    # floating-point rounding.  With noise the ordering is real: `closer`
+    # tracks `main` more tightly than `copy` does.
+    copy_rng = np.random.default_rng(11)
+    closer_rng = np.random.default_rng(13)
+    copy = [0.97 * x + 10 + float(copy_rng.normal(0, 12.0)) for x in a]
+    closer = [0.995 * x + 2 + float(closer_rng.normal(0, 1.0)) for x in a]
     edges = detect_inferred_duplicates(
         {"main": a, "copy": copy, "closer": closer},
     )
@@ -68,3 +75,4 @@ def test_each_reader_is_others_best_match() -> None:
     # `main` is not `copy`'s best match (`closer` is), so the main/copy pair is
     # rejected; only mutual best matches become inferred duplicates.
     assert frozenset(("main", "copy")) not in pair_ids
+    assert frozenset(("main", "closer")) in pair_ids
