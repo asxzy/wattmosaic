@@ -36,6 +36,7 @@ from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
 
 from wattmosaic_engine.contracts import (
+    Bounds,
     CellDetail,
     CellEvents,
     CellMapping,
@@ -55,7 +56,7 @@ from wattmosaic_engine.contracts import (
 )
 
 from .cells import stable_json
-from .projection import physical_total_from_cells, reader_totals_from_cells
+from .projection import _cell_power, physical_total_from_cells, reader_totals_from_cells
 
 __all__: list[str] = [
     "CellSource",
@@ -104,10 +105,6 @@ def _decode_power(data: dict[str, Any]) -> CellPower:
     ``/matrix`` read once such a cell existed (cf. ``SnapshotAssembler``'s
     ``_repair_point_bounds`` for the same S17 case).
     """
-    from wattmosaic_engine.contracts import Bounds
-
-    from .projection import _cell_power
-
     fields = dict(data)
     raw = fields.pop("bounds", None)
     bounds: Bounds | None = None
@@ -119,6 +116,8 @@ def _decode_power(data: dict[str, Any]) -> CellPower:
             bounds = Bounds._point(float(low), basis)
         else:
             bounds = Bounds(**{k: raw[k] for k in ("lower_w", "upper_w", "basis") if k in raw})
+    if bounds is None or bounds.lower_w != bounds.upper_w:
+        return CellPower(bounds=bounds, **fields)
     return _cell_power(bounds=bounds, **fields)
 
 @runtime_checkable
@@ -136,6 +135,16 @@ class CellSource(Protocol):
     def history(self, row_id: str, reader_id: str, row_kind: str | None = None) -> list[MappingCell]: ...
 
 
+#: Field names of the nested matrix cell blocks.  Cached once at import: the
+#: strict contract models forbid extra keys, so each stored block is filtered
+#: to its model's fields; iterating a fresh ``model_fields`` mapping per block
+#: per cell was a measurable share of a 1000-cell matrix page.
+_CELL_BLOCK_FIELDS: dict[type[Any], tuple[str, ...]] = {
+    model: tuple(model.model_fields)
+    for model in (CellMapping, CellPower, CellEvents, ConfidenceVectorV3, CellProvenance, CellTimestamps)
+}
+
+
 def decode_cell(row: Any) -> MappingCell:
     """Decode one S15 ``matrix_cells`` / ``matrix_cell_versions`` row.
 
@@ -146,18 +155,23 @@ def decode_cell(row: Any) -> MappingCell:
     nested blocks become empty dicts, never zero-valued measurements.
     """
 
-    def get(name: str, default: Any = None) -> Any:
-        if isinstance(row, MappingABC):
-            return row.get(name, default)
-        # ``sqlite3.Row`` (and generic row objects) expose keys but no ``get``.
-        keys = getattr(row, "keys", None)
-        if callable(keys) and name in keys():
-            return row[name]
-        return getattr(row, name, default)
+    source: Any = row
+    if not isinstance(source, MappingABC) and hasattr(source, "keys") and callable(source.keys):
+        # ``sqlite3.Row`` has no ``get`` and its ``keys()`` check per field is
+        # costly across 1000 cells; one materialised dict makes every lookup a
+        # plain mapping access.
+        source = dict(source)
 
-    def block(name: str) -> dict[str, Any]:
+    def get(name: str, default: Any = None) -> Any:
+        if isinstance(source, MappingABC):
+            return source.get(name, default)
+        return getattr(source, name, default)
+
+    def block(name: str, *, alias: str) -> dict[str, Any]:
         value = get(name)
-        if value is None:
+        if not value:
+            value = get(alias)
+        if not value:
             return {}
         if isinstance(value, str):
             try:
@@ -167,34 +181,35 @@ def decode_cell(row: Any) -> MappingCell:
         return dict(value) if isinstance(value, MappingABC) else {}
 
     def known(model: type[Any], data: dict[str, Any]) -> dict[str, Any]:
-        return {key: data[key] for key in model.model_fields if key in data}
+        return {key: data[key] for key in _CELL_BLOCK_FIELDS[model] if key in data}
 
-    mapping = block("mapping_json") or block("mapping")
-    power = block("power_json") or block("power")
-    events = block("event_association_json") or block("event_association")
-    confidence = block("confidence_json") or block("confidence")
-    provenance = block("provenance_json") or block("provenance")
-    timestamps = block("timestamps_json") or block("timestamps")
+    mapping = block("mapping_json", alias="mapping")
+    power = block("power_json", alias="power")
+    events = block("event_association_json", alias="event_association")
+    confidence = block("confidence_json", alias="confidence")
+    provenance = block("provenance_json", alias="provenance")
+    timestamps = block("timestamps_json", alias="timestamps")
 
-    def scalar(name: str, default: Any = None) -> Any:
-        return get(name, default)
-
-    derived = scalar("derived", False)
-    return MappingCell(
-        row_kind=str(scalar("row_kind", RowKind.DEVICE.value)),
-        row_id=str(scalar("row_id", "")),
-        reader_id=str(scalar("reader_id", "")),
-        load_component_id=scalar("load_component_id"),
-        mapping=CellMapping(**known(CellMapping, mapping)),
-        power=_decode_power(known(CellPower, power)),
-        identifiability=scalar("identifiability") or "insufficient_evidence",
-        group_id=scalar("group_id"),
-        event_association=CellEvents(**known(CellEvents, events)),
-        confidence=ConfidenceVectorV3(**known(ConfidenceVectorV3, confidence)),
-        provenance=CellProvenance(**known(CellProvenance, provenance)),
-        timestamps=CellTimestamps(**known(CellTimestamps, timestamps)),
-        visual=str(scalar("visual", "unknown")),
-        derived=bool(derived),
+    # One model-level validation of the assembled payload is faster than
+    # constructing six nested models individually and validates the same
+    # contract rules (including the bounds-bracket and observability gates).
+    return MappingCell.model_validate(
+        {
+            "row_kind": str(get("row_kind", RowKind.DEVICE.value)),
+            "row_id": str(get("row_id", "")),
+            "reader_id": str(get("reader_id", "")),
+            "load_component_id": get("load_component_id"),
+            "mapping": known(CellMapping, mapping),
+            "power": _decode_power(known(CellPower, power)),
+            "identifiability": get("identifiability") or "insufficient_evidence",
+            "group_id": get("group_id"),
+            "event_association": known(CellEvents, events),
+            "confidence": known(ConfidenceVectorV3, confidence),
+            "provenance": known(CellProvenance, provenance),
+            "timestamps": known(CellTimestamps, timestamps),
+            "visual": str(get("visual", "unknown")),
+            "derived": bool(get("derived", False)),
+        }
     )
 
 
@@ -235,25 +250,24 @@ class SqliteCellSource:
         only on the append-only history table.
         """
         with self.db._reader() as conn:
-            rows = conn.execute(
-                "SELECT row_kind, row_id, reader_id, mapping_status, visual, updated_at "
-                "FROM matrix_cells ORDER BY row_kind, row_id, reader_id"
-            ).fetchall()
+            # Let SQLite build each compact line: fetching six short columns as
+            # full Row objects and joining them in Python was the single largest
+            # share of the read budget at 500x100.  COALESCE keeps the digest
+            # byte-identical to ``str(value or "")`` for the text columns.
+            previous_factory = conn.row_factory
+            conn.row_factory = None
+            try:
+                rows = conn.execute(
+                    "SELECT COALESCE(row_kind, '') || '|' || COALESCE(row_id, '') || '|' || "
+                    "COALESCE(reader_id, '') || '|' || COALESCE(mapping_status, '') || '|' || "
+                    "COALESCE(visual, '') || '|' || COALESCE(updated_at, '') "
+                    "FROM matrix_cells ORDER BY row_kind, row_id, reader_id"
+                ).fetchall()
+            finally:
+                conn.row_factory = previous_factory
         digest = hashlib.sha256()
-        for row in rows:
-            digest.update(
-                "|".join(
-                    str(row[name] or "")
-                    for name in (
-                        "row_kind",
-                        "row_id",
-                        "reader_id",
-                        "mapping_status",
-                        "visual",
-                        "updated_at",
-                    )
-                ).encode("utf-8")
-            )
+        for (line,) in rows:
+            digest.update(line.encode("utf-8"))
             digest.update(b"\n")
         return digest.hexdigest()[:16]
 
