@@ -61,3 +61,8 @@ logs/
 .DS_Store
 .idea/
 .vscode/
+
+# Agent tooling state: personal permission settings plus scratch worktrees, which
+# are nested git repositories.  Committing this would add embedded repositories
+# that a clone cannot restore, and the settings are per-machine.
+.claude/
