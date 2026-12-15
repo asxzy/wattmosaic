@@ -58,7 +58,7 @@ import math
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from wattmosaic_engine.contracts import MeasurementEndpoint
@@ -157,6 +157,65 @@ MAX_AGE_S = 60 * 60 * 24 * 14
 #: :func:`_independent_transitions`, which is the only definition of "one event"
 #: in this module (design §8a R-2).
 MIN_PAIR_GAP_S = 2.0
+
+#: Ceiling on how far a row's reading may sit from a transition when the row's
+#: own reporting cadence is slower than the default tolerance
+#: (:func:`observations_from_history`).  A fixed window is a cliff at the
+#: sensor's polling rate: at the default 30 s, a row that publishes every 60 s
+#: -- a battery, a solar inverter, a cloud-polled meter -- can never have a
+#: reading inside the window on both sides of a transition, so the simplest
+#: one-device/one-CT install silently produces no observations at all.  The
+#: tolerance therefore tracks the row's own cadence, capped here: past ten
+#: minutes a reading is not evidence about *this* transition whatever the
+#: channel's cadence claims.
+MAX_PAIR_WINDOW_S = 600.0
+
+#: Grid, in seconds, that a change-only row is hold-resampled onto before its
+#: jitter is estimated (:func:`_hold_resampled_diffs`).  A recorder row publishes
+#: only when its value changes, so its raw differences are load steps rather than
+#: jitter; repeating the held value across a regular grid restores the flat
+#: stretches the median needs.  60 s matches
+#: :data:`~wattmosaic_engine.electrical.topology_history.LINK_GRID_S`, which
+#: already solves this for the topology path.
+HOLD_GRID_S = 60.0
+
+#: Upper bound on the number of grid points the resampling may create, so a week
+#: of history cannot allocate an unbounded list.
+HOLD_GRID_MAX_POINTS = 2000
+
+#: How many of its own sample intervals a row may sit from a transition and still
+#: supply the **baseline** on the near side of it
+#: (:func:`observations_from_history`).  The baseline is the last value in force,
+#: so a change-only channel's reading stays valid across any silence -- but the
+#: readings cannot distinguish "held steady and published nothing" from "was
+#: offline for two hours", and the second must not have its stale value paired
+#: with a fresh step as if a transition had been measured.  Scaling by the row's
+#: own cadence separates the two: a channel that normally reports every 15 s and
+#: then says nothing for 2 h is down, while a channel whose median gap *is* tens
+#: of minutes is simply quiet.  The multiple is generous because a single missing
+#: publication is normal, and :data:`MAX_PRIOR_GAP_S` bounds the result so a
+#: very sparse row cannot license an arbitrarily old baseline.
+PRIOR_GAP_MULTIPLE = 4.0
+
+#: Ceiling on that near-side tolerance, in seconds.  Past an hour a branch
+#: reading is not a baseline for a switch event, whatever the channel's cadence
+#: claims; one hour already covers a change-only channel whose whole observed
+#: history is a single on/off cycle.
+MAX_PRIOR_GAP_S = 3600.0
+
+#: How far from a transition, in seconds, a reading may still be pooled into the
+#: plateau on that side of it (:func:`observations_from_history`).  The entity's
+#: own state is constant between transitions, so its contribution is constant
+#: and every nearby sample re-measures the same plateau; using only the nearest
+#: one discards that.  The bound stops pooling from reaching across a *different*
+#: device's change -- a confound two minutes away is not evidence about this
+#: edge -- while allowing a handful of samples at a normal 15 s cadence.
+POOL_WINDOW_S = 120.0
+
+#: Most samples pooled per side of a transition.  Cost bound: a 15 s row across a
+#: two-minute pool is nine samples, and past a few dozen the median has already
+#: stopped moving.
+POOL_MAX_SAMPLES = 16
 
 #: Two readers whose measured steps agree to within this fraction of the step
 #: are not telling the evidence apart -- but only up to the absolute cap below.
@@ -1404,8 +1463,25 @@ def estimate_row_noise(
     the on and off levels and inflates the estimate to the size of the load.
 
     A row with fewer than three successive differences has *insufficient data*
-    to estimate noise: its value is ``None`` (unknown), never ``0.0`` (which
-    would falsely claim a noiseless channel, HB §18 / AT-17).
+    to estimate noise on the raw series.  Rather than reporting ``None`` at once,
+    a **change-only** row needs the same treatment applied differently.  HA's
+    recorder writes a row only when a value changes, so a quiet CT yields two or
+    three rows whose every difference *is* a real load step.  On the raw series
+    that leaves too few differences to estimate anything -- and the two there are
+    60 W, the load itself, not jitter.  Returning ``None`` there is not wrong in
+    principle, but it drops the *simplest installation there is* onto the
+    conservative unknown-jitter path (:data:`UNKNOWN_ROW_SIGMA_W`) and a clean
+    60 W toggle then misses the auto-place floor.  So when the raw series has too
+    few differences, the row is hold-resampled onto a fixed grid first: a
+    change-only channel repeats its value across the grid, so the flat stretches
+    are the majority of differences and the median recovers the jitter.  This is
+    the same method :func:`~wattmosaic_engine.electrical.topology_history.
+    _grid_sigmas` already uses for exactly this reason, reimplemented in pure
+    Python so ingestion keeps its no-numpy dependency.
+
+    A row with too few rows *even after* hold-resampling still reports ``None``
+    (unknown), never ``0.0`` -- which would falsely claim a noiseless channel
+    (HB §18 / AT-17).
     """
     out: dict[str, float | None] = {}
     for ct_id, readings in row_readings.items():
@@ -1416,16 +1492,76 @@ def estimate_row_noise(
         # downstream score (design §8a S-4).  Dropping one sample can only make
         # the estimate *less* certain, and a row left with too few differences
         # reports ``None`` below.
-        values = [v for v in (_finite_float(value) for _, value in ordered) if v is not None]
+        stamps: list[datetime] = []
+        values: list[float] = []
+        for stamp, raw in ordered:
+            value = _finite_float(raw)
+            if value is None:
+                continue
+            stamps.append(stamp)
+            values.append(value)
         diffs = [abs(b - a) for a, b in zip(values, values[1:], strict=False)]
-        if len(diffs) < 3:
-            out[ct_id] = None
+        if len(diffs) >= 3:
+            out[ct_id] = _noise_from_diffs(diffs)
             continue
-        # 1.4826 * MAD is the normal-consistent scale of the median absolute
-        # deviation; the constant only sets how a "sigma" reads, and every
-        # threshold here is expressed in the same units.
-        out[ct_id] = 1.4826 * _median(diffs)
+        held = _hold_resampled_diffs(stamps, values)
+        out[ct_id] = _noise_from_diffs(held) if len(held) >= 3 else None
     return out
+
+
+def _noise_from_diffs(diffs: Sequence[float]) -> float:
+    """Normal-consistent sigma of one *sample* from absolute successive differences.
+
+    ``1.4826 * median(|diff|)`` is the scale of the median absolute deviation of
+    the values, not of their differences: the difference of two independent
+    samples of variance ``sigma^2`` has variance ``2 * sigma^2``, hence the
+    ``sqrt(2)``.  Without it the estimate is 41 % high (measured: a 2 W channel
+    reads 2.8 W), which charges every load against a noise floor larger than the
+    one observed and pushes a small but clean step under the auto-place floor.
+    :func:`~wattmosaic_engine.electrical.topology_history._grid_sigmas` divides
+    by ``sqrt(2)`` for the same reason; the two must agree, because they describe
+    the same quantity for the same reader.
+    """
+    return 1.4826 * _median(diffs) / math.sqrt(2.0)
+
+
+def _hold_resampled_diffs(
+    stamps: Sequence[datetime], values: Sequence[float]
+) -> list[float]:
+    """Successive differences of ``values`` held onto a regular grid.
+
+    A change-only channel publishes only when its reading changes, so its raw
+    differences are all load steps.  Holding the last known value across a fixed
+    grid turns the silence into repeated samples: the flat stretches dominate, and
+    the median absolute difference is the channel's jitter again rather than the
+    size of its loads.
+
+    The grid is a fixed :data:`HOLD_GRID_S`, capped at
+    :data:`HOLD_GRID_MAX_POINTS` so a week of history cannot allocate an
+    unbounded list.  It must be fixed rather than the row's own median gap: that
+    gap is the *signal* cadence (here 20 minutes), which would leave two or three
+    grid points and therefore too few differences to estimate anything -- the
+    very case this exists to rescue.
+    """
+    if len(values) < 2:
+        return []
+    span = (stamps[-1] - stamps[0]).total_seconds()
+    if span <= 0.0:
+        return []
+    step = max(HOLD_GRID_S, span / HOLD_GRID_MAX_POINTS)
+    count = int(span // step) + 1
+    if count < 4:
+        return []
+    held: list[float] = []
+    cursor = 0
+    # ``+ 1`` so the final held value is included: a grid that stops just short
+    # of the last stamp would drop the final flat stretch.
+    for index in range(count + 1):
+        instant = stamps[0] + timedelta(seconds=index * step)
+        while cursor + 1 < len(stamps) and stamps[cursor + 1] <= instant:
+            cursor += 1
+        held.append(values[cursor])
+    return [abs(b - a) for a, b in zip(held, held[1:], strict=False)]
 
 
 def correlate(
@@ -1912,6 +2048,16 @@ def _rank_matches(
             off_w = abs(_median(evidence.off_side)) if evidence.off_side else None
             running_peak = _running_peak(independent, ct_id)
             symmetry = _stage_consistent_symmetry(on_w, off_w, running_peak)
+            # An unmeasured direction is *absence*, not a disagreement (HB §18;
+            # the comment on ``_NEUTRAL_SYMMETRY`` says exactly that).  It is
+            # reported as the neutral value, but it must not cost the score:
+            # with the ``0.6 + 0.4 * symmetry`` term applied to the neutral 0.75,
+            # one clean ON edge could never exceed 0.751 -- one thousandth above
+            # the auto-place floor.  The simplest install then turned on a hair
+            # under the floor and was refused, and any dispersion at all (a 9 W
+            # bulb on a 2 W reader) pushed conclusive evidence under it.  Absence
+            # of an OFF edge is not evidence against the step that was measured.
+            symmetry_measured = on_w is not None and off_w is not None
             # Physical pairs, not edges: one cycle is one corroboration (R-2).
             # The scale is one *pair*, so a single independent toggle is already
             # substantial evidence and three cycles saturate -- what matters is
@@ -1927,7 +2073,7 @@ def _rank_matches(
                 * math.sqrt(strength)
                 * (0.5 + 0.5 * agreement)
                 * (0.5 + 0.5 * specificity)
-                * (0.6 + 0.4 * symmetry)
+                * (0.6 + 0.4 * (symmetry if symmetry_measured else 1.0))
                 * (0.55 + 0.45 * corroboration)
             )
             entity_matches.append(
@@ -2162,6 +2308,42 @@ def observations_from_history(
         ct_id: [stamp for stamp, _value in series]
         for ct_id, series in ordered_rows.items()
     }
+    #: ``ct_id -> its own reporting cadence``, in seconds: the median gap between
+    #: consecutive readings.  ``window_s`` alone is a fixed absolute tolerance,
+    #: and a fixed tolerance is a cliff at the sensor's polling rate: at the
+    #: default 30 s a row that publishes every 60 s (a battery, a solar inverter,
+    #: a cloud-polled meter -- all normal) can never have a reading inside the
+    #: window on both sides of a transition, so *every* transition is dropped and
+    #: the installation produces no observations at all.  That is the simplest
+    #: one-device/one-CT install failing for a reason that has nothing to do with
+    #: the evidence.  The honest tolerance is "one of this row's own sample
+    #: intervals away", with ``window_s`` as the floor so a fast channel keeps the
+    #: tight bound.
+    row_cadence: dict[str, float] = {}
+    for ct_id, series in ordered_rows.items():
+        gaps = [
+            (later[0] - earlier[0]).total_seconds()
+            for earlier, later in zip(series, series[1:], strict=False)
+        ]
+        usable = [gap for gap in gaps if gap > 0.0]
+        row_cadence[ct_id] = _median(usable) if usable else 0.0
+    #: The ceiling on that relative tolerance.  A step is only attributable to a
+    #: single switch event if the row measured close to it; past ten minutes the
+    #: reading is not evidence about *this* transition, whatever the channel's
+    #: cadence says.  This is deliberately generous (20x the default window) so
+    #: it only ever rescues a slow channel and never loosens a fast one.
+    row_window = {
+        ct_id: min(max(float(window_s), 1.5 * cadence), MAX_PAIR_WINDOW_S)
+        for ct_id, cadence in row_cadence.items()
+    }
+    #: ``ct_id -> how far before a transition the baseline may sit``.  The near
+    #: side is the *after* value and :data:`MAX_PRIOR_GAP_S` bounds the far side;
+    #: this bound is what separates a quiet channel from an offline one on the
+    #: baseline side (:data:`PRIOR_GAP_MULTIPLE`).
+    row_prior_window = {
+        ct_id: max(float(window_s), min(PRIOR_GAP_MULTIPLE * cadence, MAX_PRIOR_GAP_S))
+        for ct_id, cadence in row_cadence.items()
+    }
     level_stamps = {
         entity_id: [stamp for stamp, _fraction in series]
         for entity_id, series in ordered_levels.items()
@@ -2224,12 +2406,108 @@ def observations_from_history(
                     continue
                 prior_at = stamps[split - 1]
                 next_at = stamps[split]
-                if (at - prior_at).total_seconds() > window_s:
+                # The two sides are *not* symmetric, and treating them alike is
+                # what made the simplest install fail.  A recorder row is
+                # change-only: it publishes a value and then says nothing more
+                # until that value changes.  So the reading before a transition
+                # stays the baseline for as long as the value held, which may be
+                # many minutes -- 12:00's 120 W is still the true baseline at
+                # 12:20 if nothing moved in between.  Bounding the baseline by a
+                # *fixed* window therefore discards the only baseline a quiet
+                # channel ever produces, and the ON transition of a clean on/off
+                # cycle disappears.  It is not unbounded either: the readings
+                # alone cannot tell "held steady" from "was offline", so the
+                # bound scales with the row's own cadence
+                # (:data:`PRIOR_GAP_MULTIPLE`) with a hard ceiling.
+                if (at - prior_at).total_seconds() > row_prior_window.get(ct_id, window_s):
                     continue
-                if (next_at - at).total_seconds() > window_s:
+                # The *after* side answers a different question: the reading must
+                # be close enough to the transition that the step it shows is
+                # this event, so it keeps the tighter cadence-derived bound.
+                if (next_at - at).total_seconds() > row_window.get(ct_id, window_s):
                     continue
-                before[ct_id] = float(readings[split - 1][1])
-                after[ct_id] = float(readings[split][1])
+                # Pool the readings on the *plateau* each side of the transition
+                # instead of trusting one sample per side.  The entity's state is
+                # constant between its own transitions, so the level the row sits
+                # at is constant too, and every reading there is another
+                # measurement of the same plateau.  Using one of them throws the
+                # rest away and leaves the step estimate carrying the full
+                # per-sample jitter: a clean 9 W step on a 2 W row then reads
+                # anywhere from 2 to 16 W, and most draws fall under the
+                # auto-place floor even though the plateau measured the same
+                # level a dozen times over.  The median is used rather than the
+                # mean so a single confounded sample cannot move the plateau, and
+                # the pool is bounded by :data:`POOL_WINDOW_S` (a confound
+                # further from the edge is not evidence about *this* transition)
+                # and by the entity's neighbouring transitions (past one of those
+                # the state, and so the level, has changed).  The attribution
+                # gate above is untouched: the reading nearest the edge must
+                # still be close enough that the step it shows is this event.
+                prior_floor = max(
+                    at - timedelta(seconds=row_prior_window.get(ct_id, window_s)),
+                    at - timedelta(seconds=POOL_WINDOW_S),
+                )
+                if index > 0:
+                    prior_floor = max(prior_floor, changes[index - 1][0])
+                after_ceiling = at + timedelta(seconds=POOL_WINDOW_S)
+                if index + 1 < len(changes):
+                    after_ceiling = min(after_ceiling, changes[index + 1][0])
+                prior_start = bisect_left(stamps, prior_floor)
+                after_end = bisect_right(stamps, after_ceiling)
+                # The pool must not cross a *material change in the row*, only a
+                # plateau.  The time bounds above and the entity's own transitions
+                # are not enough on a circuit shared by two devices: a 120 s pool
+                # either side of switch.a's OFF happily spans the 140 W level
+                # switch.b created 30 s later, so the median of the 100 W and
+                # 140 W plateaus reports +10 W for a -40 W edge.  Walk outward
+                # from the reading nearest the edge and stop at the first reading
+                # that is not on the same plateau, using the bounded tie
+                # tolerance so sensor jitter still pools.
+                seed_after = float(readings[split][1])
+                stop = split + 1
+                while stop < after_end and abs(
+                    float(readings[stop][1]) - seed_after
+                ) <= tie_tolerance_w(seed_after):
+                    stop += 1
+                after_end = stop
+                seed_prior = float(readings[split - 1][1])
+                stop = split - 1
+                while stop > prior_start and abs(
+                    float(readings[stop - 1][1]) - seed_prior
+                ) <= tie_tolerance_w(seed_prior):
+                    stop -= 1
+                prior_start = stop
+                prior_positions = range(max(prior_start, split - POOL_MAX_SAMPLES), split)
+                later_positions = range(split, min(after_end, split + POOL_MAX_SAMPLES))
+                prior_values = [
+                    value
+                    for value in (
+                        _finite_float(readings[pos][1]) for pos in prior_positions
+                    )
+                    if value is not None
+                ]
+                later_values = [
+                    value
+                    for value in (
+                        _finite_float(readings[pos][1]) for pos in later_positions
+                    )
+                    if value is not None
+                ]
+                if not prior_values or not later_values:
+                    # Pooling is an optimisation on *how well* a side is measured,
+                    # never on *whether* one was.  A change-only row's baseline
+                    # can legitimately sit further back than the pool window --
+                    # that is the whole point of ``row_prior_window`` -- so fall
+                    # back to the single nearest reading inside it rather than
+                    # dropping the transition and losing the simplest install
+                    # again.  (Same on the near side, where ``row_window`` may
+                    # admit exactly one reading.)
+                    if not prior_values:
+                        prior_values = [float(readings[split - 1][1])]
+                    if not later_values:
+                        later_values = [float(readings[split][1])]
+                before[ct_id] = _median(prior_values)
+                after[ct_id] = _median(later_values)
             # A row that did not report around this transition is *absent* from
             # the observation, not a row that failed to move.  Discarding the
             # whole observation because one row was quiet would throw away every

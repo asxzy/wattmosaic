@@ -206,6 +206,35 @@ def test_estimate_row_noise_ignores_non_finite_readings() -> None:
     assert noise[CT] >= 0.0
 
 
+def test_estimate_row_noise_recovers_the_channel_sigma_not_one_sqrt_two_higher() -> None:
+    """The jitter estimate must be in the same units as the load it is divided by.
+
+    ``1.4826 * median(|successive difference|)`` is the normal-consistent scale
+    of the *difference* of two samples, whose variance is ``2 * sigma^2``, so it
+    reads ``sqrt(2)`` times the channel's actual per-sample sigma.  Measured on a
+    2 W Gaussian row it returns 2.8 W, and a clean 9 W single step is then scored
+    against a noise floor 41 % larger than the one observed -- enough to push a
+    real 4.5 sigma step under the auto-place floor.  The same quantity is divided
+    by ``sqrt(2)`` in ``electrical.topology_history``; both estimate one sigma
+    for one reader and must agree.
+    """
+    import random
+
+    rng = random.Random(11)
+    readings = [
+        (T0 + timedelta(seconds=15 * index), 100.0 + rng.gauss(0.0, 2.0))
+        for index in range(400)
+    ]
+
+    sigma = estimate_row_noise({CT: readings})[CT]
+
+    assert sigma is not None
+    assert 1.7 <= sigma <= 2.3, (
+        f"a 2 W Gaussian row estimated {sigma:.2f} W; a difference-based MAD "
+        "needs the sqrt(2) factor to describe one sample, not a difference"
+    )
+
+
 # --------------------------------------------------------------------------
 # S-5  A naive timestamp is skipped, not a TypeError.
 # --------------------------------------------------------------------------
