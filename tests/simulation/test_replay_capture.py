@@ -137,6 +137,61 @@ def test_replay_is_deterministic(house) -> None:
     assert first.fingerprint == second.fingerprint
 
 
+def test_a_transition_in_every_frame_is_still_one_event_group(house) -> None:
+    """A cumulative frame must not multiply one transition into many groups.
+
+    ``observation_frames`` emits a *snapshot* per tick, so an HA message appears
+    in every frame emitted after it.  On the HB §17 house that reproduced 242
+    evidence groups for 4 real transitions, and the derived run then carried the
+    same subject over and over (one ``lights`` estimate per duplicate).  Evidence
+    is bound to the transition's ``(time, entity, state)`` identity, so the group
+    count must equal the number of real transitions, not the number of frames.
+    """
+    module = _replay_module()
+    capture = _capture_from_house(house)
+    frames = module.observation_frames(capture, tick_s=10.0)
+    real = {
+        (message["observed_at"], message["entity_id"], message["state"])
+        for message in house.ha_messages
+        if message.get("state") in ("on", "off")
+    }
+    # Precondition: the duplication is real, so this test is not vacuous.
+    assert sum(len(frame.get("ha_messages") or ()) for frame in frames) > len(real)
+
+    import tempfile
+    from pathlib import Path
+
+    from wattmosaic_engine.replay import (
+        _entity_subjects_from_db,
+        _evidence_from_frames,
+        _open_ro,
+        _views_from_db,
+    )
+
+    from tools.simulator.replay_scenario import build_replay_db
+
+    with tempfile.TemporaryDirectory() as scratch:
+        triples = build_replay_db(Path(scratch) / "scenario.db", frames)
+        conn = _open_ro(Path(scratch) / "scenario.db")
+        try:
+            topo, mapping, _readers, subjects = _views_from_db(conn, triples["v1"])
+            links = _entity_subjects_from_db(conn, subjects)
+        finally:
+            conn.close()
+        evidence = _evidence_from_frames(frames, triples["v1"], topo, mapping, links)
+
+    # Only linked subjects (lights) have an observable reader; the others in the
+    # house are decoys with no stored entity link, so they are not evidence.
+    assert len(evidence) <= len(real)
+    # One group per *transition*, and two distinct entities may legitimately
+    # fire at the same instant, so the identity is (time, subject) -- not time.
+    identified = [(group.opened_at, group.group_id) for group in evidence]
+    assert len(identified) == len(set(identified)), "one transition produced two groups"
+    # 2 of the 4 transitions belong to a linked subject (both lights at 00:05);
+    # switch.tv_plug fires 'standby', which is not on/off evidence.
+    assert len(evidence) == 2, [group.group_id for group in evidence]
+
+
 def test_evaluation_shape_is_machine_readable(replayed) -> None:
     """The report shape matches the simulator's and stays empty of truth strata."""
     module = _replay_module()
@@ -519,3 +574,61 @@ def test_observation_frames_skip_empty_ticks(house) -> None:
         assert frame["reader_samples"]
         for sample in frame["reader_samples"].values():
             assert sample["value_w"] is not None
+
+
+def test_load_capture_db_lifts_ha_transitions(tmp_path) -> None:
+    """A DB capture must carry its HA transitions, not just reader samples.
+
+    The v3 replay derives every event group from an HA ``on``/``off``
+    transition.  ``load_capture_db`` used to read only ``ct_samples``, so a real
+    capture replayed to *no* evidence and therefore no estimates at all --
+    silently, because an empty derived run is well-formed.  This pins that the
+    loader hands the transitions through.
+    """
+    from datetime import timedelta as _timedelta
+
+    from wattmosaic_engine.storage.database import Database
+
+    module = _replay_module()
+
+    path = tmp_path / "capture.db"
+    db = Database(path)
+    try:
+        at = datetime(2026, 1, 1, tzinfo=UTC)
+        with db._lock:
+            for index in range(3):
+                db._conn.execute(
+                    "INSERT INTO ct_samples(ct_id, entity_id, value_w, raw_value, unit, "
+                    "state_timestamp, received_at, quality, repeated, sequence) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        "ct_a", "sensor.a", 100.0 + index, 100.0 + index, "W",
+                        (at + _timedelta(minutes=index)).isoformat(),
+                        (at + _timedelta(minutes=index)).isoformat(),
+                        "good", 0, index,
+                    ),
+                )
+            db._conn.execute(
+                "INSERT INTO ha_events_v3(event_id, entity_id, observed_at, received_at, "
+                "from_state, to_state) VALUES(?,?,?,?,?,?)",
+                (
+                    "ev-1", "switch.plug", (at + _timedelta(minutes=1)).isoformat(),
+                    (at + _timedelta(minutes=1)).isoformat(), "off", "on",
+                ),
+            )
+    finally:
+        db.close()
+
+    capture = module.load_capture_db(path, minutes=60, entity_to_ct={"sensor.a": "ct_a"})
+    assert capture.samples, "the reader samples must still load"
+    assert [m["entity_id"] for m in capture.ha_messages] == ["switch.plug"]
+    assert [m["state"] for m in capture.ha_messages] == ["on"]
+
+    # And the frames built from it carry the transition (the replay input).
+    frames = module.observation_frames(capture, tick_s=60.0)
+    seen = {
+        (message["entity_id"], message["state"])
+        for frame in frames
+        for message in frame.get("ha_messages") or ()
+    }
+    assert seen == {("switch.plug", "on")}

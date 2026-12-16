@@ -339,7 +339,16 @@ def parse_versions_override(text: str) -> dict[str, str]:
 def load_capture_db(
     db_path: Path, *, minutes: float, entity_to_ct: dict[str, str]
 ) -> Capture:
-    """Read the tail of ``ct_samples`` from the engine database (read-only)."""
+    """Read the tail of ``ct_samples`` from the engine database (read-only).
+
+    HA state transitions come from the same database: ``ha_events_v3`` on a
+    migrated install, otherwise the legacy ``device_events`` a pre-v3 capture
+    has.  Reading only ``ct_samples`` was a real defect -- the v3 replay derives
+    every event group from an HA transition, so a capture loaded without them
+    replays to an empty derived run with no estimates at all, whatever the
+    reader data says.  Both tables are read ``mode=ro`` and only ``on``/``off``
+    transitions are lifted (nothing else is evidence).
+    """
     if not db_path.exists():
         raise SystemExit(f"no database at {db_path}")
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
@@ -356,6 +365,7 @@ def load_capture_db(
             "WHERE received_at >= ? AND received_at <= ? ORDER BY received_at, id",
             (start.isoformat(), end.isoformat()),
         ).fetchall()
+        ha_messages = _load_ha_messages(conn, start, end)
     finally:
         conn.close()
 
@@ -388,7 +398,67 @@ def load_capture_db(
             f"(e.g. {', '.join(f'{k} x{v}' for k, v in top)})"
         )
     return Capture(samples=samples, source=str(db_path), window_start=start,
-                   window_end=end, notes=notes)
+                   window_end=end, notes=notes, ha_messages=ha_messages)
+
+
+def _load_ha_messages(
+    conn: sqlite3.Connection, start: datetime, end: datetime
+) -> list[dict[str, Any]]:
+    """Lift the capture's HA ``on``/``off`` transitions into replay messages.
+
+    ``ha_events_v3`` is the v3 evidence table (``observed_at``/``to_state``); a
+    pre-v3 capture only has ``device_events`` (``occurred_at``/``new_state``).
+    The v3 table is preferred when present, and a database with neither yields
+    no messages rather than an error, so an old capture still loads.
+    """
+    attempts = (
+        (
+            "ha_events_v3",
+            "SELECT event_id, entity_id, to_state, observed_at, attributes_delta_json, "
+            "context_id, context_parent_id, context_user_id FROM ha_events_v3 "
+            "WHERE observed_at >= ? AND observed_at <= ? AND to_state IN ('on','off') "
+            "ORDER BY observed_at",
+        ),
+        (
+            "device_events",
+            "SELECT event_id, entity_id, new_state, occurred_at, attributes_json, "
+            "NULL, NULL, NULL FROM device_events "
+            "WHERE occurred_at >= ? AND occurred_at <= ? "
+            "AND new_state IN ('on','off') ORDER BY occurred_at",
+        ),
+    )
+    for _table, sql in attempts:
+        try:
+            rows = conn.execute(sql, (start.isoformat(), end.isoformat())).fetchall()
+        except sqlite3.Error:
+            continue
+        messages: list[dict[str, Any]] = []
+        for event_id, entity, state, at, attrs, ctx_id, ctx_parent, ctx_user in rows:
+            observed = _as_utc(at)
+            if observed is None:
+                continue
+            try:
+                attributes = json.loads(attrs or "{}")
+            except (TypeError, ValueError):
+                attributes = {}
+            messages.append(
+                {
+                    "event_id": str(event_id),
+                    "entity_id": str(entity),
+                    "state": str(state),
+                    "attributes": attributes if isinstance(attributes, dict) else {},
+                    "context": {
+                        "id": ctx_id,
+                        "parent_id": ctx_parent,
+                        "user_id": ctx_user,
+                    },
+                    "last_changed": observed.isoformat(),
+                    "last_updated": observed.isoformat(),
+                    "observed_at": observed.isoformat(),
+                }
+            )
+        return messages
+    return []
 
 
 def load_capture_jsonl(
