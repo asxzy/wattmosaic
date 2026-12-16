@@ -47,6 +47,36 @@ REPLAY_MINUTES = 120
 REPLAY_TIMEOUT_S = 60.0
 
 
+def _has_v3_versions() -> bool:
+    """Does the capture declare v3 topology/mapping/model versions?
+
+    A pre-v3 capture (schema 5 here) has none: ``read_versions_from_db`` returns
+    ``None`` and the replay falls back to the simulator's declared scenario,
+    whose entity links are its own.  Evidence can then only exist for a subject
+    that scenario happens to share with the capture, which is not a property of
+    the capture at all.  Gates that need *real* per-device estimates therefore
+    state this precondition instead of failing on an unsatisfiable one.
+    """
+    if not REAL_DB.exists():
+        return False
+    from tools.audit.replay_capture import read_versions_from_db
+
+    try:
+        return read_versions_from_db(REAL_DB) is not None
+    except SystemExit:  # pragma: no cover - defensive: missing/unreadable DB
+        return False
+
+
+requires_v3_capture = pytest.mark.skipif(
+    not _has_v3_versions(),
+    reason=(
+        "capture has no v3 topology/mapping/model versions (pre-v3 schema), so "
+        "replay uses the simulator scenario and cannot yield real per-device "
+        "estimates; re-generate a capture from a migrated install"
+    ),
+)
+
+
 @pytest.fixture(scope="module")
 def entity_to_ct():
     """Map capture entity ids to endpoint ids from the stored topology (read-only)."""
@@ -130,6 +160,7 @@ def test_derived_run_is_retrievable_and_deterministic(capture, derived_run) -> N
     )
 
 
+@requires_v3_capture
 def test_absent_estimates_are_none_not_zero(derived_run) -> None:
     """HB §18: a non-identifiable subject has no fabricated point estimate."""
     assert derived_run.derived_estimates

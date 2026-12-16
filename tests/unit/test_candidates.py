@@ -12,13 +12,14 @@ lifecycle, reader-to-reader path edges).  Production code never imports fakes.
 from __future__ import annotations
 
 import random
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
 from typing import Any
 
 from wattmosaic_engine.contracts import (
     CandidateSource,
+    DeltaPrior,
     EdgeLifecycleV3,
     EventGroup,
     EventGroupStatus,
@@ -407,3 +408,110 @@ def test_source_count_fits_within_cap_without_truncation() -> None:
         _group(readers=("Circuit A",)), operator, FakeModelSet.fixed({}), mapping
     )
     assert result.truncated == 0
+
+
+# --------------------------------------------------------------------------- #
+# Source 3 resolves the prior once per sub-event, not once per (sub, reader).
+# --------------------------------------------------------------------------- #
+
+
+class _CountingModelSet(FakeModelSet):
+    """A FakeModelSet that records how often the registry is asked for a prior."""
+
+    def __init__(self, priors: dict[str, Any]) -> None:
+        super().__init__(MappingProxyType(dict(priors)), MappingProxyType({}), "mset-fake")
+        self.calls: list[tuple[str, str]] = []
+
+    def transition_prior(
+        self, subject_id: str, transition: str, attrs: Mapping[str, Any]
+    ) -> Any:
+        self.calls.append((subject_id, transition))
+        return super().transition_prior(subject_id, transition, attrs)
+
+
+def _device_sub(sub_id: str, device_id: str) -> SubEvent:
+    """A sub-event whose ref resolves to ``("device", device_id)``."""
+    ref = EvidenceRef(kind="ha_event", id=device_id)  # type: ignore[arg-type]
+    return SubEvent(
+        sub_event_id=sub_id,
+        kind=SubEventKind.HA_STATE,
+        ref=ref,
+        observed_at=NOW,
+        timestamp_uncertainty_s=0.0,
+    )
+
+
+def test_learned_profile_prior_is_resolved_once_per_sub_event() -> None:
+    """The prior depends only on the sub-event, so the reader loop must not re-ask.
+
+    It used to be resolved inside ``for reader in affected``, making the cost
+    O(readers x sub-events) model-registry reads -- each a database round trip
+    in production -- for a value that cannot change between readers.
+    """
+    devices = [("device", f"dev-{i:02d}") for i in range(6)]
+    mapping = FakeMapping.from_pairs({s: "Circuit A" for s in devices})
+    operator = _operator(subjects=devices, mapping=mapping)
+    subs = [_device_sub(f"se-{i}", f"dev-{i:02d}") for i in range(6)]
+    priors = {
+        f"dev-{i:02d}": DeltaPrior(
+            mean_w=120.0, sigma_w=3.0, sign="pos", model_version_id="mv-1"
+        )
+        for i in range(6)
+    }
+
+    def run(readers: Sequence[str]) -> tuple[list[tuple[str, str]], set[str]]:
+        models = _CountingModelSet(dict(priors))
+        group = _group(readers=readers, sub_events=subs)
+        result = generate_candidates(group, operator, models, mapping)
+        found = {
+            c.subject_id
+            for c in result.candidates
+            if CandidateSource.LEARNED_PROFILE in c.sources
+        }
+        return models.calls, found
+
+    # The prior cannot depend on the reader, so the number of registry reads
+    # must not grow with the number of affected readers.
+    one_calls, one_found = run(("Circuit A",))
+    many_calls, many_found = run(("Circuit A", "Circuit B", "Circuit C", "Main"))
+
+    assert len(one_calls) == len(many_calls), (
+        f"registry reads grew with readers: {len(one_calls)} -> {len(many_calls)}"
+    )
+    assert {subject for subject, _ in many_calls} == {d[1] for d in devices}
+    # The behaviour is unchanged: the subjects are still found either way.
+    assert one_found == many_found == {d[1] for d in devices}
+
+
+def test_learned_profile_fit_is_evaluated_against_every_affected_reader() -> None:
+    """Reordering must not weaken the ±3σ fit test to a single reader.
+
+    A subject is a learned-profile candidate when the prior fits *any* affected
+    reader's delta, so a prior far from one reader but close to another still
+    contributes exactly one candidate with exactly one source entry.
+    """
+    devices = [("device", "dev-far"), ("device", "dev-near")]
+    # Two readers with very different deltas (see ``_group``: 120 and 121 W).
+    mapping = FakeMapping.from_pairs({s: "Circuit A" for s in devices})
+    operator = _operator(subjects=devices, mapping=mapping)
+    group = _group(
+        readers=("Circuit A", "Circuit B"),
+        sub_events=[_device_sub("se-1", "dev-far"), _device_sub("se-2", "dev-near")],
+    )
+    models = FakeModelSet.fixed(
+        {
+            # Fits neither reader (|120 - 5000| >> 3 sigma).
+            "dev-far": DeltaPrior(mean_w=5000.0, sigma_w=1.0, sign="pos", model_version_id="mv-1"),
+            # Fits the second reader (121 W within 3 sigma).
+            "dev-near": DeltaPrior(mean_w=121.0, sigma_w=1.0, sign="pos", model_version_id="mv-1"),
+        }
+    )
+
+    result = generate_candidates(group, operator, models, mapping)
+
+    learned = {
+        c.subject_id: [s for s in c.sources if s == CandidateSource.LEARNED_PROFILE]
+        for c in result.candidates
+        if CandidateSource.LEARNED_PROFILE in c.sources
+    }
+    assert learned == {"dev-near": [CandidateSource.LEARNED_PROFILE]}

@@ -81,11 +81,26 @@ class EvidenceRepository(Repository):
             )
 
     def _evidence_columns(self) -> set[str]:
-        """Column names of ``event_evidence`` (a pre-v026 DB has no ``revision``)."""
-        return {
+        """Column names of ``event_evidence`` (a pre-v026 DB has no ``revision``).
+
+        Read once per schema generation: ``PRAGMA table_info`` walks the table's
+        definition and this runs on every window write (Z8 revises one row per
+        post-sample).  A reset re-migrates to the current schema, so the memo is
+        keyed on the reset generation as well.
+        """
+        key = (int(getattr(self.db, "schema_version", 0) or 0), self._reset_generation())
+        cached = getattr(self, "_columns_memo", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        columns = {
             str(row[1])
             for row in self._conn.execute("PRAGMA table_info(event_evidence)").fetchall()
         }
+        self._columns_memo = (key, columns)
+        return columns
+
+    def _reset_generation(self) -> int:
+        return int(getattr(self.db, "_reset_generation", 0))
 
     @staticmethod
     def _evidence_values(evidence: EventEvidence) -> tuple[Any, ...]:
@@ -140,29 +155,33 @@ class EvidenceRepository(Repository):
         if "supersedes_evidence_id" in columns:
             names.append("supersedes_evidence_id")
             values.append(None)
-        if "revision" in columns:
+        has_revision = "revision" in columns
+        if has_revision:
             names.append("revision")
             values.append(0)
         placeholders = ", ".join("?" for _ in names)
         updates = ", ".join(f"{name}=excluded.{name}" for name in names if name != "evidence_id")
-        if "revision" in columns:
+        if has_revision:
             updates += ", revision=revision+1"
         with self._lock:
+            # ``RETURNING revision`` makes insert-vs-revise a single statement
+            # instead of an INSERT plus a follow-up SELECT on the same row.
+            if has_revision:
+                row = self._conn.execute(
+                    f"INSERT INTO event_evidence({', '.join(names)}) VALUES({placeholders}) "
+                    f"ON CONFLICT(evidence_id) DO UPDATE SET {updates} RETURNING revision",
+                    tuple(values),
+                ).fetchone()
+                return row is not None and int(row[0]) == 0
             self._conn.execute(
                 f"INSERT INTO event_evidence({', '.join(names)}) VALUES({placeholders}) "
                 f"ON CONFLICT(evidence_id) DO UPDATE SET {updates}",
                 tuple(values),
             )
-            row = self._conn.execute(
-                "SELECT revision FROM event_evidence WHERE evidence_id=?",
-                (evidence.evidence_id,),
-            ).fetchone()
-            # ``changes()`` after the ON CONFLICT is 1 for both insert and update,
-            # so compare the revision to decide which happened.
-            was_insert = row is not None and (
-                "revision" not in columns or int(row[0]) == 0
-            )
-        return was_insert
+            # No counter on a pre-v026 schema: ``changes()`` is 1 for both
+            # paths, so a row this call did not create is indistinguishable
+            # from one it did.  Report "revised" for an existing row.
+            return False
 
     def clear_evidence_samples(self, evidence_id: str) -> int:
         """Reduce a superseded row's ``samples_json`` to a bounded summary.

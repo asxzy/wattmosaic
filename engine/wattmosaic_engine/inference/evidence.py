@@ -183,10 +183,13 @@ def _subject_index(operator: ObservationOperator) -> dict[tuple[str, str], int]:
 
 
 def _columns_for(
-    candidate: CandidateHypothesis, operator: ObservationOperator
+    candidate: CandidateHypothesis,
+    operator: ObservationOperator,
+    index: dict[tuple[str, str], int] | None = None,
 ) -> tuple[int, ...]:
     """Operator column indices for this candidate's subject (possibly a group)."""
-    index = _subject_index(operator)
+    if index is None:
+        index = _subject_index(operator)
     subject = (candidate.subject_kind, candidate.subject_id)
     if subject in index:
         return (index[subject],)
@@ -205,6 +208,72 @@ def _window_details(group: EventGroup) -> tuple[float, list[float]]:
         if value is not None and value >= 0.0:
             uncertainties.append(value)
     return max(0.0, duration), uncertainties
+
+
+@dataclass(frozen=True)
+class _GroupFacts:
+    """Everything in :func:`score_candidate` that depends only on the group.
+
+    Scoring N candidates over one group re-derived these N times, and two of
+    them scan the group's whole sub-event list: ``_window_details`` (the onset
+    uncertainty grid) and, inside term H, the linked-HA-event scan.  A dense
+    group has thousands of sub-events, so the scan cost grew with the group and
+    multiplied by the candidate count.  ``score_candidates`` builds this once.
+    """
+
+    duration_s: float
+    onset_uncertainty_s: float
+    linked_ha: bool
+    reader_deltas: tuple[ReaderDelta, ...]
+    deltas: tuple[float, ...]
+    subject_index: dict[tuple[str, str], int]
+
+
+def _group_facts(inputs: EvidenceInputs) -> _GroupFacts:
+    group = inputs.group
+    duration, uncertainties = _window_details(group)
+    ha_events = inputs.ha_events
+    linked = False
+    if ha_events is not None:
+        for sub in group.sub_events:
+            if _enum_value(sub.kind) not in {"ha_state", "ha_attribute"}:
+                continue
+            event = ha_events.get(sub.ref.id)
+            if event is not None and event.linked:
+                linked = True
+                break
+    return _GroupFacts(
+        duration_s=duration,
+        onset_uncertainty_s=max(uncertainties) if uncertainties else 0.0,
+        linked_ha=linked,
+        reader_deltas=tuple(group.reader_deltas),
+        deltas=tuple(
+            value for rd in group.reader_deltas if (value := _delta(rd)) is not None
+        ),
+        subject_index=_subject_index(inputs.operator),
+    )
+
+
+def _term_h_value(
+    candidate: CandidateHypothesis,
+    linked_ha: bool,
+) -> float:
+    """HA context lineage: linked sub-events and candidate HA sources.
+
+    ``linked_ha`` is the group-level part (does any HA sub-event name a linked
+    event), which :class:`_GroupFacts` computes once per group.
+    """
+    sources = {_enum_value(s) for s in candidate.sources}
+    ha_source = bool(sources & {"ha_state", "ha_attribute"})
+    if linked_ha:
+        score = 0.9
+    elif ha_source:
+        score = 0.7
+    else:
+        score = 0.4
+    if ha_source:
+        score = min(1.0, score + 0.1)
+    return math.log(max(score, _MIN_SIGMA))
 
 
 def evidence_window(group: EventGroup) -> tuple[Any, ...]:
@@ -520,9 +589,11 @@ def _term_h(
     candidate: CandidateHypothesis,
     ha_events: Mapping[str, HAEvent] | None,
 ) -> float:
-    """HA context lineage: linked sub-events and candidate HA sources."""
-    sources = {_enum_value(s) for s in candidate.sources}
-    ha_source = bool(sources & {"ha_state", "ha_attribute"})
+    """HA context lineage: linked sub-events and candidate HA sources.
+
+    Kept for callers that hold only one candidate; :func:`score_candidate` uses
+    :func:`_term_h_value` with the group-level flag it already computed.
+    """
     linked = any(
         _enum_value(sub.kind) in {"ha_state", "ha_attribute"}
         and ha_events is not None
@@ -530,15 +601,7 @@ def _term_h(
         and ev.linked
         for sub in group.sub_events
     )
-    if linked:
-        score = 0.9
-    elif ha_source:
-        score = 0.7
-    else:
-        score = 0.4
-    if ha_source:
-        score = min(1.0, score + 0.1)
-    return math.log(max(score, _MIN_SIGMA))
+    return _term_h_value(candidate, linked)
 
 
 # --------------------------------------------------------------------------- #
@@ -546,27 +609,40 @@ def _term_h(
 # --------------------------------------------------------------------------- #
 
 
-def score_candidate(candidate: CandidateHypothesis, inputs: EvidenceInputs) -> EvidenceResult:
-    """Compute evidence A–H for one candidate and its dependence-corrected score."""
+def score_candidate(
+    candidate: CandidateHypothesis,
+    inputs: EvidenceInputs,
+    *,
+    facts: _GroupFacts | None = None,
+) -> EvidenceResult:
+    """Compute evidence A–H for one candidate and its dependence-corrected score.
+
+    ``facts`` carries the group-derived inputs (duration, onset uncertainty,
+    linked-HA flag, the delta list, the operator's subject index).  Scoring one
+    candidate build them on demand; :func:`score_candidates` builds them once
+    and passes them to every candidate, which is what keeps scoring a dense
+    group from rescanning its sub-events per candidate.
+    """
     group = inputs.group
     operator = inputs.operator
     models = inputs.models
     attrs: Mapping[str, Any] = inputs.attrs if inputs.attrs is not None else {}
     transition = candidate.transition
+    if facts is None:
+        facts = _group_facts(inputs)
 
-    duration, uncertainties = _window_details(group)
-    grid = np.linspace(0.0, max(duration, 1.0), 64)
+    grid = np.linspace(0.0, max(facts.duration_s, 1.0), 64)
     profile = None
     if inputs.profiles is not None:
         profile = inputs.profiles.get(candidate.subject_id)
     response = expected_response(
         candidate, transition, attrs, grid, models=models, profile=profile
     )
-    onset_u = max(uncertainties) if uncertainties else 0.0
+    onset_u = facts.onset_uncertainty_s
 
-    columns = _columns_for(candidate, operator)
+    columns = _columns_for(candidate, operator, facts.subject_index)
     prior = models.transition_prior(candidate.subject_id, transition, attrs) if transition else None
-    deltas = [d for rd in group.reader_deltas if (d := _delta(rd)) is not None]
+    deltas = list(facts.deltas)
 
     term_b, hard_reject, reason = _term_b(group, candidate, prior)
     fit = 0.0 if hard_reject else temporal_fit(inputs, response, onset_u)
@@ -577,8 +653,8 @@ def score_candidate(candidate: CandidateHypothesis, inputs: EvidenceInputs) -> E
         "D": _term_d(group, operator, columns),
         "E": _term_e(group, operator, columns, candidate),
         "F": _term_f(models, candidate, group.opened_at),
-        "G": _term_g(group.reader_deltas),
-        "H": _term_h(group, candidate, inputs.ha_events),
+        "G": _term_g(list(facts.reader_deltas)),
+        "H": _term_h_value(candidate, facts.linked_ha),
     }
     clipped = {term: _clip(raw[term]) for term in TERMS}
 
@@ -605,7 +681,12 @@ def score_candidates(
     candidates: list[CandidateHypothesis], inputs: EvidenceInputs
 ) -> dict[str, EvidenceResult]:
     """Score all candidates, returning ``candidate_id -> EvidenceResult``."""
-    return {c.candidate_id: score_candidate(c, inputs) for c in candidates}
+    if not candidates:
+        return {}
+    facts = _group_facts(inputs)
+    return {
+        c.candidate_id: score_candidate(c, inputs, facts=facts) for c in candidates
+    }
 
 
 def version_as_float(version: str) -> float:

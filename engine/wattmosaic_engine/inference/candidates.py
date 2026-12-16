@@ -247,6 +247,33 @@ def _transition(ref: Any) -> str | None:
     return None
 
 
+def _sub_event_subjects(
+    sub: Any,
+    ha_subjects: Mapping[str, Sequence[tuple[str, str]]] | None,
+) -> tuple[tuple[str, str], ...]:
+    """The ``(kind, id)`` subjects one sub-event can name as a load.
+
+    An HA sub-event references its HA event only by an opaque id
+    (``EvidenceRef(kind="ha_event", id=<event id>)``), and a reader sub-event
+    references P4's evidence row.  Neither id is a subject: only
+    ``ha_subjects`` -- resolved from ``ha_entity_links`` at the event instant
+    (DEC-08) -- says which device a change was about.  Parsing the id as a
+    subject instead invents a device named after an event id, which then costs a
+    registry lookup per sub-event with no prior to find.
+
+    ``ha_subjects is None`` keeps the legacy behaviour, where the reference
+    itself is read as ``device:<id>``: pure callers and replays name subjects
+    that way, and ``_source_ha`` documents the same rule.
+    """
+    if ha_subjects is not None and getattr(sub.ref, "kind", None) == "ha_event":
+        return tuple(
+            (str(kind), str(subject_id))
+            for kind, subject_id in ha_subjects.get(str(sub.ref.id), ())
+        )
+    key = _subject(sub.ref)
+    return () if key is None else (key,)
+
+
 def _source_profiles(
     accs: dict[tuple[str, str], _Acc],
     group: EventGroup,
@@ -255,29 +282,48 @@ def _source_profiles(
     mapping: MappingView,
     affected: tuple[str, ...],
     operator: ObservationOperator,
+    ha_subjects: Mapping[str, Sequence[tuple[str, str]]] | None = None,
 ) -> None:
     # Source 3 — subjects with a learned profile whose DeltaPrior fits ±3σ of
     # some affected reader's delta.  A declared prior always contributes a
     # candidate; a fit is computed when both a prior and a usable delta exist.
-    for reader in affected:
-        delta = next((d.delta_w for d in group.reader_deltas if d.reader_id == reader), None)
-        sigma = next((d.sigma_w for d in group.reader_deltas if d.reader_id == reader), None)
-        if delta is None:
-            continue
-        for sub in group.sub_events:
-            key = _subject(sub.ref)
-            if key is None or key[0] not in {"device", "component"}:
+    #
+    # The prior depends only on the sub-event, never on the reader, so it is
+    # resolved once per sub-event and then matched against each affected
+    # reader.  Resolving it inside the reader loop made this O(readers x
+    # sub-events) *model-registry reads* -- each one a database round trip --
+    # and a dense group (500 sub-events x 12 readers) spent more time in the
+    # registry than in inference.  The set of ``add`` calls is identical either
+    # way: the fit test is per (reader, prior) and ``add`` is idempotent.
+    deltas: dict[str, tuple[float | None, float | None]] = {
+        d.reader_id: (d.delta_w, d.sigma_w) for d in group.reader_deltas
+    }
+    # At most one candidate exists per subject, so a subject already resolved
+    # from one sub-event is never asked again.  A dense group repeats a handful
+    # of entities thousands of times; without this the loop did thousands of
+    # registry lookups for the same device.
+    seen: set[tuple[str, str]] = set()
+    for sub in group.sub_events:
+        keys = _sub_event_subjects(sub, ha_subjects)
+        for key in keys:
+            if key[0] not in {"device", "component"} or key in seen:
                 continue
+            seen.add(key)
+            transition = _transition(sub.ref)
             prior = models.transition_prior(
-                key[1], _transition(sub.ref) or "on", getattr(sub.ref, "attributes_delta", {}) or {}
+                key[1], transition or "on", getattr(sub.ref, "attributes_delta", {}) or {}
             )
             if prior is None:
                 continue
-            if sigma is not None and abs(delta - prior.mean_w) > 3.0 * max(sigma, prior.sigma_w):
-                continue
-            acc = _acced(accs, key)
-            if acc is not None:
-                acc.add(CandidateSource.LEARNED_PROFILE, _transition(sub.ref))
+            for reader in affected:
+                delta, sigma = deltas.get(reader, (None, None))
+                if delta is None:
+                    continue
+                if sigma is not None and abs(delta - prior.mean_w) > 3.0 * max(sigma, prior.sigma_w):
+                    continue
+                acc = _acced(accs, key)
+                if acc is not None:
+                    acc.add(CandidateSource.LEARNED_PROFILE, transition)
 
     # Source 4 — prior mapping edges from any affected reader.
     for reader in affected:
@@ -462,7 +508,9 @@ def generate_candidates(
                 acc = _acced(accs, _subject(sub.ref))
                 if acc is not None:
                     acc.add(CandidateSource.HA_STATE, _transition(sub.ref))
-    _source_profiles(accs, group, models, unknown_profiles or {}, mapping, affected, operator)
+    _source_profiles(
+        accs, group, models, unknown_profiles or {}, mapping, affected, operator, ha_subjects
+    )
     _source_pending(accs, group, pending_delayed)
     _source_groups(accs, groups)
 

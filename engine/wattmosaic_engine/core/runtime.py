@@ -464,6 +464,13 @@ class RuntimeMixin:
         #: Revisions superseded by a newer revision of the same group before
         #: inference (event-loop coalescing).  Observable, never guessed.
         self.groups_superseded = 0
+        #: HA event ids this process has already written to ``ha_events_v3``.
+        #: A published group re-offers every event it holds on every publish, so
+        #: without this memo each successive publish re-inserted the whole group
+        #: (160 977 ``INSERT OR IGNORE`` calls over a 300 s peak run).  Bounded,
+        #: and cleared when ``Database.reset()`` replaces the rows it describes.
+        self._persisted_ha_event_ids: set[str] = set()
+        self._persisted_ha_event_generation = 0
         self.infer_group_calls = 0
         #: Ready deliveries skipped because the group's content and lifecycle
         #: were already inferred and published.
@@ -780,31 +787,88 @@ class RuntimeMixin:
         the P5 callback fires on the event loop but these are rare (only events
         that *become* evidence), so the short transaction is acceptable.
         """
+        self._persist_ha_events((event,))
+
+    def _persist_ha_events(self, events: Sequence[HAEvent]) -> None:
+        """Persist several HA events in one transaction, skipping known ids.
+
+        ``_persist_group_evidence`` publishes every HA event a group holds on
+        every publish, and a dense group holds thousands -- almost all of them
+        already stored.  One ``INSERT OR IGNORE`` per event in its own implicit
+        transaction is what made that the single largest cost of a peak run
+        (measured 0.039 ms per call, 160 977 calls over a 300 s run).
+
+        Two changes keep the behaviour and drop the cost:
+
+        * a bounded set of event ids this process has already written, so a
+          repeat publish is free, and
+        * one ``INSERT OR IGNORE`` per *unseen* event inside a single
+          transaction, so the first publish of a dense group pays one commit
+          instead of one per row.
+
+        ``INSERT OR IGNORE`` still arbitrates on the primary key, so an id
+        remembered from a database that has since been reset (or pruned) is
+        re-inserted: the memo is dropped on ``Database.reset()`` and it never
+        suppresses a write the schema would have accepted.
+        """
         db = self.db
+        reset_generation = int(getattr(db, "_reset_generation", 0))
+        if reset_generation != self._persisted_ha_event_generation:
+            # The rows this memo describes were deleted with the old database.
+            # This check must come *before* the filtering below: when every
+            # offered id is already memoised, filtering first would make
+            # ``pending`` empty and return without noticing the reset, so a
+            # reset install would never re-persist its evidence.
+            self._persisted_ha_event_ids.clear()
+            self._persisted_ha_event_generation = reset_generation
+        pending = [
+            event
+            for event in events
+            if event.event_id not in self._persisted_ha_event_ids
+        ]
+        if not pending:
+            return
         try:
             with db._lock:  # noqa: SLF001 - storage seam, single writer
-                db._conn.execute(  # noqa: SLF001 - storage seam
-                    """INSERT OR IGNORE INTO ha_events_v3(
-                        event_id, entity_id, observed_at, received_at, from_state, to_state,
-                        attributes_delta_json, context_id, context_parent_id, context_user_id,
-                        linked)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                    (
-                        event.event_id,
-                        event.entity_id,
-                        event.observed_at.isoformat(),
-                        event.received_at.isoformat(),
-                        event.from_state,
-                        event.to_state,
-                        json.dumps(event.attributes_delta, default=str),
-                        event.context_id,
-                        event.context_parent_id,
-                        event.context_user_id,
-                        int(event.linked),
-                    ),
-                )
+                conn = db._conn  # noqa: SLF001 - storage seam
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    conn.executemany(
+                        """INSERT OR IGNORE INTO ha_events_v3(
+                            event_id, entity_id, observed_at, received_at, from_state, to_state,
+                            attributes_delta_json, context_id, context_parent_id, context_user_id,
+                            linked)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                        [
+                            (
+                                event.event_id,
+                                event.entity_id,
+                                event.observed_at.isoformat(),
+                                event.received_at.isoformat(),
+                                event.from_state,
+                                event.to_state,
+                                json.dumps(event.attributes_delta, default=str),
+                                event.context_id,
+                                event.context_parent_id,
+                                event.context_user_id,
+                                int(event.linked),
+                            )
+                            for event in pending
+                        ],
+                    )
+                    conn.execute("COMMIT")
+                except BaseException:
+                    conn.execute("ROLLBACK")
+                    raise
         except Exception:  # noqa: BLE001 - an evidence write must not kill ingestion
-            log.exception("failed to persist a group-member HA event")
+            log.exception("failed to persist group-member HA events")
+            return
+        # Only a committed write is remembered, so a failed transaction is
+        # retried by the next publish instead of being silently skipped.
+        memo = self._persisted_ha_event_ids
+        if len(memo) >= self._PERSISTED_HA_EVENTS_MAX:
+            memo.clear()
+        memo.update(event.event_id for event in pending)
 
     # -- fast loop --------------------------------------------------------- #
 
@@ -1318,6 +1382,13 @@ class RuntimeMixin:
         DEC-08: ``ha_entity_links`` is the only entity↔subject relation; it is
         read as of each event's ``observed_at``.  An unlinked entity resolves to
         no subject (it can never be a device candidate by itself).
+
+        A dense group holds thousands of sub-events from a handful of entities,
+        so the resolution is memoised per ``(entity_id, observed_at)``: two
+        events of one entity at the same instant have the same links by
+        definition, and the group's HA events are mostly repeats of a few
+        subjects.  The memo is local to the call, so a link edit between bundles
+        is still observed.
         """
         if self.grouping_engine is None:
             return {}
@@ -1325,19 +1396,24 @@ class RuntimeMixin:
         if entities is None:
             return {}
         out: dict[str, tuple[tuple[str, str], ...]] = {}
+        resolved: dict[tuple[str, Any], tuple[tuple[str, str], ...]] = {}
         for event in self.grouping_engine.ha_events(group.group_id):
-            try:
-                links = entities.links_for_entity(event.entity_id, event.observed_at)
-            except Exception:  # noqa: BLE001 - a link read must not kill inference
-                log.debug("entity link lookup failed", exc_info=True)
-                links = []
-            subjects = tuple(
-                dict.fromkeys(
-                    (str(link.get("target_kind") or "device"), str(link["target_id"]))
-                    for link in links
-                    if link.get("target_id")
+            key = (event.entity_id, event.observed_at)
+            subjects = resolved.get(key)
+            if subjects is None:
+                try:
+                    links = entities.links_for_entity(event.entity_id, event.observed_at)
+                except Exception:  # noqa: BLE001 - a link read must not kill inference
+                    log.debug("entity link lookup failed", exc_info=True)
+                    links = []
+                subjects = tuple(
+                    dict.fromkeys(
+                        (str(link.get("target_kind") or "device"), str(link["target_id"]))
+                        for link in links
+                        if link.get("target_id")
+                    )
                 )
-            )
+                resolved[key] = subjects
             out[event.event_id] = subjects
         return out
 
@@ -1615,8 +1691,7 @@ class RuntimeMixin:
                     self.window_collector.close(delta.reader_id)
                 except Exception:  # noqa: BLE001 - bookkeeping must not stop publish
                     log.debug("evidence finalize on group close failed", exc_info=True)
-        for event in engine.ha_events(group.group_id):
-            self._persist_ha_event(event)
+        self._persist_ha_events(engine.ha_events(group.group_id))
         if str(getattr(group.status, "value", group.status)) != EventGroupStatus.CONFIRMED.value:
             return
         ha_subjects = bundle.get("ha_subjects") or {}
@@ -2321,6 +2396,10 @@ class RuntimeMixin:
     #: A group member's step is matched to a recorded P3 step this close in time.
     _T5_STEP_MATCH_S = 900.0
     _T5_STEPS_KEPT = 64
+    #: Bound on the ids of HA events already written by ``_persist_ha_events``.
+    #: One entry is a UUID-sized string, so 50 000 is a few MB at worst and
+    #: covers far more than the events a settled install republishes.
+    _PERSISTED_HA_EVENTS_MAX = 50_000
 
     def _observed_readers(
         self, group: EventGroup | None = None
@@ -3933,6 +4012,23 @@ class RuntimeMixin:
     def _time_stage(self, _name: str, _at: datetime) -> None:
         """Hook kept for stage-boundary instrumentation (no-op by default)."""
 
+    def _prune_retention(self) -> None:
+        """Background job: bound the tiered tables (``db.prune``).
+
+        Split out of :meth:`_maintenance_loop` so the deletes happen on the
+        background executor instead of the asyncio loop.  The first pass after a
+        long gap is the expensive one (measured 1.36 s inline), and a stalled
+        loop also stalls ``/health`` and therefore the Supervisor watchdog.
+        """
+        try:
+            self.db.prune(
+                self.config.retention_days_raw,
+                self.config.retention_days_aggregates,
+                capture_days=self.config.raw_capture_days,
+            )
+        except Exception:  # noqa: BLE001 - degraded, never a crash loop
+            log.warning("retention prune failed", exc_info=True)
+
     def _prune_evidence(self) -> None:
         """Background job: bound the L2 evidence tables (DEC-30, ADR-0042).
 
@@ -4066,11 +4162,14 @@ class RuntimeMixin:
         while not self._stopping:
             try:
                 self.aligner.prune()
-                self.db.prune(
-                    self.config.retention_days_raw,
-                    self.config.retention_days_aggregates,
-                    capture_days=self.config.raw_capture_days,
-                )
+                # Retention deletes run on the single background executor
+                # (DEC-37, ADR-0033).  They were inline here, and the first pass
+                # on a real database -- the one that has to delete the most --
+                # was measured at 1.36 s of synchronous SQLite work on the
+                # asyncio loop that also serves ``/health``.  ``prune`` takes the
+                # DB lock per statement, so running it off the loop keeps the
+                # writer serialised while the loop stays responsive.
+                self.submit_background(self._prune_retention)
                 # Evidence, derived and raw-capture retention all run off the
                 # event loop (DEC-37).  The capture purge owns ct_samples.
                 self.submit_background(self._prune_evidence)

@@ -303,3 +303,202 @@ def test_no_new_runtime_dependency() -> None:
         "scipy>=1.11,<2",
         "PyYAML>=6,<7",
     ]
+
+
+# --------------------------------------------------------------------------- #
+# The reader seam is pooled -- and still isolated, read-only and fresh.
+# --------------------------------------------------------------------------- #
+
+
+def test_reader_connections_are_reused(tmp_path: Path) -> None:
+    """``_reader`` reuses a warm connection instead of opening one per call.
+
+    Opening the connection was cheap; the *first read* on a cold one re-parses
+    the schema and faults pages in (3.8 ms at 88 MB against 6 us warm), and this
+    seam is called ~17 times a second.  Reuse is what removed that cost.
+    """
+    db = Database(tmp_path / "pooled.db")
+    try:
+        with db._reader() as first:
+            first.execute("SELECT 1").fetchone()
+        with db._reader() as second:
+            second.execute("SELECT 1").fetchone()
+        assert first is second, "a released reader must be handed back, not reopened"
+        assert len(db._reader_owned) == 1
+    finally:
+        db.close()
+
+
+def test_a_long_scan_does_not_block_a_concurrent_reader(tmp_path: Path) -> None:
+    """Two overlapping readers still get a connection each.
+
+    The seam exists so a bulk scan never serialises behind ``/health``.  A pool
+    of one would quietly reintroduce that coupling, so an overlap must either
+    take another pooled connection or fall back to a transient one.
+    """
+    db = Database(tmp_path / "overlap.db")
+    try:
+        with db._reader() as a, db._reader() as b:
+            assert a is not b, "concurrent readers must not share a connection"
+            assert a.execute("SELECT 1").fetchone()[0] == 1
+            assert b.execute("SELECT 1").fetchone()[0] == 1
+    finally:
+        db.close()
+
+
+def test_pooled_reader_sees_committed_writes(tmp_path: Path) -> None:
+    """Reuse must not hand out a stale snapshot.
+
+    A pooled connection that had begun a read transaction would keep its view,
+    so a later ``/health`` or quality tick could read outdated rows.  Every
+    release rolls back any open transaction, so the next caller sees the latest
+    commit.
+    """
+    from wattmosaic_engine.contracts import EndpointKind
+
+    db = Database(tmp_path / "fresh.db")
+    try:
+        with db._reader() as reader:
+            before = reader.execute("SELECT COUNT(*) FROM measurement_endpoints").fetchone()[0]
+
+        db.repos.entities.upsert_endpoint(
+            {
+                "endpoint_id": "plug_new",
+                "kind": EndpointKind.SMART_PLUG.value,
+                "entity_id": "sensor.plug_new_power",
+                "scope": "single_subject",
+                "scope_status": "candidate",
+                "enabled": True,
+                "created_at": "2026-01-01T00:00:00+00:00",
+            }
+        )
+
+        with db._reader() as reader:
+            after = reader.execute("SELECT COUNT(*) FROM measurement_endpoints").fetchone()[0]
+        assert after == before + 1, "a pooled reader must observe a committed write"
+    finally:
+        db.close()
+
+
+def test_reset_drops_pooled_readers(tmp_path: Path) -> None:
+    """``reset()`` unlinks the database file, so pooled handles must be closed.
+
+    A pooled connection keeps its handle on the *old* inode and would go on
+    answering from a database that no longer exists.
+    """
+    db = Database(tmp_path / "reset.db")
+    try:
+        db.repos.entities.upsert_endpoint(
+            {
+                "endpoint_id": "plug_old",
+                "kind": "smart_plug",
+                "entity_id": "sensor.plug_old_power",
+                "scope": "single_subject",
+                "scope_status": "candidate",
+                "enabled": True,
+                "created_at": "2026-01-01T00:00:00+00:00",
+            }
+        )
+        with db._reader() as reader:
+            assert reader.execute("SELECT COUNT(*) FROM measurement_endpoints").fetchone()[0] == 1
+        assert db._reader_owned, "precondition: a connection is pooled"
+
+        db.reset()
+
+        assert not db._reader_owned, "reset() must drop every pooled reader"
+        with db._reader() as reader:
+            assert reader.execute("SELECT COUNT(*) FROM measurement_endpoints").fetchone()[0] == 0
+    finally:
+        db.close()
+
+
+def test_close_does_not_close_a_reader_in_use(tmp_path: Path) -> None:
+    """A lent-out reader is retired on return, never closed underneath its user.
+
+    ``close()`` legitimately runs while background jobs are still in flight
+    (``_drain_readers`` is also reached from ``reset()``).  Closing a
+    ``sqlite3`` connection that another thread is executing on is undefined
+    behaviour -- it segfaulted the interpreter in the full unit run.  The
+    connection must stay usable until its own thread releases it.
+    """
+    import threading
+
+    db = Database(tmp_path / "inflight.db")
+    in_use: list[Path] = []
+    released = threading.Event()
+    errors: list[BaseException] = []
+
+    def worker() -> None:
+        try:
+            with db._reader() as conn:
+                # Hold the connection across the main thread's close().
+                released.wait(timeout=5.0)
+                # Still fully usable after close(): this is the crash path.
+                conn.execute("SELECT 1").fetchone()
+                conn.execute("SELECT COUNT(*) FROM measurement_endpoints").fetchone()
+                in_use.append(Path("ok"))
+        except BaseException as exc:  # noqa: BLE001 - reported through `errors`
+            errors.append(exc)
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    # Let the worker take its connection before closing.
+    for _ in range(200):
+        if db._reader_owned:
+            break
+        import time
+
+        time.sleep(0.005)
+
+    db.close()  # must not tear the in-flight connection away
+    released.set()
+    thread.join(timeout=10.0)
+
+    assert not errors, errors
+    assert in_use == [Path("ok")]
+    assert not db._reader_owned, "no connection may remain owned after close()"
+
+
+def test_a_reader_opened_across_reset_is_not_pooled_on_the_old_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader that raced ``reset()`` must not be pooled against the old inode.
+
+    The generation is captured before the connection is opened and re-checked
+    after, so a connection opened while the file was being replaced is dropped
+    and retried rather than handed out (or pooled) pointing at a deleted
+    database.
+    """
+    from wattmosaic_engine.storage import database as database_module
+
+    db = Database(tmp_path / "race.db")
+    try:
+        with db._reader() as reader:
+            reader.execute("SELECT 1").fetchone()
+
+        real_open = database_module.Database._open_reader
+        drained: list[bool] = []
+
+        def open_then_reset(self: object) -> sqlite3.Connection:
+            conn = real_open(self)  # type: ignore[arg-type]
+            if not drained:
+                drained.append(True)
+                # Replace the file *while* this connection is being created.
+                db.reset()
+            return conn
+
+        monkeypatch.setattr(database_module.Database, "_open_reader", open_then_reset)
+
+        # Saturation forces a fresh open, which resets mid-flight.
+        holders = [db._reader() for _ in range(database_module.READER_POOL_SIZE)]
+        for holder in holders:
+            holder.__enter__()
+        try:
+            with db._reader() as raced:
+                # The survivor must answer from the *current* database.
+                assert raced.execute("SELECT COUNT(*) FROM measurement_endpoints").fetchone()[0] == 0
+        finally:
+            for h in holders:
+                h.__exit__(None, None, None)
+    finally:
+        db.close()

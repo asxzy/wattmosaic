@@ -39,8 +39,9 @@ from __future__ import annotations
 
 import hashlib
 import math
+from bisect import bisect_left, bisect_right, insort_right
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -467,13 +468,120 @@ def form_groups(
 
 @dataclass(slots=True)
 class _Entry:
-    """One live or recently-closed group plus the inputs that formed it."""
+    """One live or recently-closed group plus the inputs that formed it.
+
+    ``ha_times``, ``context_by_id``, ``context_by_parent``, ``step_los`` and
+    ``step_hi_prefix`` are indices over ``ha_events`` / ``steps`` so a join
+    query on a dense group (thousands of sub-events) is logarithmic instead of
+    scanning every earlier event.  They are maintained only through
+    :meth:`GroupingEngine._append_ha` / ``_append_step``.
+    """
 
     group: EventGroup
     ha_events: list[HAEvent]
     steps: list[_Step]
     last_activity: datetime
     terminal: bool = False
+    ha_times: list[datetime] = field(default_factory=list)
+    context_by_id: dict[str, _TimeIndex] = field(default_factory=dict)
+    context_by_parent: dict[str, _TimeIndex] = field(default_factory=dict)
+    # Reader-step intervals sorted by onset_lo, with a parallel prefix maximum
+    # of onset_hi so an overlap query is one bisect + one comparison.
+    step_los: list[datetime] = field(default_factory=list)
+    step_indices: list[int] = field(default_factory=list)
+    step_hi_prefix: list[datetime] = field(default_factory=list)
+    sub_event_ids: set[str] = field(default_factory=set)
+    max_sub_end: datetime | None = None
+
+
+_MAX_INDEX = 1 << 60
+_BUCKET_BLOCK = 32
+
+
+class _TimeIndex:
+    """``(time, insertion_index)`` pairs with a window min-index query.
+
+    Insertions are almost always at the end (times advance), so the block-min
+    table only recomputes the affected suffix block; a late insertion costs
+    O(n / block_size).  The query is O(block_size + n / block_size), not O(n):
+    a dense group sharing one ``context_id`` must not make every join linear.
+    """
+
+    __slots__ = ("items", "block_mins")
+
+    def __init__(self) -> None:
+        self.items: list[tuple[datetime, int]] = []
+        self.block_mins: list[int] = []
+
+    def insert(self, at: datetime, index: int) -> None:
+        item = (at, index)
+        if not self.items or item >= self.items[-1]:
+            self.items.append(item)
+            block = (len(self.items) - 1) // _BUCKET_BLOCK
+            if block >= len(self.block_mins):
+                self.block_mins.append(index)
+            elif index < self.block_mins[block]:
+                self.block_mins[block] = index
+            return
+        pos = bisect_right(self.items, item)
+        self.items.insert(pos, item)
+        self._rebuild_from(pos // _BUCKET_BLOCK)
+
+    def _rebuild_from(self, block: int) -> None:
+        count = (len(self.items) + _BUCKET_BLOCK - 1) // _BUCKET_BLOCK
+        self.block_mins = self.block_mins[:block]
+        items = self.items
+        for number in range(block, count):
+            start = number * _BUCKET_BLOCK
+            stop = min(start + _BUCKET_BLOCK, len(items))
+            self.block_mins.append(min(items[i][1] for i in range(start, stop)))
+
+    def min_index(self, low: datetime, high: datetime) -> int | None:
+        """Smallest insertion index in the strict time window ``(low, high)``."""
+        items = self.items
+        if not items:
+            return None
+        start = bisect_right(items, (low, _MAX_INDEX))
+        end = bisect_left(items, (high, -1))
+        if start >= end:
+            return None
+        first_block = start // _BUCKET_BLOCK
+        last_block = (end - 1) // _BUCKET_BLOCK
+        if first_block == last_block:
+            return min(items[i][1] for i in range(start, end))
+        best = min(items[i][1] for i in range(start, (first_block + 1) * _BUCKET_BLOCK))
+        for block in range(first_block + 1, last_block):
+            if self.block_mins[block] < best:
+                best = self.block_mins[block]
+        tail = min(items[i][1] for i in range(last_block * _BUCKET_BLOCK, end))
+        return tail if tail < best else best
+
+
+def _bucket_insert(
+    buckets: dict[str, _TimeIndex],
+    key: str,
+    at: datetime,
+    index: int,
+) -> None:
+    bucket = buckets.get(key)
+    if bucket is None:
+        buckets[key] = bucket = _TimeIndex()
+    bucket.insert(at, index)
+
+
+def _bucket_min_index(
+    buckets: dict[str, _TimeIndex],
+    key: str | None,
+    low: datetime,
+    high: datetime,
+) -> int | None:
+    """Smallest insertion index in ``key``'s strict time window ``(low, high)``."""
+    if key is None:
+        return None
+    bucket = buckets.get(key)
+    if bucket is None:
+        return None
+    return bucket.min_index(low, high)
 
 
 class GroupingEngine:
@@ -647,6 +755,7 @@ class GroupingEngine:
                 steps=[],
                 last_activity=now,
             )
+            self._sync_group_meta(entry)
             self._entries[group.group_id] = entry
             existing = entry
         else:
@@ -659,23 +768,185 @@ class GroupingEngine:
                     seen.add(sub.sub_event_id)
             merged_sub_events.sort(key=lambda s: (s.observed_at, s.sub_event_id))
             existing.group = prior.model_copy(update={"sub_events": merged_sub_events})
+            self._sync_group_meta(existing)
         self._update_deltas(existing)
         return existing
+
+    @staticmethod
+    def _sync_group_meta(entry: _Entry) -> None:
+        """Rebuild the sub-event-id set and latest sub-event end of ``entry``."""
+        entry.sub_event_ids = {sub.sub_event_id for sub in entry.group.sub_events}
+        latest: datetime | None = None
+        for sub in entry.group.sub_events:
+            end = sub.observed_at + timedelta(seconds=sub.timestamp_uncertainty_s)
+            if latest is None or end > latest:
+                latest = end
+        entry.max_sub_end = latest
+
+    def _append_ha(self, entry: _Entry, event: HAEvent) -> None:
+        """Append one HA event and update the entry's time/context indices."""
+        index = len(entry.ha_events)
+        entry.ha_events.append(event)
+        at = _aware(event.observed_at)
+        if not entry.ha_times or at >= entry.ha_times[-1]:
+            entry.ha_times.append(at)
+        else:
+            insort_right(entry.ha_times, at)
+        if event.context_id is not None:
+            _bucket_insert(entry.context_by_id, event.context_id, at, index)
+        if event.context_parent_id is not None:
+            _bucket_insert(entry.context_by_parent, event.context_parent_id, at, index)
+
+    def _append_step(self, entry: _Entry, wrapped: _Step) -> None:
+        """Append one reader step and update the entry's interval index."""
+        index = len(entry.steps)
+        entry.steps.append(wrapped)
+        lo = _aware(wrapped.event.onset_lo)
+        hi = _aware(wrapped.event.onset_hi)
+        pos = bisect_right(entry.step_los, lo)
+        prior = entry.step_hi_prefix[pos - 1] if pos > 0 else None
+        entry.step_los.insert(pos, lo)
+        entry.step_indices.insert(pos, index)
+        running = hi if prior is None or hi > prior else prior
+        entry.step_hi_prefix.insert(pos, running)
+        for cursor in range(pos + 1, len(entry.step_hi_prefix)):
+            if entry.step_hi_prefix[cursor] >= running:
+                break
+            entry.step_hi_prefix[cursor] = running
+
+    def _append_sub(self, entry: _Entry, sub: SubEvent) -> None:
+        """Append one sub-event to the live group revision, keeping metadata."""
+        if sub.sub_event_id in entry.sub_event_ids:
+            return
+        entry.sub_event_ids.add(sub.sub_event_id)
+        entry.group = entry.group.model_copy(
+            update={"sub_events": [*entry.group.sub_events, sub]}
+        )
+        self._extend_end(entry, sub)
+
+    def _note_sub_event(self, entry: _Entry, sub: SubEvent) -> None:
+        """Record a sub-event already placed in ``entry.group.sub_events``."""
+        entry.sub_event_ids.add(sub.sub_event_id)
+        self._extend_end(entry, sub)
+
+    @staticmethod
+    def _extend_end(entry: _Entry, sub: SubEvent) -> None:
+        end = sub.observed_at + timedelta(seconds=sub.timestamp_uncertainty_s)
+        if entry.max_sub_end is None or end > entry.max_sub_end:
+            entry.max_sub_end = end
+
+    def _context_target(self, event: HAEvent) -> tuple[_Entry | None, str | None]:
+        """The first entry whose HA context matches ``event``.
+
+        Preserves :func:`context_reason` exactly: direct ``context_id`` beats
+        a parent link on the *same* other event, and the earliest matching HA
+        event in insertion order decides the reported reason.  The per-entry
+        context buckets make this O(log n) even in a group with thousands of
+        HA sub-events.
+        """
+        spread = self.config.context_max_spread_s
+        window = timedelta(seconds=spread)
+        at = _aware(event.observed_at)
+        low, high = at - window, at + window
+        for entry in self._entries.values():
+            if entry.terminal or not self._within_span(entry, event.observed_at):
+                continue
+            best: int | None = None
+            if event.context_id is not None:
+                best = _bucket_min_index(entry.context_by_id, event.context_id, low, high)
+            if event.context_parent_id is not None:
+                candidate = _bucket_min_index(
+                    entry.context_by_id, event.context_parent_id, low, high
+                )
+                if candidate is not None and (best is None or candidate < best):
+                    best = candidate
+            if event.context_id is not None:
+                candidate = _bucket_min_index(
+                    entry.context_by_parent, event.context_id, low, high
+                )
+                if candidate is not None and (best is None or candidate < best):
+                    best = candidate
+            if best is None:
+                continue
+            reason = context_reason(event, entry.ha_events[best], spread)
+            if reason is not None:
+                return entry, reason
+        return None, None
+
+    def _entry_has_temporal_match(self, entry: _Entry, event: HAEvent) -> bool:
+        """Whether any HA event or reader step of ``entry`` overlaps ``event``.
+
+        Exactly :func:`ha_temporal_reason`: an HA event is a point interval and
+        a reader step is ``[onset_lo, onset_hi]``, widened by ``tolerance_s``.
+        """
+        tol = timedelta(seconds=self.config.tolerance_s)
+        tol2 = tol + tol
+        at = _aware(event.observed_at)
+        low, high = at - tol2, at + tol2
+        times = entry.ha_times
+        if times:
+            pos = bisect_left(times, low)
+            if pos < len(times) and times[pos] <= high:
+                return True
+        if entry.step_los:
+            pos = bisect_right(entry.step_los, high) - 1
+            if pos >= 0 and entry.step_hi_prefix[pos] >= low:
+                return True
+        return False
+
+    def _entry_overlaps_step(
+        self,
+        entry: _Entry,
+        step_lo: datetime,
+        step_hi: datetime,
+        pad: timedelta,
+    ) -> bool:
+        """Whether a reader step of ``entry`` overlaps ``[step_lo, step_hi]``.
+
+        Exactly :func:`temporal_reason` with both intervals widened by
+        ``tolerance_s``; ``pad`` is ``2 * tolerance_s``.
+        """
+        if not entry.step_los:
+            return False
+        low, high = step_lo - pad, step_hi + pad
+        pos = bisect_right(entry.step_los, high) - 1
+        return pos >= 0 and entry.step_hi_prefix[pos] >= low
+
+    def _entry_has_ha_in_window(
+        self,
+        entry: _Entry,
+        low: datetime,
+        high: datetime,
+    ) -> bool:
+        """Whether an HA event time of ``entry`` lies in ``[low, high]``."""
+        times = entry.ha_times
+        if not times:
+            return False
+        pos = bisect_left(times, low)
+        return pos < len(times) and times[pos] <= high
 
     def _update_deltas(self, entry: _Entry) -> None:
         deltas: list[ReaderDelta] = []
         for step in entry.steps:
-            delta = step.event.delta_w
-            deltas.append(
-                ReaderDelta(
-                    reader_id=step.reader_id,
-                    delta_w=delta,
-                    sigma_w=step.event.sigma_w,
-                    completeness="complete" if delta is not None else "missing",  # type: ignore[arg-type]
-                    evidence_ref=EvidenceRef(kind="event_evidence", id=step.evidence_id),
-                )
-            )
+            deltas.append(self._delta_for(step))
         entry.group = entry.group.model_copy(update={"reader_deltas": deltas})
+
+    @staticmethod
+    def _delta_for(step: _Step) -> ReaderDelta:
+        delta = step.event.delta_w
+        return ReaderDelta(
+            reader_id=step.reader_id,
+            delta_w=delta,
+            sigma_w=step.event.sigma_w,
+            completeness="complete" if delta is not None else "missing",  # type: ignore[arg-type]
+            evidence_ref=EvidenceRef(kind="event_evidence", id=step.evidence_id),
+        )
+
+    def _append_delta(self, entry: _Entry, step: _Step) -> None:
+        """Append the delta of a just-appended step (incremental, not O(N))."""
+        entry.group = entry.group.model_copy(
+            update={"reader_deltas": [*entry.group.reader_deltas, self._delta_for(step)]}
+        )
 
     # -- intake ------------------------------------------------------------ #
     def on_ha_event(
@@ -692,32 +963,16 @@ class GroupingEngine:
         sub = build_ha_sub_event(event)
 
         # Attach to an existing live group by context (or an open, close group).
-        target: _Entry | None = None
-        reason: str | None = None
-        for entry in self._entries.values():
-            if entry.terminal or not self._within_span(entry, event.observed_at):
-                # Closed by a version promotion: interpreted under its old triple.
-                continue
-            for other in entry.ha_events:
-                reason = context_reason(event, other, self.config.context_max_spread_s)
-                if reason is not None:
-                    target = entry
-                    break
-            if target is not None:
-                break
+        target, reason = self._context_target(event)
         if target is None:
             # Design §4 rule 2: an HA change whose instant overlaps a live
             # group's sub-event (another HA change or a reader step that was
             # delivered first) joins that group on temporal overlap.
             target, reason = self._temporal_target(event)
         if target is not None:
-            target.ha_events.append(event)
-            existing_ids = {s.sub_event_id for s in target.group.sub_events}
-            if sub.sub_event_id not in existing_ids:
-                target.group = target.group.model_copy(
-                    update={"sub_events": [*target.group.sub_events, sub]}
-                )
-            if reason is not None:
+            self._append_ha(target, event)
+            self._append_sub(target, sub)
+            if reason is not None and reason not in target.group.grouping_reasons:
                 target.group = target.group.model_copy(
                     update={"grouping_reasons": sorted(set(target.group.grouping_reasons) | {reason})}
                 )
@@ -733,7 +988,9 @@ class GroupingEngine:
             versions=self.versions,
         )[0]
         entry = self._merge(group, now=now)
-        entry.ha_events.append(event)
+        for existing_sub in entry.group.sub_events:
+            self._note_sub_event(entry, existing_sub)
+        self._append_ha(entry, event)
         entry.group = self._persist(entry.group)
         return entry.group
 
@@ -757,19 +1014,24 @@ class GroupingEngine:
         target: _Entry | None = None
         ha_reason: str | None = None
         related_window = timedelta(seconds=self.config.context_max_spread_s)
+        tol = timedelta(seconds=self.config.tolerance_s)
+        overlap_pad = tol + tol
+        step_lo = _aware(step.onset_lo)
+        step_hi = _aware(step.onset_hi)
         for entry in self._entries.values():
             if not self._joinable(entry) or not self._within_span(entry, step.onset_lo):
                 continue
-            for other in entry.steps:
-                overlaps = temporal_reason(step, other.event, self.config.tolerance_s) is not None
-                related = (
-                    self.topology is not None
-                    and abs(_aware(step.onset_lo) - _aware(other.event.onset_lo)) <= related_window
-                    and _related(step.reader_id, other.reader_id, self.topology)
-                )
-                if related or overlaps:
-                    target = entry
-                    break
+            if self._entry_overlaps_step(entry, step_lo, step_hi, overlap_pad):
+                target = entry
+                break
+            if self.topology is not None and entry.step_los:
+                start = bisect_left(entry.step_los, step_lo - related_window)
+                stop = bisect_right(entry.step_los, step_lo + related_window)
+                for pos in range(start, stop):
+                    other = entry.steps[entry.step_indices[pos]]
+                    if _related(step.reader_id, other.reader_id, self.topology):
+                        target = entry
+                        break
             if target is not None:
                 break
         if target is None:
@@ -785,12 +1047,9 @@ class GroupingEngine:
                 )
                 if not (self._joinable(entry) or reopenable) or not self._within_span(entry, step.onset_lo):
                     continue
-                for event in entry.ha_events:
-                    ha_reason = ha_temporal_reason(event, step, self.config.tolerance_s)
-                    if ha_reason is not None:
-                        target = entry
-                        break
-                if target is not None:
+                if self._entry_has_ha_in_window(entry, step_lo - overlap_pad, step_hi + overlap_pad):
+                    target = entry
+                    ha_reason = "temporal_overlap"
                     break
         if target is None:
             group = form_groups(
@@ -800,18 +1059,18 @@ class GroupingEngine:
                 versions=self.versions,
             )[0]
             entry = self._merge(group, now=now)
+            for existing_sub in entry.group.sub_events:
+                self._note_sub_event(entry, existing_sub)
+            self._append_step(entry, wrapped)
+            self._update_deltas(entry)
         else:
             entry = target
             if entry.group.status == EventGroupStatus.UNRESOLVED:
                 entry.group = entry.group.model_copy(
                     update={"status": EventGroupStatus.DETECTED, "closed_at": None}
                 )
-            existing_ids = {s.sub_event_id for s in entry.group.sub_events}
             new_sub = build_reader_sub_event(step, wrapped.evidence_id)
-            if new_sub.sub_event_id not in existing_ids:
-                entry.group = entry.group.model_copy(
-                    update={"sub_events": [*entry.group.sub_events, new_sub]}
-                )
+            self._append_sub(entry, new_sub)
             reasons = set(entry.group.grouping_reasons)
             if ha_reason is not None:
                 reasons.add(ha_reason)
@@ -822,8 +1081,8 @@ class GroupingEngine:
                         reasons.add(reason)
             entry.group = entry.group.model_copy(update={"grouping_reasons": sorted(reasons)})
             entry.last_activity = now
-        entry.steps.append(wrapped)
-        self._update_deltas(entry)
+            self._append_step(entry, wrapped)
+            self._append_delta(entry, wrapped)
 
         # Transition DETECTED -> MATCHING when the group has reader evidence.
         if entry.group.status == EventGroupStatus.DETECTED and entry.group.reader_deltas:
@@ -851,11 +1110,7 @@ class GroupingEngine:
 
     def _all_closed(self, entry: _Entry, now: datetime) -> bool:
         """True when no sub-event's uncertainty interval is still open."""
-        for sub in entry.group.sub_events:
-            end = sub.observed_at + timedelta(seconds=sub.timestamp_uncertainty_s)
-            if end > now:
-                return False
-        return True
+        return entry.max_sub_end is None or entry.max_sub_end <= now
 
     @staticmethod
     def _joinable(entry: _Entry) -> bool:
@@ -886,14 +1141,11 @@ class GroupingEngine:
 
     def _temporal_target(self, event: HAEvent) -> tuple[_Entry | None, str | None]:
         """The first open group with a sub-event overlapping ``event`` in time."""
-        tolerance = self.config.tolerance_s
         for entry in self._entries.values():
             if not self._joinable(entry) or not self._within_span(entry, event.observed_at):
                 continue
-            for other in [*entry.ha_events, *(step.event for step in entry.steps)]:
-                reason = ha_temporal_reason(event, other, tolerance)
-                if reason is not None:
-                    return entry, reason
+            if self._entry_has_temporal_match(entry, event):
+                return entry, "temporal_overlap"
         return None, None
 
     def _refresh_ready(self, entry: _Entry) -> None:
@@ -986,11 +1238,15 @@ class GroupingEngine:
             # A DETECTED/UNRESOLVED group has no interpretation to revise; the
             # late sub-event simply joins it as a new sub-event.
             wrapped = _Step(step, evidence_id or f"evd-{step.event_id}")
-            entry.steps.append(wrapped)
+            new_sub = build_reader_sub_event(step, wrapped.evidence_id)
+            self._append_step(entry, wrapped)
             entry.group = prior.model_copy(
-                update={"sub_events": [*prior.sub_events, build_reader_sub_event(step, wrapped.evidence_id)]}
+                update={
+                    "sub_events": [*prior.sub_events, new_sub],
+                    "reader_deltas": [*prior.reader_deltas, self._delta_for(wrapped)],
+                }
             )
-            self._update_deltas(entry)
+            self._note_sub_event(entry, new_sub)
             entry.group = self._persist(entry.group)
             return entry.group
 
@@ -1005,9 +1261,11 @@ class GroupingEngine:
                 "grouping_reasons": sorted(set(prior.grouping_reasons) | {"late_data"}),
             }
         )
-        entry.steps.append(wrapped)
-        entry.group = revised
-        self._update_deltas(entry)
+        self._append_step(entry, wrapped)
+        self._note_sub_event(entry, new_sub)
+        entry.group = revised.model_copy(
+            update={"reader_deltas": [*revised.reader_deltas, self._delta_for(wrapped)]}
+        )
         revised = entry.group = self._persist(entry.group)
         if self.on_revised is not None:
             self.on_revised(revised)

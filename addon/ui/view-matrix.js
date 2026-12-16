@@ -275,9 +275,14 @@ async function renderMatrix(root, signal) {
 // A single in-flight matrix version poll, restarted on each render.  The token
 // stops a stale timer from a previous (aborted) render from refetching.
 // Tests may shorten the interval via window.__WM_MATRIX_POLL_MS.
+//
+// 15 s, not 5 s: this is only a mapping-version probe (a changed version
+// triggers the real refetch), and the matrix view is rarely the active one on a
+// wall panel.  At 5 s it was the single most frequent request the UI made to a
+// constrained engine, for a value that changes when a user re-maps a device.
 let _pollToken = 0;
 const MATRIX_POLL_MS = (typeof window !== 'undefined' && window.__WM_MATRIX_POLL_MS)
-  ? window.__WM_MATRIX_POLL_MS : 5000;
+  ? window.__WM_MATRIX_POLL_MS : 15000;
 
 function _scheduleVersionPoll(signal) {
   const token = ++_pollToken;

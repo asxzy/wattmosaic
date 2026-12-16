@@ -346,7 +346,16 @@ def _evidence_from_frames(
                 continue
             by_reader.setdefault(str(reader), []).append((ts, float(raw)))
 
+    # An observation frame is a *snapshot*, so it carries every HA message the
+    # capture has supplied so far: the same transition therefore appears once in
+    # each frame emitted after it.  Reading them all would turn one ``on`` into
+    # one event group per later frame -- measured at 242 groups for 4 real
+    # transitions -- so a transition is bound to its (time, entity, state)
+    # identity and counted once.  The frame sequence is still what supplies the
+    # reader series above, which is why this is a de-duplication and not a
+    # "last frame only" shortcut.
     transitions: list[tuple[datetime, str, str]] = []
+    seen_transitions: set[tuple[datetime, str, str]] = set()
     for record in observation:
         for msg in record.get("ha_messages") or ():
             entity = str(msg.get("entity_id", ""))
@@ -354,8 +363,13 @@ def _evidence_from_frames(
             if state not in ("on", "off"):
                 continue
             at = _parse_time(msg.get("observed_at") or msg.get("last_changed"))
-            if at is not None:
-                transitions.append((at, entity, state))
+            if at is None:
+                continue
+            key = (at, entity, state)
+            if key in seen_transitions:
+                continue
+            seen_transitions.add(key)
+            transitions.append(key)
     transitions.sort(key=lambda item: item[0])
 
     groups: list[EventGroup] = []
