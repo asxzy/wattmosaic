@@ -123,6 +123,16 @@ class Registry(ModelSetView):
         self._lock = threading.RLock()
         self._active_set = ActiveSet(model_set_id=make_model_set_id([]))
         self._listeners: list[Callable[[ModelSetId], None]] = []
+        # Per-subject memo of the active version and the transition prior
+        # derived from it.  Every lifecycle append or explicit refresh clears
+        # them; the read path is called ~40k times per 5-minute window and each
+        # uncached call opened a versions query plus one events query per
+        # version (models spend most of its wall time there).
+        self._active_version_cache: dict[str, PowerModelVersion | None] = {}
+        self._transition_prior_cache: dict[tuple[str, str], DeltaPrior | None] = {}
+        # Bumped whenever a cache is invalidated so a concurrent reader cannot
+        # repopulate it with a value computed before the invalidation.
+        self._cache_generation = 0
 
     # -- model-set change notification ------------------------------------- #
     def add_listener(self, callback: Callable[[ModelSetId], None]) -> None:
@@ -384,6 +394,10 @@ class Registry(ModelSetView):
         return sorted(out, key=lambda e: (str(e.get("at")), int(e.get("id", 0))))
 
     def active_version(self, subject_id: str) -> PowerModelVersion | None:
+        with self._lock:
+            if subject_id in self._active_version_cache:
+                return self._active_version_cache[subject_id]
+            generation = self._cache_generation
         # Derive from the event log here so audit events (freeze/unfreeze) never
         # demote an active version; the S18 repository does not yet ignore them.
         by_version: dict[str, list[dict[str, Any]]] = {}
@@ -395,12 +409,16 @@ class Registry(ModelSetView):
             rows_by_id[vid] = row
             by_version[vid] = self._repo.events(vid)
         winner = derive_active_version_id(by_version)
+        version: PowerModelVersion | None = None
         if winner is not None:
             version = self._row_to_version(rows_by_id[winner])
-            if version is not None:
-                return version
-        # Fallback for repositories whose event log is not exposed.
-        return self._row_to_version(self._repo.active_version(subject_id))
+        if version is None:
+            # Fallback for repositories whose event log is not exposed.
+            version = self._row_to_version(self._repo.active_version(subject_id))
+        with self._lock:
+            if generation == self._cache_generation:
+                self._active_version_cache[subject_id] = version
+        return version
 
     # -- ModelSetView ------------------------------------------------------ #
     def _build_active_set(self) -> ActiveSet:
@@ -459,6 +477,9 @@ class Registry(ModelSetView):
     def refresh(self) -> ModelSetId:
         """Rebuild the cached active set (call after external repo changes)."""
         with self._lock:
+            self._cache_generation += 1
+            self._active_version_cache.clear()
+            self._transition_prior_cache.clear()
             self._active_set = self._build_active_set()
             return self._active_set.model_set_id
 
@@ -499,10 +520,21 @@ class Registry(ModelSetView):
     def transition_prior(
         self, subject_id: str, transition: str, attrs: Mapping[str, Any]
     ) -> DeltaPrior | None:
+        key = (subject_id, transition)
+        with self._lock:
+            if key in self._transition_prior_cache:
+                return self._transition_prior_cache[key]
+            generation = self._cache_generation
         version = self.active_version(subject_id)
-        if version is None:
-            return None
-        return transition_prior_for_spec(version, transition, attrs)
+        prior = (
+            None
+            if version is None
+            else transition_prior_for_spec(version, transition, attrs)
+        )
+        with self._lock:
+            if generation == self._cache_generation:
+                self._transition_prior_cache[key] = prior
+        return prior
 
     def expected_window(
         self,
@@ -518,9 +550,15 @@ class Registry(ModelSetView):
 
     def invalidate(self, subject_id: str | None = None) -> None:
         with self._lock:
+            self._cache_generation += 1
             if subject_id is None:
                 self._cache.clear()
+                self._active_version_cache.clear()
+                self._transition_prior_cache.clear()
                 return
+            self._active_version_cache.pop(subject_id, None)
+            for key in [k for k in self._transition_prior_cache if k[0] == subject_id]:
+                self._transition_prior_cache.pop(key, None)
             for key in [k for k in self._cache if k[0] in {v.version_id for v in self.versions(subject_id)}]:
                 self._cache.pop(key, None)
 
