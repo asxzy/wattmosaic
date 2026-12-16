@@ -1,5 +1,172 @@
 # Release Notes
 
+## Unreleased — the replay surface now replays real HA evidence
+
+Two defects in the audit replay path (`tools/audit/replay_capture.py`,
+`engine/wattmosaic_engine/replay.py`), both of which made a real capture replay
+to a well-formed but **empty** derived run:
+
+- **The loader dropped every HA transition.** `load_capture_db` read only
+  `ct_samples` and always returned `Capture.ha_messages == []`. The v3 replay
+  derives *every* event group from an HA `on`/`off` transition, so a real
+  database replayed to zero evidence and zero estimates no matter how much
+  reader data it held — silently, because an empty run is valid. It now lifts
+  the transitions from `ha_events_v3` (or legacy `device_events` on a pre-v3
+  capture), read-only.
+- **One transition became one group per frame.** An observation frame is a
+  snapshot and carries every HA message received so far, so `_evidence_from_frames`
+  re-counted each transition in every later frame: 242 evidence groups for 4
+  real transitions on the HB §17 house, and a derived run carrying each subject
+  once per duplicate. Evidence is now bound to the transition's
+  `(time, entity, state)` identity.
+
+`tests/simulation/test_real_topology.py::test_absent_estimates_are_none_not_zero`
+asserted non-empty estimates from a capture whose schema predates the v3 version
+tables; replay then uses the simulator's declared scenario, whose entity links
+the capture does not share, so the assertion could never hold. It is now gated on
+the precondition it actually needs (`requires_v3_capture`) rather than weakened.
+Both fixes are pinned by CI-runnable tests that fail on the previous code.
+
+## Unreleased — peak CPU: dense event groups no longer cost O(N²)
+
+The second half of the CPU investigation. Where the pooled-reader change below
+fixed the *steady* customer, this fixes the *busy* one: an install whose HA feed
+produces thousands of interleaved state changes. A dense event group is normal —
+one automation fanning out, a scene, a busy Zigbee network — and the engine
+handled each one by rescanning the whole group.
+
+Four hot paths were measured on a production-like peak run (12 readers, 100 HA
+events/s, 300 simulated seconds) and are now sublinear:
+
+- **P5 grouping.** `GroupingEngine._Entry` answered every join by scanning the
+  group's entire HA event list: `on_ha_event` was 50 000 calls / **354 s** of CPU.
+  `_Entry` now carries the indices that question actually needs — a sorted
+  `ha_times`, block-min `_TimeIndex` context buckets keyed by `context_id` and
+  `context_parent_id`, an interval prefix-max over reader-step onsets, and an
+  incremental `max_sub_end`. `_context_target`, `_temporal_target`,
+  `_entry_overlaps_step` and `_entry_has_ha_in_window` are now `bisect`/
+  bucket queries. Semantics are unchanged and pinned: first matching entry in
+  insertion order, direct `context_id` ahead of a parent link, the strict 60 s
+  context spread (exactly 60 s does not group), `tolerance_s` widening on both
+  sides, and the `max_span_s` gate. A 20 000-sub-event group now takes 0.9 s to
+  build where it took 102 s.
+- **Model registry.** `active_version` rebuilt a subject's whole version history
+  from the repository on every call (one `versions` query plus one `events` query
+  per version), and `transition_prior` called it again: ~25 000 + ~106 000 calls,
+  **60.5 s** of CPU. Both are memoised per subject (and per `(subject,
+  transition)`), with a generation counter so a reader racing an invalidation
+  cannot repopulate a stale value. Every lifecycle operation that can change the
+  answer — `activate`, `reject`, `rollback`, `mark_polarity_defect`, `freeze`,
+  `unfreeze`, `refresh()`, `invalidate()` — clears it, and a test asserts the
+  cached and uncached registries give identical answers through a full lifecycle.
+- **Candidates.** Source 3 resolved the learned prior once per *(reader,
+  sub-event)* pair — each a registry read — so a group cost O(readers ×
+  sub-events) database round trips (**60.9 s**). It resolves once per sub-event
+  and matches the readers against it; the set of `add` calls is identical.
+  Separately, an HA sub-event that references its event by opaque id no longer
+  has that id parsed as a device: with `ha_subjects` supplied (the runtime
+  always supplies it) subjects come from `ha_entity_links` at the event instant,
+  so a dense group no longer invents thousands of devices named after event ids
+  and looks up a prior for each.
+- **Entity and evidence reads.** `links_for_entity` was called once per HA
+  sub-event of every input bundle (214 592 calls / **2.06 s**) and
+  `endpoint_revision_at` once per P1 reading (6 000 / **1.40 s**);
+  `EvidenceRepository._evidence_columns` ran `PRAGMA table_info` on every window
+  upsert. All three are memoised over read-only, append-only rows, keyed on the
+  row data rather than a clock, and dropped by the writes that can change them.
+  The repositories live in `Repositories._cache` and survive `Database.reset()`,
+  so a new `Database._reset_generation` also drops them — otherwise a reset
+  install would serve links and revisions from a database that no longer exists.
+
+Publishing a group also re-offered every HA event it held, `INSERT OR IGNORE` per
+event in its own implicit transaction: 160 977 calls / **3.675 s**, almost all of
+them duplicates of rows already stored. A group's HA events are now written as
+one `INSERT OR IGNORE` batch inside a single transaction, and a bounded set of
+already-written event ids makes a repeat publish free. Only a committed batch is
+remembered, so a failed transaction is retried rather than silently skipped, and
+`INSERT OR IGNORE` still arbitrates on the primary key (DEC-17 ring persistence
+and the `ha_event_record` provenance are unchanged).
+
+One real bug surfaced while measuring: `on_reader_step` opened a fresh reader
+group without computing its deltas, so a group with watts stayed `DETECTED`
+instead of reaching `MATCHING` — no `reader_deltas` for inference to solve. Fixed
+and pinned by a test.
+
+Measured on the peak harness, per unit of work — the number that matters, because
+the engine is no longer saturated and now completes the work instead of
+coalescing it away:
+
+| stage | CPU per publish | publishes completed | sub-events processed |
+|---|---|---|---|
+| before | 4239 ms | 53 | 190 823 |
+| + grouping / registry / candidates | 130 ms | 59 | 214 536 |
+| + repository memos / batched HA writes | **21 ms** | **1 212** | **7 378 876** |
+
+That is **200× less CPU per publish** while completing 23× more publishes and
+34× more sub-events in the same simulated time, on the same workload. Group
+inference p95 fell from 269 ms to 59 ms and publish p95 from 382 ms to 20 ms.
+
+## Unreleased — sustained CPU: pooled read connections, not one per query
+
+A reference install was spending a third of its CPU on metadata reads that change
+about once a day. `Database._reader()` opened a fresh `sqlite3` connection for
+every call. Opening it was cheap (~0.1 ms), but the **first read on a cold
+connection** re-parses the schema and faults pages back in: measured 3.84 ms at
+an 88 MB database, 2.18 ms at 375 MB and 3.01 ms at 1.1 GB, against ~6 us for the
+same read on a warm connection — a 350–470x tax on every `endpoints()`,
+`revisions()`, `endpoint_revision_at()`, `links_for_entity()`, `_topology_health()`
+and `db.stats()`. Instrumenting the real seams over a production-like run found
+~17 of those calls per second (one per sample for the S13 revision, one per
+reader per quality tick, one per health/status/snapshot poll).
+
+The seam now lends out a small pool of `query_only` connections
+(`READER_POOL_SIZE = 4`) instead of opening one per call. The guarantee the seam
+exists for is preserved: each caller still gets a connection to itself, WAL still
+keeps readers off the writer, `query_only` still makes "never writes" enforced,
+and past the pool size a call still gets its own short-lived connection, so a
+long scan never queues a probe behind itself. Reuse is safe because every release
+rolls back an open transaction, so the next caller always sees the latest commit.
+
+A lent-out connection is **retired, never closed underneath its thread**.
+`close()` and `reset()` legitimately run while background jobs are in flight, and
+closing a `sqlite3` connection that another thread is executing on is undefined
+behaviour: the first version of this change segfaulted the interpreter in the
+full unit run. `_drain_readers` therefore closes idle connections immediately and
+only marks in-flight ones stale, to be closed by the thread that owns them when
+it returns them. Regression tests cover reuse, overlap, write visibility,
+`reset()`, in-flight close, and a concurrent stress case.
+
+Measured on a production-like workload (12 readers, 3 HA events/s, panel at 8 s,
+real `EngineCore`, real file-backed SQLite, real aiohttp handlers), CPU per
+simulated second fell from **0.1119 to 0.0152 (−86 %)** while doing ~3x the
+inference work (85 publishes vs 28); peak mode fell from **0.0922 to 0.0166
+(−82 %)**. Three of the caches that were planned to accompany this — endpoint
+rows, `db.stats()` and the topology health probe — became redundant once pooling
+landed (`endpoints()` 831 us → 41 us, `db.stats()` 34 us) and were dropped rather
+than added.
+
+Two further changes were kept because they still pay or remove a stall:
+
+- `Registry`-bound priors in I1 are now resolved once per sub-event instead of
+  once per (sub-event, affected reader). The prior cannot depend on the reader,
+  and the old loop made source 3 cost O(readers x sub-events) model-registry
+  reads — each a database round trip — so a dense group (500 sub-events x 12
+  readers) spent more time in the registry than in inference. Candidate output is
+  byte-identical; a test pins that the registry read count no longer grows with
+  the number of readers.
+- `db.prune()` runs on the background executor instead of inline in
+  `_maintenance_loop`. The first pass after a long gap is the expensive one
+  (measured 1.36 s of synchronous SQLite work) and it was stalling the asyncio
+  loop that serves `/health` and therefore the Supervisor watchdog (DEC-37,
+  ADR-0033).
+
+Packaging: the container `HEALTHCHECK` interval is now 15 s with
+`start-period=45s`, `retries=2` (worst case 91 s, inside the Supervisor's 120 s
+window), because every probe is a fresh `python3` process — ~35 ms of CPU on a
+development machine and several times that on App hardware, 12 times a minute at
+the old 5 s. The panel's matrix-version probe moved from 5 s to 15 s; it only
+detects a mapping-version change and triggers the real refetch.
+
 ## Unreleased — one CT + one device places (E6, ranked placement consumer)
 
 Auto placement now consumes the confidence-ranked switch→CT hypotheses

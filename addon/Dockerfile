@@ -94,9 +94,17 @@ EXPOSE 8787
 #
 # start-period covers SQLite migrations + the first HA connection attempt. The
 # Supervisor only waits 120 s for an app to leave STARTUP, so a terminal health
-# state must be reachable well inside that window: 60 s + 3 x (5 s + probe) is
-# under 100 s, whereas the old 90 s + 3 x 30 s first reported at ~180 s.
-HEALTHCHECK --interval=5s --timeout=8s --start-period=60s --retries=3 \
+# state must be reachable well inside that window: 45 s + 2 x (15 s + probe) is
+# under 95 s, whereas the old 90 s + 3 x 30 s first reported at ~180 s.
+#
+# The interval is 15 s, not 5 s, because every probe is a fresh ``python3``
+# process (a Docker HEALTHCHECK cannot reuse one): ~35 ms of CPU per exec on a
+# development machine and several times that on the ARM/SD-card hardware an App
+# runs on.  At 5 s that was 12 spawns a minute purely to answer "still alive".
+# The probe is also fully resolved by the gateway->engine path below, so a
+# longer interval costs no diagnostic power; the Supervisor watchdog has its own
+# health path and is unaffected.
+HEALTHCHECK --interval=15s --timeout=8s --start-period=45s --retries=2 \
     CMD ["python3", "/app/healthcheck.py"]
 
 ENTRYPOINT ["/app/run.sh"]
