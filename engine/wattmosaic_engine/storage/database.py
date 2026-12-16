@@ -4,7 +4,7 @@
 connection:
 
 * the connection, its PRAGMAs and the ``RLock`` that guards it;
-* the reader seam (:meth:`Database._reader`), which opens a short-lived
+* the reader seam (:meth:`Database._reader`), which lends out a pooled
   ``query_only`` connection for bulk scans so they never block ``/health``;
 * the migration + pre-migration backup lifecycle (:meth:`Database.__init__`,
   :meth:`Database.reset`);
@@ -19,9 +19,9 @@ repository as ``db.repos.<name>`` without editing this file -- see
 **Thread-safety.**  A single writer ``Database`` instance is created per process.
 Its connection is guarded by ``threading.RLock``; every accessor takes the lock,
 so concurrent use from a worker thread (``asyncio.to_thread``) cannot corrupt it.
-Bulk reads that would otherwise hold that lock for hundreds of milliseconds open
-a short-lived, ``query_only`` read connection instead -- WAL lets readers and the
-writer proceed independently, so a long scan never blocks ``/health``.
+Bulk reads that would otherwise hold that lock for hundreds of milliseconds borrow
+a ``query_only`` read connection instead -- WAL lets readers and the writer proceed
+independently, so a long scan never blocks ``/health``.
 
 **Pre-migration backup (DEC-02).**  Before applying any migration numbered 13 or
 higher, the database file is checkpointed and copied to
@@ -35,6 +35,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import queue
 import shutil
 import sqlite3
 import threading
@@ -57,6 +58,20 @@ BACKUP_FROM_VERSION = 13
 
 #: How many pre-migration backups to keep per database file.
 BACKUP_KEEP = 3
+
+#: Warm read-only connections kept for :meth:`Database._reader`.
+#:
+#: The seam exists so a bulk scan never holds the writer's lock; it does *not*
+#: need a brand-new connection per call.  Opening one is cheap (~0.1 ms) but the
+#: **first read** on a cold connection re-parses the schema and faults pages in,
+#: which measured 3.8 ms at 88 MB and 3.0 ms at 1.1 GB -- 350-470x the 6 us the
+#: same read costs on a warm connection.  With ~17 reader calls per second on a
+#: reference install that single difference was most of the steady-state CPU.
+#:
+#: More than one is kept because a probe and a long scan legitimately overlap;
+#: past the pool size a call still gets its own short-lived connection, so the
+#: isolation guarantee is unchanged under contention.
+READER_POOL_SIZE = 4
 
 
 class Database:
@@ -87,6 +102,24 @@ class Database:
         self._latest_results_cache: list[dict[str, Any]] | None = None
         self._cache_generation: int = -1  # never equal to a real generation
         self._write_generation: int = 0
+        # Pooled read-only connections for ``_reader`` (see READER_POOL_SIZE).
+        # ``_reader_lock`` guards the bookkeeping only -- never a query, so a
+        # long scan never blocks a probe.
+        self._readers: queue.LifoQueue[sqlite3.Connection] = queue.LifoQueue()
+        self._reader_owned: set[sqlite3.Connection] = set()
+        # Connections retired while lent out; closed by their own thread on
+        # return, never underneath it (that segfaults sqlite3).
+        self._reader_stale: set[sqlite3.Connection] = set()
+        self._reader_lock = threading.Lock()
+        self._reader_pending = 0
+        # Bumped by ``_drain_readers``; a reader opened across a drain is
+        # discarded rather than pooled against the old (possibly unlinked) file.
+        self._reader_generation = 0
+        # Bumped by ``reset()`` only.  Repositories live in ``Repositories._cache``
+        # and survive a reset (it re-opens the file under this same object), so a
+        # memo they keep of rows -- entity links, endpoint revisions, evidence
+        # columns -- must notice that the rows it cached no longer exist.
+        self._reset_generation = 0
         # DEC-02: back the file up before a migration that rebuilds tables.  The
         # check runs on the *pre-migration* version, so a database that is
         # already current is never backed up on every start.
@@ -104,7 +137,7 @@ class Database:
 
     @contextlib.contextmanager
     def _reader(self) -> Iterator[sqlite3.Connection]:
-        """A short-lived read-only connection for bulk reads.
+        """A read-only connection for bulk reads, reused across calls.
 
         The shared ``self._conn`` is guarded by ``self._lock``, so any query that
         runs on it blocks every other accessor for its whole duration -- including
@@ -115,8 +148,21 @@ class Database:
         The database is in WAL mode, where readers and the single writer do not
         block each other, so a second connection can read while the writer
         connection keeps persisting.  ``PRAGMA query_only=ON`` makes "this
-        connection never writes" enforced rather than merely intended, and the
-        connection is closed on exit so no handle leaks across requests.
+        connection never writes" enforced rather than merely intended.
+
+        **Why the connections are pooled.**  Opening one is cheap (~0.1 ms), but
+        the *first read on a cold connection* re-parses the schema and faults
+        pages in: 3.8 ms at 88 MB and 3.0 ms at 1.1 GB, against 6 us for the same
+        read on a warm connection.  This seam is called ~17 times a second on a
+        reference install (once per sample for the S13 revision, once per reader
+        per quality tick, once per health/status/snapshot poll), so paying the
+        cold-read price every time was most of the engine's steady-state CPU.
+        See :data:`READER_POOL_SIZE`.
+
+        Isolation is preserved, not traded away: each caller still gets a
+        connection to itself, WAL still keeps readers off the writer, and past
+        the pool size a call gets its own short-lived connection exactly as
+        before.  A connection is never handed back mid-transaction.
 
         Falls back to the shared connection when there is no file to open
         (e.g. a ``:memory:`` database), where a second connection would not see
@@ -126,19 +172,149 @@ class Database:
             with self._lock:
                 yield self._conn
             return
+        conn = self._acquire_reader()
+        try:
+            yield conn
+        finally:
+            self._release_reader(conn)
+
+    # -- pooled read connections ------------------------------------------ #
+    def _open_reader(self) -> sqlite3.Connection:
         conn = sqlite3.connect(
             str(self.path), timeout=30.0, isolation_level=None, check_same_thread=False
         )
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("PRAGMA busy_timeout=10000")
+        return conn
+
+    def _acquire_reader(self) -> sqlite3.Connection:
+        """A warm read-only connection, or a fresh one when the pool is busy.
+
+        ``_reader_owned`` is the identity set of connections this pool created
+        and still owns (idle *and* lent out).  It answers "may I reuse this on
+        release?" and is what makes a double release harmless: an unowned
+        connection is closed, never enqueued, so one connection can never sit in
+        the queue twice.
+
+        A connection opened concurrently with ``_drain_readers`` is discarded:
+        the generation is captured before the open and re-checked after it, so a
+        reader that raced a ``reset()`` can never be pooled on the *old* inode.
+        """
+        while True:
+            try:
+                return self._readers.get_nowait()
+            except queue.Empty:
+                pass
+            with self._reader_lock:
+                generation = self._reader_generation
+                if len(self._reader_owned) + self._reader_pending < READER_POOL_SIZE:
+                    # Reserve the slot *before* opening so two threads racing
+                    # here cannot both decide they are under the cap.
+                    self._reader_pending += 1
+                    pooled = True
+                else:
+                    pooled = False
+            if not pooled:
+                # Saturated: honour the original contract rather than queueing a
+                # probe behind a long scan.
+                return self._open_reader()
+            try:
+                conn = self._open_reader()
+            except BaseException:
+                with self._reader_lock:
+                    self._reader_pending -= 1
+                raise
+            with self._reader_lock:
+                self._reader_pending -= 1
+                retired = generation != self._reader_generation
+                if not retired:
+                    self._reader_owned.add(conn)
+            if retired:
+                # ``reset()`` replaced the file while this connection was being
+                # opened; it may point at the deleted inode.  Drop and retry.
+                with contextlib.suppress(Exception):
+                    conn.close()
+                continue
+            return conn
+
+    def _release_reader(self, conn: sqlite3.Connection) -> None:
+        """Return a pooled connection, or close one this pool does not own.
+
+        A connection that still reports an open transaction is rolled back
+        first: handing a half-open read snapshot to the next caller would let it
+        observe the same stale view twice.
+        """
+        with self._reader_lock:
+            stale = conn in self._reader_stale
+            pooled = conn in self._reader_owned
+            if stale:
+                self._reader_stale.discard(conn)
+        # Retired by ``close()``/``reset()``: it is closed *here*, by the thread
+        # that was using it.  Closing a connection another thread is still
+        # executing on is undefined behaviour in ``sqlite3`` and crashed the
+        # interpreter, so a lent-out connection is never torn away.
+        if stale or not pooled:
+            with contextlib.suppress(Exception):
+                conn.close()
+            return
         try:
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA query_only=ON")
-            conn.execute("PRAGMA busy_timeout=10000")
-            yield conn
-        finally:
+            if conn.in_transaction:
+                conn.rollback()
+        except Exception:  # noqa: BLE001 - a broken connection is dropped below
+            self._discard_reader(conn)
+            return
+        try:
+            self._readers.put_nowait(conn)
+        except queue.Full:  # pragma: no cover - bounded by construction
+            self._discard_reader(conn)
+
+    def _discard_reader(self, conn: sqlite3.Connection) -> None:
+        with self._reader_lock:
+            self._reader_owned.discard(conn)
+            self._reader_stale.discard(conn)
+        with contextlib.suppress(Exception):
             conn.close()
+
+    def _drain_readers(self) -> None:
+        """Retire every pooled connection (``close()``, ``reset()``).
+
+        ``reset()`` deletes and re-creates the database file under this object.
+        A pooled connection keeps its handle on the *old* inode, so it would go
+        on answering from a database that no longer exists -- it must be
+        dropped, not just unlocked (that property is asserted by
+        ``test_reset_drops_pooled_readers``).
+
+        Idle connections are closed now.  Connections **lent out** to another
+        thread are only marked stale and closed when that caller returns them:
+        closing a connection while a background job is executing on it
+        segfaults the interpreter, and ``close()`` legitimately runs while
+        background jobs are still in flight.
+        """
+        idle: list[sqlite3.Connection] = []
+        while True:
+            try:
+                idle.append(self._readers.get_nowait())
+            except queue.Empty:
+                break
+        with self._reader_lock:
+            for conn in idle:
+                self._reader_owned.discard(conn)
+            # Whatever is still owned at this point is lent out somewhere.
+            self._reader_stale |= self._reader_owned
+            self._reader_owned.clear()
+            self._reader_pending = 0
+            # Bumped under the same lock a concurrent ``_acquire_reader`` reads
+            # it under, so a connection opened across this drain is discarded
+            # instead of being pooled on the file that is about to be unlinked.
+            self._reader_generation += 1
+        for conn in idle:
+            with contextlib.suppress(Exception):
+                conn.close()
 
     # -- lifecycle -------------------------------------------------------- #
     def close(self) -> None:
+        self._drain_readers()
         with self._lock:
             self._conn.close()
 
@@ -307,6 +483,9 @@ class Database:
         # 3. Close, remove every DB file, reopen in place, re-migrate.  All under
         #    the lock so no other accessor can observe a half-reset connection.
         with self._lock:
+            # Pooled readers hold the *old* file open; drop them before it is
+            # unlinked so no later read answers from a deleted database.
+            self._drain_readers()
             self._conn.close()
             for target in (self.path, Path(f"{self.path}-wal"), Path(f"{self.path}-shm")):
                 target.unlink(missing_ok=True)
@@ -317,8 +496,9 @@ class Database:
             self._conn.row_factory = sqlite3.Row
             self._configure()
             self.schema_version = apply_migrations(self._conn)
-            # A reset replaces the whole database under this object: a cache
+            # A reset replaces the whole database under this object: caches
             # built from the old file would serve rows that no longer exist.
+            self._reset_generation += 1
             self.invalidate_latest_results()
 
         return {
