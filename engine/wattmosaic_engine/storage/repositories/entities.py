@@ -55,7 +55,55 @@ def _row(row: Any) -> dict[str, Any]:
 
 
 class EntitiesRepository(Repository):
-    """CRUD over the migration-13 entity tables."""
+    """CRUD over the migration-13 entity tables.
+
+    Two read paths are hot enough to memoise, and both are *append-only*:
+
+    * :meth:`links_for_entity` is called once per HA sub-event while a group's
+      input bundle is built, which on a dense group is thousands of identical
+      ``(entity_id, instant)`` lookups;
+    * :meth:`endpoint_revision_at` is called once per P1 reading (every sample
+      of every reader).
+
+    Both are plain reads of rows nothing rewrites: a link or a revision is
+    inserted, never updated (``delete_entity_link`` is the one exception), and
+    the processing instant only moves forward, so the answer for a
+    ``(entity, instant)`` pair is stable.  The caches are keyed on the row data
+    they were built from, never on a clock, and they are dropped by every write
+    that can invalidate them plus by :meth:`Database.reset` (via
+    ``Database._reset_generation``): this repository object lives in
+    ``Repositories._cache`` and survives a reset.
+    """
+
+    #: Bound on the link/revision memos.  A reference install has a few hundred
+    #: linked entities; the cap only matters for an adversarial stream of
+    #: distinct entity ids, and crossing it clears rather than grows.
+    _CACHE_MAX = 4096
+
+    def _reset_generation(self) -> int:
+        return int(getattr(self.db, "_reset_generation", 0))
+
+    def _cache_state(self) -> dict[str, Any]:
+        """The per-instance memo dict, recreated after a reset."""
+        generation = self._reset_generation()
+        state = getattr(self, "_memo", None)
+        if state is None or state["generation"] != generation:
+            state = {
+                "generation": generation,
+                "links_raw": {},
+                "revisions": {},
+            }
+            self._memo = state
+        return state
+
+    def _invalidate_caches(self, *, links: bool = True, revisions: bool = True) -> None:
+        state = getattr(self, "_memo", None)
+        if state is None:
+            return
+        if links:
+            state["links_raw"].clear()
+        if revisions:
+            state["revisions"].clear()
 
     # -- measurement endpoints -------------------------------------------- #
 
@@ -156,6 +204,7 @@ class EntitiesRepository(Repository):
             except Exception:
                 self._conn.execute("ROLLBACK")
                 raise
+        self._invalidate_caches(links=False)
 
     def endpoint_revision_at(self, endpoint_id: str, at: datetime | str) -> dict[str, Any] | None:
         """The revision in force at instant ``at`` (the one with the greatest
@@ -165,17 +214,48 @@ class EntitiesRepository(Repository):
         The time-scoped multiplier history is why an old sample must not be
         re-normalised with today's calibration (DEF-06): callers pass the
         sample's ``observed_at`` and get the factor that was true then.
+
+        Called once per P1 reading (every sample, every reader), so the
+        endpoint's revision history is memoised and the "in force" interval is
+        resolved in Python with the same ordering the query used
+        (``valid_from DESC, revision DESC``).  Revisions are append-only, so a
+        cached history only becomes stale when a new one is appended, and
+        :meth:`append_endpoint_revision` drops it.
         """
         stamp = iso(_coerce_time(at))
+        rows = self._revision_rows(endpoint_id)
+        for row in rows:
+            if str(row["valid_from"]) > stamp:
+                continue
+            until = row.get("valid_until")
+            if until is not None and str(until) <= stamp:
+                continue
+            return dict(row)
+        return None
+
+    def _revision_rows(self, endpoint_id: str) -> list[dict[str, Any]]:
+        """One endpoint's revisions, newest selection first (memoised).
+
+        Ordered exactly as :meth:`endpoint_revision_at` needs to pick the
+        winner, so resolving an instant is a scan of a handful of rows in memory
+        instead of a query per sample.  The list is read-only to callers.
+        """
+        state = self._cache_state()
+        cached = state["revisions"].get(endpoint_id)
+        if cached is not None:
+            return cached
         with self._reader() as conn:
-            row = conn.execute(
+            rows = conn.execute(
                 f"SELECT {', '.join(_REVISION_COLUMNS)} FROM endpoint_config_revisions "
-                "WHERE endpoint_id = ? AND valid_from <= ? "
-                "AND (valid_until IS NULL OR valid_until > ?) "
-                "ORDER BY valid_from DESC, revision DESC LIMIT 1",
-                (endpoint_id, stamp, stamp),
-            ).fetchone()
-        return _row(row) if row is not None else None
+                "WHERE endpoint_id = ? "
+                "ORDER BY valid_from DESC, revision DESC",
+                (endpoint_id,),
+            ).fetchall()
+        history = [_row(row) for row in rows]
+        if len(state["revisions"]) >= self._CACHE_MAX:
+            state["revisions"].clear()
+        state["revisions"][endpoint_id] = history
+        return history
 
     # -- physical devices -------------------------------------------------- #
 
@@ -310,16 +390,51 @@ class EntitiesRepository(Repository):
         A many-to-many entity may link to several devices/components (DEC-08);
         the result is ordered by target so a caller can use it directly.  When
         ``at`` is given, links outside their validity interval are excluded.
+
+        P6 calls this once per HA sub-event of a group (thousands of times for a
+        dense group) and the HA source once per state change, so the entity's
+        whole link set is memoised and each instant is filtered in memory.  The
+        memo is dropped by :meth:`add_entity_link`/:meth:`delete_entity_link`
+        and by a database reset.
         """
-        query = f"SELECT {', '.join(_LINK_COLUMNS)} FROM ha_entity_links WHERE entity_id = ?"
-        params: list[Any] = [entity_id]
-        if at is not None:
-            stamp = iso(_coerce_time(at))
-            query += " AND valid_from <= ? AND (valid_until IS NULL OR valid_until > ?)"
-            params += [stamp, stamp]
-        query += " ORDER BY target_kind, target_id, valid_from"
+        stamp = None if at is None else iso(_coerce_time(at))
+        rows = self._link_rows(entity_id)
+        if stamp is None:
+            matched = rows
+        else:
+            matched = [
+                row
+                for row in rows
+                if str(row["valid_from"]) <= stamp
+                and (row.get("valid_until") is None or str(row["valid_until"]) > stamp)
+            ]
+        # Ordered by target, then validity, exactly as the original query did.
+        matched = sorted(
+            matched,
+            key=lambda row: (
+                str(row["target_kind"]),
+                str(row["target_id"]),
+                str(row["valid_from"]),
+            ),
+        )
+        return [dict(row) for row in matched]
+
+    def _link_rows(self, entity_id: str) -> list[dict[str, Any]]:
+        """One entity's links, every validity interval (memoised, read-only)."""
+        state = self._cache_state()
+        cached = state["links_raw"].get(entity_id)
+        if cached is not None:
+            return cached
         with self._reader() as conn:
-            return [_row(row) for row in conn.execute(query, params).fetchall()]
+            rows = conn.execute(
+                f"SELECT {', '.join(_LINK_COLUMNS)} FROM ha_entity_links WHERE entity_id = ?",
+                (entity_id,),
+            ).fetchall()
+        raw = [_row(row) for row in rows]
+        if len(state["links_raw"]) >= self._CACHE_MAX:
+            state["links_raw"].clear()
+        state["links_raw"][entity_id] = raw
+        return raw
 
     def links(self) -> list[dict[str, Any]]:
         """Every stored HA entity link, ordered by entity then target."""
@@ -381,6 +496,7 @@ class EntitiesRepository(Repository):
             except Exception:
                 self._conn.execute("ROLLBACK")
                 raise
+        self._invalidate_caches(revisions=False)
 
     def delete_entity_link(
         self, entity_id: str, target_kind: str, target_id: str, valid_from: datetime | str
@@ -391,6 +507,7 @@ class EntitiesRepository(Repository):
                 WHERE entity_id = ? AND target_kind = ? AND target_id = ? AND valid_from = ?""",
                 (entity_id, target_kind, target_id, iso(_coerce_time(valid_from))),
             )
+        self._invalidate_caches(revisions=False)
 
 
 # --------------------------------------------------------------------------- #

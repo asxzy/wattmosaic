@@ -231,8 +231,13 @@ def test_prune_evidence_never_touches_ct_samples(tmp_db_path: Any) -> None:
 
 
 def test_maintenance_passes_capture_days() -> None:
-    """The on-loop maintenance prune hands capture_days to db.prune and submits
-    the off-loop purge job."""
+    """The maintenance tick hands the retention prune to the background executor.
+
+    ``db.prune`` used to run inline on the asyncio loop; the first pass on a
+    real database was measured at 1.36 s of synchronous SQLite work, which also
+    stalls ``/health`` and therefore the Supervisor watchdog (DEC-37/ADR-0033).
+    The tick must now *submit* it, not call it.
+    """
     core = object.__new__(EngineCore)
     core.config = EngineConfig(raw_capture_days=7)
     # Stay "running" so the loop executes one cycle; the already-set stop event
@@ -244,15 +249,25 @@ def test_maintenance_passes_capture_days() -> None:
     core._raw_capture_purge_future = None
 
     seen: dict[str, Any] = {}
+    order: list[str] = []
 
     def fake_prune(raw: int, agg: int, *, capture_days: int | None = None) -> dict[str, int]:
+        order.append("prune")
         seen["args"] = (raw, agg)
         seen["capture_days"] = capture_days
         return {}
 
     core.db = SimpleNamespace(prune=fake_prune)
     submitted: list[Any] = []
-    core.submit_background = lambda fn, *a, **kw: submitted.append(fn)  # type: ignore[method-assign]
+
+    def submit(fn: Any, *a: Any, **kw: Any) -> None:
+        submitted.append(fn)
+        if getattr(fn, "__name__", "") == "_prune_retention":
+            # The loop submitted it; run it here so its arguments are observable.
+            order.append("submitted")
+            fn(*a, **kw)
+
+    core.submit_background = submit  # type: ignore[method-assign]
 
     async def noop() -> None:
         return None
@@ -260,6 +275,8 @@ def test_maintenance_passes_capture_days() -> None:
     core.maybe_bootstrap_topology = noop  # type: ignore[method-assign]
     asyncio.run(core._maintenance_loop())
 
+    # The prune happened only through the submitted job, never inline.
+    assert order[:2] == ["submitted", "prune"], order
     assert seen["capture_days"] == 7
     assert seen["args"] == (core.config.retention_days_raw, core.config.retention_days_aggregates)
     assert core._purge_raw_capture in submitted
