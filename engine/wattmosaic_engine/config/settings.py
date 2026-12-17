@@ -139,6 +139,15 @@ def _bool(value: str | None, default: bool = False) -> bool:
     return value.strip().lower() in ("1", "true", "yes", "on")
 
 
+def _number_or_none(value: Any) -> float | None:
+    """``value`` as a finite float, or ``None`` when it is not one."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 def _timing_layers(raw: str | None) -> dict[str, dict[str, Any]]:
     """Parse a ``{label: {timing: seconds}}`` JSON mapping from the environment.
 
@@ -248,6 +257,41 @@ class EngineConfig:
     #: Maximum number of ready/revised event groups held for the event loop.
     #: Overflow drops the oldest group and counts it in ``groups_dropped``.
     event_queue_max: int = 1000
+    # -- timestamp-lag handling (P5 matching) ------------------------------ #
+    # A CT sample arrives every ~10-15 s, P3 confirms a step only after
+    # ``confirm_s`` plus confirm samples, and a monitor may stamp its sample
+    # with a skewed clock.  The window that matches an HA change to the reader
+    # step it caused is therefore derived from the reader's *observed* cadence
+    # (``ReaderStateStore.cadence``) instead of a fixed 5 s overlap:
+    #   half window = floor + factor x cadence + confirm_s
+    #                 + confirm_samples x cadence + skew_budget (+ |skew|)
+    # A declared response delay extends only the late (post-event) side.
+    #: Turn cadence-aware step matching off (the fixed grouping tolerance is
+    #: then the only temporal rule).  On by default: a fixed overlap cannot
+    #: cover a slow reader's confirm time and silently dropped late steps.
+    lag_matching_enabled: bool = True
+    #: Minimum half-window, in seconds.  A reader with no observed cadence still
+    #: needs a usable window; this is a floor, never the whole window.
+    lag_window_floor_s: float = 5.0
+    #: How many observed cadences either side the window must span: the reader
+    #: needs at least one interval to *report* a change.
+    lag_window_cadence_factor: float = 1.0
+    #: Fixed allowance for timestamp skew that is not measurable, in seconds.
+    lag_window_skew_budget_s: float = 5.0
+    #: Upper bound on either half-window, in seconds.  A pathological cadence
+    #: or confirm time must not produce a minutes-long match.
+    lag_window_max_s: float = 900.0
+    #: A declared device response delay, in seconds: the load reacts this long
+    #: *after* the control change, so the post-event side of the window is
+    #: extended by it.  ``0`` means "responds immediately" (the neutral default
+    #: for an install that declares no delay).
+    response_delay_s: float = 0.0
+    #: How long a P3 step stays matchable, in seconds.  Bounded by time *and*
+    #: count: the old ``deque(maxlen=64)`` covered ~16 minutes at the real
+    #: cadence and hours on a slow reader.
+    step_journal_max_age_s: float = 900.0
+    #: Hard cap on retained P3 steps per reader (a second, independent bound).
+    step_journal_max_count: int = 256
     #: Seconds between staleness-only heartbeats (DEC-14).  A heartbeat
     #: publishes ``stale_sources``/aging; it never runs a full solve.
     steady_heartbeat_s: float = 60.0
@@ -441,6 +485,40 @@ class EngineConfig:
             get("WM_STEADY_HEARTBEAT_S", default=str(cfg.steady_heartbeat_s))
             or cfg.steady_heartbeat_s
         )
+        cfg.lag_matching_enabled = _bool(
+            get("WM_LAG_MATCHING_ENABLED", default="true"), True
+        )
+        cfg.lag_window_floor_s = float(
+            get("WM_LAG_WINDOW_FLOOR_S", default=str(cfg.lag_window_floor_s))
+            or cfg.lag_window_floor_s
+        )
+        cfg.lag_window_cadence_factor = float(
+            get("WM_LAG_WINDOW_CADENCE_FACTOR", default=str(cfg.lag_window_cadence_factor))
+            or cfg.lag_window_cadence_factor
+        )
+        cfg.lag_window_skew_budget_s = float(
+            get("WM_LAG_WINDOW_SKEW_BUDGET_S", default=str(cfg.lag_window_skew_budget_s))
+            or cfg.lag_window_skew_budget_s
+        )
+        cfg.lag_window_max_s = float(
+            get("WM_LAG_WINDOW_MAX_S", default=str(cfg.lag_window_max_s))
+            or cfg.lag_window_max_s
+        )
+        # An explicit 0 means "responds immediately" and must survive parsing;
+        # the neighbouring `or default` pattern would turn it into the shipped
+        # default, so the empty/missing case is handled separately.
+        delay = get("WM_RESPONSE_DELAY_S", default="")
+        cfg.response_delay_s = (
+            float(delay) if delay not in (None, "") else cfg.response_delay_s
+        )
+        cfg.step_journal_max_age_s = float(
+            get("WM_STEP_JOURNAL_MAX_AGE_S", default=str(cfg.step_journal_max_age_s))
+            or cfg.step_journal_max_age_s
+        )
+        cfg.step_journal_max_count = int(
+            get("WM_STEP_JOURNAL_MAX_COUNT", default=str(cfg.step_journal_max_count))
+            or cfg.step_journal_max_count
+        )
         cfg.unknown_penalty_scale = float(
             get("WM_UNKNOWN_PENALTY_SCALE", default=str(cfg.unknown_penalty_scale))
             or cfg.unknown_penalty_scale
@@ -569,6 +647,7 @@ class EngineConfig:
             problems.append("event_queue_max must be positive")
         if self.steady_heartbeat_s <= 0:
             problems.append("steady_heartbeat_s must be positive")
+        problems.extend(self._lag_window_problems())
         if not math.isfinite(self.unknown_penalty_scale) or self.unknown_penalty_scale < 0:
             problems.append("unknown_penalty_scale must be finite and non-negative")
         if self.evidence_retention_days < 1:
@@ -640,6 +719,69 @@ class EngineConfig:
         if not str(self.audit_algorithm_version).strip():
             problems.append("audit_algorithm_version must not be empty")
         return problems
+
+    def _lag_window_problems(self) -> list[str]:
+        """Validate the timestamp-lag settings, and reject typos.
+
+        A negative or non-finite window term is a configuration error, not a
+        value to clamp: silently repairing it would make the effective window
+        differ from the one the operator wrote.  A floor above the maximum is
+        reported because it would make ``max_s`` meaningless.
+        """
+        problems: list[str] = []
+        for name, value in (
+            ("lag_window_floor_s", self.lag_window_floor_s),
+            ("lag_window_cadence_factor", self.lag_window_cadence_factor),
+            ("lag_window_skew_budget_s", self.lag_window_skew_budget_s),
+            ("response_delay_s", self.response_delay_s),
+        ):
+            number = _number_or_none(value)
+            if number is None:
+                problems.append(f"{name} must be a finite number")
+            elif number < 0.0:
+                problems.append(f"{name} must not be negative")
+        maximum = _number_or_none(self.lag_window_max_s)
+        if maximum is None:
+            problems.append("lag_window_max_s must be a finite number")
+        elif maximum <= 0.0:
+            problems.append("lag_window_max_s must be positive")
+        elif (
+            _number_or_none(self.lag_window_floor_s) is not None
+            and float(self.lag_window_floor_s) > maximum
+        ):
+            problems.append(
+                "lag_window_floor_s must not exceed lag_window_max_s "
+                f"({self.lag_window_floor_s} > {self.lag_window_max_s})"
+            )
+        age = _number_or_none(self.step_journal_max_age_s)
+        if age is None:
+            problems.append("step_journal_max_age_s must be a finite number")
+        elif age <= 0.0:
+            problems.append("step_journal_max_age_s must be positive")
+        if not isinstance(self.step_journal_max_count, int) or isinstance(
+            self.step_journal_max_count, bool
+        ):
+            problems.append("step_journal_max_count must be an integer")
+        elif self.step_journal_max_count < 1:
+            problems.append("step_journal_max_count must be positive")
+        return problems
+
+    def lag_window_config(self) -> Any:
+        """The effective :class:`~wattmosaic_engine.realtime.step_journal.LagWindowConfig`.
+
+        Imported lazily: ``config`` is the lowest layer of the package and must
+        not depend on ``realtime`` at import time.
+        """
+        from ..realtime.step_journal import LagWindowConfig
+
+        return LagWindowConfig(
+            floor_s=self.lag_window_floor_s,
+            cadence_factor=self.lag_window_cadence_factor,
+            skew_budget_s=self.lag_window_skew_budget_s,
+            max_half_window_s=self.lag_window_max_s,
+            default_cadence_s=self.default_sample_interval_s,
+            response_delay_s=self.response_delay_s,
+        )
 
     def _isolation_layer_problems(self) -> list[str]:
         """Validate every class/device timing override, and reject typos.
@@ -718,6 +860,14 @@ class EngineConfig:
             "inference_interval_s": self.quality_interval_s,
             "event_queue_max": self.event_queue_max,
             "steady_heartbeat_s": self.steady_heartbeat_s,
+            "lag_matching_enabled": self.lag_matching_enabled,
+            "lag_window_floor_s": self.lag_window_floor_s,
+            "lag_window_cadence_factor": self.lag_window_cadence_factor,
+            "lag_window_skew_budget_s": self.lag_window_skew_budget_s,
+            "lag_window_max_s": self.lag_window_max_s,
+            "response_delay_s": self.response_delay_s,
+            "step_journal_max_age_s": self.step_journal_max_age_s,
+            "step_journal_max_count": self.step_journal_max_count,
             "unknown_penalty_scale": self.unknown_penalty_scale,
             "ha_event_domains": (
                 list(self.ha_event_domains) if self.ha_event_domains is not None else None

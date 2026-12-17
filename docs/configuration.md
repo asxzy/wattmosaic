@@ -136,6 +136,14 @@ SQLite pages, so the database file stops growing but does not shrink; a manual
 | `WM_INFERENCE_INTERVAL_S` | `5` | **Deprecated and ignored.** Accepted (for one release, so App config validation keeps working) with a startup warning. Inference now runs per event group, not on a timer. Its value is parsed but cannot drive a loop. |
 | `WM_EVENT_QUEUE_MAX` | `1000` | Maximum ready/revised event groups held for the event loop. Overflow drops the oldest group and increments `groups_dropped`. |
 | `WM_STEADY_HEARTBEAT_S` | `60` | Seconds between staleness-only heartbeats. A heartbeat publishes `stale_sources`/aging only; it never runs a full solve. |
+| `WM_LAG_MATCHING_ENABLED` | `true` | Match an HA change to the reader steps it caused across the cadence-aware window below. Off means the fixed grouping tolerance is the only temporal rule; a slow reader's confirm time then silently drops its late step. |
+| `WM_LAG_WINDOW_FLOOR_S` | `5` | Minimum half-window, in seconds, of the step-matching window. A reader with no observed cadence still gets a usable window; it is a floor, never the whole window. |
+| `WM_LAG_WINDOW_CADENCE_FACTOR` | `1` | How many observed cadences the window spans either side: the reader needs at least one interval to *report* a change. |
+| `WM_LAG_WINDOW_SKEW_BUDGET_S` | `5` | Fixed allowance for timestamp skew that is not measurable. A reading stamped *ahead* of its receipt by more than this, or that carries a skew/out-of-order quality flag, contributes its measured offset on top. An unflagged late backfill is delivery latency, not clock skew, and is not shifted. |
+| `WM_LAG_WINDOW_MAX_S` | `900` | Upper bound on either half-window, in seconds. A pathological cadence or confirm time cannot produce a minutes-long match. |
+| `WM_RESPONSE_DELAY_S` | `0` | A declared device response delay, in seconds: the load reacts this long *after* the control change, so only the late (post-event) side of the window is extended. `0` means "responds immediately". |
+| `WM_STEP_JOURNAL_MAX_AGE_S` | `900` | How long a P3 step stays matchable. The journal is bounded by time **and** count: the old fixed 64-entry deque covered ~16 minutes at the real cadence and hours on a slow reader. |
+| `WM_STEP_JOURNAL_MAX_COUNT` | `256` | Hard cap on retained P3 steps per reader (a second, independent bound). |
 | `WM_UNKNOWN_PENALTY_SCALE` | `1.0` | Multiplier on the unknown-load penalty in the joint solve. `1.0` is neutral; never a measurement and never `0` for a missing value. |
 | `WM_HA_EVENT_DOMAINS` | control/state-machine domains | Comma-separated HA domains whose state changes are grouped as HA events (replaces the default). The default is `alarm_control_panel, automation, binary_sensor, button, climate, cover, fan, humidifier, input_boolean, input_button, input_number, input_select, lawn_mower, light, lock, media_player, number, remote, scene, script, select, siren, switch, vacuum, valve, water_heater`, plus `sensor` entities whose `device_class` is `enum`. Numeric `sensor.*` telemetry, `image`, `camera`, `weather`, `sun` and `update` changes are measurements or noise, not events, and are dropped. An entity with an HA entity link whose role is behavioural (e.g. `load_state`, `mode_only`) is an event source whatever its domain; a link whose only roles are `power_measurement`/`energy_counter` declares a reading, not an event. Measurement endpoints always arrive as readings. |
 
@@ -305,6 +313,11 @@ switch is `AND`-ed with each per-artifact flag.
 
 - `stale_after_s`, `event_queue_max`, `steady_heartbeat_s` must be positive;
 - `unknown_penalty_scale` must be finite and non-negative;
+- the lag window terms (`lag_window_floor_s`, `lag_window_cadence_factor`,
+  `lag_window_skew_budget_s`, `response_delay_s`) must be finite and
+  non-negative, `lag_window_max_s` must be positive and at least the floor,
+  `step_journal_max_age_s` must be positive and `step_journal_max_count` a
+  positive integer;
 - `retention_days_raw` must be in 1–90, aggregates in 30–36500, and each derived
   horizon must be in 1–3650;
 - an explicit L2/L4 horizon must be ≥ the raw horizon;

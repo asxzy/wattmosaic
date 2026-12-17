@@ -53,6 +53,8 @@ from ..realtime.candidate_ring import CandidateRing
 from ..realtime.detection import ChangeDetector
 from ..realtime.grouping import GroupingEngine
 from ..realtime.reader_state import ReaderStateStore
+from ..realtime.step_journal import StepJournal, reading_skew_s
+from ..realtime.step_matching import StepMatcher
 from ..realtime.windows import WindowCollector
 from ..residual.reader_residual import ReaderResidualEngine, UnknownPriorModel
 from ..versioning.service import VersionService
@@ -368,6 +370,25 @@ class RuntimeMixin:
             clock=self._clock,
         )
         self.candidate_ring = CandidateRing()
+        # P3's steps, bounded by age *and* count per reader, with the quality
+        # flags and clock skew of the reading that produced each one.  P5's
+        # cadence-aware matching and T5's step anchor both read it; the legacy
+        # ``_t5_steps`` deque below is a view kept for its existing callers.
+        self.step_journal = StepJournal(
+            max_age_s=cfg.step_journal_max_age_s,
+            max_count=cfg.step_journal_max_count,
+            clock=self._clock,
+        )
+        #: The claims/window seam P5 holds (``None`` when cadence-aware matching
+        #: is configured off); built in ``_wire_v3_services``.
+        self.step_matcher: StepMatcher | None = None
+        #: Metadata of the reading the detector is currently processing, so the
+        #: P3 callback can journal the step with that reading's own flags and
+        #: skew (the detector's event carries neither).
+        self._step_reading: ReaderMeasurement | None = None
+        #: Whether the reading now being processed arrived late (observed behind
+        #: the reader's newest sample): its step takes the late-data path.
+        self._step_reading_late = False
         # Recent P3 step instants per reader, for T5's step-anchored parent
         # measurement (bounded: a few dozen steps per reader).
         self._t5_steps: dict[str, deque[tuple[str | None, datetime, datetime, float]]] = {}
@@ -491,6 +512,42 @@ class RuntimeMixin:
         self.last_model_set_change: dict[str, Any] | None = None
         self._last_heartbeat_wall = time.monotonic()
 
+    def _refresh_step_matching(self) -> None:
+        """(Re)build the P3 step journal and the P5 cadence-aware matcher.
+
+        Both are derived from the *effective* configuration, so a caller that
+        adjusts ``EngineConfig`` after construction (the deterministic harness
+        does) gets the values it asked for.  The journal is rebuilt, so this
+        must only run before ingestion starts.  ``lag_matching_enabled=False``
+        leaves P5 on its fixed temporal rule (``step_matcher=None``) while the
+        journal still records steps for T5's step anchor.
+        """
+        cfg = self.config
+        self.step_journal = StepJournal(
+            max_age_s=cfg.step_journal_max_age_s,
+            max_count=cfg.step_journal_max_count,
+            clock=self._clock,
+        )
+        self.step_matcher = self._build_step_matcher()
+        if self.grouping_engine is not None:
+            self.grouping_engine.step_matcher = self.step_matcher
+
+    def _build_step_matcher(self) -> StepMatcher | None:
+        """The matcher P5 uses, or ``None`` when cadence-aware matching is off."""
+        cfg = self.config
+        if not getattr(cfg, "lag_matching_enabled", True):
+            return None
+        detector = self.change_detector.config
+        return StepMatcher(
+            self.step_journal,
+            cadence=self.reader_state.cadence,
+            config=cfg.lag_window_config(),
+            confirm_s=detector.confirm_s,
+            confirm_samples=detector.confirm_samples,
+            response_delay_s=cfg.response_delay_s,
+            default_cadence_s=cfg.default_sample_interval_s,
+        )
+
     def _wire_v3_services(self) -> None:
         """Build the real v3 services from the injected DB/clock (idempotent)."""
         if self.version_service is not None:
@@ -557,6 +614,7 @@ class RuntimeMixin:
 
         # Match/history/evidence sinks are the S16 repositories.
         evidence = db.repos.evidence
+        self._refresh_step_matching()
         self.grouping_engine = GroupingEngine(
             versions=self.version_service.current(),
             repository=evidence,
@@ -567,6 +625,7 @@ class RuntimeMixin:
             persist_ha_event=self._persist_ha_event,
             on_ready=self.on_group_ready,
             on_revised=self.on_group_ready,
+            step_matcher=self.step_matcher,
         )
         self._wire_self_healing()
         # Composition only: every D1 topology/mapping promotion now fires the
@@ -872,6 +931,60 @@ class RuntimeMixin:
 
     # -- fast loop --------------------------------------------------------- #
 
+    def _journal_step(self, event: MeasurementEvent, evidence_id: str | None) -> None:
+        """Record one P3 step in the bounded journal (never raises).
+
+        The detector's event carries no quality metadata, so the sample P3
+        actually decided on supplies its own flags and clock skew: the reader's
+        sample at ``onset_hi`` (a settling reversal is dated from its fall, not
+        from the emit instant), falling back to the reading the fast loop is
+        processing.  A step journalled with neither is still recorded, just
+        without them.
+        """
+        journal = getattr(self, "step_journal", None)
+        if journal is None or event.delta_w is None:
+            return
+        flags: tuple[Any, ...] = ()
+        received_at: datetime | None = None
+        observed_at: datetime | None = None
+        sample = None
+        try:
+            sample = self.reader_state.sample_at(event.reader_id, event.onset_hi)
+        except Exception:  # noqa: BLE001 - metadata is best effort
+            sample = None
+        reading = getattr(self, "_step_reading", None)
+        if sample is not None:
+            flags = tuple(sample.quality_flags)
+            received_at = sample.received_at
+            observed_at = sample.observed_at
+        elif reading is not None and reading.reader_id == event.reader_id:
+            flags = tuple(reading.quality_flags)
+            received_at = reading.received_at
+            observed_at = reading.observed_at
+        skew_s = 0.0
+        if observed_at is not None and received_at is not None:
+            skew_s = reading_skew_s(
+                observed_at=observed_at,
+                received_at=received_at,
+                flags=flags,
+                budget_s=self.config.lag_window_skew_budget_s,
+            )
+        try:
+            journal.record(
+                reader_id=event.reader_id,
+                onset_lo=event.onset_lo,
+                onset_hi=event.onset_hi,
+                delta_w=event.delta_w,
+                sigma_w=event.sigma_w,
+                evidence_id=evidence_id,
+                quality_flags=flags,
+                received_at=received_at,
+                skew_s=skew_s,
+                event=event,
+            )
+        except Exception:  # noqa: BLE001 - journaling must not break ingestion
+            log.exception("P3 step journaling failed")
+
     def _on_reading_event(self, event: MeasurementEvent) -> None:
         """P3 step callback (inline, O(1)): feed P4 windows and P5 groups."""
         at = self._clock()
@@ -887,6 +1000,7 @@ class RuntimeMixin:
                 evidence_id = window.evidence.evidence_id
         except Exception:  # noqa: BLE001 - never let bookkeeping break ingestion
             log.exception("event window open failed")
+        self._journal_step(event, evidence_id)
         if event.delta_w is not None:
             steps = self._t5_steps.get(event.reader_id)
             if steps is None:
@@ -894,9 +1008,34 @@ class RuntimeMixin:
             steps.append((evidence_id, event.onset_lo, event.onset_hi, float(event.delta_w)))
         if self.grouping_engine is not None:
             try:
-                self.grouping_engine.on_reader_step(event, now=at, evidence_id=evidence_id)
+                self._offer_step_to_grouping(event, now=at, evidence_id=evidence_id)
             except Exception:  # noqa: BLE001
                 log.exception("event group formation failed")
+
+    def _offer_step_to_grouping(
+        self,
+        event: MeasurementEvent,
+        *,
+        now: datetime,
+        evidence_id: str | None,
+    ) -> Any:
+        """Hand one P3 step to P5, taking the late-data path when it is late.
+
+        A step from a reading that arrived behind the reader's newest sample is
+        a late sub-event (AT-18): it may only attach to a *closed* group as a
+        new immutable revision, never grow one in place.  When no closed group
+        is inside its window the step is still offered normally, so it is never
+        silently dropped.
+        """
+        engine = self.grouping_engine
+        if engine is None:
+            return None
+        late = bool(getattr(self, "_step_reading_late", False))
+        if late:
+            revised = engine.on_late_reader_step(event, now=now, evidence_id=evidence_id)
+            if revised is not None:
+                return revised
+        return engine.on_reader_step(event, now=now, evidence_id=evidence_id)
 
     async def on_reading(self, reading: ReaderMeasurement) -> None:
         """Fast-loop entry for a canonical P1 reading (P1 → P2 → P3 → P4/P5).
@@ -942,7 +1081,17 @@ class RuntimeMixin:
                     # A late sub-event also attaches to its P5 group as a REVISED
                     # revision; P4's sink already persisted the supersession link.
                     self.late_evidence_count += 1
-            self.change_detector.process(reading.reader_id, at)
+            # The detector's own event carries no quality metadata, so the
+            # reading in flight is published to the P3 callback: the step is
+            # journalled with this reading's flags, skew and receive time, and
+            # a late reading's step takes the late-data path.
+            self._step_reading = reading
+            self._step_reading_late = is_late
+            try:
+                self.change_detector.process(reading.reader_id, at)
+            finally:
+                self._step_reading = None
+                self._step_reading_late = False
             # The first post-sample makes an open window PROVISIONAL and a
             # matching group ready for inference.
             evidence = self.window_collector.on_sample(
@@ -2624,9 +2773,42 @@ class RuntimeMixin:
         return float(statistics.median(post) - statistics.median(pre))
 
     def _member_step(self, group: EventGroup, delta: Any) -> tuple[datetime, datetime] | None:
-        """The P3 step instant (onset_lo, onset_hi) behind one group member."""
-        steps = self._t5_steps.get(str(delta.reader_id))
-        if not steps or delta.delta_w is None:
+        """The P3 step instant (onset_lo, onset_hi) behind one group member.
+
+        The bounded journal is the source of truth (it keeps the reading's own
+        onset bounds past the old 64-entry deque); the legacy ``_t5_steps``
+        tuples remain a fallback so a core built without a journal still
+        answers.  The recorded bounds are returned as P3 stamped them: T5
+        measures the parent across the child's *own* samples, which carry the
+        same clock, so no alignment is applied here.
+        """
+        if delta.delta_w is None:
+            return None
+        reader = str(delta.reader_id)
+        journal = getattr(self, "step_journal", None)
+        if journal is not None:
+            entries = journal.entries(reader)
+            if entries:
+                ref = getattr(getattr(delta, "evidence_ref", None), "id", None)
+                if ref is not None:
+                    for entry in reversed(entries):
+                        if entry.evidence_id == ref:
+                            return entry.onset
+                onset = group.opened_at
+                best: tuple[float, datetime, datetime] | None = None
+                for entry in entries:
+                    if entry.delta_w is None:
+                        continue
+                    if (entry.delta_w > 0) != (float(delta.delta_w) > 0):
+                        continue
+                    distance = abs((entry.onset_lo - onset).total_seconds())
+                    if distance <= self._T5_STEP_MATCH_S and (
+                        best is None or distance < best[0]
+                    ):
+                        best = (distance, entry.onset_lo, entry.onset_hi)
+                return None if best is None else (best[1], best[2])
+        steps = self._t5_steps.get(reader)
+        if not steps:
             return None
         ref = getattr(getattr(delta, "evidence_ref", None), "id", None)
         if ref is not None:

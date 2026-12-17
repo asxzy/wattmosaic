@@ -235,9 +235,15 @@ class EngineHarness:
             persist_ha_event=core._persist_ha_event,
             on_ready=core.on_group_ready,
             on_revised=core.on_group_ready,
+            step_matcher=core.step_matcher,
         )
         if configure is not None:
             configure(core)
+            # ``configure`` runs after seeding and before any message, which is
+            # the only point at which the effective config may still differ from
+            # the one the journal/matcher were built from.  Rebuild both so a
+            # test's overrides are the ones the runtime actually uses.
+            core._refresh_step_matching()  # noqa: SLF001 - composition seam
         return cls(core, db, now, origin)
 
     # -- clock -------------------------------------------------------------- #
