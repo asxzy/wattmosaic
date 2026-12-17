@@ -36,6 +36,7 @@ from .const import (
     POLARITY_NORMAL,
     POWER_BEHAVIORS,
 )
+from .state_links import DEFAULT_STATE_LINK_ROLE, HA_ENTITY_ROLES, LinkResolution
 from .util import as_bool, as_float, as_int, normalise_base_url, sanitize_text
 
 #: Form field for the per-device energy-entity opt-in.  Integration-side only:
@@ -1730,6 +1731,7 @@ def build_entity_link_plan(
     choices: Mapping[str, Mapping[str, Any]],
     *,
     entities_by_endpoint: Mapping[str, Sequence[str]] | None = None,
+    role: str = DEFAULT_STATE_LINK_ROLE,
 ) -> list[dict[str, Any]]:
     """Build the ``ha_entity_links`` write bodies for confirmed device links.
 
@@ -1739,8 +1741,17 @@ def build_entity_link_plan(
     ``target_kind="device"``.  Only endpoints whose scope was confirmed in this
     submission (a selected device) produce a link, and only for entity ids that
     were actually supplied.  The body shape follows the v3 entity-link contract
-    (``entity_id``, ``target_kind``, ``target_id``, ``declared_by``).
+    (``entity_id``, ``target_kind``, ``target_id``, ``role``, ``declared_by``).
+
+    ``role`` defaults to ``load_state``: a resolved state entity proves the
+    appliance is running, which is behavioural evidence, never a watt reading.
+    The engine validates the value against ``HaEntityRole`` and rejects the
+    retired ``"state"`` spelling with a 400, so an invalid role is refused here
+    before any request is made.  A malformed entity id is skipped rather than
+    posted as a fabricated link.
     """
+    if role not in HA_ENTITY_ROLES:
+        raise ValueError(f"role must be one of {sorted(HA_ENTITY_ROLES)}")
     source = entities_by_endpoint or {}
     plan: list[dict[str, Any]] = []
     for endpoint_id_value, choice in sorted(choices.items()):
@@ -1749,17 +1760,17 @@ def build_entity_link_plan(
         subject = _optional_text(choice.get("scope_subject_id"))
         if subject is None:
             continue
-        for entity_id in source.get(endpoint_id_value, ()):
-            clean = _optional_text(entity_id)
-            if clean is None:
+        for entity_id in parse_entity_list(source.get(endpoint_id_value)):
+            if not _looks_like_entity_id(entity_id):
                 continue
             plan.append(
                 {
                     "path": ENTITY_LINKS_PATH,
                     "body": {
-                        "entity_id": clean,
+                        "entity_id": entity_id,
                         "target_kind": "device",
                         "target_id": subject,
+                        "role": role,
                         "declared_by": "user",
                     },
                 }
@@ -1767,10 +1778,90 @@ def build_entity_link_plan(
     return plan
 
 
+#: Form field prefixes that carry explicit per-endpoint state entity ids on
+#: the endpoints step (a comma-separated entity list).  Either spelling is
+#: accepted so a UI can label the field "state entity".
+ENDPOINT_ENTITY_FIELD_PREFIXES: tuple[str, ...] = ("entities::", "state_entity::")
+
+
+def parse_endpoint_entity_selections(
+    user_input: Mapping[str, Any] | None,
+) -> dict[str, list[str]]:
+    """Explicit per-endpoint state entity selections from the flat form.
+
+    ``entities::<endpoint_id>`` or ``state_entity::<endpoint_id>`` carries a
+    comma-separated entity list.  An empty or malformed entry yields nothing:
+    an absent selection is never an implicit link (HB §18).  Pure, so the
+    parsing is testable without Home Assistant.
+    """
+    data = user_input if isinstance(user_input, Mapping) else {}
+    out: dict[str, list[str]] = {}
+    for key, value in data.items():
+        text = str(key)
+        for prefix in ENDPOINT_ENTITY_FIELD_PREFIXES:
+            if text.startswith(prefix):
+                eid = text[len(prefix) :]
+                parsed = parse_entity_list(value)
+                if eid and parsed:
+                    out[eid] = parsed
+                break
+    return out
+
+
+def resolve_entities_by_endpoint(
+    choices: Mapping[str, Mapping[str, Any]],
+    *,
+    resolution: LinkResolution | None = None,
+    supplied: Mapping[str, Sequence[str]] | None = None,
+) -> dict[str, list[str]]:
+    """Per-endpoint state entity ids for the setup plan's entity links.
+
+    ``build_entity_link_plan`` keys its ``entities_by_endpoint`` lookup by
+    *endpoint id*, while a stored ``device_links`` resolution is keyed by
+    *engine device id*.  This bridges the two without inventing an id:
+
+    * a confirmed plug endpoint's ``scope_subject_id`` is the engine device id;
+      its resolved state entities (if any) are the links for that endpoint;
+    * an explicit per-endpoint selection (``supplied``) wins over the stored
+      resolution, because it is what the user just submitted;
+    * an endpoint with no confirmed subject, no declaration, or a subject that
+      resolved to no usable state entity produces **no** entry — never a
+      guessed or fabricated link (HB §18).
+
+    Both inputs are plain data, so this stays pure and testable without Home
+    Assistant.
+    """
+    supplied_map = supplied if isinstance(supplied, Mapping) else {}
+    out: dict[str, list[str]] = {}
+    for endpoint_id_value, choice in sorted(choices.items()):
+        if not isinstance(choice, Mapping):
+            continue
+        subject = _optional_text(choice.get("scope_subject_id"))
+        if subject is None:
+            continue
+        # Submission keys may be strings even when choices came from elsewhere.
+        explicit = parse_entity_list(supplied_map.get(str(endpoint_id_value)))
+        if explicit:
+            entities = [e for e in explicit if _looks_like_entity_id(e)]
+        elif resolution is not None:
+            entities = [
+                e
+                for e in resolution.state_entity_ids(subject)
+                if _looks_like_entity_id(e)
+            ]
+        else:
+            entities = []
+        entities = list(dict.fromkeys(entities))
+        if entities:
+            out[str(endpoint_id_value)] = entities
+    return out
+
+
 def build_endpoint_setup_plan(
     choices: Mapping[str, Mapping[str, Any]],
     *,
     entities_by_endpoint: Mapping[str, Sequence[str]] | None = None,
+    role: str = DEFAULT_STATE_LINK_ROLE,
 ) -> list[dict[str, Any]]:
     """The complete, ordered v3 write plan for a setup submission.
 
@@ -1781,7 +1872,9 @@ def build_endpoint_setup_plan(
     return [
         *build_user_edge_plan(choices),
         *build_scope_plan(choices),
-        *build_entity_link_plan(choices, entities_by_endpoint=entities_by_endpoint),
+        *build_entity_link_plan(
+            choices, entities_by_endpoint=entities_by_endpoint, role=role
+        ),
     ]
 
 

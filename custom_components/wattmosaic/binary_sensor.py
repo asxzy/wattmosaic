@@ -154,6 +154,9 @@ class WattMosaicGlobalBinarySensor(_Base):
             "learning_summary": values.get("learning_summary"),
             "accounting_available": values.get("accounting_available"),
         }
+        note = values.get("learning_topology_note")
+        if note:
+            attributes["learning_topology_note"] = note
         remedy = values.get("learning_remedy")
         if remedy:
             attributes["learning_remedy"] = remedy

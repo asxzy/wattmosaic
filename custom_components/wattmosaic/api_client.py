@@ -387,6 +387,24 @@ class EngineClient:
             json_body=dict(changes),
         )
 
+    async def post_entity_link(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        """``POST /entity-links`` — declare one HA-entity -> engine-subject link.
+
+        The body is the validated ``HaEntityLink`` write shape: ``entity_id``,
+        ``target_kind`` (``device``/``component``), ``target_id``, ``role``
+        (a ``HaEntityRole`` value such as ``load_state``) and ``declared_by``.
+        The engine treats an identical declaration as idempotent, so the
+        ongoing state-link sync can safely re-send after a restart or an engine
+        reset.  Older engines may not expose this route; callers swallow the
+        error because it is a best-effort evidence declaration.
+        """
+        return await self._request(
+            "POST",
+            "/entity-links",
+            json_body=dict(body),
+            expect=(dict, list),
+        )
+
     async def topology(self) -> dict[str, Any]:
         """``GET /topology/v3``: v3 topology read (active version, edges, primary tree)."""
         return await self._request("GET", "/topology/v3")

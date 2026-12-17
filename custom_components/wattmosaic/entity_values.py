@@ -134,6 +134,7 @@ def learning_values(
                 "the state is the loop flag only."
             ),
             "learning_remedy": None,
+            "learning_topology_note": None,
             "accounting_available": False,
         }
 
@@ -156,6 +157,10 @@ def learning_values(
         "topology_quality": status.get("topology_quality"),
         "learning_summary": status.get("summary"),
         "learning_remedy": status.get("remedy"),
+        # OD-51: an informational note about a dynamic topology's reduced
+        # confidence.  It never names a confirmation remedy (there is none)
+        # and is not a gate: learning is still active while it is present.
+        "learning_topology_note": status.get("topology_note"),
         "accounting_available": True,
     }
 

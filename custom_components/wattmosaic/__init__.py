@@ -214,6 +214,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # failure is swallowed inside the coordinator and must never block setup.
     await coordinator.sync_companion_entities(force=True)
 
+    # DEC-08: once after setup, push the state entities resolved from stored
+    # ``device_links`` as ``ha_entity_links`` declarations (``role=load_state``)
+    # so a prepared/upgraded entry starts learning evidence immediately.
+    # Best-effort, same failure semantics as the companion sync; a no-op when
+    # no links are declared.
+    await coordinator.sync_state_links(force=True)
+
     # The engine (hub) device must exist before any platform is forwarded: on
     # Home Assistant 2026.8+ child devices link to it by registry id, and an
     # unknown id is rejected.  Doing it here also means a later strict-frame

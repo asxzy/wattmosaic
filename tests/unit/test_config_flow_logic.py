@@ -447,7 +447,11 @@ def test_companion_config_changes_identical_proposal_is_a_noop() -> None:
 
 
 def test_v3_entity_link_bodies_from_a_link_resolution() -> None:
-    """DEC-08: device links produce many-to-many ha_entity_links bodies."""
+    """DEC-08: device links produce many-to-many ha_entity_links bodies.
+
+    The role must be a valid ``HaEntityRole`` value (``load_state``), never the
+    retired ``"state"`` spelling the engine rejects with a 400.
+    """
     sl = importlib.import_module(f"{PACKAGE_NAME}.state_links")
     resolution = sl.LinkResolution(
         state_entities={
@@ -461,21 +465,21 @@ def test_v3_entity_link_bodies_from_a_link_resolution() -> None:
             "entity_id": "switch.kettle",
             "target_kind": "device",
             "target_id": "dev_kettle",
-            "role": "state",
+            "role": "load_state",
             "declared_by": "user",
         },
         {
             "entity_id": "binary_sensor.kettle_on",
             "target_kind": "device",
             "target_id": "dev_kettle",
-            "role": "state",
+            "role": "load_state",
             "declared_by": "user",
         },
         {
             "entity_id": "switch.tub",
             "target_kind": "device",
             "target_id": "dev_tub",
-            "role": "state",
+            "role": "load_state",
             "declared_by": "user",
         },
     ]
@@ -627,10 +631,212 @@ def test_entity_links_are_written_only_for_confirmed_plugs() -> None:
                 "entity_id": "switch.kettle",
                 "target_kind": "device",
                 "target_id": "dev_kettle",
+                "role": "load_state",
                 "declared_by": "user",
             },
         }
     ]
+
+
+def test_entity_link_default_role_is_a_valid_ha_entity_role() -> None:
+    """Regression: the default role must be a valid ``HaEntityRole`` value."""
+    from wattmosaic_engine.contracts.entities import HaEntityRole
+
+    sl = importlib.import_module(f"{PACKAGE_NAME}.state_links")
+    assert HaEntityRole.LOAD_STATE.value == sl.DEFAULT_STATE_LINK_ROLE
+    assert sl.DEFAULT_STATE_LINK_ROLE in {role.value for role in HaEntityRole}
+    assert "state" not in {role.value for role in HaEntityRole}
+    resolution = sl.LinkResolution(state_entities={"dev_kettle": ("switch.kettle",)})
+    body = sl.build_ha_entity_link_bodies(resolution)[0]
+    assert body["role"] == "load_state"
+
+
+def test_entity_link_builder_rejects_an_invalid_role() -> None:
+    """A bad role is refused in-process, before any request can 400."""
+    sl = importlib.import_module(f"{PACKAGE_NAME}.state_links")
+    resolution = sl.LinkResolution(state_entities={"dev_kettle": ("switch.kettle",)})
+    try:
+        sl.build_ha_entity_link_bodies(resolution, role="state")
+    except ValueError as err:
+        assert "role" in str(err)
+    else:  # pragma: no cover - must raise
+        raise AssertionError("an invalid role must be refused")
+    # The parameter stays overridable with any valid contract value.
+    body = sl.build_ha_entity_link_bodies(resolution, role="mode_only")[0]
+    assert body["role"] == "mode_only"
+
+
+def test_entity_link_plan_includes_a_valid_role() -> None:
+    """Regression: the setup plan's entity-link body must carry ``role``."""
+    endpoints = flow.normalise_endpoints(_endpoints_payload())
+    choices = flow.endpoint_choices(
+        endpoints, {"plug_kettle": {"scope_subject_id": "dev_kettle"}}
+    )
+    plan = flow.build_entity_link_plan(
+        choices, entities_by_endpoint={"plug_kettle": ["switch.kettle"]}
+    )
+    assert len(plan) == 1
+    body = plan[0]["body"]
+    assert body["role"] == "load_state"
+    assert body["entity_id"] == "switch.kettle"
+    assert body["target_kind"] == "device"
+    assert body["target_id"] == "dev_kettle"
+    assert body["declared_by"] == "user"
+    # A bad role is refused before any plan item is built.
+    try:
+        flow.build_entity_link_plan(
+            choices,
+            entities_by_endpoint={"plug_kettle": ["switch.kettle"]},
+            role="state",
+        )
+    except ValueError as err:
+        assert "role" in str(err)
+    else:  # pragma: no cover - must raise
+        raise AssertionError("an invalid role must be refused")
+
+
+def test_entity_link_plan_skips_malformed_entity_ids() -> None:
+    """A non-entity string is skipped, not posted as a fabricated link."""
+    endpoints = flow.normalise_endpoints(_endpoints_payload())
+    choices = flow.endpoint_choices(
+        endpoints, {"plug_kettle": {"scope_subject_id": "dev_kettle"}}
+    )
+    plan = flow.build_entity_link_plan(
+        choices,
+        entities_by_endpoint={"plug_kettle": ["not-an-entity-id", "switch.kettle"]},
+    )
+    assert [item["body"]["entity_id"] for item in plan] == ["switch.kettle"]
+
+
+def test_endpoint_setup_plan_passes_entities_by_endpoint_through() -> None:
+    """The done step's plan must include the entity link when entities supplied."""
+    endpoints = flow.normalise_endpoints(_endpoints_payload())
+    choices = flow.endpoint_choices(
+        endpoints,
+        {
+            "sub_l1": {"parent_endpoint_id": "main_l1", "parent_accepted": True},
+            "plug_kettle": {"scope_subject_id": "dev_kettle"},
+        },
+    )
+    plan = flow.build_endpoint_setup_plan(
+        choices, entities_by_endpoint={"plug_kettle": ["switch.kettle"]}
+    )
+    paths = [item["path"] for item in plan]
+    assert paths == ["/topology/edges", "/endpoints/plug_kettle/scope", "/entity-links"]
+    link = plan[2]["body"]
+    assert link["role"] == "load_state"
+    assert link["target_id"] == "dev_kettle"
+    assert link["entity_id"] == "switch.kettle"
+
+
+def test_resolve_entities_by_endpoint_bridges_stored_links() -> None:
+    """A stored ``device_links`` resolution maps onto confirmed plug endpoints."""
+    sl = importlib.import_module(f"{PACKAGE_NAME}.state_links")
+    endpoints = flow.normalise_endpoints(_endpoints_payload())
+    choices = flow.endpoint_choices(
+        endpoints, {"plug_kettle": {"scope_subject_id": "dev_kettle"}}
+    )
+    resolution = sl.LinkResolution(
+        state_entities={
+            "dev_kettle": ("switch.kettle", "binary_sensor.kettle_on"),
+            "dev_unrelated": ("switch.unrelated",),
+        }
+    )
+    mapped = flow.resolve_entities_by_endpoint(choices, resolution=resolution)
+    assert mapped == {
+        "plug_kettle": ["switch.kettle", "binary_sensor.kettle_on"]
+    }
+    # A resolution for a device the confirmed endpoint does not name is ignored.
+    plan = flow.build_endpoint_setup_plan(choices, entities_by_endpoint=mapped)
+    assert [item["path"] for item in plan] == [
+        "/endpoints/plug_kettle/scope",
+        "/entity-links",
+        "/entity-links",
+    ]
+    assert all(item["body"]["role"] == "load_state" for item in plan[1:])
+    assert all(item["body"]["target_id"] == "dev_kettle" for item in plan[1:])
+
+
+def test_resolve_entities_by_endpoint_explicit_selection_wins() -> None:
+    """The user's submitted entity ids win over the stored resolution."""
+    sl = importlib.import_module(f"{PACKAGE_NAME}.state_links")
+    endpoints = flow.normalise_endpoints(_endpoints_payload())
+    choices = flow.endpoint_choices(
+        endpoints, {"plug_kettle": {"scope_subject_id": "dev_kettle"}}
+    )
+    resolution = sl.LinkResolution(
+        state_entities={"dev_kettle": ("switch.stored",)}
+    )
+    mapped = flow.resolve_entities_by_endpoint(
+        choices,
+        resolution=resolution,
+        supplied={"plug_kettle": ["switch.chosen"]},
+    )
+    assert mapped == {"plug_kettle": ["switch.chosen"]}
+
+
+def test_resolve_entities_by_endpoint_never_invents_links() -> None:
+    """With no resolution and no submission, an endpoint gets no link."""
+    endpoints = flow.normalise_endpoints(_endpoints_payload())
+    choices = flow.endpoint_choices(
+        endpoints, {"plug_kettle": {"scope_subject_id": "dev_kettle"}}
+    )
+    assert flow.resolve_entities_by_endpoint(choices) == {}
+    assert flow.resolve_entities_by_endpoint(choices, resolution=None) == {}
+    # A resolution that did not resolve the subject to usable state entities
+    # (device reported as a problem) yields nothing rather than a guessed id.
+    sl = importlib.import_module(f"{PACKAGE_NAME}.state_links")
+    unresolved = sl.LinkResolution(
+        devices_without_state_entity=(
+            {"device_id": "dev_kettle", "reason": "no_state_entities"},
+        ),
+        links_declared=1,
+    )
+    assert flow.resolve_entities_by_endpoint(choices, resolution=unresolved) == {}
+    # An unconfirmed endpoint has no subject, so nothing is emitted.
+    unconfirmed = flow.endpoint_choices(endpoints, {})
+    resolved = sl.LinkResolution(state_entities={"dev_kettle": ("switch.kettle",)})
+    assert flow.resolve_entities_by_endpoint(unconfirmed, resolution=resolved) == {}
+
+
+def test_done_step_resolves_entities_from_stored_links_and_submission() -> None:
+    """AST check: ``async_step_done`` passes resolved ``entities_by_endpoint``."""
+    source = (PACKAGE_DIR / "config_flow.py").read_text()
+    tree = ast.parse(source)
+    wizard = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name == "_EndpointWizard"
+    )
+    done = next(
+        node
+        for node in wizard.body
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "async_step_done"
+    )
+    done_source = ast.unparse(done)
+    assert "_wizard_entities_by_endpoint(" in done_source
+    assert "entities_by_endpoint=entities_by_endpoint" in done_source
+    assert "build_endpoint_setup_plan(" in done_source
+    # Resolution from the stored device_links only happens for an entry that
+    # declares CONF_DEVICE_LINKS; setup with no entry supplies nothing.
+    resolution_source = ast.unparse(
+        next(
+            node
+            for node in wizard.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_wizard_resolution"
+        )
+    )
+    assert "CONF_DEVICE_LINKS" in resolution_source
+    assert "resolve_links(" in resolution_source
+    # The setup flow (no entry) leaves _wizard_config at the empty default.
+    assert "def _wizard_config" in source
+    assert "return {}" in ast.unparse(
+        next(
+            node
+            for node in wizard.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_wizard_config"
+        )
+    )
 
 
 def test_migration_drops_unknown_keys_and_makes_parents_user_edges() -> None:

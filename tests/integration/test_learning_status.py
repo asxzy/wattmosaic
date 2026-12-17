@@ -85,7 +85,16 @@ def _health(*, effective: str, seen: int, accepted: int, loop_active: bool = Tru
                 "dominant_rejection_count": rejected,
                 "topology_quality": "candidate" if effective == "blocked" else "confirmed",
                 "summary": f"learning is {effective}",
-                "remedy": "press button.wattmosaic_confirm_topology" if effective == "blocked" else None,
+                # OD-51: no confirmation remedy exists; the dynamic-topology
+                # note is informational only.
+                "remedy": None,
+                "topology_note": (
+                    "Topology is dynamic (candidate); it is authoritative for "
+                    "inference and learning and carries a reduced confidence "
+                    "(candidate 0.6 vs confirmed 1.0). No confirmation is required."
+                )
+                if effective == "blocked"
+                else None,
             }
         },
     }
@@ -112,7 +121,10 @@ class TestActiveLearningBinarySensor:
         )
         assert values["effective_state"] == "blocked"
 
-    def test_blocked_attributes_carry_reason_counts_and_remedy(self) -> None:
+    def test_blocked_attributes_carry_reason_counts_and_no_confirm_remedy(self) -> None:
+        """OD-51: a dynamic topology no longer gates learning or names a confirm
+        remedy.  ``remedy`` stays ``None``; the status still reports the honest
+        observed rejection evidence."""
         health = _health(effective="blocked", seen=28, accepted=0)
         values = _values(health)
         assert values["effective_state"] == "blocked"
@@ -122,8 +134,19 @@ class TestActiveLearningBinarySensor:
         assert values["samples_rejected"] == 28
         assert values["topology_quality"] == "candidate"
         assert values["accounting_available"] is True
-        assert "confirm_topology" in (values["learning_remedy"] or "")
+        assert values["learning_remedy"] is None
         assert values["learning_summary"]
+        note = values["learning_topology_note"]
+        assert note is not None
+        assert "No confirmation is required" in note
+        assert "confirm_topology" not in note
+
+    def test_blocked_attributes_expose_the_informational_note_not_a_remedy(self) -> None:
+        """OD-51: the binary sensor exposes the note and never a confirm remedy."""
+        source = (PACKAGE_DIR / "binary_sensor.py").read_text()
+        assert "learning_topology_note" in source
+        assert "confirm_topology" not in source
+        assert "confirm the topology" not in source
 
     def test_learning_reports_on(self) -> None:
         health = _health(effective="learning", seen=10, accepted=7)

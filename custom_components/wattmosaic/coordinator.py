@@ -34,11 +34,14 @@ from .const import (
 from .entity_values import explicit_device_link, merge_energy_choice
 from .state_links import (
     LinkResolution,
+    StateLinkSyncOutcome,
+    async_sync_state_links,
     companion_config_changes,
     companion_config_fields,
     registry_device_ids,
     registry_rows,
     resolve_links,
+    state_link_sync_due,
 )
 from .util import (
     coerce_v3_snapshot,
@@ -129,6 +132,8 @@ class WattMosaicCoordinator(DataUpdateCoordinator[WattMosaicData]):
         self._group_last_seen: dict[str, datetime] = {}
         self._poll_count: int = 0
         self._companion_last_sync: datetime | None = None
+        self._state_link_last_sync: datetime | None = None
+        self._state_link_signature: str | None = None
 
         super().__init__(
             hass,
@@ -344,6 +349,47 @@ class WattMosaicCoordinator(DataUpdateCoordinator[WattMosaicData]):
                 )
         return updated
 
+    async def sync_state_links(self, *, force: bool = False) -> StateLinkSyncOutcome:
+        """Declare the resolved state entities as v3 ``ha_entity_links``.
+
+        ``CONF_DEVICE_LINKS`` stores HA device/entity ids, which never travel to
+        the engine (ADR-0028); :meth:`resolve_state_links` resolves them to
+        explicit state entity ids here and :func:`state_links.async_sync_state_links`
+        posts one ``role=load_state`` body per resolved pair.  Only a changed
+        resolution is sent, so a steady install writes nothing; ``force`` is the
+        once-after-setup call (or a manual re-declare) that re-posts even when
+        the in-memory signature still matches, because the engine may have been
+        reset or replaced.
+
+        Runs at most once an hour from the update cycle (separately from the
+        companion sync's own throttle).  Every failure — registry hiccup, older
+        engine without the route, refused write — is swallowed and logged at
+        debug: it must never break a poll or block setup.  No link is invented
+        for a device that resolved to nothing.
+        """
+        now = utcnow()
+        if not state_link_sync_due(self._state_link_last_sync, now, force=force):
+            return StateLinkSyncOutcome(signature=self._state_link_signature, unchanged=True)
+        self._state_link_last_sync = now
+        try:
+            resolution = self.resolve_state_links()
+            outcome = await async_sync_state_links(
+                self.client,
+                resolution,
+                last_signature=self._state_link_signature,
+                force=force,
+            )
+        except Exception as err:  # noqa: BLE001 - a sync failure must not break a poll
+            _LOGGER.debug("WattMosaic state-link sync failed: %s", err)
+            return StateLinkSyncOutcome(
+                signature=self._state_link_signature, error=str(err) or type(err).__name__
+            )
+        if outcome.signature is not None:
+            self._state_link_signature = outcome.signature
+        if outcome.error:
+            _LOGGER.debug("WattMosaic state-link sync failed: %s", outcome.error)
+        return outcome
+
     @property
     def engine_topology(self) -> dict[str, Any] | None:
         """The engine's topology status as reported by ``/health``.
@@ -521,6 +567,13 @@ class WattMosaicCoordinator(DataUpdateCoordinator[WattMosaicData]):
                 }
             except Exception:  # noqa: BLE001 - metadata only
                 _LOGGER.debug("WattMosaic device metadata refresh failed", exc_info=True)
+
+        # Ongoing state-link sync (DEC-08): declare resolved behavioural-state
+        # entities so device links become evidence.  At most once an hour,
+        # best-effort, and only after device metadata refresh so engine
+        # devices are known before a link is judged unknown.  No-op when
+        # ``CONF_DEVICE_LINKS`` is absent.
+        await self.sync_state_links()
 
         received = snapshot.get("timestamp") or now
         self._last = WattMosaicData(

@@ -322,7 +322,7 @@ class TestLinkCandidatesAreReachable:
                 "entity_id": "switch.kettle",
                 "target_kind": "device",
                 "target_id": "dev_kettle",
-                "role": "state",
+                "role": "load_state",
                 "declared_by": "user",
             }
         ]

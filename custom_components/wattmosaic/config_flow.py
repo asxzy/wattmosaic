@@ -24,7 +24,7 @@ by this setup flow.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import voluptuous as vol
@@ -46,6 +46,7 @@ from .api_client import EngineClient, describe_engine_error, redact_token_for_di
 from .const import (
     CONF_API_TOKEN,
     CONF_BASE_URL,
+    CONF_DEVICE_LINKS,
     CONF_SCAN_INTERVAL,
     CONF_STALE_AFTER,
     CONF_UNAVAILABLE_AFTER,
@@ -65,6 +66,8 @@ from .flow_logic import (
     endpoint_choices,
     normalise_endpoints,
     normalise_settings,
+    parse_endpoint_entity_selections,
+    resolve_entities_by_endpoint,
     settings_defaults,
     suggested_parents,
     validate_connection,
@@ -184,9 +187,13 @@ async def _probe_engine(
 class _EndpointWizard:
     """Endpoints -> done, shared by setup and options.
 
-    Subclasses provide ``_wizard_client()`` and ``_wizard_finish(...)``.
+    Subclasses provide ``_wizard_client()`` and ``_wizard_finish(...)``, and may
+    override ``_wizard_config()`` to expose the stored entry config/options.
     ``_endpoints``, ``_parent_suggestions`` and ``_endpoint_choices`` are the
     entire v3 state: there are no CT assignments or device configurations.
+    State-link entities are resolved at the done step from either the stored
+    ``device_links`` map (options flow) or explicit submitted fields, never
+    invented.
     """
 
     _endpoints: list[dict[str, Any]]
@@ -199,8 +206,80 @@ class _EndpointWizard:
     def _wizard_client(self) -> EngineClient:  # pragma: no cover - abstract
         raise NotImplementedError
 
+    def _wizard_config(self) -> Mapping[str, Any]:
+        """The stored entry config/options, or empty for a bare setup flow."""
+        return {}
+
     def _wizard_finish(self, confirmed: bool, version: Any) -> ConfigFlowResult:
         raise NotImplementedError  # pragma: no cover - abstract
+
+    def _wizard_resolution(self, engine_devices: list[str]) -> Any:
+        """Stored ``device_links`` resolved to state entity ids, or ``None``.
+
+        Only an entry that declares ``CONF_DEVICE_LINKS`` resolves anything.
+        The registry read lives in the HA boundary module (``state_links``
+        consumes plain rows), so this returns plain data and the pure
+        ``flow_logic.resolve_entities_by_endpoint`` decides per endpoint.  A
+        registry hiccup is swallowed: the setup step must still be able to
+        finish, and an unresolved link is simply omitted rather than guessed.
+        """
+        links = (self._wizard_config() or {}).get(CONF_DEVICE_LINKS)
+        if not isinstance(links, Mapping) or not links:
+            return None
+        try:
+            from homeassistant.helpers import entity_registry as er
+
+            from .state_links import registry_device_ids, registry_rows, resolve_links
+
+            registry = er.async_get(self.hass)
+            rows = registry_rows(
+                registry, entries_for_device=er.async_entries_for_device
+            )
+            known = registry_device_ids(registry)
+            return resolve_links(
+                links,
+                entities=rows,
+                engine_devices=engine_devices,
+                registry_device_ids=known,
+            )
+        except Exception:  # noqa: BLE001 - a registry hiccup must not block setup
+            _LOGGER.debug("WattMosaic entity registry read for setup failed", exc_info=True)
+            return None
+
+    def _endpoint_entities_submitted(
+        self, user_input: Mapping[str, Any] | None
+    ) -> dict[str, list[str]]:
+        """Parse explicit per-endpoint state entity fields from the form."""
+        return parse_endpoint_entity_selections(user_input)
+
+    def _wizard_entities_by_endpoint(
+        self,
+        choices: Mapping[str, Mapping[str, Any]],
+        *,
+        supplied: Mapping[str, Sequence[str]] | None = None,
+    ) -> dict[str, list[str]]:
+        """State entity ids per confirmed endpoint, from explicit input + links.
+
+        Two sources, in priority order and never invented:
+
+        * the user's own submission on the endpoint form (``entities::<id>``
+          or ``state_entity::<id>``, a comma-separated entity list);
+        * the resolution of the stored ``device_links`` map when this entry
+          declares one (options/reconfigured entry), keyed by the confirmed
+          endpoint's ``scope_subject_id`` (the engine device id).
+        """
+        engine_devices = sorted(
+            {
+                str(choice.get("scope_subject_id"))
+                for choice in choices.values()
+                if isinstance(choice, Mapping)
+                and str(choice.get("scope_subject_id") or "").strip()
+            }
+        )
+        resolution = self._wizard_resolution(engine_devices)
+        return resolve_entities_by_endpoint(
+            choices, resolution=resolution, supplied=supplied
+        )
 
     async def _wizard_fetch_v3(self, client: EngineClient) -> bool:
         """Fetch v3 endpoints + topology suggestions.  True when usable.
@@ -231,6 +310,7 @@ class _EndpointWizard:
         self._endpoints = []
         self._parent_suggestions = {}
         self._endpoint_choices = {}
+        self._submitted_entities: dict[str, list[str]] = {}
         self._errors = {}
 
     # -- step: endpoints --------------------------------------------------- #
@@ -269,6 +349,7 @@ class _EndpointWizard:
             self._endpoints, submitted, suggestions=self._parent_suggestions
         )
         if user_input is not None:
+            self._submitted_entities = self._endpoint_entities_submitted(user_input)
             return await self.async_step_done()
 
         # One form for all endpoints, with a stable field per endpoint id.  A
@@ -318,7 +399,15 @@ class _EndpointWizard:
         the user accepted it (DEC-13).  A plug scope is confirmed only when the
         user selected a device.
         """
-        plan = build_endpoint_setup_plan(self._endpoint_choices)
+        supplied = dict(getattr(self, "_submitted_entities", {}) or {})
+        if user_input:
+            supplied.update(self._endpoint_entities_submitted(user_input))
+        entities_by_endpoint = self._wizard_entities_by_endpoint(
+            self._endpoint_choices, supplied=supplied
+        )
+        plan = build_endpoint_setup_plan(
+            self._endpoint_choices, entities_by_endpoint=entities_by_endpoint
+        )
         client = self._wizard_client()
         try:
             for item in plan:
@@ -587,6 +676,9 @@ class WattMosaicOptionsFlow(_EndpointWizard, OptionsFlow):
 
     def _config(self) -> dict[str, Any]:
         return {**self._entry.data, **self._entry.options}
+
+    def _wizard_config(self) -> Mapping[str, Any]:
+        return self._config()
 
     def _wizard_client(self) -> EngineClient:
         config = self._config()

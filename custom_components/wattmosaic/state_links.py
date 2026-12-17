@@ -53,6 +53,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Any
 
 #: Domains whose entity state describes whether the device is running.
@@ -104,6 +105,30 @@ MEASUREMENT_DEVICE_CLASSES: frozenset[str] = frozenset(
 MEASUREMENT_UNITS: frozenset[str] = frozenset(
     {"w", "kw", "wh", "kwh", "mwh", "a", "ma", "v", "mv", "var", "va", "hz", "%"}
 )
+
+#: The valid ``HaEntityRole`` values (``contracts.entities.HaEntityRole``).
+#: Mirrored here as plain strings so this module stays importable without the
+#: engine package and without Home Assistant.  The engine rejects any other
+#: value, so a wrong role makes every declaration a 400 rather than a link.
+HA_ENTITY_ROLES: frozenset[str] = frozenset(
+    {
+        "load_state",
+        "mode_only",
+        "power_measurement",
+        "energy_counter",
+        "availability",
+        "unknown",
+    }
+)
+
+#: The role every :func:`resolve_links` result carries.  A resolved state entity
+#: is behavioural evidence that the appliance is running -- never a watt reading
+#: (that is ``power_measurement``) and never a mode signal (``mode_only``).
+#:
+#: This was ``"state"``, which is not a contract value at all: the engine's
+#: ``POST /entity-links`` refused every body the integration built, so a declared
+#: device link never became evidence and ``samples_seen`` stayed 0.
+DEFAULT_STATE_LINK_ROLE = "load_state"
 
 _HEX32 = re.compile(r"^[0-9a-f]{32}$")
 _ENTITY_ID = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
@@ -448,7 +473,7 @@ def build_ha_entity_link_bodies(
     resolution: LinkResolution,
     *,
     target_kind: str = "device",
-    role: str = "state",
+    role: str = DEFAULT_STATE_LINK_ROLE,
 ) -> list[dict[str, str]]:
     """Build v3 ``ha_entity_links`` write bodies from a :class:`LinkResolution`.
 
@@ -459,11 +484,16 @@ def build_ha_entity_link_bodies(
     helper never touches Home Assistant or the network.  One entity may link to
     several subjects (one body per pair), which is the point of the v3 shape.
 
-    ``role`` defaults to ``"state"`` because :func:`resolve_links` only ever
-    produces runtime-state evidence, never measurement or control links.
+    ``role`` defaults to :data:`DEFAULT_STATE_LINK_ROLE` (``"load_state"``)
+    because :func:`resolve_links` only ever produces runtime-state evidence,
+    never measurement or control links.  The engine validates the role against
+    :class:`contracts.entities.HaEntityRole`, so an invalid default (the retired
+    ``"state"`` spelling) would make every declaration a 400.
     """
     if target_kind not in ("device", "component"):
         raise ValueError("target_kind must be 'device' or 'component'")
+    if role not in HA_ENTITY_ROLES:
+        raise ValueError(f"role must be one of {sorted(HA_ENTITY_ROLES)}")
     bodies: list[dict[str, str]] = []
     for device_id in sorted(resolution.state_entities):
         for entity_id in resolution.state_entity_ids(device_id):
@@ -477,6 +507,106 @@ def build_ha_entity_link_bodies(
                 }
             )
     return bodies
+
+
+# --------------------------------------------------------------------------- #
+# Ongoing state-link sync (post resolved links, throttled, idempotent)
+# --------------------------------------------------------------------------- #
+
+#: Minimum interval between ongoing state-link syncs.  Matches the companion
+#: sync: the entity registry rarely changes, and re-posting unchanged links
+#: every poll would write a row per poll on an engine route that is idempotent
+#: but never free.
+STATE_LINK_SYNC_INTERVAL_S = 3600
+
+
+def state_link_sync_due(
+    last_sync: datetime | None,
+    now: datetime,
+    *,
+    force: bool = False,
+    interval_s: float = STATE_LINK_SYNC_INTERVAL_S,
+) -> bool:
+    """Whether a state-link sync may run now.
+
+    ``force`` bypasses the interval (the once-after-setup call).  A missing
+    ``last_sync`` means "never synced" and is always due.  A clock that went
+    backwards reads as not due rather than spinning, because a negative age is
+    below any positive interval.
+    """
+    if force or last_sync is None:
+        return True
+    return (now - last_sync) >= timedelta(seconds=max(0.0, float(interval_s)))
+
+
+@dataclass(frozen=True, slots=True)
+class StateLinkSyncOutcome:
+    """What one sync pass decided, so the caller can remember only safe state.
+
+    ``signature`` is what the caller should store as its last-synced value:
+    a failed write keeps the previous signature so the next allowed window
+    retries, while a success (or an unchanged/empty result) records the new
+    one so an unchanged resolution never posts again.
+    """
+
+    signature: str | None = None
+    posted: int = 0
+    error: str | None = None
+    unchanged: bool = False
+
+
+async def async_sync_state_links(
+    client: Any,
+    resolution: LinkResolution,
+    *,
+    last_signature: str | None = None,
+    force: bool = False,
+) -> StateLinkSyncOutcome:
+    """Post ``ha_entity_links`` bodies for a resolution that changed.
+
+    The signature is :func:`state_link_signature`: an unchanged resolution
+    sends nothing, even when the registry returned its rows in another order.
+    Bodies come from :func:`build_ha_entity_link_bodies`, so every one carries
+    the valid ``load_state`` role.  No link is invented for a device that
+    resolved to nothing (``resolution.state_entities`` empty).
+
+    ``force`` re-sends the bodies even when the signature matches, because the
+    engine may have been reset or replaced while the integration kept its
+    in-memory memory.  A failed post is captured in ``error`` and never
+    raised: a poll or setup must not fail because the engine lacks the route
+    or refused one write.  Stops at the first failure so a permanently broken
+    route does not log a burst; the untouched signature lets the next window
+    retry.
+    """
+    signature = state_link_signature(resolution)
+    if signature == last_signature and not force:
+        return StateLinkSyncOutcome(signature=last_signature, unchanged=True)
+    if not resolution.state_entities:
+        # Nothing resolved to a state entity: record the signature so a stable
+        # diagnosis is not retried every window, and write nothing.
+        return StateLinkSyncOutcome(signature=signature, unchanged=True)
+    bodies = build_ha_entity_link_bodies(resolution)
+    if not bodies:
+        return StateLinkSyncOutcome(signature=signature, unchanged=True)
+    post = getattr(client, "post_entity_link", None)
+    if not callable(post):
+        return StateLinkSyncOutcome(
+            signature=last_signature, error="client has no post_entity_link method"
+        )
+    posted = 0
+    for body in bodies:
+        try:
+            result = post(dict(body))
+            if hasattr(result, "__await__"):
+                await result
+            posted += 1
+        except Exception as err:  # noqa: BLE001 - one refused link must not fail a poll
+            return StateLinkSyncOutcome(
+                signature=last_signature,
+                posted=posted,
+                error=str(err) or type(err).__name__,
+            )
+    return StateLinkSyncOutcome(signature=signature, posted=posted)
 
 
 # --------------------------------------------------------------------------- #
@@ -578,11 +708,16 @@ def companion_config_changes(
 
 __all__ = [
     "COMPANION_DEVICE_CLASSES",
+    "DEFAULT_STATE_LINK_ROLE",
+    "HA_ENTITY_ROLES",
     "LinkResolution",
     "MEASUREMENT_DEVICE_CLASSES",
     "MEASUREMENT_DOMAINS",
     "MEASUREMENT_UNITS",
     "STATE_DOMAINS",
+    "STATE_LINK_SYNC_INTERVAL_S",
+    "StateLinkSyncOutcome",
+    "async_sync_state_links",
     "build_ha_entity_link_bodies",
     "companion_config_changes",
     "companion_config_fields",
@@ -592,4 +727,5 @@ __all__ = [
     "registry_device_ids",
     "resolve_links",
     "state_link_signature",
+    "state_link_sync_due",
 ]
