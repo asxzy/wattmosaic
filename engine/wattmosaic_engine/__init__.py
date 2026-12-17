@@ -1,3 +1,3 @@
 """WattMosaic engine package."""
 
-__version__ = "0.3.0-dev.6"
+__version__ = "0.3.0-dev.7"

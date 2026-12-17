@@ -252,6 +252,60 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.7 — 2026-12-17 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- feat(realtime): cadence-aware timestamp-lag matching with bounded step journal
+- perf(engine): cut sustained and peak CPU; fix replay dropping real HA evidence (#11)
+- fix(matrix,tests): keep matrix reads inside budget and make best-match fixture non-degenerate (#10)
+- docs(spec): add the minimal HA setup specification
+- build(make): add developer entry points for the dev stacks and CI gates
+- chore(git): ignore agent tooling state
+- fix(correlation): pair readings by the row's own cadence and pool its plateaus
+- test(correlation): bound the jitter guard by the estimator's real ceiling
+- merge: real-world correlation fixes (bounded tie tolerance, individual evidence over group, guards)
+- Merge branch 'asxzy/task-m-guards' into integration/e10-realworld
+- Merge branch 'asxzy/task-l-group' into integration/e10-realworld
+- feat(placement): individual evidence outranks co-toggle grouping
+- test(correlation): add real-world regression guards
+- fix(correlation): bound the tie tolerance in absolute watts
+- docs(spec): fix the lead-in sentence for the expanded §8a tie table
+- fix(correlation): the measured LEVEL decides which tied row is the parent
+- docs(spec): task J - the measured LEVEL decides which tied row is the parent
+- test(correlation): RED - the LEVEL must settle a parent/child tie, not id order
+- feat(correlation): a declared parent/child CT pair places on the child
+- docs(spec): task I - a declared parent/child CT pair places on the child
+- test(correlation): RED for a declared parent/child CT pair refusing to place
+- feat(correlation): a dynamic-watts load reports its running peak
+- fix(correlation): a dimmable match reports its full-output draw
+- docs(spec): task H - a dimmer reports its full-output draw
+- test(correlation): RED for a dimmer placing at the median of its sampled levels
+- feat(disaggregation): a co-toggling group is one group at the measured total
+- docs(spec): task G - a co-toggling group is one group at the measured total
+- test(correlation): RED for a co-toggling group crediting one step to every member
+- fix(disaggregation): prune unplaceable rows from a tie before refusing it
+- test(correlation): RED for a main row blocking a tie it can never win
+- fix(correlation): refuse a lock-step containment of two credible rows
+- docs(spec): task E correction — credibility of the contained row decides
+- fix(correlation): refuse an unsupported containment instead of preferring the smaller row
+- docs(spec): task E decision — scope the refusal to lock-step containment
+- docs(spec): task E — containment inferred from watts inverts a sibling scene
+- test(correlation): RED for containment inverting a sibling scene; fix ruff I001
+- fix(correlation): stop rewarding a container row for being larger
+- test(correlation): RED for a containing parent outranking the child that carries the load
+- fix(correlation): collapse retry bursts and express nested-row ties
+- docs(spec): refresh task B against the landed kernel (rev 2)
+- fix(correlation): score the aggregate step, not a per-sample floor
+- feat(placement): place devices from confidence-ranked matches
+- fix(correlation): score the aggregate step, not a per-sample floor
+- docs(spec): scope task C to stop consuming report.candidates
+- docs(spec): split the E6 ranking work into three dispatchable tasks
+- test(correlation): RED contract for the one-CT one-device case and §8a ranking defects
+- feat(correlation): rank switch-to-reader matches by confidence (additive)
+
 ## v0.3.0-dev.6 — 2026-11-24 (development channel)
 
 ### Fix — boot crash on legacy edge evidence
