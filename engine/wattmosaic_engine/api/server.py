@@ -11,8 +11,12 @@ Contract notes
 --------------
 * A facade method returning ``None`` is treated centrally as "resource not
   found" → HTTP 404 + ``ErrorResponse``.  Handlers do not duplicate that check.
-* Request-validation failures return HTTP **400** with
-  ``{"error": "bad_request", "detail": ...}``.  HTTP 422 is never exposed.
+* Generic request-validation failures (including ``POST /commands``) return
+  HTTP **400** with ``{"error": "bad_request", "detail": ...}``.  The
+  declarative write surfaces (``POST /entity-links``,
+  ``POST /physical-devices``, ``POST /mapping-edges``) answer HTTP **422**
+  with ``{"error": "unprocessable_entity", "detail": ...}`` when a parsed body
+  violates the contract.
 * ``APIServer(facade, host=..., port=0, api_token=...)`` binds an ephemeral port;
   ``server.port`` reflects the real bound port after ``start()``.  ``stop()`` is
   idempotent.
@@ -53,6 +57,7 @@ from .facade import (
     InvalidRequest,
     NotFound,
     NullFacade,
+    UnprocessableRequest,
     maybe_await,
 )
 from .timeouts import DISCOVERY_REQUEST_TIMEOUT_S
@@ -287,7 +292,7 @@ def _code_for_status(status: int) -> str:
         408: "timeout",
         413: "payload_too_large",
         415: "unsupported_media_type",
-        422: "bad_request",  # never expose 422 as a distinct code
+        422: "unprocessable_entity",
         429: "rate_limited",
         500: "internal_error",
         503: "engine_unavailable",
@@ -303,6 +308,8 @@ def _map_exception(request: web.Request, exc: Exception) -> web.Response:
         return _error(503, "engine_unavailable", str(exc), retryable=True)
     if isinstance(exc, NotFound):
         return _error(404, "not_found", str(exc))
+    if isinstance(exc, UnprocessableRequest):
+        return _error(422, "unprocessable_entity", str(exc))
     if isinstance(exc, (InvalidRequest, ValidationError)):
         return _error(400, "bad_request", str(exc))
     if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):

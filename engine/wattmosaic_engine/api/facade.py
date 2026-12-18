@@ -40,7 +40,28 @@ class NotFound(LookupError):
 
 
 class InvalidRequest(ValueError):
-    """Raised for a semantically invalid request (→ HTTP 422)."""
+    """Raised for a semantically invalid request (→ HTTP 400).
+
+    The generic transport error.  ``POST /commands`` and the long-standing
+    read routes keep answering 400 for it, which is the contract their callers
+    (the HA integration, the panel) were built against.
+    """
+
+
+class UnprocessableRequest(InvalidRequest):
+    """A *declaration* the engine understood but refuses as invalid (→ HTTP 422).
+
+    The declarative write surfaces (``POST /entity-links``,
+    ``POST /physical-devices``, ``POST /mapping-edges``) take a contract-shaped
+    body.  A body that parses as JSON but violates the contract -- an unknown
+    ``role``, a ``subject_kind``/``observability`` pair the contract forbids, an
+    unknown ``origin`` -- is a different failure from malformed JSON, so it gets
+    its own status instead of being flattened into ``bad_request``.
+
+    Subclassing :class:`InvalidRequest` keeps every existing ``except
+    InvalidRequest`` working; the server maps this class first, so only these
+    routes answer 422.
+    """
 
 
 async def maybe_await(value: Any) -> Any:
@@ -272,5 +293,6 @@ __all__ = [
     "NotFound",
     "NullFacade",
     "StubFacade",
+    "UnprocessableRequest",
     "maybe_await",
 ]
