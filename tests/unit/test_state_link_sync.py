@@ -408,3 +408,73 @@ def test_parse_endpoint_entity_selections_is_pure() -> None:
         "plug_tub": ["switch.tub"],
     }
     assert flow.parse_endpoint_entity_selections(None) == {}
+
+
+# --------------------------------------------------------------------------- #
+# Failure retry marker
+# --------------------------------------------------------------------------- #
+
+
+def test_last_sync_after_advances_only_on_success() -> None:
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+    previous = now - timedelta(hours=2)
+    success = sl.StateLinkSyncOutcome(signature="sig", posted=1)
+    assert sl.state_link_last_sync_after(previous, now, success) == now
+    unchanged = sl.StateLinkSyncOutcome(signature="sig", unchanged=True)
+    assert sl.state_link_last_sync_after(previous, now, unchanged) == now
+
+
+def test_last_sync_after_keeps_previous_marker_on_error() -> None:
+    """Regression: a failed post must retry promptly, not wait out an hour."""
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+    previous = now - timedelta(hours=2)
+    failed = sl.StateLinkSyncOutcome(signature=None, error="HTTP 404")
+    assert sl.state_link_last_sync_after(previous, now, failed) == previous
+    assert sl.state_link_last_sync_after(None, now, failed) is None
+    # With no marker, the next call is due immediately.
+    assert sl.state_link_sync_due(None, now) is True
+
+
+def test_coordinator_retries_state_link_sync_after_failure() -> None:
+    source = (PACKAGE_DIR / "coordinator.py").read_text()
+    tree = ast.parse(source)
+    klass = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name == "WattMosaicCoordinator"
+    )
+    sync = next(
+        node
+        for node in klass.body
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "sync_state_links"
+    )
+    body = ast.unparse(sync)
+    assert "state_link_last_sync_after(" in body
+    # The marker is no longer written before the attempt.
+    assert "self._state_link_last_sync = now" not in body
+
+
+# --------------------------------------------------------------------------- #
+# Endpoint form exposes explicit per-endpoint entity fields
+# --------------------------------------------------------------------------- #
+
+
+def test_endpoints_step_renders_entity_fields_for_plug_endpoints() -> None:
+    source = (PACKAGE_DIR / "config_flow.py").read_text()
+    tree = ast.parse(source)
+    wizard = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name == "_EndpointWizard"
+    )
+    step = next(
+        node
+        for node in wizard.body
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "async_step_endpoints"
+    )
+    body = ast.unparse(step)
+    # The plug branch offers an optional entity field wired to the parser.
+    assert "entities::" in body
+    assert "_endpoint_entities_submitted(user_input)" in body
+    # Empty means no link: the field defaults to an empty string, never a guess.
+    assert "default=''" in body

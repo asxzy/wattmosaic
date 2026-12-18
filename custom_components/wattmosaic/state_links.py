@@ -555,6 +555,23 @@ class StateLinkSyncOutcome:
     unchanged: bool = False
 
 
+def state_link_last_sync_after(
+    previous: datetime | None,
+    now: datetime,
+    outcome: StateLinkSyncOutcome,
+) -> datetime | None:
+    """The throttle marker to remember after one sync attempt.
+
+    Only a pass without an error advances the marker.  A failed post (older
+    engine without the route, a refused write, a network error) keeps the
+    previous marker so the next poll retries promptly instead of waiting out
+    the full hourly window.
+    """
+    if outcome.error is not None:
+        return previous
+    return now
+
+
 async def async_sync_state_links(
     client: Any,
     resolution: LinkResolution,
@@ -726,6 +743,7 @@ __all__ = [
     "registry_rows",
     "registry_device_ids",
     "resolve_links",
+    "state_link_last_sync_after",
     "state_link_signature",
     "state_link_sync_due",
 ]

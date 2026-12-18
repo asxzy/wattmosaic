@@ -365,8 +365,12 @@ class _EndpointWizard:
             label = str(endpoint.get("display_name") or eid)
             if endpoint.get("kind") in ("smart_plug", "appliance_monitor"):
                 subject = choice.get("suggested_scope_subject") or ""
-                rows.append(f"{label} [{eid}]: measures one appliance? suggested={subject or 'none'}")
+                rows.append(
+                    f"{label} [{eid}]: measures one appliance? suggested={subject or 'none'}; "
+                    "optional state entities (comma-separated, e.g. switch.kettle)"
+                )
                 fields[vol.Optional(f"scope::{eid}", default=str(subject))] = TextSelector()
+                fields[vol.Optional(f"entities::{eid}", default="")] = TextSelector()
             elif str(choice.get("suggested_parent") or ""):
                 parent = str(choice["suggested_parent"])
                 rows.append(f"{label} [{eid}]: suggested parent {parent}")

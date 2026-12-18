@@ -41,6 +41,7 @@ from .state_links import (
     registry_device_ids,
     registry_rows,
     resolve_links,
+    state_link_last_sync_after,
     state_link_sync_due,
 )
 from .util import (
@@ -370,7 +371,6 @@ class WattMosaicCoordinator(DataUpdateCoordinator[WattMosaicData]):
         now = utcnow()
         if not state_link_sync_due(self._state_link_last_sync, now, force=force):
             return StateLinkSyncOutcome(signature=self._state_link_signature, unchanged=True)
-        self._state_link_last_sync = now
         try:
             resolution = self.resolve_state_links()
             outcome = await async_sync_state_links(
@@ -381,9 +381,14 @@ class WattMosaicCoordinator(DataUpdateCoordinator[WattMosaicData]):
             )
         except Exception as err:  # noqa: BLE001 - a sync failure must not break a poll
             _LOGGER.debug("WattMosaic state-link sync failed: %s", err)
-            return StateLinkSyncOutcome(
+            outcome = StateLinkSyncOutcome(
                 signature=self._state_link_signature, error=str(err) or type(err).__name__
             )
+        # A failed pass leaves the marker untouched so the next poll retries;
+        # only a completed pass (posted, unchanged or empty) throttles again.
+        self._state_link_last_sync = state_link_last_sync_after(
+            self._state_link_last_sync, now, outcome
+        )
         if outcome.signature is not None:
             self._state_link_signature = outcome.signature
         if outcome.error:
