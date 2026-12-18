@@ -15,7 +15,7 @@ run in ``BEGIN IMMEDIATE``, matching the other repositories.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ..repositories import Repository, as_utc, iso
@@ -52,6 +52,12 @@ _LINK_COLUMNS = (
 
 def _row(row: Any) -> dict[str, Any]:
     return dict(row) if row is not None else {}
+
+
+#: A closed link must end strictly after it starts.  A declaration that lands on
+#: the very instant an older link began still supersedes it, so the old row is
+#: closed one microsecond later rather than left open or dropped.
+_MIN_LINK_INTERVAL = timedelta(microseconds=1)
 
 
 class EntitiesRepository(Repository):
@@ -303,6 +309,41 @@ class EntitiesRepository(Repository):
                 self._conn.execute("ROLLBACK")
                 raise
 
+    def insert_device(self, device: Any) -> bool:
+        """Insert one device without ever replacing an existing row.
+
+        ``upsert_device`` is ``INSERT OR REPLACE``: right for a migration or a
+        discovery refresh that owns the row, wrong for a *declaration*, where a
+        second writer must not silently overwrite another's fields (or its
+        ``metadata_json``).  This inserts only when the id is new and returns
+        whether a row was written, so a caller can report an idempotent replay.
+        """
+        data = _model_dict(device)
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = self._conn.execute(
+                    """INSERT OR IGNORE INTO physical_devices(
+                        device_id, name, device_type, load_shape, sign_class, ha_device_id,
+                        area_id, origin, created_at, retired_at, metadata_json)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        data["device_id"], data["name"], data.get("device_type"),
+                        _enum_or_none(data.get("load_shape")),
+                        _enum(data.get("sign_class"), "consumer"),
+                        data.get("ha_device_id"), data.get("area_id"),
+                        _enum(data.get("origin"), "user"),
+                        iso(_coerce_time(data["created_at"])),
+                        iso(_coerce_time(data.get("retired_at"))) if data.get("retired_at") else None,
+                        _json(data.get("metadata", data.get("metadata_json", {}))),
+                    ),
+                )
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+            return cursor.rowcount > 0
+
     def delete_device(self, device_id: str) -> None:
         with self._lock:
             self._conn.execute("DELETE FROM physical_devices WHERE device_id = ?", (device_id,))
@@ -461,12 +502,14 @@ class EntitiesRepository(Repository):
         with self._reader() as conn:
             return [_row(row) for row in conn.execute(query, (ha_device_id,)).fetchall()]
 
-    def add_entity_link(self, link: Any) -> None:
+    def add_entity_link(self, link: Any) -> bool:
         """Add one HA entity link (idempotent by its primary key).
 
         The linked :class:`HaEntity` row is created first when it is not known
         yet (``ha_entity_links.entity_id`` references ``ha_entities``), seen at
         the link's ``valid_from``; an existing entity row is left unchanged.
+        Returns ``True`` when a link row was written and ``False`` when the same
+        declaration was already stored (a replay is a true no-op).
         """
         data = _model_dict(link)
         entity_id = str(data["entity_id"])
@@ -480,7 +523,7 @@ class EntitiesRepository(Repository):
                     VALUES(?,?,?,?,?)""",
                     (entity_id, entity_id.split(".", 1)[0], None, seen, seen),
                 )
-                self._conn.execute(
+                cursor = self._conn.execute(
                     """INSERT OR IGNORE INTO ha_entity_links(
                         entity_id, target_kind, target_id, role, valid_from, valid_until, declared_by)
                     VALUES(?,?,?,?,?,?,?)""",
@@ -496,7 +539,79 @@ class EntitiesRepository(Repository):
             except Exception:
                 self._conn.execute("ROLLBACK")
                 raise
+            inserted = cursor.rowcount > 0
         self._invalidate_caches(revisions=False)
+        return inserted
+
+    def close_entity_links(
+        self,
+        entity_id: str,
+        *,
+        target_kind: str,
+        target_id: str,
+        keep_role: str,
+        at: datetime | str,
+    ) -> list[dict[str, Any]]:
+        """Close still-valid links a new declaration supersedes (append-only).
+
+        A user declaration replaces the *meaning* of an entity, never its
+        history: an open link to the same subject whose role differs (including
+        the legacy ``unknown`` role) is closed with ``valid_until`` instead of
+        being deleted or overwritten.  Returns the rows that were closed, so a
+        caller can report exactly what the declaration superseded.
+
+        The interval is half-open (``valid_from <= t < valid_until``), so a row
+        starting exactly at ``at`` would be invisible if it were closed at
+        ``at``; the new declaration therefore wins and the old row is closed at
+        the *later* of the two instants.
+        """
+        instant = _coerce_time(at)
+        closed: list[dict[str, Any]] = []
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = self._conn.execute(
+                    f"SELECT {', '.join(_LINK_COLUMNS)} FROM ha_entity_links "
+                    "WHERE entity_id = ? AND target_kind = ? AND target_id = ? "
+                    "AND valid_until IS NULL",
+                    (str(entity_id), str(target_kind), str(target_id)),
+                ).fetchall()
+                for row in rows:
+                    current = dict(row)
+                    if str(current["role"]) == str(keep_role):
+                        continue
+                    # ``valid_until`` must stay strictly after ``valid_from``;
+                    # a link that began at the same instant is closed one
+                    # microsecond later so the new declaration still wins.
+                    start = _coerce_time(current["valid_from"])
+                    stamp = iso(max(instant, start + _MIN_LINK_INTERVAL))
+                    self._conn.execute(
+                        "UPDATE ha_entity_links SET valid_until = ? "
+                        "WHERE entity_id = ? AND target_kind = ? AND target_id = ? "
+                        "AND valid_from = ?",
+                        (stamp, str(entity_id), str(target_kind), str(target_id),
+                         current["valid_from"]),
+                    )
+                    current["valid_until"] = stamp
+                    closed.append(current)
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+        if closed:
+            self._invalidate_caches(revisions=False)
+        return closed
+
+    def open_entity_links(self, entity_id: str) -> list[dict[str, Any]]:
+        """Every still-valid link of one entity (no clock, no memo)."""
+        with self._reader() as conn:
+            rows = conn.execute(
+                f"SELECT {', '.join(_LINK_COLUMNS)} FROM ha_entity_links "
+                "WHERE entity_id = ? AND valid_until IS NULL "
+                "ORDER BY target_kind, target_id, valid_from",
+                (str(entity_id),),
+            ).fetchall()
+        return [_row(row) for row in rows]
 
     def delete_entity_link(
         self, entity_id: str, target_kind: str, target_id: str, valid_from: datetime | str
