@@ -1460,11 +1460,22 @@ class RuntimeMixin:
         )
 
     async def on_ha_event(self, event: HAEvent) -> None:
-        """Fast-loop entry for a device-free HA event (P1 → P5)."""
+        """Fast-loop entry for a device-free HA event (P1 → P5).
+
+        A linked event is declared evidence, so it is persisted once grouping
+        accepts it: an HA-only group can close UNRESOLVED without ever reaching
+        a publish that would otherwise write its events, and the live light
+        toggle left such groups with no ``ha_events_v3`` row at all (DEC-17
+        only defers *unlinked* events to the candidate ring).  Unlinked events
+        are persisted later only if their group becomes evidence.
+        """
         self.events_ingested += 1
         try:
+            group = None
             if self.grouping_engine is not None:
-                self.grouping_engine.on_ha_event(event, now=event.observed_at)
+                group = self.grouping_engine.on_ha_event(event, now=event.observed_at)
+            if event.linked and group is not None:
+                self._persist_ha_event(event)
         except Exception:  # noqa: BLE001 - fast loop must never propagate
             log.exception("fast-loop HA event handling failed")
 

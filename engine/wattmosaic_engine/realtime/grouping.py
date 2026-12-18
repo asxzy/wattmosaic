@@ -746,7 +746,8 @@ class GroupingEngine:
         )
         self._lifecycle[key] = lifecycle
         # DEC-17: when a group first becomes evidence, persist the ring-held
-        # unlinked HA events it references (linked events are persisted by P1).
+        # unlinked HA events it references (linked events are persisted by the
+        # runtime as soon as grouping accepts them).
         if self.ring is not None and self.persist_ha_event is not None:
             referenced = {sub.ref.id for sub in group.sub_events if sub.ref.kind == "ha_event"}
             if referenced:

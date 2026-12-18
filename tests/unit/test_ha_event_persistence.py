@@ -24,11 +24,12 @@ invalidates the memo so nothing is suppressed that the schema would accept.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from wattmosaic_engine.config.settings import EngineConfig
-from wattmosaic_engine.contracts import HAEvent
+from wattmosaic_engine.contracts import EventGroupStatus, HAEvent
 from wattmosaic_engine.main import EngineCore
 from wattmosaic_engine.storage.database import Database
 
@@ -225,7 +226,8 @@ def test_insert_or_ignore_still_arbitrates_on_the_primary_key(tmp_path: Any) -> 
     """An event already stored by P1 is not duplicated or rewritten."""
     core = _core(tmp_path)
     event = _event(3)
-    # P1 writes a linked event first; the group publish then offers it again.
+    # An event already stored by an earlier sink; a later offer must not
+    # duplicate or rewrite it.
     with core.db._lock:  # noqa: SLF001 - storage seam
         core.db._conn.execute(  # noqa: SLF001 - storage seam
             """INSERT INTO ha_events_v3(
@@ -273,3 +275,112 @@ def test_a_large_group_is_written_in_bounded_time(tmp_path: Any) -> None:
     elapsed = time.perf_counter() - started
     assert len(_stored(core.db)) == 2_000
     assert elapsed < 2.0, f"2000 events took {elapsed:.2f}s"
+
+
+# --------------------------------------------------------------------------- #
+# Linked events: an HA-only group that never reaches inference still persists.
+# --------------------------------------------------------------------------- #
+
+
+def _linked_core(tmp_path: Any) -> EngineCore:
+    core = _core(tmp_path)
+    core._wire_v3_services()
+    core.db.repos.entities.add_entity_link(
+        {
+            "entity_id": "light.hall",
+            "target_kind": "device",
+            "target_id": "hall",
+            "role": "load_state",
+            "valid_from": T0 - timedelta(days=1),
+            "declared_by": "user",
+        }
+    )
+    return core
+
+
+def _linked_event(at: datetime) -> HAEvent:
+    return HAEvent.make(
+        entity_id="light.hall",
+        observed_at=at,
+        received_at=at,
+        from_state="off",
+        to_state="on",
+        context_id=f"ctx-{at.isoformat()}",
+        linked=True,
+    )
+
+
+def _group_rows(db: Database) -> list[dict[str, Any]]:
+    with db._reader() as conn:
+        return [
+            dict(row)
+            for row in conn.execute(
+                "SELECT group_id, revision, status, closed_at FROM event_groups ORDER BY opened_at"
+            ).fetchall()
+        ]
+
+
+def test_a_linked_event_is_persisted_when_a_group_forms(tmp_path: Any) -> None:
+    """A linked event is evidence from the moment it joins a group.
+
+    The live light toggle produced Event Groups with reader_deltas=[] whose HA
+    events were never written to ``ha_events_v3``: linked events were assumed to
+    be persisted by the fast loop, but until grouping accepts them nothing did.
+    An HA-only group that closes UNRESOLVED is never published, so its evidence
+    vanished without this write.
+    """
+    core = _linked_core(tmp_path)
+    event = _linked_event(T0)
+    asyncio.run(core.on_ha_event(event))
+    assert _stored(core.db) == {event.event_id}
+
+
+def test_linked_ha_events_survive_an_unresolved_close(tmp_path: Any) -> None:
+    """HA-only groups close UNRESOLVED and still keep their persisted evidence."""
+    core = _linked_core(tmp_path)
+    first = _linked_event(T0)
+    second = _linked_event(T0 + timedelta(seconds=5))
+    asyncio.run(core.on_ha_event(first))
+    asyncio.run(core.on_ha_event(second))
+    assert _stored(core.db) == {first.event_id, second.event_id}
+
+    changed = core.tick_groups(T0 + timedelta(minutes=10))
+    assert [group.status for group in changed] == [EventGroupStatus.UNRESOLVED]
+    assert _stored(core.db) == {first.event_id, second.event_id}
+    assert _group_rows(core.db)[-1]["status"] == EventGroupStatus.UNRESOLVED.value
+
+
+def test_linked_event_persisting_is_idempotent_and_batched(tmp_path: Any) -> None:
+    """Re-offering a linked event writes nothing; distinct ones cost one commit."""
+    core = _linked_core(tmp_path)
+    first = _linked_event(T0)
+    asyncio.run(core.on_ha_event(first))
+    assert _stored(core.db) == {first.event_id}
+
+    counter = CommitCounter(core.db._conn)
+    core.db._conn = counter  # type: ignore[assignment]
+    core._persist_ha_event(first)
+    assert counter.commits == 0, "a duplicate link offer must not write"
+
+    second = _linked_event(T0 + timedelta(seconds=5))
+    asyncio.run(core.on_ha_event(second))
+    assert counter.commits == 1, "the new event writes in one transaction"
+    assert _stored(core.db) == {first.event_id, second.event_id}
+
+
+def test_a_failed_link_persist_does_not_break_on_ha_event(tmp_path: Any) -> None:
+    """A storage failure is swallowed by the fast loop; the group still forms."""
+    core = _linked_core(tmp_path)
+    original = core._persist_ha_event
+
+    def boom(event: HAEvent) -> None:
+        raise RuntimeError("disk full")
+
+    core._persist_ha_event = boom  # type: ignore[method-assign]
+    event = _linked_event(T0)
+    try:
+        asyncio.run(core.on_ha_event(event))
+    finally:
+        core._persist_ha_event = original  # type: ignore[method-assign]
+    assert core.grouping_engine.groups(), "the event still formed a group"
+    assert _stored(core.db) == set()
