@@ -1060,7 +1060,74 @@ stable across calls. The retained set is bounded by
 `DEFAULT_VERDICT_HISTORY = 512` (`audit.py:93`) — this is the last few minutes of
 analysis, not all history.
 
-### 3.22 Read-only audit surface: shared rules
+### 3.22 `GET /samples`
+
+Raw reader samples stored in `ct_samples`, **oldest first**
+(`api/routes/samples.py`, `core/debug_api.py`). This is the raw-capture read the
+`#/debug` view uses to show the readings behind an event window; the HA
+recorder remains the production history, so raw CT capture is off by default
+(ADR-0042).
+
+| Parameter | Default | Notes |
+| --- | --- | --- |
+| `reader_id` | all readers | exact reader id; an unknown reader is `200` + `[]` |
+| `since` | unbounded | ISO-8601 inclusive lower bound on `observed_at` (naive = UTC) |
+| `until` | unbounded | ISO-8601 inclusive upper bound on `observed_at` (naive = UTC) |
+| `limit` | `200` | integer, clamped to `1`–`500` |
+
+The `limit` keeps the **newest** rows inside the window, then the rows are
+returned oldest-first so the page can replay them in order. A malformed
+timestamp, a malformed `limit`, or `since` after `until` is `400 bad_request`.
+
+```json
+{
+  "samples": [
+    {
+      "reader_id": "ct_kitchen",
+      "observed_at": "2026-01-01T12:00:00Z",
+      "received_at": "2026-01-01T12:00:01Z",
+      "active_power_w": 412.5,
+      "current_rms_a": null,
+      "voltage_rms_v": null,
+      "reactive_power_var": null,
+      "power_factor": null,
+      "energy_wh": null,
+      "phase": "l1",
+      "leg": null,
+      "voltage_reference_v": null,
+      "measurement_type": "instantaneous",
+      "measurement_window_ms": null,
+      "calibration_version": "cal-3",
+      "measurement_basis": "ct_measured",
+      "quality_flags": [],
+      "sequence": 7
+    }
+  ],
+  "count": 1,
+  "reader_id": null,
+  "since": null,
+  "until": null,
+  "limit": 200,
+  "raw_capture": {"days": 2, "enabled": true}
+}
+```
+
+- **Absent is `null`, never `0`.** An unsupported measurement (`active_power_w`,
+  `current_rms_a`, …) stays `null` rather than being fabricated as zero
+  (HB §18).
+- **`raw_capture` is the honesty field.** With capture off the default answer is
+  `samples: []`, `count: 0`, with `{"days": 0, "enabled": false}` — an off
+  capture is not a fault. It mirrors the `raw_capture` detail in `GET /health`
+  (and `report.engine_health.raw_capture` in `GET /diagnostics`). When the
+  backend has no sample read (a bare `NullFacade`), the route still answers
+  `200` with an empty list and `raw_capture: null`.
+- **Bounded read.** The read runs off the event loop, over the pooled read
+  connection, and ordered by `observed_at DESC, sequence DESC` so the indexes
+  added in migration 32 (`idx_ct_samples_observed`,
+  `idx_ct_samples_ct_observed`) let it stop at `limit` instead of sorting the
+  whole capture horizon.
+
+### 3.23 Read-only audit surface: shared rules
 
 The five routes above (`/circuits`, `/relations`, `/devices/{id}/records`,
 `/residuals`, `/isolation`) share three properties:

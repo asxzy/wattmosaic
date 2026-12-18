@@ -1,0 +1,882 @@
+/* ==========================================================================
+   WattMosaic Engine panel — view-debug.js
+   --------------------------------------------------------------------------
+   Native ES module; relative imports only so the same file works at "/" and
+   under /api/hassio_ingress/<token>/.  No build step, no network beyond origin.
+
+   Diagnostic trace view (#/debug).  Everything shown here comes from stored
+   engine rows through read-only routes: GET /events, GET /events/{group_id},
+   GET /samples, GET /runtime-metrics and GET /health.  The panel never
+   computes power: a point value, delta or bound is either shown verbatim or
+   rendered as an em dash when the engine reports it as absent (null).
+   ========================================================================== */
+
+import { badge, card, clock, el, emptyState, get, kv, label, notice, num, rawCaptureText, render, statusBadge, watts } from './core.js';
+
+//: Selected event group id.  Module-level so a manual refresh (render()) keeps
+//: the group the operator is tracing; it is cleared only when that group is
+//: no longer in the engine's event list.
+let debugSelection = null;
+
+const _list = (value) => (Array.isArray(value) ? value : []);
+const _obj = (value) => (value && typeof value === 'object' ? value : {});
+const _text = (value, fallback = '—') =>
+  value === null || value === undefined || value === '' ? fallback : String(value);
+const _watts = (value) =>
+  value === null || value === undefined || value === '' ? '—' : watts(value);
+const _numOrDash = (value, digits = 0) =>
+  value === null || value === undefined || value === '' ? '—' : num(value, digits);
+const _seconds = (value) =>
+  value === null || value === undefined || value === '' ? '—' : `${num(value, 1)} s`;
+const _boundsText = (bounds) => {
+  const b = _obj(bounds);
+  return `${_watts(b.lower_w)} – ${_watts(b.upper_w)}`;
+};
+const _instant = (value) => {
+  if (value === null || value === undefined || value === '') return '—';
+  return el('span', { title: String(value) }, clock(value));
+};
+const _refText = (ref) => {
+  const r = _obj(ref);
+  if (!r.kind && !r.id) return '—';
+  return `${_text(r.kind)}:${_text(r.id)}`;
+};
+// Quality flags are engine vocabulary an operator greps the logs for, so the
+// debug view shows the stored ids verbatim instead of a friendly label.
+const _flags = (flags) => {
+  const items = _list(flags);
+  if (!items.length) return '—';
+  return el(
+    'span',
+    { style: 'display:inline-flex;gap:4px;flex-wrap:wrap' },
+    items.map((flag) => badge(_text(flag), 'mute'))
+  );
+};
+
+/* Pure readers used by the renderer and by the panel tests. */
+
+// The capture state the page renders: the `/samples` payload is authoritative
+// (it is what the sample list below it actually returned), and `/health` is the
+// fallback when that route failed.  Text comes from the shared
+// ``rawCaptureText`` in core.js so this view and Diagnostics agree.
+function debugCaptureState(samples, health) {
+  const fromSamples = _obj(samples).raw_capture;
+  if (fromSamples && typeof fromSamples === 'object') {
+    return {
+      known: true,
+      days: fromSamples.days ?? null,
+      enabled: Boolean(fromSamples.enabled),
+    };
+  }
+  const details = _obj(_obj(health).details);
+  const fromHealth = details.raw_capture;
+  if (fromHealth && typeof fromHealth === 'object') {
+    return {
+      known: true,
+      days: fromHealth.days ?? null,
+      enabled: Boolean(fromHealth.enabled),
+    };
+  }
+  return { known: false, days: null, enabled: false };
+}
+
+// ``debugCaptureState`` keeps ``known`` so the view can tell "capture is off"
+// from "nothing reported the setting"; the shared helper renders the state
+// itself, and an unknown state has no ``enabled`` flag to describe.
+function debugRawCaptureText(state) {
+  const capture = _obj(state);
+  if (!capture.known) return '—';
+  return rawCaptureText(capture);
+}
+
+// Pick the reader/window to query for raw samples: the first stored evidence
+// row is the authoritative window, falling back to the latest group's closed
+// interval when no evidence row is stored.
+function debugSampleFocus(detail) {
+  const d = _obj(detail);
+  for (const row of _list(d.event_evidence)) {
+    const evidence = _obj(row);
+    if (evidence.reader_id && evidence.window_start && evidence.window_end) {
+      return {
+        readerId: String(evidence.reader_id),
+        since: String(evidence.window_start),
+        until: String(evidence.window_end),
+      };
+    }
+  }
+  const latest = _obj(d.latest_group);
+  const delta = _list(latest.reader_deltas).find((item) => _obj(item).reader_id);
+  if (delta && latest.opened_at && latest.closed_at) {
+    return {
+      readerId: String(delta.reader_id),
+      since: String(latest.opened_at),
+      until: String(latest.closed_at),
+    };
+  }
+  return { readerId: null, since: null, until: null };
+}
+
+// The group to trace: the operator's selection while it is still in the list,
+// otherwise the newest group.  Pure so the choice is testable without a DOM.
+function debugChosenGroup(events, selected) {
+  const ids = _list(events).map((row) => _obj(row).group_id).filter(Boolean);
+  if (selected && ids.includes(selected)) return selected;
+  return ids[0] || null;
+}
+
+function debugTraceModel({ events, detail, samples, runtime, health } = {}) {
+  const d = _obj(detail);
+  const latest = _obj(d.latest_group);
+  const samplePayload = _obj(samples);
+  const sampleRows = _list(samplePayload.samples);
+  const capture = debugCaptureState(samples, health);
+  return {
+    events: _list(events),
+    detail: detail || null,
+    hasDetail: Boolean(detail && d.group_id),
+    groupId: _text(d.group_id, ''),
+    groupRevision: d.group_revision ?? latest.revision ?? null,
+    status: d.status ?? latest.status ?? null,
+    versions: _obj(d.versions || latest.versions),
+    latest,
+    subEvents: _list(latest.sub_events),
+    readerDeltas: _list(latest.reader_deltas),
+    revisions: _list(d.revisions),
+    records: _list(d.records),
+    evidence: _list(d.event_evidence),
+    haEvents: _list(d.ha_events),
+    members: _list(d.members),
+    samples: sampleRows,
+    sampleMeta: {
+      count: samplePayload.count ?? sampleRows.length,
+      reader_id: samplePayload.reader_id ?? null,
+      since: samplePayload.since ?? null,
+      until: samplePayload.until ?? null,
+      limit: samplePayload.limit ?? null,
+    },
+    capture,
+    runtime: _obj(runtime),
+    health: _obj(health),
+  };
+}
+
+/* Table builders. */
+
+function _dataTable(headers, rows) {
+  return el('div', { class: 'table-wrap' }, [
+    el('table', { class: 'data' }, [
+      el('thead', {}, el('tr', {}, headers.map((header) =>
+        el('th', { class: header.num ? 'num' : null }, header.label)))),
+      el('tbody', {}, rows),
+    ]),
+  ]);
+}
+
+function _heading(text) {
+  return el('h3', { style: 'margin:16px 0 8px' }, text);
+}
+
+/* Cards for the trace chain. */
+
+function debugEventGroupsCard(model) {
+  if (!model.events.length) {
+    return card('Event groups', [
+      emptyState(
+        'No event groups to trace',
+        'The engine has not recorded any event groups yet. A Home Assistant state change or a reader step appears here once it has been grouped and stored.'
+      ),
+    ]);
+  }
+  const rows = model.events.map((row) => {
+    const group = _obj(row);
+    const id = _text(group.group_id, '');
+    const selected = id !== '' && id === model.groupId;
+    return el('tr', {}, [
+      el('td', {}, [
+        el('button', {
+          class: 'btn btn-sm btn-ghost',
+          type: 'button',
+          onclick: () => {
+            debugSelection = group.group_id || null;
+            render();
+          },
+        }, _text(group.group_id)),
+        selected ? badge('Selected', 'accent') : null,
+      ]),
+      el('td', { class: 'num' }, _text(group.revision)),
+      el('td', {}, statusBadge(group.status || 'unknown')),
+      el('td', {}, _instant(group.opened_at)),
+      el('td', {}, group.closed_at ? _instant(group.closed_at) : '—'),
+      el('td', { class: 'num' }, String(_list(group.sub_events).length)),
+      el('td', { class: 'num' }, String(_list(group.reader_deltas).length)),
+    ]);
+  });
+  return card(
+    'Event groups',
+    [
+      _dataTable(
+        [
+          { label: 'Group' },
+          { label: 'Rev', num: true },
+          { label: 'Status' },
+          { label: 'Opened' },
+          { label: 'Closed' },
+          { label: 'Sub-events', num: true },
+          { label: 'Reader deltas', num: true },
+        ],
+        rows
+      ),
+    ],
+    { flush: true, foot: 'Newest first. Select a group to trace its stored evidence and records.' }
+  );
+}
+
+function debugSelectedEventCard(model) {
+  if (!model.hasDetail) {
+    return null;
+  }
+  const latest = model.latest;
+  const versions = model.versions;
+  const body = [
+    kv([
+      ['Group id', _text(model.groupId)],
+      ['Latest revision', _text(model.groupRevision)],
+      ['Status', statusBadge(model.status || 'unknown')],
+      ['Opened', _instant(latest.opened_at)],
+      ['Closed', latest.closed_at ? _instant(latest.closed_at) : '—'],
+      ['Grouping reasons', _list(latest.grouping_reasons).length
+        ? _list(latest.grouping_reasons).join(', ')
+        : '—'],
+      ['Topology version', _text(versions.topology_version_id)],
+      ['Mapping version', _text(versions.mapping_version_id)],
+      ['Model set', _text(versions.model_set_id)],
+    ]),
+  ];
+
+  body.push(_heading('Stored revisions'));
+  if (!model.revisions.length) {
+    body.push(el('p', { class: 'stat-hint' }, 'No stored revision rows were returned for this group.'));
+  } else {
+    body.push(_dataTable(
+      [
+        { label: 'Revision' },
+        { label: 'Status' },
+        { label: 'Opened' },
+        { label: 'Closed' },
+        { label: 'Sub-events', num: true },
+        { label: 'Reader deltas', num: true },
+        { label: 'Grouping reasons' },
+      ],
+      model.revisions.map((row) => {
+        const rev = _obj(row);
+        return el('tr', {}, [
+          el('td', { class: 'num' }, _text(rev.revision)),
+          el('td', {}, statusBadge(rev.status || 'unknown')),
+          el('td', {}, _instant(rev.opened_at)),
+          el('td', {}, rev.closed_at ? _instant(rev.closed_at) : '—'),
+          el('td', { class: 'num' }, String(_list(rev.sub_events).length)),
+          el('td', { class: 'num' }, String(_list(rev.reader_deltas).length)),
+          el('td', {}, _list(rev.grouping_reasons).length
+            ? _list(rev.grouping_reasons).join(', ')
+            : '—'),
+        ]);
+      })
+    ));
+  }
+
+  body.push(_heading('Sub-events'));
+  if (!model.subEvents.length) {
+    body.push(el('p', { class: 'stat-hint' }, 'This group has no recorded sub-events yet.'));
+  } else {
+    body.push(_dataTable(
+      [
+        { label: 'Kind' },
+        { label: 'Reference' },
+        { label: 'Observed' },
+        { label: 'Uncertainty' },
+        { label: 'Sub-event id' },
+      ],
+      model.subEvents.map((row) => {
+        const sub = _obj(row);
+        return el('tr', {}, [
+          el('td', {}, label(sub.kind || 'unknown')),
+          el('td', {}, _refText(sub.ref)),
+          el('td', {}, _instant(sub.observed_at)),
+          el('td', { class: 'num' }, _seconds(sub.timestamp_uncertainty_s)),
+          el('td', {}, _text(sub.sub_event_id)),
+        ]);
+      })
+    ));
+  }
+
+  body.push(_heading('Reader deltas'));
+  if (!model.readerDeltas.length) {
+    body.push(el('p', { class: 'stat-hint' }, 'No reader delta was recorded for this group.'));
+  } else {
+    body.push(_dataTable(
+      [
+        { label: 'Reader' },
+        { label: 'Delta', num: true },
+        { label: 'Sigma', num: true },
+        { label: 'Completeness' },
+        { label: 'Evidence' },
+      ],
+      model.readerDeltas.map((row) => {
+        const delta = _obj(row);
+        const completeness = String(delta.completeness || 'unknown');
+        const tone = completeness === 'complete' ? 'ok' : completeness === 'missing' ? 'bad' : 'warn';
+        return el('tr', {}, [
+          el('td', {}, _text(delta.reader_id)),
+          el('td', { class: 'num' }, _watts(delta.delta_w)),
+          el('td', { class: 'num' }, _watts(delta.sigma_w)),
+          el('td', {}, badge(label(completeness), tone)),
+          el('td', {}, _refText(delta.evidence_ref)),
+        ]);
+      })
+    ));
+  }
+
+  body.push(_heading('Recorded group members'));
+  if (!model.members.length) {
+    body.push(el('p', { class: 'stat-hint' }, 'No group member rows were recorded for the latest revision.'));
+  } else {
+    body.push(_dataTable(
+      [
+        { label: 'Kind' },
+        { label: 'Subject' },
+        { label: 'Reader' },
+        { label: 'Delta', num: true },
+        { label: 'Sigma', num: true },
+      ],
+      model.members.map((row) => {
+        const member = _obj(row);
+        return el('tr', {}, [
+          el('td', {}, label(member.subject_kind || 'unknown')),
+          el('td', {}, _text(member.subject_id)),
+          el('td', {}, _text(member.reader_id)),
+          el('td', { class: 'num' }, _watts(member.delta_w)),
+          el('td', { class: 'num' }, _watts(member.sigma_w)),
+        ]);
+      })
+    ));
+  }
+
+  return card('Selected event', body, {
+    foot: 'Revisions are immutable; the latest stored revision is the live group state.',
+  });
+}
+
+function debugHaEventsCard(model) {
+  if (!model.haEvents.length) {
+    return card('Home Assistant events', [
+      el('p', { class: 'stat-hint' }, 'No Home Assistant events are linked to this group.'),
+    ]);
+  }
+  const rows = model.haEvents.map((row) => {
+    const ha = _obj(row);
+    const from = _text(ha.from_state);
+    const to = _text(ha.to_state);
+    const transition = from === '—' && to === '—' ? '—' : `${from} → ${to}`;
+    return el('tr', {}, [
+      el('td', {}, _text(ha.entity_id)),
+      el('td', {}, transition),
+      el('td', {}, _instant(ha.observed_at)),
+      el('td', {}, _instant(ha.received_at)),
+      el('td', {}, _text(ha.context_id)),
+      el('td', {}, ha.linked
+        ? badge('Linked', 'ok', { dot: true })
+        : badge('Unlinked', 'warn', { dot: true })),
+      el('td', {}, _text(ha.event_id)),
+    ]);
+  });
+  return card(
+    'Home Assistant events',
+    [
+      _dataTable(
+        [
+          { label: 'Entity' },
+          { label: 'Transition' },
+          { label: 'Observed' },
+          { label: 'Received' },
+          { label: 'Context' },
+          { label: 'Link' },
+          { label: 'Event id' },
+        ],
+        rows
+      ),
+    ],
+    { flush: true, foot: 'Stored from ha_events_v3; binding is a matching output, not an input.' }
+  );
+}
+
+function _evidenceSamples(evidence) {
+  const samples = _list(evidence.samples);
+  if (!samples.length) {
+    return el('p', { class: 'stat-hint' }, 'No samples were retained for this evidence window.');
+  }
+  const shown = samples.slice(0, 200);
+  const rows = shown.map((sample) => {
+    const pair = Array.isArray(sample) ? sample : [];
+    return el('tr', {}, [
+      el('td', {}, _instant(pair[0])),
+      el('td', { class: 'num' }, _watts(pair[1])),
+    ]);
+  });
+  const body = [
+    _dataTable([{ label: 'Observed' }, { label: 'Value', num: true }], rows),
+  ];
+  if (samples.length > shown.length) {
+    body.push(el('p', { class: 'stat-hint' },
+      `Showing the first ${shown.length} of ${samples.length} retained samples.`));
+  }
+  return el('details', { class: 'panel', style: 'margin-top:10px' }, [
+    el('summary', {}, `Retained samples (${samples.length})`),
+    el('div', { class: 'panel-body' }, body),
+  ]);
+}
+
+function debugEvidenceCard(model) {
+  const body = [];
+  if (!model.evidence.length) {
+    body.push(el('p', { class: 'stat-hint' },
+      'No reader evidence window is stored for this group yet.'));
+  } else {
+    model.evidence.forEach((row, index) => {
+      const evidence = _obj(row);
+      body.push(el('div', {
+        style: index ? 'margin-top:16px;padding-top:16px;border-top:1px solid var(--line)' : '',
+      }, [
+        el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px' }, [
+          el('strong', { style: 'font-family:var(--mono)' }, _text(evidence.evidence_id)),
+          el('span', { class: 'stat-hint' }, `Reader ${_text(evidence.reader_id)}`),
+          evidence.finalized
+            ? badge('Final', 'ok', { dot: true })
+            : badge('Provisional', 'warn', { dot: true }),
+        ]),
+        kv([
+          ['Window', el('span', {}, [
+            _instant(evidence.window_start),
+            ' → ',
+            _instant(evidence.window_end),
+          ])],
+          ['Measurement event', _text(evidence.measurement_event_id)],
+          ['Baseline', _watts(evidence.baseline_w)],
+          ['Sigma', _watts(evidence.sigma_w)],
+          ['Delta', _watts(evidence.delta_w)],
+          ['Quality flags', _flags(evidence.quality_flags)],
+          ['Topology version', _text(evidence.topology_version_id)],
+          ['Samples', `${_list(evidence.samples).length} retained`],
+        ]),
+        _evidenceSamples(evidence),
+      ]));
+    });
+  }
+  return card('Reader evidence windows', body, {
+    foot: 'Immutable evidence rows from event_evidence; window bounds, baseline, sigma and delta are shown as stored.',
+  });
+}
+
+function _deviceEstimatesTable(estimates) {
+  return _dataTable(
+    [
+      { label: 'Device' },
+      { label: 'Point', num: true },
+      { label: 'Bounds' },
+      { label: 'Status' },
+      { label: 'Identifiability' },
+      { label: 'Group' },
+      { label: 'Method' },
+      { label: 'Source readers' },
+      { label: 'Evidence refs' },
+      { label: 'Provisional' },
+    ],
+    estimates.map((row) => {
+      const est = _obj(row);
+      const readers = _list(est.source_reader_ids);
+      const refs = _list(est.evidence_refs).map(_refText);
+      return el('tr', {}, [
+        el('td', {}, `${_text(est.subject_kind)}:${_text(est.subject_id)}`),
+        el('td', { class: 'num' }, _watts(est.point_w)),
+        el('td', {}, _boundsText(est.bounds)),
+        el('td', {}, statusBadge(est.status || 'unknown')),
+        el('td', {}, statusBadge(est.identifiability || 'unknown')),
+        el('td', {}, _text(est.group_id)),
+        el('td', {}, label(est.method || 'unknown')),
+        el('td', {}, readers.length ? readers.join(', ') : '—'),
+        el('td', {}, refs.length ? refs.join(', ') : '—'),
+        el('td', {}, est.provisional ? badge('Provisional', 'warn') : 'No'),
+      ]);
+    })
+  );
+}
+
+function _groupEstimatesTable(estimates) {
+  return _dataTable(
+    [
+      { label: 'Group' },
+      { label: 'Members' },
+      { label: 'Point', num: true },
+      { label: 'Bounds' },
+      { label: 'Identifiability' },
+      { label: 'Source readers' },
+      { label: 'Evidence refs' },
+    ],
+    estimates.map((row) => {
+      const est = _obj(row);
+      const members = _list(est.member_ids);
+      const readers = _list(est.source_reader_ids);
+      const refs = _list(est.evidence_refs).map(_refText);
+      return el('tr', {}, [
+        el('td', {}, _text(est.group_id)),
+        el('td', {}, members.length ? members.join(', ') : '—'),
+        el('td', { class: 'num' }, _watts(est.point_w)),
+        el('td', {}, _boundsText(est.bounds)),
+        el('td', {}, statusBadge(est.identifiability || 'unknown')),
+        el('td', {}, readers.length ? readers.join(', ') : '—'),
+        el('td', {}, refs.length ? refs.join(', ') : '—'),
+      ]);
+    })
+  );
+}
+
+function _unknownEstimatesTable(estimates) {
+  return _dataTable(
+    [
+      { label: 'Scope reader' },
+      { label: 'Delta', num: true },
+      { label: 'Point', num: true },
+      { label: 'Sigma', num: true },
+      { label: 'Profile' },
+    ],
+    estimates.map((row) => {
+      const est = _obj(row);
+      return el('tr', {}, [
+        el('td', {}, _text(est.scope_reader_id)),
+        el('td', { class: 'num' }, _watts(est.delta_w)),
+        el('td', { class: 'num' }, _watts(est.point_w)),
+        el('td', { class: 'num' }, _watts(est.sigma_w)),
+        el('td', {}, _text(est.profile_id)),
+      ]);
+    })
+  );
+}
+
+function _recordBlock(record, index) {
+  const rec = _obj(record);
+  const result = _obj(rec.result);
+  const devices = _list(result.device_estimates);
+  const groups = _list(result.group_estimates);
+  const unknowns = _list(result.unknown_estimates);
+  const versions = _obj(result.versions);
+  const residualEntries = Object.entries(_obj(result.residual_w_by_reader));
+  const residualText = residualEntries.length
+    ? residualEntries.map(([reader, value]) => `${reader}: ${_watts(value)}`).join(', ')
+    : '—';
+  const body = [
+    el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px' }, [
+      el('strong', {}, `Revision ${_text(rec.interpretation_revision)}`),
+      statusBadge(result.status || 'unknown'),
+      badge(label(rec.reason || 'unknown'), 'mute'),
+    ]),
+    kv([
+      ['Record id', _text(rec.record_id)],
+      ['Previous record', _text(rec.previous_record_id)],
+      ['Reason', label(rec.reason || 'unknown')],
+      ['Created', _instant(rec.created_at)],
+      ['Computed', _instant(result.computed_at)],
+      ['Result id', _text(result.result_id)],
+      ['Topology version', _text(versions.topology_version_id)],
+      ['Mapping version', _text(versions.mapping_version_id)],
+      ['Model set', _text(versions.model_set_id)],
+      ['Residual by reader', residualText],
+    ]),
+  ];
+
+  body.push(_heading('Device estimates'));
+  if (!devices.length) {
+    body.push(el('p', { class: 'stat-hint' }, 'No device estimate was produced in this revision.'));
+  } else {
+    body.push(_deviceEstimatesTable(devices));
+  }
+
+  body.push(_heading('Group estimates'));
+  if (!groups.length) {
+    body.push(el('p', { class: 'stat-hint' }, 'No group estimate was produced in this revision.'));
+  } else {
+    body.push(_groupEstimatesTable(groups));
+  }
+
+  if (unknowns.length) {
+    body.push(_heading('Unknown estimates'));
+    body.push(_unknownEstimatesTable(unknowns));
+  }
+
+  return el('div', {
+    style: index ? 'margin-top:18px;padding-top:18px;border-top:1px solid var(--line)' : '',
+  }, body);
+}
+
+function debugRecordsCard(model) {
+  if (!model.records.length) {
+    return card('Interpretation records', [
+      el('p', { class: 'stat-hint' },
+        'No inference record has been stored for this group yet. The group may still be awaiting inference.'),
+    ], {
+      foot: 'Records are append-only revisions; an absent estimate point renders as —, never as 0 W.',
+    });
+  }
+  return card(
+    'Interpretation records',
+    model.records.map((record, index) => _recordBlock(record, index)),
+    {
+      foot: 'Oldest interpretation revision first. Each record carries the estimates produced for that revision.',
+    }
+  );
+}
+
+function _rawSamplesTable(samples) {
+  return _dataTable(
+    [
+      { label: 'Observed' },
+      { label: 'Reader' },
+      { label: 'Active power', num: true },
+      { label: 'Current (A)', num: true },
+      { label: 'Voltage (V)', num: true },
+      { label: 'Phase' },
+      { label: 'Type' },
+      { label: 'Quality flags' },
+      { label: 'Sequence', num: true },
+    ],
+    samples.map((row) => {
+      const sample = _obj(row);
+      const flags = _list(sample.quality_flags);
+      return el('tr', {}, [
+        el('td', {}, _instant(sample.observed_at)),
+        el('td', {}, _text(sample.reader_id)),
+        el('td', { class: 'num' }, _watts(sample.active_power_w)),
+        el('td', { class: 'num' }, _numOrDash(sample.current_rms_a, 2)),
+        el('td', { class: 'num' }, _numOrDash(sample.voltage_rms_v, 1)),
+        el('td', {}, _text(sample.phase)),
+        el('td', {}, label(sample.measurement_type || 'unknown')),
+        el('td', {}, flags.length ? flags.map((flag) => label(flag)).join(', ') : '—'),
+        el('td', { class: 'num' }, _text(sample.sequence)),
+      ]);
+    })
+  );
+}
+
+function debugRawSamplesCard(model) {
+  const meta = model.sampleMeta;
+  const capture = model.capture;
+  const body = [
+    kv([
+      ['Raw CT capture', debugRawCaptureText(capture)],
+      ['Capture days', capture.known ? _text(capture.days) : '—'],
+      ['Reader', _text(meta.reader_id, 'All readers')],
+      ['Window', meta.since || meta.until
+        ? el('span', {}, [
+            meta.since ? _instant(meta.since) : '—',
+            ' → ',
+            meta.until ? _instant(meta.until) : '—',
+          ])
+        : 'All stored samples'],
+      ['Limit', _text(meta.limit)],
+      ['Stored rows', _text(meta.count)],
+    ]),
+  ];
+
+  if (!model.samples.length) {
+    if (capture.known && !capture.enabled) {
+      body.push(el('div', { style: 'margin-top:12px' }, [
+        notice(
+          'Raw CT capture is off (history comes from the Home Assistant recorder)',
+          'No raw reader samples are stored while capture is off. Enable raw CT capture to retain samples for replay.',
+          'info'
+        ),
+      ]));
+    } else if (capture.known && capture.enabled) {
+      body.push(el('p', { class: 'stat-hint', style: 'margin-top:12px' },
+        'No raw reader samples are stored in this window. New readings are retained while capture is on.'));
+    } else {
+      body.push(el('p', { class: 'stat-hint', style: 'margin-top:12px' },
+        'No raw reader samples are stored in this window.'));
+    }
+  } else {
+    body.push(el('div', { style: 'margin-top:12px' }, [_rawSamplesTable(model.samples)]));
+  }
+
+  return card('Raw reader samples', body, {
+    foot: 'Stored ct_samples rows, oldest first. Absent values render as —; the panel does not interpolate or compute power.',
+  });
+}
+
+function debugRuntimeCard(model) {
+  const health = model.health;
+  const runtime = model.runtime;
+  const eventQueue = _obj(runtime.event_queue);
+  const persistQueue = _obj(runtime.persist_queue);
+  const lag = _obj(runtime.loop_lag_s);
+  const lagEntries = Object.entries(lag);
+  const lagText = lagEntries.length
+    ? lagEntries.map(([name, value]) => `${name}: ${_numOrDash(value, 3)} s`).join(', ')
+    : '—';
+  return card('Runtime context', [
+    kv([
+      ['Engine status', health.status ? statusBadge(health.status) : '—'],
+      ['Engine version', _text(health.engine_version)],
+      ['Contract', _text(health.contract_version)],
+      ['Raw CT capture', debugRawCaptureText(model.capture)],
+      ['Loop lag', lagText],
+      ['Event queue depth', _numOrDash(eventQueue.depth)],
+      ['Persist queue depth', _numOrDash(persistQueue.depth)],
+      ['Groups dropped', _numOrDash(runtime.groups_dropped)],
+      ['Groups superseded', _numOrDash(runtime.groups_superseded)],
+      ['Infer group calls', _numOrDash(runtime.infer_group_calls)],
+    ]),
+  ], {
+    foot: 'Read from GET /runtime-metrics and GET /health; nothing is recomputed in the panel.',
+  });
+}
+
+/* Layout. */
+
+function debugChainCard(model) {
+  const stage = (name, count, detail) =>
+    el('li', {}, [
+      el('span', { class: 'marker' }, '→'),
+      el('div', {}, [
+        el('strong', {}, name),
+        el('div', { class: 'stat-hint' }, detail),
+      ]),
+      el('span', { class: 'chip' }, count),
+    ]);
+  const deviceEstimates = model.records.reduce(
+    (total, record) => total + _list(_obj(_obj(record).result).device_estimates).length,
+    0
+  );
+  const groupEstimates = model.records.reduce(
+    (total, record) => total + _list(_obj(_obj(record).result).group_estimates).length,
+    0
+  );
+  return card('Trace chain', [
+    el('ul', { class: 'explain' }, [
+      stage(
+        'Home Assistant events',
+        String(model.haEvents.length),
+        'State changes the group holds, from ha_events_v3.'
+      ),
+      stage(
+        'Sub-events',
+        String(model.subEvents.length),
+        'Atomic changes with their own timestamp and uncertainty.'
+      ),
+      stage(
+        'Reader evidence windows',
+        String(model.evidence.length),
+        'Immutable event_evidence rows: window bounds, baseline, sigma, delta.'
+      ),
+      stage(
+        'Interpretation records',
+        String(model.records.length),
+        'Append-only EventInferenceRecord revisions, oldest first.'
+      ),
+      stage(
+        'Device estimates',
+        String(deviceEstimates),
+        'Per-device point value, bounds and identifiability in those records.'
+      ),
+      stage(
+        'Group estimates',
+        String(groupEstimates),
+        'Group sums for members that cannot be told apart.'
+      ),
+      stage(
+        'Raw reader samples',
+        String(model.samples.length),
+        'Stored ct_samples rows for the traced window.'
+      ),
+    ]),
+  ], {
+    foot: model.hasDetail
+      ? `Traced group ${model.groupId}, revision ${_text(model.groupRevision)}. Every count is a stored row; nothing is computed here.`
+      : 'Select an event group below to trace it through the chain.',
+  });
+}
+
+function debugPageHead() {
+  return el('div', { class: 'page-head' }, [
+    el('div', {}, [
+      el('h1', {}, 'Debug trace'),
+      el('p', { class: 'lede' },
+        'Follow one event from its Home Assistant state changes through reader evidence windows and interpretation records to the resulting device and group estimates. Everything on this page is read from stored engine rows.'),
+    ]),
+  ]);
+}
+
+async function renderDebug(root, signal) {
+  const [eventsRaw, runtime, health] = await Promise.all([
+    get('/events', signal),
+    get('/runtime-metrics', signal).catch(() => null),
+    get('/health', signal).catch(() => null),
+  ]);
+  if (signal.aborted) return;
+
+  const events = Array.isArray(eventsRaw) ? eventsRaw : [];
+  let chosen = debugChosenGroup(events, debugSelection);
+  debugSelection = chosen;
+
+  let detail = null;
+  if (chosen) {
+    try {
+      detail = await get(`/events/${encodeURIComponent(chosen)}`, signal);
+    } catch {
+      // The group can be pruned between the list read and the detail read; an
+      // empty trace is the honest answer, not an error page.
+      detail = null;
+    }
+    if (signal.aborted) return;
+  }
+
+  const focus = debugSampleFocus(detail);
+  let samples = null;
+  if (focus.readerId && focus.since && focus.until) {
+    try {
+      samples = await get(
+        `/samples?reader_id=${encodeURIComponent(focus.readerId)}&since=${encodeURIComponent(focus.since)}&until=${encodeURIComponent(focus.until)}&limit=200`,
+        signal
+      );
+    } catch {
+      samples = null;
+    }
+  } else {
+    try {
+      samples = await get('/samples?limit=200', signal);
+    } catch {
+      samples = null;
+    }
+  }
+  if (signal.aborted) return;
+
+  const model = debugTraceModel({ events, detail, samples, runtime, health });
+  root.append(debugPageHead());
+  root.append(debugChainCard(model));
+  root.append(debugEventGroupsCard(model));
+  if (model.hasDetail) {
+    const selected = debugSelectedEventCard(model);
+    if (selected) root.append(selected);
+    root.append(debugHaEventsCard(model));
+    root.append(debugEvidenceCard(model));
+    root.append(debugRecordsCard(model));
+  }
+  root.append(debugRawSamplesCard(model));
+  root.append(debugRuntimeCard(model));
+}
+
+export {
+  renderDebug,
+  debugTraceModel,
+  debugCaptureState,
+  debugRawCaptureText,
+  debugSampleFocus,
+  debugChosenGroup,
+};

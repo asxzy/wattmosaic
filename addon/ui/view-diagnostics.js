@@ -5,20 +5,14 @@
    under /api/hassio_ingress/<token>/.  No build step, no network beyond origin.
    ========================================================================== */
 
-import { ago, api, badge, card, clear, describeError, duration, el, get, kv, label, notice, notify, num, percent, post, render, state, statusBadge, titleCase } from './core.js';
+import { ago, api, badge, card, clear, describeError, duration, el, get, kv, label, notice, notify, num, percent, post, rawCaptureText, render, state, statusBadge, titleCase } from './core.js';
 import { eventEvidenceCard, suspectedChangesCard } from './view-devices.js';
 
 /* --- Diagnostics ------------------------------------------------------ */
 
-// Raw CT capture (ADR-0042): HA's recorder is the production history, so an
-// engine that keeps no local readings is the default and not a fault.  A null
-// value means an older engine that does not report the additive detail yet.
-function rawCaptureText(capture) {
-  if (capture === null || capture === undefined) return '—';
-  if (!capture.enabled) return 'Off (history comes from the Home Assistant recorder)';
-  const days = capture.days;
-  return `On, keeping ${days} day${days === 1 ? '' : 's'}`;
-}
+// Raw CT capture (ADR-0042) is described by the shared ``rawCaptureText`` in
+// core.js: the Debug trace view shows the same setting, and one helper keeps
+// the two surfaces from describing it differently.
 
 async function renderDiagnostics(root, signal) {
   // Additive B4-UIb evidence payload: a /status without an audit bundle still

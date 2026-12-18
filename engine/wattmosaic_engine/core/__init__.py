@@ -10,6 +10,7 @@ mixin so later waves own whole files without editing it.
 
 from __future__ import annotations
 
+from .debug_api import DebugApiMixin
 from .diagnostics_api import DiagnosticsApiMixin, _prom_label
 from .discovery_api import (
     TOPOLOGY_BOOTSTRAP_WAIT_S,
@@ -35,6 +36,7 @@ from .topology_api import (
 
 __all__ = [
     "ComponentStatus",
+    "DebugApiMixin",
     "DiagnosticsApiMixin",
     "DiscoveryApiMixin",
     "EndpointsApiMixin",

@@ -28,6 +28,8 @@ from wattmosaic_engine.storage.database import Database
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VIEW_DIAGNOSTICS = REPO_ROOT / "addon" / "ui" / "view-diagnostics.js"
+CORE = REPO_ROOT / "addon" / "ui" / "core.js"
+VIEW_DEBUG = REPO_ROOT / "addon" / "ui" / "view-debug.js"
 
 
 def _core(tmp_path: Path, *, raw_capture_days: int = 0) -> tuple[EngineCore, Database]:
@@ -75,8 +77,17 @@ def test_panel_renders_raw_capture_row() -> None:
     source = VIEW_DIAGNOSTICS.read_text(encoding="utf-8")
     assert "'Raw CT capture'" in source
     assert "rawCaptureText(health.raw_capture)" in source
+    # The helper itself lives in core.js now, because the Debug trace view shows
+    # the same setting; both views import it rather than describing it twice.
+    assert "rawCaptureText" in source.split("} from './core.js';")[0]
+    helper = CORE.read_text(encoding="utf-8")
+    assert "const rawCaptureText = (capture) =>" in helper
     # The three states the helper must render, pinned so an engine update cannot
     # silently degrade the row into an em dash on every installation.
-    assert "'—'" in source
-    assert "Off (history comes from the Home Assistant recorder)" in source
-    assert "On, keeping ${days} day${days === 1 ? '' : 's'}" in source
+    assert "'—'" in helper
+    assert "Off (history comes from the Home Assistant recorder)" in helper
+    assert "On, keeping ${days} day${days === 1 ? '' : 's'}" in helper
+    # And the Debug view must not carry a second copy of the wording.
+    debug = VIEW_DEBUG.read_text(encoding="utf-8")
+    assert "Off (history comes from the Home Assistant recorder)" not in debug
+    assert "rawCaptureText" in debug.split("} from './core.js';")[0]

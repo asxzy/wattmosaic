@@ -248,6 +248,21 @@ const titleCase = (text) =>
     .replace(/[_-]+/g, ' ')
     .replace(/\b\w/g, (c) => c.toUpperCase());
 
+// Raw CT capture (ADR-0042): HA's recorder is the production history, so an
+// engine that keeps no local readings is the default and not a fault.  A null
+// value means an engine that does not report the detail at all (or a route that
+// failed), which is unknown -- an em dash, never "off".
+//
+// One helper, used by both the Diagnostics Engine card and the Debug trace view,
+// so the two surfaces cannot describe the same setting differently.
+const rawCaptureText = (capture) => {
+  if (capture === null || capture === undefined) return '—';
+  if (!capture.enabled) return 'Off (history comes from the Home Assistant recorder)';
+  const days = capture.days;
+  if (days === null || days === undefined) return 'On';
+  return `On, keeping ${days} day${days === 1 ? '' : 's'}`;
+};
+
 const STRINGS = {
   ok: 'OK',
   degraded: 'Degraded',
@@ -680,7 +695,7 @@ function parseHash() {
   const raw = (location.hash || '#/overview').replace(/^#\/?/, '');
   const [section, arg] = raw.split('/');
   if (section === 'device' && arg) return { view: 'device', deviceId: decodeURIComponent(arg) };
-  const known = ['overview', 'devices', 'topology', 'quality', 'diagnostics', 'matrix'];
+  const known = ['overview', 'devices', 'topology', 'quality', 'diagnostics', 'matrix', 'debug'];
   if (known.includes(section)) return { view: section, deviceId: null };
   return { view: 'overview', deviceId: null };
 }
@@ -796,6 +811,9 @@ async function render() {
           break;
         case 'matrix':
           await slots.renderMatrix(root, signal);
+          break;
+        case 'debug':
+          await slots.renderDebug(root, signal);
           break;
         default:
           await slots.renderOverview(root, signal);
@@ -921,6 +939,7 @@ export {
   clock,
   ago,
   titleCase,
+  rawCaptureText,
   STRINGS,
   label,
   toneFor,

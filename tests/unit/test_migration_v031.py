@@ -145,7 +145,9 @@ def test_v031_repairs_topology_and_mapping_edges(tmp_path: Path) -> None:
         conn.commit()
 
         assert apply_migrations(conn) == LATEST_VERSION
-        assert current_version(conn) == 31
+        # v031 is applied and the version has advanced to whatever LATEST is
+        # (later migrations, e.g. v032, are allowed to sit on top).
+        assert current_version(conn) == LATEST_VERSION >= 31
 
         assert json.loads(_evidence(conn, "topology_edges", "edge_id", "e-parent")) == {
             "support_w": 0.0,
