@@ -34,6 +34,7 @@ same-thread executor in tests that want to drive cycles directly).
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -159,6 +160,15 @@ class LearningWorker:
         self._dirty: dict[tuple[str, str], _DirtyEntry] = {}
         self._future: Any | None = None
         self._running = False
+        #: Scheduling gate.  ``resume()`` opens it (idempotently) and schedules
+        #: one drain if subjects are already dirty; ``pause()`` closes it so no
+        #: new cycle is submitted while paused.  An in-flight cycle finishes
+        #: its current subject and stops at the next subject boundary, so pause
+        #: never claims to stop work it cannot stop.  One lock guards the gate,
+        #: the pending future and the dirty set's scheduling decision, so a
+        #: concurrent submit and resume cannot both schedule a cycle.
+        self._scheduled_enabled = True
+        self._schedule_lock = threading.Lock()
         # Cumulative, observable counters (a cycle with no work leaves them
         # unchanged, which is what the zero-query test asserts).
         self.jobs_run = 0
@@ -266,6 +276,44 @@ class LearningWorker:
     def is_running(self) -> bool:
         return self._running
 
+    @property
+    def is_paused(self) -> bool:
+        """True when the worker's scheduling gate is closed."""
+        return not self._scheduled_enabled
+
+    @property
+    def is_enabled(self) -> bool:
+        """True when the worker exists and is not paused (may schedule work)."""
+        return self._scheduled_enabled
+
+    def pause(self) -> None:
+        """Close the scheduling gate: no new cycle is submitted while paused.
+
+        Already-dirty subjects stay queued (nothing is lost or dropped) and an
+        in-flight cycle stops popping new subjects at the next boundary.  An
+        idempotent operation.
+        """
+        with self._schedule_lock:
+            self._scheduled_enabled = False
+
+    def resume(self) -> bool:
+        """Open the scheduling gate; schedule one drain if work is waiting.
+
+        Idempotent and single-flight: resuming while a cycle is already pending
+        never double-submits, and resuming twice never schedules two cycles.
+        Returns whether a drain was started by this call.
+        """
+        with self._schedule_lock:
+            self._scheduled_enabled = True
+            if not self._dirty:
+                return False
+            return self._schedule_locked()
+
+    def pause_and_drain(self) -> None:
+        """Pause and wait for any in-flight cycle to finish (never submits)."""
+        self.pause()
+        self.flush(timeout=10.0)
+
     # -- restart safety ------------------------------------------------------ #
     def start(self) -> None:
         """Re-derive the dirty set from S18 ``dirty_subjects()`` (HB §15).
@@ -319,14 +367,25 @@ class LearningWorker:
         """Submit one drain cycle to the executor; return whether one was started.
 
         Repeated calls while a cycle is pending are no-ops, so the fast path can
-        call this freely.  A cycle with an empty dirty set is still dispatched:
-        it performs zero learning DB queries (it only checks the in-memory set).
+        call this freely.  A paused worker never schedules (submissions still
+        queue subjects, so nothing is lost).  A cycle with an empty dirty set is
+        still dispatched while enabled: it performs zero learning DB queries (it
+        only checks the in-memory set).
         """
+        with self._schedule_lock:
+            if not self._scheduled_enabled:
+                return False
+            return self._schedule_locked()
+
+    def _schedule_locked(self) -> bool:
+        """Schedule one drain; the caller holds ``_schedule_lock``."""
         if self._future is not None and not self._future_done():
             return False
         try:
-            self._future = self.executor.submit(self.drain)
+            # Mark running before submit: an inline executor runs ``drain``
+            # synchronously and resets this flag before submit returns.
             self._running = True
+            self._future = self.executor.submit(self.drain)
             return True
         except Exception as exc:  # noqa: BLE001 - executor may be shutting down
             _LOGGER.warning("learning worker could not schedule a cycle: %s", exc)
@@ -340,11 +399,12 @@ class LearningWorker:
         """Wait for a scheduled cycle and return its report (P6 convenience)."""
         if self._future is None:
             return self.last_report or CycleReport()
-        result = self._future
+        with self._schedule_lock:
+            result = self._future
+            self._future = None
         wait = getattr(result, "result", None)
         report = wait(timeout=timeout) if callable(wait) else self.last_report
         self._running = False
-        self._future = None
         return report if report is not None else CycleReport()
 
     def drain(self) -> CycleReport:
@@ -358,6 +418,10 @@ class LearningWorker:
         subjects = sorted(self._dirty)
         trained: list[LearningJobStats] = []
         for key in subjects:
+            if not self._scheduled_enabled:
+                # Paused mid-cycle: stop at the next subject boundary and keep
+                # the remaining subjects dirty for resume.
+                break
             entry = self._dirty.pop(key, None)
             if entry is None:
                 continue
@@ -568,6 +632,8 @@ class LearningWorker:
             "jobs_run": self.jobs_run,
             "observations_consumed": self.observations_consumed,
             "running": self._running,
+            "paused": self.is_paused,
+            "enabled": self.is_enabled,
             "last_cycle_at": None if self.last_cycle_at is None else self.last_cycle_at.isoformat(),
             "model_set_id": make_model_set_id(active_ids) if active_ids else None,
         }

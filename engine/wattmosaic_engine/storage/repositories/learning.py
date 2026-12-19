@@ -55,6 +55,27 @@ class LearningRepository(Repository):
             )
             return cursor.rowcount > 0
 
+    def observation_by_id(self, observation_id: str) -> dict[str, Any] | None:
+        """One observation row by its deterministic id, or ``None``.
+
+        This is the fast-path lookup the learning worker's ``submit`` uses to
+        map a confirmed observation id onto its subject without scanning the
+        table.  The two ``*_json`` columns are decoded exactly as
+        :meth:`observations` decodes them, so both readers hand the worker the
+        same shape and the worker's contract coercion has one case to handle.
+        """
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM learning_observations WHERE observation_id=?",
+                (str(observation_id),),
+            ).fetchone()
+        if row is None:
+            return None
+        out = dict(row)
+        out["event_group_ref"] = json.loads(out["event_group_ref_json"])
+        out["attributes"] = json.loads(out["attributes_json"])
+        return out
+
     def observations(
         self,
         subject_id: str,

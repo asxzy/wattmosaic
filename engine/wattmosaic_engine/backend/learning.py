@@ -14,12 +14,45 @@ from ..learning.reporting import build_learning_status
 
 
 class LearningMixin:
-    """Behaviour for one responsibility of :class:`WattMosaicBackend`."""
+    """Behaviour for one responsibility of :class:`WattMosaicBackend`.
+
+    Learning ownership
+    ------------------
+    The runtime (:class:`~wattmosaic_engine.core.runtime.RuntimeMixin`) creates
+    and owns the single :class:`~wattmosaic_engine.learning.worker.LearningWorker`
+    and attaches it to the backend with :meth:`attach_learning_worker`.  The
+    backend holds no worker of its own and never starts a second one.  The
+    *switch* (``learning_active``, seeded from config ``learning_enabled``) lives
+    on the backend so the backend's status, the runtime's diagnostics and the
+    ``ServiceCommand`` handlers all read one value.  Pausing/resuming flips both
+    that switch and the worker's scheduling gate (see
+    :meth:`set_learning_active`), so a paused worker really stops being
+    scheduled and a resumed one schedules exactly one pending drain.
+
+    The legacy sample pipeline is gone.  ``learning`` stays ``None`` for
+    compatibility with the old ``backend.learning is not None`` check, but the
+    truthful indicator is whether a worker is attached (``learning_worker``),
+    not ``learning``.
+    """
 
     #: The legacy sample pipeline is gone; ``None`` means "no in-backend
-    #: learning pipeline" and the status surface reports learning as off here.
+    #: learning pipeline".  A wired worker is still a real learning pipeline.
     learning: Any | None = None
     learning_active: bool = False
+    learning_worker: Any | None = None
+
+    def attach_learning_worker(self, worker: Any | None) -> None:
+        """Attach the runtime-owned worker (``None`` detaches it; never stops it).
+
+        The worker stays owned by the runtime: this only makes it visible to the
+        backend's status and fast-path hook.  No second worker is derived here.
+        """
+        self.learning_worker = worker
+
+    @property
+    def learning_available(self) -> bool:
+        """True when a real worker is attached."""
+        return getattr(self, "learning_worker", None) is not None
 
     def on_confirmed_evidence(self, observation_ids: Any) -> int:
         """Fast-path submit hook (L6/P6): enqueue evidence, never train inline.
@@ -28,25 +61,57 @@ class LearningMixin:
         executor; training, validation, promotion and the registry swap run
         there, never on the asyncio loop (ADR-0033 / DEC-37).  Returns the number
         of newly dirtied subjects, or ``0`` when no worker is wired.
+
+        This is the *backend* fast path for confirmed observation ids.  The
+        runtime's confirmed-group path calls ``submit_observations`` with
+        already-materialised observations and schedules once; both paths share
+        the worker's dirty-set deduplication and single-flight ``schedule()``,
+        so they cannot double-submit or run two drains concurrently.  While
+        learning is paused the worker does not schedule (submissions still
+        queue), so nothing is lost and nothing runs.
         """
         worker = getattr(self, "learning_worker", None)
         if worker is None:
             return 0
         added = worker.submit(observation_ids)
         # A cycle with no new work performs zero learning DB queries; schedule
-        # freely and let the worker's own pending-cycle guard deduplicate.
+        # freely and let the worker's own pending-cycle/paused guard deduplicate.
+        # A paused worker returns False here (subjects stay queued).
         worker.schedule()
         return int(added)
 
     def learning_status(self) -> dict[str, Any]:
         """Honest learning status: counters + ``effective_state`` + remedy."""
-        return build_learning_status(
-            enabled=self.learning is not None,
-            active=bool(self.learning is not None and self.learning_active),
-        )
+        worker = getattr(self, "learning_worker", None)
+        enabled = worker is not None
+        active = bool(enabled and getattr(self, "learning_active", False))
+        status = build_learning_status(enabled=enabled, active=active)
+        if worker is not None:
+            status["worker"] = (
+                worker.status() if callable(getattr(worker, "status", None)) else None
+            )
+        return status
 
     def set_learning_active(self, active: bool) -> None:
+        """Flip the learning switch and gate the attached worker's scheduling.
+
+        Resuming calls the worker's idempotent ``resume()`` (which schedules
+        exactly one drain if subjects are waiting); pausing calls ``pause()``
+        and leaves dirty subjects queued.  With no worker attached the switch
+        still tracks the request, but status stays ``enabled=False``/off.
+        """
         self.learning_active = bool(active)
+        worker = getattr(self, "learning_worker", None)
+        if worker is None:
+            return
+        if active:
+            resume = getattr(worker, "resume", None)
+            if callable(resume):
+                resume()
+        else:
+            pause = getattr(worker, "pause", None)
+            if callable(pause):
+                pause()
 
 
 __all__ = ["LearningMixin"]

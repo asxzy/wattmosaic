@@ -1,9 +1,16 @@
-"""Device and per-device inference-record routes — v3 shapes only.
+"""Device, per-device inference-record and declarative write routes.
 
 ``GET /devices`` and ``GET /devices/{id}`` serve v3 ``DeviceEstimate`` payloads.
 The v2 shapes and the ``?v=3`` dispatch were removed at the 3.0 cutover; there is
 no legacy fallback.  :mod:`.snapshot_v3` re-exports the handler names for
 callers that imported them there before Z1c.
+
+``POST /physical-devices``, ``POST /entity-links`` and ``POST /mapping-edges``
+are the declarative write surfaces: a JSON object body is handed to the facade
+unchanged (the pure builders in ``devices/declarations.py`` validate it), and a
+create answers 201.  A replay is also 201 -- the declaration is idempotent and
+returns the stored row -- while a contradicting declaration is 409 and an
+unparseable body 400/422, all through the transport's central error mapping.
 """
 
 from __future__ import annotations
@@ -13,8 +20,8 @@ from typing import Any
 
 from aiohttp import web
 
-from ..facade import FacadeUnavailable
-from ..server import _bounded_float, _facade, _ok, maybe_await
+from ..facade import FacadeUnavailable, InvalidRequest
+from ..server import _bounded_float, _facade, _ok, _read_json, maybe_await
 
 
 def _method(request: web.Request, name: str) -> Any:
@@ -22,6 +29,21 @@ def _method(request: web.Request, name: str) -> Any:
     if method is None:
         raise FacadeUnavailable(f"{name} is not supported by this backend")
     return method
+
+
+async def _object_body(request: web.Request, what: str) -> Any:
+    """The request body, which a declaration surface requires to be an object.
+
+    Malformed or missing JSON is :class:`InvalidRequest` (400) from
+    ``_read_json``; a syntactically valid non-object (``[]``, ``3``) is a body
+    the declaration builders refuse, and they say so with ``ValueError``, which
+    the core maps to 422.  This helper therefore only rejects what cannot be a
+    declaration at all.
+    """
+    payload = await _read_json(request)
+    if not isinstance(payload, dict):
+        raise InvalidRequest(f"{what} declaration must be a JSON object")
+    return payload
 
 
 async def devices(request: web.Request) -> web.Response:
@@ -46,10 +68,45 @@ async def inference_records(request: web.Request) -> web.Response:
     return _ok(await maybe_await(payload))
 
 
+async def declare_physical_device(request: web.Request) -> web.Response:
+    """``POST /physical-devices`` -> the stored device (201, replay included)."""
+    payload = await _object_body(request, "physical device")
+    return _ok(
+        await maybe_await(_method(request, "declare_device")(payload)), status=201
+    )
+
+
+async def declare_entity_link(request: web.Request) -> web.Response:
+    """``POST /entity-links`` -> the stored link and what it superseded (201)."""
+    payload = await _object_body(request, "entity link")
+    return _ok(
+        await maybe_await(_method(request, "declare_entity_link")(payload)), status=201
+    )
+
+
+async def declare_mapping_edge(request: web.Request) -> web.Response:
+    """``POST /mapping-edges`` -> the appended mapping version and edge (201)."""
+    payload = await _object_body(request, "mapping edge")
+    return _ok(
+        await maybe_await(_method(request, "declare_mapping_edge")(payload)), status=201
+    )
+
+
 def register(router: web.UrlDispatcher, base: str, deps: object) -> None:
     router.add_get(f"{base}/devices", devices)
     router.add_get(f"{base}/devices/{{device_id}}", device)
     router.add_get(f"{base}/devices/{{device_id}}/records", inference_records)
+    router.add_post(f"{base}/physical-devices", declare_physical_device)
+    router.add_post(f"{base}/entity-links", declare_entity_link)
+    router.add_post(f"{base}/mapping-edges", declare_mapping_edge)
 
 
-__all__ = ["device", "devices", "inference_records", "register"]
+__all__ = [
+    "declare_entity_link",
+    "declare_mapping_edge",
+    "declare_physical_device",
+    "device",
+    "devices",
+    "inference_records",
+    "register",
+]

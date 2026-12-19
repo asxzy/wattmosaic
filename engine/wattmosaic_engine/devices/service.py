@@ -12,8 +12,9 @@ from K01/K03.  It never imports ``runtime.fakes``.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
-from datetime import datetime
+import os
+from collections.abc import Callable, Iterable
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from ..contracts import (
@@ -24,6 +25,7 @@ from ..contracts import (
     EndpointConfigRevision,
     EndpointScope,
     EstimateStatus,
+    HaEntityLink,
     IdentifiabilityStatus,
     MeasurementEndpoint,
     PhysicalDevice,
@@ -32,6 +34,41 @@ from ..contracts import (
 )
 
 log = logging.getLogger(__name__)
+
+#: Crockford base32, the alphabet a ULID is written in (no I, L, O or U).
+_CROCKFORD32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+
+def _base32(value: int, length: int) -> str:
+    """Encode the low ``length * 5`` bits of ``value``, most significant first."""
+    chars: list[str] = []
+    for _ in range(length):
+        chars.append(_CROCKFORD32[value & 0x1F])
+        value >>= 5
+    return "".join(reversed(chars))
+
+
+def new_ulid(
+    now: datetime, *, random_source: Callable[[int], bytes] = os.urandom
+) -> str:
+    """A 26-character ULID: 48-bit millisecond time + 80 random bits.
+
+    Lexicographic order matches creation order, which is what makes it a useful
+    opaque id rather than a random token.  ``random_source`` is injectable so a
+    test can make the id deterministic without reading a wall clock.
+    """
+    stamp = now if now.tzinfo is not None else now.replace(tzinfo=UTC)
+    millis = int(stamp.timestamp() * 1000)
+    if millis < 0 or millis >= (1 << 48):
+        raise ValueError("timestamp out of range for a ULID")
+    return _base32(millis, 10) + _base32(int.from_bytes(random_source(10), "big"), 16)
+
+
+def new_device_id(
+    now: datetime, *, random_source: Callable[[int], bytes] = os.urandom
+) -> str:
+    """An opaque ``pd_<ulid>`` Physical Device id (DEC-04: legacy ids verbatim)."""
+    return f"pd_{new_ulid(now, random_source=random_source)}"
 
 
 def confirmed_endpoint_estimate_status(
@@ -84,6 +121,49 @@ def _as_datetime(value: Any) -> datetime:
     if isinstance(value, datetime):
         return value
     return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+
+
+class DeclarationConflict(RuntimeError):
+    """A declaration contradicts a row another writer already stored (→ 409).
+
+    The declarative write surfaces never overwrite: a second, *different*
+    declaration for the same id is refused so a caller cannot silently replace
+    a device, link or mapping edge that someone else declared.  The transport
+    maps this onto HTTP 409 ``conflict``, distinct from 422 (the body itself is
+    invalid) and from an idempotent replay (which returns the stored row).
+    """
+
+
+def _value(item: Any) -> Any:
+    """The plain value of an enum member, or the value itself."""
+    return getattr(item, "value", item) if item is not None else None
+
+
+#: Bookkeeping columns a declaration never owns.  ``created_at``/``retired_at``
+#: are server-assigned (the caller may omit or guess them), so they are excluded
+#: from the replay comparison; every other field *is* the declaration.
+_DEVICE_BOOKKEEPING = frozenset({"created_at", "retired_at"})
+
+
+def _same_device_declaration(stored: PhysicalDevice, declared: PhysicalDevice) -> bool:
+    """Whether two declarations describe the same device (bookkeeping aside)."""
+    fields = [name for name in PhysicalDevice.model_fields if name not in _DEVICE_BOOKKEEPING]
+    return all(
+        _value(getattr(stored, name)) == _value(getattr(declared, name)) for name in fields
+    )
+
+
+def _link_from_row(row: dict[str, Any]) -> HaEntityLink:
+    """Rebuild the :class:`HaEntityLink` contract from a stored link row."""
+    return HaEntityLink(
+        entity_id=str(row["entity_id"]),
+        target_kind=row["target_kind"],
+        target_id=str(row["target_id"]),
+        role=row["role"],
+        valid_from=_as_datetime(row["valid_from"]),
+        valid_until=_as_datetime(row["valid_until"]) if row.get("valid_until") else None,
+        declared_by=row.get("declared_by") or "user",
+    )
 
 
 class EndpointRows(Protocol):
@@ -191,6 +271,92 @@ class DeviceService:
         stamp = at or self._clock()
         self.db.repos.entities.retire_device(device_id, stamp)
         return device.model_copy(update={"retired_at": stamp})
+
+    def declare_device(self, device: PhysicalDevice) -> tuple[PhysicalDevice, bool]:
+        """Insert a *declared* device without ever replacing an existing row.
+
+        Returns ``(stored, created)``.  A replay of the same declaration is an
+        idempotent no-op (``created=False``, the stored row is returned).  A
+        second, *different* declaration under an existing id is refused with
+        :class:`DeclarationConflict` rather than silently overwriting another
+        writer's row (``upsert_device`` remains the migration/discovery path).
+
+        ``created_at``/``retired_at`` are server-assigned bookkeeping, not
+        declaration content, so they are excluded from the replay comparison:
+        a client that omits ``created_at`` must still get an idempotent replay.
+        """
+        created = self.db.repos.entities.insert_device(device)
+        if created:
+            return device, True
+        stored = self.get(device.device_id)
+        if stored is not None and _same_device_declaration(stored, device):
+            return stored, False
+        raise DeclarationConflict(
+            f"device {device.device_id!r} is already declared with different fields"
+        )
+
+    # -- declared HA entity links ----------------------------------------- #
+
+    def target_exists(self, target_kind: str, target_id: str) -> bool:
+        """Whether the declared link target is a stored device or component."""
+        if target_kind == "device":
+            return self.db.repos.entities.get_device(target_id) is not None
+        if target_kind == "component":
+            return any(
+                str(row["component_id"]) == target_id
+                for row in self.db.repos.entities.components()
+            )
+        return False
+
+    def declare_entity_link(
+        self, link: HaEntityLink
+    ) -> tuple[HaEntityLink, bool, list[dict[str, Any]]]:
+        """Declare what one HA entity means for one subject (append-only).
+
+        Returns ``(stored, created, superseded)``:
+
+        * an identical still-valid link (same entity, subject and role) is an
+          idempotent replay -- ``created=False`` and no row is written;
+        * a still-valid link to the same subject with a *different* role is
+          superseded append-only (``valid_until`` is set; the row and its
+          history survive) and reported in ``superseded``;
+        * links to other subjects are untouched: DEC-08 allows many-to-many.
+
+        A declaration always invalidates the link memo, so the next read sees
+        the new meaning immediately.
+        """
+        role = _value(link.role)
+        kind = _value(link.target_kind)
+        for row in self.db.repos.entities.open_entity_links(link.entity_id):
+            if (
+                _value(row.get("target_kind")) == kind
+                and str(row.get("target_id")) == link.target_id
+                and _value(row.get("role")) == role
+            ):
+                return _link_from_row(row), False, []
+        superseded = self.db.repos.entities.close_entity_links(
+            link.entity_id,
+            target_kind=kind,
+            target_id=link.target_id,
+            keep_role=role,
+            at=link.valid_from,
+        )
+        # A same-instant role change closes the old row one microsecond later
+        # (``valid_until`` must stay strictly after ``valid_from``), and the
+        # link table's primary key is ``(entity, target_kind, target_id,
+        # valid_from)`` without the role.  Inserting the replacement at the
+        # old start instant would therefore collide and be ignored, leaving no
+        # open link at all.  Start the new declaration at or after the closed
+        # row's ``valid_until`` so the intervals stay contiguous and disjoint.
+        valid_from = link.valid_from
+        for row in superseded:
+            until = row.get("valid_until")
+            if until is not None and _as_datetime(until) > valid_from:
+                valid_from = _as_datetime(until)
+        if valid_from != link.valid_from:
+            link = link.model_copy(update={"valid_from": valid_from})
+        created = self.db.repos.entities.add_entity_link(link)
+        return link, bool(created), superseded
 
     # -- Measurement Endpoints -------------------------------------------- #
 
@@ -362,6 +528,7 @@ class EndpointFacade:
 
 
 __all__ = [
+    "DeclarationConflict",
     "DeviceService",
     "EndpointFacade",
     "EndpointRows",
@@ -369,4 +536,6 @@ __all__ = [
     "endpoint_from_row",
     "endpoints_from_repo",
     "load_endpoint",
+    "new_device_id",
+    "new_ulid",
 ]

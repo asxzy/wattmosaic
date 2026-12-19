@@ -54,13 +54,20 @@ class TopologyProvider(Protocol):
 
 @runtime_checkable
 class MappingProvider(Protocol):
-    """The v3 matrix and its audit artifacts.
+    """The v3 matrix, its audit artifacts and the mapping-edge declaration.
 
     The ``matrix_*`` methods serve the ``/matrix`` route and its HB §19.4
     drill-downs from the materialised view (M3).  They are optional on older
     facades: the transport falls back to a 503 when one is absent.  The legacy
     ``/mapping`` route and its ``mapping_matrix`` method were removed at Z1.
+
+    ``declare_mapping_edge`` takes the raw JSON body of ``POST /mapping-edges``
+    (the declaration builder validates it), appends a candidate mapping version
+    and only promotes it when the body asks to.  A facade that does not declare
+    it answers 503, exactly like the other optional areas.
     """
+
+    def declare_mapping_edge(self, payload: Any) -> Any: ...
 
     def matrix_fingerprint(self) -> Any: ...
 
@@ -83,11 +90,22 @@ class MappingProvider(Protocol):
 
 @runtime_checkable
 class EndpointsProvider(Protocol):
-    """Measurement Endpoint reads and the D2 scope/update writes."""
+    """Measurement Endpoint reads, the D2 scope/update writes and declarations.
+
+    ``declare_device`` and ``declare_entity_link`` take the raw JSON body of
+    ``POST /physical-devices`` and ``POST /entity-links``; the pure builders in
+    :mod:`wattmosaic_engine.devices.declarations` validate them, so the facade
+    never sees an unvalidated shape.  Both are append-only and idempotent, and
+    a facade without them answers 503.
+    """
 
     def endpoints(self) -> Any: ...
 
     def endpoint(self, endpoint_id: str) -> Any: ...
+
+    def declare_device(self, payload: Any) -> Any: ...
+
+    def declare_entity_link(self, payload: Any) -> Any: ...
 
     def set_endpoint_scope(
         self, endpoint_id: str, action: str, subject_id: str | None = None

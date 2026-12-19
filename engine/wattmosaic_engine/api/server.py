@@ -52,6 +52,7 @@ from ..contracts import CONTRACT_VERSION, ErrorResponse
 from . import routes
 from .facade import (
     ENGINE_VERSION,
+    Conflict,
     EngineFacade,
     FacadeUnavailable,
     InvalidRequest,
@@ -290,6 +291,7 @@ def _code_for_status(status: int) -> str:
         404: "not_found",
         405: "method_not_allowed",
         408: "timeout",
+        409: "conflict",
         413: "payload_too_large",
         415: "unsupported_media_type",
         422: "unprocessable_entity",
@@ -308,6 +310,8 @@ def _map_exception(request: web.Request, exc: Exception) -> web.Response:
         return _error(503, "engine_unavailable", str(exc), retryable=True)
     if isinstance(exc, NotFound):
         return _error(404, "not_found", str(exc))
+    if isinstance(exc, Conflict):
+        return _error(409, "conflict", str(exc))
     if isinstance(exc, UnprocessableRequest):
         return _error(422, "unprocessable_entity", str(exc))
     if isinstance(exc, (InvalidRequest, ValidationError)):

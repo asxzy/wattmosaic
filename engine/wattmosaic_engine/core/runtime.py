@@ -175,6 +175,10 @@ class RuntimeMixin:
         # fast-loop callbacks and the event loop have typed providers, even when
         # the supervisor (not ``start``) owns the loop tasks.
         self._wire_v3_services()
+        # Attach after wiring as well: services may already have been wired by a
+        # harness or a previous start, so the worker/backend pairing is enforced
+        # on every start rather than only on the first one.
+        self._attach_learning_worker()
         # Before warm start and the HA source: a configured-off sensor must
         # never be warm-started, ingested or remembered.
         self._apply_disabled_sensors()
@@ -222,6 +226,25 @@ class RuntimeMixin:
             log.exception("failed to drain the persistence queue during shutdown")
         # Persist whatever energy buckets / runs are still open so a restart does
         # not lose the tail of the current bucket.
+        # Pause and drain the runtime-owned worker before closing the backend
+        # and checkpointing, so an in-flight cycle finishes at a subject
+        # boundary and no new cycle is scheduled during shutdown.  Shutdown
+        # never wires services: an engine that never started has no worker.
+        worker = getattr(self, "learning_worker", None)
+        if worker is not None:
+            try:
+                pause_drain = getattr(worker, "pause_and_drain", None)
+                if callable(pause_drain):
+                    pause_drain()
+                else:
+                    pause = getattr(worker, "pause", None)
+                    if callable(pause):
+                        pause()
+                    flush = getattr(worker, "flush", None)
+                    if callable(flush):
+                        flush(timeout=10.0)
+            except Exception:  # noqa: BLE001 - shutdown must complete
+                log.exception("failed to drain the learning worker on shutdown")
         close_backend = getattr(self.inference_backend, "close", None)
         if callable(close_backend):
             try:
@@ -346,8 +369,52 @@ class RuntimeMixin:
                 continue
 
     def _sync_learning_state(self, backend: Any) -> None:
-        active = getattr(backend, "learning", None) is not None
-        self.learning_active = bool(active and getattr(backend, "learning_active", True))
+        """Seed the backend/worker switch from the configured state.
+
+        The runtime owns the worker; the backend owns the boolean *switch*
+        (``learning_active``) and reads the attached runtime worker for its
+        status.  With no backend the degraded engine reports learning off.  A
+        missing backend switch falls back to the runtime's config-seeded value,
+        and a worker is never created here -- that is ``_wire_v3_services``'s
+        job, which then attaches it.
+        """
+        if backend is None:
+            self.learning_active = False
+            return
+        active = bool(getattr(self, "learning_active", False))
+        # Set the switch directly rather than routing through
+        # ``set_learning_active``: startup sync must not itself schedule a drain
+        # (only an explicit resume command does that).
+        if hasattr(backend, "learning_active"):
+            backend.learning_active = active
+
+    def _attach_learning_worker(self) -> None:
+        """Attach the runtime-owned worker to the loaded backend (idempotent).
+
+        Also applies the configured/paused switch to the worker's scheduling
+        gate and syncs the backend switch, so a backend loaded before or after
+        ``_wire_v3_services`` observes the same single worker and state.
+        """
+        backend = self.inference_backend
+        worker = getattr(self, "learning_worker", None)
+        if backend is not None and worker is not None:
+            attach = getattr(backend, "attach_learning_worker", None)
+            if callable(attach):
+                attach(worker)
+            else:
+                with contextlib.suppress(Exception):
+                    backend.learning_worker = worker
+        if worker is not None:
+            active = bool(getattr(self, "learning_active", False))
+            if not active:
+                # A fresh worker's gate is already open; only closing it is
+                # needed at wiring time.  Re-opening is an explicit resume
+                # command, because resume may dispatch a pending drain.
+                pause = getattr(worker, "pause", None)
+                if callable(pause):
+                    pause()
+        if backend is not None and hasattr(backend, "learning_active"):
+            backend.learning_active = bool(getattr(self, "learning_active", False))
 
     # ------------------------------------------------------------------ #
     # Three-loop runtime (P6, HB §5): the only runtime.
@@ -551,6 +618,9 @@ class RuntimeMixin:
     def _wire_v3_services(self) -> None:
         """Build the real v3 services from the injected DB/clock (idempotent)."""
         if self.version_service is not None:
+            # Services already exist; still make sure the runtime-owned worker
+            # is attached to whichever backend is loaded now.
+            self._attach_learning_worker()
             return
         db = self.db
         self._bind_ha_ingestion()
@@ -611,6 +681,10 @@ class RuntimeMixin:
             clock=self._clock,
         )
         self.learning_worker.start()
+        # Seed the worker's scheduling gate and attach it to the backend in one
+        # place, so the configured state (``learning_enabled``) and any command
+        # pause/resume agree across backend, runtime and diagnostics.
+        self._attach_learning_worker()
 
         # Match/history/evidence sinks are the S16 repositories.
         evidence = db.repos.evidence
@@ -1777,13 +1851,20 @@ class RuntimeMixin:
                 self._refresh_measured_readers([d.reader_id for d in group.reader_deltas])
             except Exception:  # noqa: BLE001 - a refresh must not stop the publish
                 log.exception("measured-reader refresh failed")
-        # 4. Learning job only for CONFIRMED groups (L4/L6 gate).
-        if str(getattr(result.status, "value", result.status)) == "confirmed" and self.learning_worker is not None:
+        # 4. Learning job only for CONFIRMED groups (L4/L6 gate), and only while
+        # learning is active: a paused worker queues nothing and schedules
+        # nothing (a resume drains the already-dirty subjects).
+        if (
+            str(getattr(result.status, "value", result.status)) == "confirmed"
+            and self.learning_worker is not None
+            and bool(getattr(self, "learning_active", False))
+        ):
             try:
                 self.learning_worker.submit_observations(
                     self._learning_observations(result)
                 )
-                self.learning_worker.schedule()
+                if getattr(self.learning_worker, "is_enabled", True):
+                    self.learning_worker.schedule()
             except Exception:  # noqa: BLE001
                 log.exception("learning submit failed")
 

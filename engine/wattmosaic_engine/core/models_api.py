@@ -63,6 +63,67 @@ class ModelsApiMixin:
         """
         return self.models_v3(device_id)
 
+    def _learning_worker(self) -> Any | None:
+        """The runtime-owned ``LearningWorker`` (never constructs a second one)."""
+        return getattr(self, "learning_worker", None)
+
+    def _has_learning(self) -> bool:
+        """True when a real learning worker is available on this engine."""
+        if self._learning_worker() is not None:
+            return True
+        backend = self.inference_backend
+        return getattr(backend, "learning_worker", None) is not None
+
+    def _set_learning_active(self, name: str, *, active: bool) -> ServiceResult:
+        """Pause/resume the runtime-owned worker and keep backend/core in sync.
+
+        The worker's ``pause()``/``resume()`` is the only mechanism that
+        controls actual scheduling; the backend switch is mirrored and the core
+        boolean follows it.  A resume with no worker is reported as unavailable
+        (``ok=False``) instead of claiming learning is active.
+        """
+        backend = self.inference_backend
+        worker = self._learning_worker()
+        if worker is None and backend is not None:
+            worker = getattr(backend, "learning_worker", None)
+        # With no worker there is no pipeline: report unavailable on resume
+        # and keep the reported state off rather than claiming it is paused.
+        if worker is None or backend is None:
+            return ServiceResult(
+                ok=False,
+                command=name,
+                detail="learning pipeline is unavailable; enable it and restart the engine",
+            )
+        self.learning_active = bool(active)
+        applied = False
+        if backend is not None:
+            setter = getattr(backend, "set_learning_active", None)
+            if callable(setter):
+                setter(active)
+                applied = True
+            elif hasattr(backend, "learning_active"):
+                backend.learning_active = bool(active)
+        if worker is not None and not applied:
+            # A backend without the setter has not touched the worker's gate;
+            # apply it here.  With the setter, it already paused/resumed the
+            # attached worker (one idempotent call, never a double schedule).
+            if active:
+                resume = getattr(worker, "resume", None)
+                if callable(resume):
+                    resume()
+            else:
+                pause = getattr(worker, "pause", None)
+                if callable(pause):
+                    pause()
+        self.db.log_system_event(
+            "info", "learning", f"learning {'resumed' if active else 'paused'} via API"
+        )
+        return ServiceResult(
+            ok=True,
+            command=name,
+            detail=f"learning {'active' if active else 'paused'}",
+        )
+
     @staticmethod
     def _model_dump(value: Any) -> Any:
         if value is None:
@@ -104,26 +165,7 @@ class ModelsApiMixin:
             )
             return ServiceResult(ok=bool(data.get("ok")), command=name, data=data)
         if name in ("start_learning", "resume_learning", "pause_learning"):
-            active = name != "pause_learning"
-            backend = self.inference_backend
-            setter = getattr(backend, "set_learning_active", None)
-            if callable(setter):
-                setter(active)
-            if active and (backend is None or getattr(backend, "learning", None) is None):
-                return ServiceResult(
-                    ok=False,
-                    command=name,
-                    detail="learning pipeline is unavailable; enable it and restart the engine",
-                )
-            self.learning_active = active
-            self.db.log_system_event(
-                "info", "learning", f"learning {'resumed' if active else 'paused'} via API"
-            )
-            return ServiceResult(
-                ok=True,
-                command=name,
-                detail=f"learning {'active' if active else 'paused'}",
-            )
+            return self._set_learning_active(name, active=name != "pause_learning")
         if name == "run_diagnostics":
             return ServiceResult(ok=True, command=name, data=self.diagnostics())
         if name == "export_device_data":

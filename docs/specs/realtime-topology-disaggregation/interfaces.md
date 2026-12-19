@@ -591,6 +591,9 @@ class MatrixUpdater(Protocol):                         # M2
 | `GET /groups`, `GET /groups/{id}` | D4 | `DeviceGroupEstimate` |
 | `GET /events?status=&since=` / `GET /events/{group_id}` | I6 | `EventGroup` + record revisions |
 | `GET /endpoints`, `PUT /endpoints/{id}`, `POST /endpoints/{id}/scope` | D2 | endpoints; scope confirm/reject (DEC-05/06) |
+| `POST /physical-devices` | D2 | declare a physical device: JSON object body; `201` on create and idempotent replay (`created: true/false`); `400` missing/malformed/non-object JSON; `404` not used; `409` conflicting declaration; `422` invalid declaration (unknown key, bad enum, missing field) |
+| `POST /entity-links` | D2 | declare an HA entity link: `201` on create and replay, role change appends a new row and returns the closed row(s) in `superseded`; `400` bad/non-object JSON; `404` unknown device/component target; `409` not used (same target/role replays, different role supersedes); `422` invalid role/declaration |
+| `POST /mapping-edges` | M3 | declare a mapping edge + candidate mapping version: `201` on create and replay, optional `promote: true` activates it; a retired edge's declaration appends a new id (`#2`) rather than overwriting; `400` bad/non-object JSON; `404` unknown endpoint/subject/profile; `409` open edge for the same subject/endpoint with different fields; `422` invalid declaration (missing observability, caller-supplied id, non-bool promote, non-object evidence, `valid_until <= valid_from`) |
 | `GET /topology` | T4 | active `TopologyVersion` + `TopologyEdge[]` + derived primary tree |
 | `POST /topology/edges` | T4 | declare a user edge → `ConfigurationEvent` + candidate version |
 | `POST /topology/edges/{id}/pin`, `/reject` | T4 | per-edge user authority (DEC-10) |

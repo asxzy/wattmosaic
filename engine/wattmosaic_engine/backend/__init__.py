@@ -109,8 +109,10 @@ class WattMosaicBackend(LearningMixin):
         return {
             "backend": "WattMosaicBackend",
             "disaggregation": "three-loop-v3",
-            "learning": self.learning is not None,
-            "learning_active": self.learning_active,
+            # Truthful: a real worker is attached by the runtime (``learning``
+            # is the retired in-backend sample pipeline and stays None).
+            "learning": self.learning_available,
+            "learning_active": bool(learning["active"]),
             "learning_status": learning,
             "learning_effective_state": learning["effective_state"],
             "energy_aggregation": self.aggregator is not None,

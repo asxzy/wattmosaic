@@ -80,6 +80,9 @@ class DiagnosticsApiMixin:
         queue_depth = len(self.persist_queue)
         if queue_depth > max(1, self.config.queue_max_size // 2):
             status = "degraded"
+        learning_status = self._learning_status_payload()
+        learning_active = bool(learning_status.get("active", False))
+        self._reported_learning_active = learning_active
 
         return HealthResponse(
             status=status,  # type: ignore[arg-type]
@@ -91,7 +94,7 @@ class DiagnosticsApiMixin:
             uptime_seconds=round(time.monotonic() - self.started_at, 3),
             queue_depth=queue_depth,
             inference_last_run_at=self.inference_last_run_at,
-            learning_active=self.learning_active,
+            learning_active=learning_active,
             details={
                 "inference_backend": (
                     type(self.inference_backend).__name__
@@ -105,7 +108,7 @@ class DiagnosticsApiMixin:
                 # in ``details`` (an additive, schema-free object) rather than a
                 # new top-level field so an older HA integration keeps parsing
                 # the response unchanged.
-                "learning_status": self._learning_status_payload(),
+                "learning_status": learning_status,
                 # Whether raw CT readings are kept locally (ADR-0042).  HA's
                 # recorder is the production history; raw capture is a debug
                 # option.  ``details`` is additive and schema-free, so an older
@@ -129,11 +132,24 @@ class DiagnosticsApiMixin:
             },
         )
 
+    def _runtime_learning_available(self) -> bool:
+        """True when this runtime has a real learning worker attached."""
+        if getattr(self, "learning_worker", None) is not None:
+            return True
+        backend = getattr(self, "inference_backend", None)
+        return getattr(backend, "learning_worker", None) is not None
+
     def _learning_status_payload(self) -> dict[str, Any]:
         """The backend's learning counters + ``effective_state``, or a reason.
 
         Never raises: ``/health`` is polled every few seconds by the App
         watchdog, and a backend accounting bug must not turn that into a 500.
+
+        Truthfulness: without a runtime-owned worker (or a worker attached to
+        the backend) there is no learning pipeline, so a backend that only
+        claims a legacy ``learning`` attribute must not report ``enabled``.
+        A backend that reports its own status (e.g. a test double with genuine
+        accounting) is trusted as-is apart from the informational topology note.
         """
         backend = self.inference_backend
         if backend is None:
@@ -145,22 +161,30 @@ class DiagnosticsApiMixin:
             }
         status_fn = getattr(backend, "learning_status", None)
         if not callable(status_fn):
+            available = self._runtime_learning_available()
             return {
-                "enabled": bool(getattr(backend, "learning", None) is not None),
-                "active": bool(getattr(backend, "learning_active", False)),
+                "enabled": available,
+                "active": bool(available and getattr(self, "learning_active", False)),
                 "effective_state": "off",
-                "summary": "This inference backend does not report learning accounting.",
+                "summary": (
+                    "Learning is running; this inference backend does not report "
+                    "sample accounting counters."
+                    if available
+                    else "This inference backend does not report learning accounting."
+                ),
             }
         try:
             payload = status_fn()
         except Exception as exc:  # noqa: BLE001 - health must never fail
             return {
-                "enabled": bool(getattr(backend, "learning", None) is not None),
-                "active": bool(getattr(backend, "learning_active", False)),
+                "enabled": False,
+                "active": False,
                 "effective_state": "off",
                 "summary": f"learning accounting failed: {type(exc).__name__}",
             }
         data = dict(payload) if isinstance(payload, dict) else {}
+        # Any backend-reported status (including a test double with genuine
+        # rejection accounting and no runtime worker) is preserved verbatim.
         self._add_blocked_reason_detail(data)
         return data
 
@@ -215,6 +239,8 @@ class DiagnosticsApiMixin:
             db_stats = {"error": "unavailable"}
         quality = self.latest_quality
         learning_status = self._learning_status_payload()
+        learning_enabled = bool(learning_status.get("enabled", False))
+        learning_active = bool(learning_status.get("active", False))
         return {
             "status": health.status,
             "contract_version": CONTRACT_VERSION,
@@ -234,8 +260,10 @@ class DiagnosticsApiMixin:
                 "backend_status": self.inference_backend_status(),
             },
             "learning": {
-                "active": self.learning_active,
+                "enabled": learning_enabled,
+                "active": learning_active,
                 "effective_state": learning_status.get("effective_state"),
+                "summary": learning_status.get("summary"),
                 # Informational only (OD-51): a dynamic topology is authoritative
                 # for learning with reduced confidence, never a block/remedy.
                 "topology_note": learning_status.get("topology_note"),

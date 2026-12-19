@@ -652,6 +652,22 @@ class VersionService:
         edge_ids = self._store_mapping_edges(edges)
         return self._append_mapping_version(edge_ids, "candidate", change_event_id)
 
+    def propose_mapping_ids(
+        self, edge_ids: Sequence[str], change_event_id: str | None
+    ) -> str:
+        """Append a candidate mapping version over *already stored* edge ids.
+
+        ``propose_mapping`` writes its edges with ``INSERT OR REPLACE``, which is
+        what a relocation or an auto placement wants (it updates an existing
+        edge's lifecycle).  A declarative write must never rewrite a row another
+        writer stored, so it stores exactly one new row itself and appends the
+        version here: this method touches no edge row at all, it only records
+        which ids the new version references.  The version is a candidate until
+        :meth:`promote_mapping` makes it current.
+        """
+        ids = sorted({str(edge_id) for edge_id in edge_ids})
+        return self._append_mapping_version(ids, "candidate", change_event_id)
+
     def promote_mapping(self, version_id: str, reason: str) -> None:
         self._promote_mapping(version_id)
 
@@ -939,6 +955,40 @@ class VersionService:
             self._topo.upsert_edge(edge)
             ids.append(edge.edge_id)
         return sorted(set(ids))
+
+    def declare_mapping_edge_row(self, edge: MappingEdge) -> None:
+        """Append one *new* mapping edge row, never replacing an existing one.
+
+        ``propose_mapping`` writes its edges with ``INSERT OR REPLACE`` (a
+        relocation or auto placement updates an existing edge's lifecycle).
+        A declarative write must never rewrite another writer's evidence row, so
+        it stores its one new edge here: a plain INSERT that fails on a colliding
+        id instead of overwriting it.
+        """
+        conn = self._conn(self._map)
+        if conn is None:
+            raise RuntimeError("mapping repository has no connection")
+        evidence = edge.evidence.model_dump(mode="json")
+        self._conn_execute(
+            "INSERT INTO mapping_edges(mapping_edge_id, subject_kind, subject_id, "
+            "endpoint_id, observability, lifecycle, declared_by, evidence_json, "
+            "valid_from, valid_until) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (
+                edge.mapping_edge_id,
+                edge.subject_kind,
+                edge.subject_id,
+                edge.endpoint_id,
+                edge.observability.value
+                if hasattr(edge.observability, "value")
+                else edge.observability,
+                edge.lifecycle.value if hasattr(edge.lifecycle, "value") else edge.lifecycle,
+                edge.declared_by,
+                json.dumps(evidence, separators=(",", ":")),
+                _iso(edge.valid_from),
+                _iso(edge.valid_until) if edge.valid_until is not None else None,
+            ),
+            self._map,
+        )
 
     def _store_mapping_edges(self, edges: Sequence[MappingEdge]) -> list[str]:
         ids: list[str] = []

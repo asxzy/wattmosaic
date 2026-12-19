@@ -48,6 +48,19 @@ class InvalidRequest(ValueError):
     """
 
 
+class Conflict(RuntimeError):
+    """A declaration contradicts state another writer already stored (→ HTTP 409).
+
+    Distinct from 422 (the body itself violates the contract) and from an
+    idempotent replay (which succeeds and returns the stored row).  The
+    declaration services raise their own error types
+    (:class:`~wattmosaic_engine.devices.service.DeclarationConflict`,
+    :class:`~wattmosaic_engine.versioning.service.VersionConflictError`) and the
+    core translates them into this one, so the transport never has to import an
+    engine service.
+    """
+
+
 class UnprocessableRequest(InvalidRequest):
     """A *declaration* the engine understood but refuses as invalid (→ HTTP 422).
 
@@ -202,6 +215,11 @@ class StubFacade(NullFacade):
             },
         }
         self.commands: list[ServiceCommand] = []
+        #: Deterministic in-memory declarations (never shared with a real DB).
+        self._declared_devices: dict[str, Any] = {}
+        self._declared_links: list[Any] = []
+        self._declared_mapping_edges: dict[str, Any] = {}
+        self._declared_mapping_sequence = 0
 
     def health(self) -> dict[str, Any]:
         return {
@@ -284,9 +302,149 @@ class StubFacade(NullFacade):
     def metrics(self) -> str:
         return "# HELP wattmosaic_up Engine process is up\n# TYPE wattmosaic_up gauge\nwattmosaic_up 1\n"
 
+    # -- deterministic in-memory declarations ------------------------------ #
+    def _stub_now(self) -> Any:
+        from datetime import UTC, datetime
+
+        return datetime(2026, 1, 1, tzinfo=UTC)
+
+    def declare_device(self, payload: Any) -> dict[str, Any]:
+        """Deterministic ``POST /physical-devices`` against a fixed clock."""
+        from ..api.facade import Conflict as ConflictError
+        from ..api.facade import UnprocessableRequest
+        from ..devices.declarations import device_from_payload
+        from ..devices.service import _same_device_declaration
+
+        try:
+            device = device_from_payload(payload, now=self._stub_now())
+        except ValueError as exc:
+            raise UnprocessableRequest(str(exc)) from exc
+        stored = self._declared_devices.get(device.device_id)
+        if stored is not None:
+            if _same_device_declaration(stored, device):
+                return {"device": stored.model_dump(mode="json"), "created": False}
+            raise ConflictError(
+                f"device {device.device_id!r} is already declared with different fields"
+            )
+        self._declared_devices[device.device_id] = device
+        return {"device": device.model_dump(mode="json"), "created": True}
+
+    def declare_entity_link(self, payload: Any) -> dict[str, Any]:
+        """Deterministic ``POST /entity-links``; targets must be declared first."""
+        from ..api.facade import NotFound as NotFoundError
+        from ..api.facade import UnprocessableRequest
+        from ..devices.declarations import entity_link_from_payload
+
+        try:
+            link = entity_link_from_payload(payload, now=self._stub_now())
+        except ValueError as exc:
+            raise UnprocessableRequest(str(exc)) from exc
+        kind = str(getattr(link.target_kind, "value", link.target_kind))
+        if kind != "device" or str(link.target_id) not in self._declared_devices:
+            raise NotFoundError(
+                f"no {kind} {link.target_id!r} to link {link.entity_id!r} to"
+            )
+        role = str(getattr(link.role, "value", link.role))
+        superseded: list[dict[str, Any]] = []
+        for stored in self._declared_links:
+            if (
+                stored.valid_until is None
+                and stored.entity_id == link.entity_id
+                and str(stored.target_kind) == kind
+                and str(stored.target_id) == link.target_id
+                and str(getattr(stored.role, "value", stored.role)) == role
+            ):
+                return {
+                    "link": stored.model_dump(mode="json"),
+                    "created": False,
+                    "superseded": [],
+                }
+        kept: list[Any] = []
+        from datetime import timedelta
+
+        valid_from = link.valid_from
+        for stored in self._declared_links:
+            if (
+                stored.entity_id == link.entity_id
+                and str(stored.target_kind) == kind
+                and str(stored.target_id) == link.target_id
+                and stored.valid_until is None
+            ):
+                # Mirror the real store: the old row is closed strictly after
+                # it started, and the replacement begins where it ends (the
+                # primary key includes ``valid_from``, not the role).
+                until = max(link.valid_from, stored.valid_from + timedelta(microseconds=1))
+                closed = stored.model_copy(update={"valid_until": until})
+                superseded.append(closed.model_dump(mode="json"))
+                kept.append(closed)
+                if until > valid_from:
+                    valid_from = until
+            else:
+                kept.append(stored)
+        if valid_from != link.valid_from:
+            link = link.model_copy(update={"valid_from": valid_from})
+        kept.append(link)
+        self._declared_links[:] = kept
+        return {
+            "link": link.model_dump(mode="json"),
+            "created": True,
+            "superseded": superseded,
+        }
+
+    def declare_mapping_edge(self, payload: Any) -> dict[str, Any]:
+        """Deterministic ``POST /mapping-edges`` over declared stub devices."""
+        from ..api.facade import Conflict as ConflictError
+        from ..api.facade import NotFound as NotFoundError
+        from ..api.facade import UnprocessableRequest
+        from ..devices.declarations import (
+            mapping_edge_from_payload,
+            mapping_edge_id_for,
+            same_mapping_declaration,
+        )
+
+        try:
+            declaration = mapping_edge_from_payload(payload, now=self._stub_now())
+        except ValueError as exc:
+            raise UnprocessableRequest(str(exc)) from exc
+        fields = declaration.fields
+        kind = str(fields["subject_kind"])
+        subject = str(fields["subject_id"])
+        endpoint = str(fields["endpoint_id"])
+        if kind != "device" or subject not in self._declared_devices:
+            raise NotFoundError(f"no {kind} {subject!r} to map")
+        candidate = declaration.edge("pending")
+        for stored in self._declared_mapping_edges.values():
+            if (
+                str(stored.subject_kind) == kind
+                and str(stored.subject_id) == subject
+                and str(stored.endpoint_id) == endpoint
+            ):
+                if same_mapping_declaration(stored, candidate):
+                    return {
+                        "edge": stored.model_dump(mode="json"),
+                        "mapping_version_id": f"map-{self._declared_mapping_sequence + 1}",
+                        "created": False,
+                        "promoted": True,
+                    }
+                raise ConflictError(
+                    f"{kind} {subject!r} is already mapped to {endpoint!r} with different fields"
+                )
+        edge_id = mapping_edge_id_for(kind, subject, endpoint, taken=set(self._declared_mapping_edges))
+        edge = declaration.edge(edge_id)
+        self._declared_mapping_edges[edge_id] = edge
+        self._declared_mapping_sequence += 1
+        return {
+            "edge": edge.model_dump(mode="json"),
+            "mapping_version_id": f"map-{self._declared_mapping_sequence + 1}",
+            "created": True,
+            "promoted": bool(declaration.promote),
+        }
+
+
 
 __all__ = [
     "ENGINE_VERSION",
+    "Conflict",
     "EngineFacade",
     "FacadeUnavailable",
     "InvalidRequest",

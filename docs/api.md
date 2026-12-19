@@ -4,7 +4,7 @@ Reference for the HTTP surface exposed by `engine/wattmosaic_engine/api/`.
 This is the interface the Home Assistant integration and any operator tooling use.
 
 - **Base path:** `/api/v1`
-- **Contract version:** `1.6.0` (`wattmosaic_engine.CONTRACT_VERSION`)
+- **Contract version:** `4.1.0` (`wattmosaic_engine.CONTRACT_VERSION`)
 - **Transport:** HTTP/1.1, JSON (`application/json`) except `/metrics`
   (`text/plain; charset=utf-8`)
 - **Bind:** `127.0.0.1:8787` by default (`WM_API_HOST` / `WM_API_PORT`); port `0`
@@ -29,7 +29,7 @@ loopback-only deployments). A missing or wrong token yields:
 
 ```http
 HTTP/1.1 401 Unauthorized
-X-WattMosaic-Contract-Version: 1.6.0
+X-WattMosaic-Contract-Version: 4.1.0
 Content-Type: application/json
 
 {"error": "unauthorized", "detail": "missing or invalid X-API-Token", "retryable": false}
@@ -47,7 +47,9 @@ All failures — 4xx and 5xx — return the same shape:
 
 | Status | `error` | When |
 | --- | --- | --- |
-| 400 | `bad_request` | Malformed JSON body, schema validation failure, semantically invalid topology. **HTTP 422 is never returned.** |
+| 400 | `bad_request` | Missing or malformed JSON body; schema validation failure on legacy routes (`/commands`, topology and audit routes). |
+| 409 | `conflict` | A declaration contradicts an existing record (different fields under the same `device_id`, or a mapping for a subject/endpoint already mapped). |
+| 422 | `unprocessable_entity` | A parsed JSON object that is not a valid declaration, on the declarative write routes only (`POST /physical-devices`, `/entity-links`, `/mapping-edges`). |
 | 401 | `unauthorized` | Missing/invalid `X-API-Token`. |
 | 404 | `not_found` | Unknown route, or a facade method returned `None` (e.g. unknown `device_id`). |
 | 405 | `method_not_allowed` | Wrong HTTP method for a known path. |
@@ -62,7 +64,12 @@ fixed.
 
 ### Validation errors
 
-Request bodies are parsed and validated with pydantic, then mapped to HTTP 400:
+Request bodies are parsed and validated with pydantic. Declarative write routes
+(`POST /physical-devices`, `POST /entity-links`, `POST /mapping-edges`) answer
+**422** for a parsed object that violates the contract; every other route
+(including `/commands`) keeps mapping validation failures to **400**. A body
+that is not JSON at all, or is not a JSON object on a declaration route, is
+**400**.
 
 ```bash
 curl -sS -X POST http://127.0.0.1:8787/api/v1/commands \
@@ -72,7 +79,7 @@ curl -sS -X POST http://127.0.0.1:8787/api/v1/commands \
 
 ```http
 HTTP/1.1 400 Bad Request
-X-WattMosaic-Contract-Version: 1.6.0
+X-WattMosaic-Contract-Version: 4.1.0
 
 {"error": "bad_request", "detail": "[{\"type\":\"literal_error\",\"loc\":[\"command\"],...}]", "retryable": false}
 ```
@@ -89,8 +96,8 @@ Liveness/readiness without touching the inference path. `status` is one of
 ```json
 {
   "status": "ok",
-  "contract_version": "1.6.0",
-  "engine_version": "<version>",
+  "contract_version": "4.1.0",
+  "engine_version": "0.3.0-dev.7",
   "database": "ok",
   "ha_connected": true,
   "ha_last_event_at": "2026-11-05T23:40:45.916958+00:00",
@@ -138,8 +145,8 @@ Operational summary: engine, database, ingestion and inference counters.
 ```json
 {
   "status": "ok",
-  "contract_version": "1.6.0",
-  "engine_version": "<version>",
+  "contract_version": "4.1.0",
+  "engine_version": "0.3.0-dev.7",
   "started_at": "2026-11-05T23:39:59.100000+00:00",
   "uptime_seconds": 128.4,
   "ha_connected": true,
@@ -748,7 +755,7 @@ Model versions available for a device, with the currently active one.
 ### 3.14 `POST /commands`
 
 Sends a `ServiceCommand`. The body is validated; unknown commands or fields are
-`400`, never `422`.
+`400`, never `422` (this route is not a declarative write route).
 
 ```json
 {
@@ -820,7 +827,7 @@ wattmosaic_queue_depth 0
 wattmosaic_uptime_seconds 132.6
 # HELP wattmosaic_contract_info Contract version
 # TYPE wattmosaic_contract_info gauge
-wattmosaic_contract_info{version="1.6.0",engine="<version>"} 1
+wattmosaic_contract_info{version="4.1.0",engine="0.3.0-dev.7"} 1
 ```
 
 Metrics must never fail a scrape: if the backend cannot produce them, a
@@ -926,7 +933,7 @@ replay the chain in the order it happened (`database.py:671`, `api/server.py:570
     "device_id": "dev_fridge",
     "timestamp": "2026-11-13T12:00:00+00:00",
     "algorithm_version": "disagg@2.0",
-    "contract_version": "1.6.0",
+    "contract_version": "4.1.0",
     "topology_version": 1,
     "revision": 1,
     "previous_record_id": null,
@@ -1066,11 +1073,100 @@ The five routes above (`/circuits`, `/relations`, `/devices/{id}/records`,
    `X-WattMosaic-Contract-Version` (`test_audit_api_e2e.py:282`).
 
 Bad numeric query parameters are transported as `400` with
-`{"error": "bad_request", "detail": …}`; `422` is never exposed.
+`{"error": "bad_request", "detail": …}`; this audit surface never answers `422`.
+
+### 3.23 `POST /physical-devices`
+
+Declare a physical device (append-only). The body is validated by the
+contract; a create answers **201** with `{"device": {...}, "created": true}`.
+
+```json
+{"device_id": "pd_toaster", "name": "Toaster"}
+```
+
+`device_id` is optional (an omitted id generates a `pd_<ULID>`); `origin`
+defaults to `"user"`, and `created_at` is server-owned. Repeating the identical
+declaration (explicit `device_id`, same fields) is an idempotent **201** replay
+with `"created": false` and the stored row. A *different* declaration under an
+existing `device_id` answers **409** `conflict`; nothing is overwritten.
+Unknown keys, invalid enum values or missing required fields are **422**
+`unprocessable_entity`.
+
+### 3.24 `POST /entity-links`
+
+Declare that an HA entity drives a device or component target (append-only,
+contiguous supersession for same-target role changes).
+
+```json
+{
+  "entity_id": "switch.kettle",
+  "target_kind": "device",
+  "target_id": "pd_kettle",
+  "role": "load_state"
+}
+```
+
+`target_kind` is `device` or `component`; `role` defaults to `"load_state"`;
+`declared_by` defaults to `"user"`. Response (`201`):
+
+```json
+{
+  "link": {"entity_id": "switch.kettle", "target_kind": "device", "target_id": "pd_kettle",
+           "role": "power_measurement", "valid_from": "…", "valid_until": null, "declared_by": "user"},
+  "created": true,
+  "superseded": []
+}
+```
+
+- **201** — created, or an idempotent replay (`"created": false`, `"superseded": []`).
+- **201 with `superseded`** — a same-entity, same-target declaration with a
+  different role closes the old open row at the replacement's `valid_from`
+  (keeping it in history) and appends the new row; `superseded` lists the
+  closed rows.
+- **404** — the target device/component is unknown (`not_found`).
+- **422** — invalid role, missing field or unknown key (`unprocessable_entity`).
+- **400** — missing/malformed or non-object JSON.
+
+### 3.25 `POST /mapping-edges`
+
+Declare a mapping edge between a subject (device, component or unknown
+profile) and a measurement endpoint. A new declaration appends a candidate
+mapping version; `promote: true` activates it.
+
+```json
+{
+  "subject_kind": "device",
+  "subject_id": "pd_kettle",
+  "endpoint_id": "ct_kettle",
+  "observability": "direct",
+  "promote": true
+}
+```
+
+- **201** — `{"edge": {...}, "mapping_version_id": "map-N", "created": true, "promoted": true}`.
+  `promote` defaults to `false`; an explicit `lifecycle` is also accepted
+  (defaults to `candidate`, or `confirmed` with `promote: true`).
+- **201 replay** — an identical open declaration returns the stored edge and
+  version with `"created": false`; a replay with `promote: true` promotes that
+  version if it is not already active (`"promoted": true`).
+- **201 new edge after closed history** — if a prior edge for the same
+  subject/endpoint was retired (`valid_until` set), a differing declaration is
+  stored under a fresh id (`…#2`) and never rewrites the old row.
+- **409** — an open edge for the same subject/endpoint exists with differing
+  fields (`conflict`).
+- **404** — unknown endpoint, subject device/component, or unknown profile.
+- **422** — missing `observability`, invalid observability/lifecycle,
+  caller-supplied `mapping_edge_id`, non-boolean `promote`, non-object
+  `evidence`, or `valid_until <= valid_from`.
+- **400** — missing/malformed or non-object JSON.
+
+The three declarative write routes (and all routes) require `X-API-Token` when
+a token is configured (**401** otherwise).
+
 
 ## 4. Versioning
 
-`CONTRACT_VERSION` (`1.6.0`) follows semantic versioning:
+`CONTRACT_VERSION` (`4.1.0`) follows semantic versioning:
 
 | Change | Version bump |
 | --- | --- |
@@ -1095,8 +1191,10 @@ tolerate a higher minor/patch (extra fields are additive).
   second call is a no-op.
 - **Ephemeral ports:** construct with `port=0` for tests; `server.port` is
   updated to the actually bound port after `start()`.
-- **Read-only:** the HTTP API exposes no endpoint that can actuate a Home
-  Assistant device. Commands control the *engine's* learning lifecycle only.
+- **Read-only toward Home Assistant:** the HTTP API exposes no endpoint that
+  can actuate a Home Assistant device. Commands control the *engine's* learning
+  lifecycle only; the declarative write routes (§3.23–§3.25) record the user's
+  own topology/device declarations in the engine's database.
 
 ## 6. Minimal client example
 

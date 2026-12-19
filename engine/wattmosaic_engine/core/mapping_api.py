@@ -1,22 +1,39 @@
-"""Mapping-matrix facade: the v2 matrix read path and its drill-downs.
+"""Mapping-matrix facade: the v2 matrix read path, its drill-downs and the
+declarative mapping-edge write.
 
 Owned by M3 after X03 (matrix API).  The legacy ``mapping_matrix()`` bulk
 projection is kept for ``/mapping`` (which stays until Z1); the new
 ``matrix_*`` methods serve ``/matrix`` and the HB §19.4 drill-downs from the
 materialised sparse view on a reader connection (``mapping/service.py``).
+
+``POST /mapping-edges`` is the declarative write.  It is append-only: the
+declaration is validated by the pure builder, the endpoint and subject must
+already exist, an identical replay returns the stored edge, and a contradicting
+declaration is a 409.  A new edge is added under a never-used id and becomes a
+new *candidate* mapping version; the body may ask for that version to be
+promoted, which is the only way a declaration becomes current.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from ..api.facade import maybe_await
+from ..api.facade import Conflict, NotFound, UnprocessableRequest, maybe_await
+from ..contracts import MappingEdge
+from ..devices.declarations import (
+    MappingEdgeDeclaration,
+    mapping_edge_from_payload,
+    mapping_edge_id_for,
+    same_mapping_declaration,
+)
 from ..mapping.service import (
     MatrixFilters,
     MatrixService,
     SqliteCellSource,
 )
+from ..versioning.service import VersionConflictError, _map_edge_contract
 
 
 class MappingApiMixin:
@@ -289,3 +306,238 @@ class MappingApiMixin:
 
     def matrix_row_detail(self, row_id: str) -> Any:
         return self._matrix_service().row_detail(row_id)
+
+    # -- declarative writes (POST /mapping-edges) --------------------------- #
+
+    def declare_mapping_edge(self, payload: Any) -> dict[str, Any]:
+        """Declare one subject↔reader mapping edge (append-only, 201).
+
+        The declaration is validated by :func:`mapping_edge_from_payload`; the
+        endpoint and the subject must already exist (404 otherwise), because a
+        mapping edge to something nobody declared would be invented evidence.
+
+        Semantics, all append-only:
+
+        * an identical declaration already stored for that subject and endpoint
+          is an idempotent replay -- the stored edge is returned and no version
+          is appended.  Every version is searched, not only the active one: a
+          client that repeats a declaration before (or after) it was promoted
+          must not append a duplicate edge row;
+        * a *different* declaration for the same subject and endpoint is a 409:
+          a second writer must not silently replace a mapping;
+        * otherwise the edge is stored under a never-used id and becomes a new
+          *candidate* mapping version that carries every untouched active edge
+          forward.  It is promoted only when the body asked for it (``promote``).
+        """
+        declaration = self._mapping_declaration(payload)
+        versions = self._mapping_version_service()
+        active_id = versions.mapping_version_id()
+        active_edges = self._active_mapping_edges(active_id)
+
+        replay = self._mapping_replay(declaration, active_id)
+        if replay is not None:
+            stored, version_id, active = replay
+            if declaration.promote and not active:
+                # The declaration is already stored but its version is not
+                # current, and the caller asked for it to be.  Promote that very
+                # version (no new edge row, no duplicate version); a stale parent
+                # is an honest 409 rather than a silent supersede.
+                try:
+                    versions.promote_mapping(version_id, "declared mapping edge")
+                except VersionConflictError as exc:
+                    raise Conflict(str(exc)) from exc
+                active = True
+            return {
+                "edge": stored.model_dump(mode="json"),
+                "mapping_version_id": version_id,
+                "created": False,
+                "promoted": active,
+            }
+
+        self._require_mapping_targets(declaration)
+        edge = declaration.edge(self._new_mapping_edge_id(declaration))
+
+        carried_ids = [
+            str(stored.mapping_edge_id)
+            for stored in active_edges
+            if not (
+                str(stored.subject_kind) == edge.subject_kind
+                and str(stored.subject_id) == edge.subject_id
+                and str(stored.endpoint_id) == edge.endpoint_id
+            )
+        ]
+        try:
+            versions.declare_mapping_edge_row(edge)
+            version_id = versions.propose_mapping_ids([*carried_ids, edge.mapping_edge_id], None)
+        except ValueError as exc:  # pragma: no cover - contract already validated
+            raise UnprocessableRequest(str(exc)) from exc
+        promoted = False
+        if declaration.promote:
+            try:
+                versions.promote_mapping(version_id, "declared mapping edge")
+            except VersionConflictError as exc:
+                raise Conflict(str(exc)) from exc
+            promoted = True
+        return {
+            "edge": edge.model_dump(mode="json"),
+            "mapping_version_id": version_id,
+            "created": True,
+            "promoted": promoted,
+        }
+
+    def _mapping_declaration(self, payload: Any) -> MappingEdgeDeclaration:
+        clock = getattr(self, "_clock", None)
+        if callable(clock):
+            now = clock()
+        else:
+            from ..contracts import utcnow
+
+            now = utcnow()
+        try:
+            return mapping_edge_from_payload(payload, now=now)
+        except ValueError as exc:  # pydantic's ValidationError subclasses ValueError
+            raise UnprocessableRequest(str(exc)) from exc
+
+    def _mapping_version_service(self) -> Any:
+        """The engine's D1 service, wired lazily when the runtime has not run.
+
+        Production wiring builds it in ``_wire_v3_services``; a facade driven
+        directly (tests, tooling) gets the same composition here, so the write
+        path never depends on the three-loop runtime having started.
+        """
+        versions = getattr(self, "version_service", None)
+        if versions is not None:
+            return versions
+        self._wire_v3_services()
+        versions = getattr(self, "version_service", None)
+        if versions is None:  # pragma: no cover - _wire_v3_services always builds one
+            raise Conflict("the mapping version service is unavailable")
+        return versions
+
+    @staticmethod
+    def _mapping_edge_id(edge: MappingEdge) -> str:
+        """The store-assigned id a validated declaration edge carries."""
+        return str(edge.mapping_edge_id)
+
+    def _active_mapping_edges(self, version_id: str) -> list[Any]:
+        """The active mapping version's edges as contracts (never invented)."""
+        try:
+            rows = self.db.repos.mapping.mapping_edges(version_id)
+        except Exception:  # noqa: BLE001 - a missing S15 source has no edges
+            return []
+        edges: list[Any] = []
+        for row in rows:
+            try:
+                edges.append(_map_edge_contract(dict(row)))
+            except Exception:  # noqa: BLE001 - a malformed row is not evidence
+                continue
+        return edges
+
+    def _mapping_replay(
+        self, declaration: MappingEdgeDeclaration, active_id: str
+    ) -> tuple[Any, str, bool] | None:
+        """The stored edge an identical declaration replays, or ``None``.
+
+        Every stored version is searched, not only the active one: a client that
+        repeats a declaration before it was promoted (the HA state-link sync
+        re-posts on every restart) must not append a second edge row for the same
+        subject and endpoint.  A matching edge is returned with the version that
+        holds it and whether that version is the active one.
+
+        A declaration that *contradicts* a stored edge for the same subject and
+        endpoint raises :class:`Conflict`; a declaration for a different pair is
+        new.  The id is assigned by the service, so the comparison ignores it.
+        """
+        fields = declaration.fields
+        candidate = declaration.edge("pending")
+        stored = self._stored_mapping_edges()
+        matches = [
+            edge
+            for edge in stored
+            if str(edge.subject_kind) == candidate.subject_kind
+            and str(edge.subject_id) == candidate.subject_id
+            and str(edge.endpoint_id) == candidate.endpoint_id
+        ]
+        for edge in sorted(matches, key=lambda item: item.valid_from, reverse=True):
+            if same_mapping_declaration(
+                edge, candidate, compare_lifecycle=declaration.lifecycle_explicit
+            ):
+                version_id = self._version_holding(edge.mapping_edge_id)
+                return edge, version_id, version_id == active_id
+        # Only a *still-valid* stored edge contradicts the declaration.  A closed
+        # edge (``valid_until`` set) is history: re-declaring the pair with new
+        # fields appends new evidence instead of rewriting or being refused.
+        if any(edge.valid_until is None for edge in matches):
+            raise Conflict(
+                f"{fields['subject_kind']} {fields['subject_id']!r} is already mapped to "
+                f"{fields['endpoint_id']!r} with different fields"
+            )
+        return None
+
+    def _stored_mapping_edges(self) -> list[Any]:
+        """Every stored mapping edge row as a contract (all versions)."""
+        try:
+            rows = self.db.repos.mapping.mapping_edges_all()
+        except Exception:  # noqa: BLE001 - a missing S15 source has no edges
+            return []
+        edges: list[Any] = []
+        for row in rows:
+            try:
+                edges.append(_map_edge_contract(dict(row)))
+            except Exception:  # noqa: BLE001 - a malformed row is not evidence
+                continue
+        return edges
+
+    def _version_holding(self, mapping_edge_id: str) -> str:
+        """The newest version that references ``mapping_edge_id``."""
+        try:
+            versions = self.db.repos.mapping.mapping_versions()
+        except Exception:  # noqa: BLE001 - no S15 source: nothing holds it
+            return ""
+        holder = ""
+        for row in versions:
+            try:
+                ids = json.loads(row.get("mapping_edge_ids_json") or "[]")
+            except (TypeError, ValueError):
+                continue
+            if str(mapping_edge_id) in {str(edge_id) for edge_id in ids}:
+                holder = str(row.get("version_id") or holder)
+        return holder
+
+    def _require_mapping_targets(self, declaration: MappingEdgeDeclaration) -> None:
+        """404 when the endpoint or the declared subject does not exist."""
+        fields = declaration.fields
+        endpoint_id = str(fields["endpoint_id"])
+        subject_kind = str(fields["subject_kind"])
+        subject_id = str(fields["subject_id"])
+        if self.db.repos.entities.get_endpoint(endpoint_id) is None:
+            raise NotFound(f"no endpoint {endpoint_id!r} to map {subject_id!r} to")
+        if subject_kind == "device":
+            exists = self.db.repos.entities.get_device(subject_id) is not None
+        elif subject_kind == "component":
+            exists = any(
+                str(row["component_id"]) == subject_id
+                for row in self.db.repos.entities.components()
+            )
+        else:  # unknown_profile
+            exists = any(
+                str(row["profile_id"]) == subject_id
+                for row in self.db.repos.residual.profiles()
+            )
+        if not exists:
+            raise NotFound(f"no {subject_kind} {subject_id!r} to map")
+
+    def _new_mapping_edge_id(self, declaration: MappingEdgeDeclaration) -> str:
+        """A deterministic id that no stored mapping edge already uses."""
+        fields = declaration.fields
+        try:
+            taken = self.db.repos.mapping.mapping_edge_ids()
+        except Exception:  # noqa: BLE001 - no S15 source: nothing is taken
+            taken = set()
+        return mapping_edge_id_for(
+            str(fields["subject_kind"]),
+            str(fields["subject_id"]),
+            str(fields["endpoint_id"]),
+            taken=taken,
+        )
+

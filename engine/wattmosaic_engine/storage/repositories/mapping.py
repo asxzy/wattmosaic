@@ -168,6 +168,51 @@ class MappingRepository(Repository):
             row["evidence"] = json.loads(row.pop("evidence_json") or "{}")
         return out
 
+    def mapping_versions(self) -> list[dict[str, Any]]:
+        """Every mapping version row, oldest first (append-only history).
+
+        The declaration surface uses this to answer "is this declaration already
+        in a version, and is that version active?" without duplicating the
+        versioning service's private queries.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT version_id, number, parent_version_id, mapping_edge_ids_json, "
+                "status, change_event_id, created_at, digest FROM mapping_versions "
+                "ORDER BY number"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def mapping_edges_all(self) -> list[dict[str, Any]]:
+        """Every stored mapping edge row, across every version (append-only).
+
+        The declaration replay check searches all rows, not only the active
+        version's edge list: a client repeating a declaration before it has
+        been promoted must find the stored edge rather than append a second
+        row for the same subject and endpoint.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM mapping_edges ORDER BY mapping_edge_id"
+            ).fetchall()
+        out = [dict(row) for row in rows]
+        for row in out:
+            row["evidence"] = json.loads(row.pop("evidence_json") or "{}")
+        return out
+
+    def mapping_edge_ids(self) -> set[str]:
+        """Every ``mapping_edge_id`` the table holds (retired rows included).
+
+        A declarative write allocates its own append-only id and must never
+        reuse one, because the versioning service stores an edge with
+        ``INSERT OR REPLACE``: a collision would rewrite another writer's
+        evidence row.  Reading the whole id set is one indexed scan of a small
+        table and is what makes the allocation collision-free.
+        """
+        with self._lock:
+            rows = self._conn.execute("SELECT mapping_edge_id FROM mapping_edges").fetchall()
+        return {str(row[0]) for row in rows}
+
     def active_mapping_version_id(self) -> str:
         """The active mapping version id, falling back to the backfilled "map-1"."""
         with self._lock:
