@@ -1060,7 +1060,22 @@ stable across calls. The retained set is bounded by
 `DEFAULT_VERDICT_HISTORY = 512` (`audit.py:93`) — this is the last few minutes of
 analysis, not all history.
 
-### 3.22 `GET /samples`
+### 3.22 Read-only audit surface: shared rules
+
+The five routes above (`/circuits`, `/relations`, `/devices/{id}/records`,
+`/residuals`, `/isolation`) share three properties:
+
+1. **Read-only.** None triggers analysis or a write (`api/server.py:718`), so a
+   UI refresh cannot become an unbounded operation on the event loop.
+2. **`503` without a facade.** `NullFacade` has no audit methods, so each route
+   answers `503` rather than an empty `200` (`test_audit_api_e2e.py:328`).
+3. **Contract header preserved.** Every response, including these, carries
+   `X-WattMosaic-Contract-Version` (`test_audit_api_e2e.py:282`).
+
+Bad numeric query parameters are transported as `400` with
+`{"error": "bad_request", "detail": …}`; this audit surface never answers `422`.
+
+### 3.23 `GET /samples`
 
 Raw reader samples stored in `ct_samples`, **oldest first**
 (`api/routes/samples.py`, `core/debug_api.py`). This is the raw-capture read the
@@ -1127,22 +1142,7 @@ timestamp, a malformed `limit`, or `since` after `until` is `400 bad_request`.
   `idx_ct_samples_ct_observed`) let it stop at `limit` instead of sorting the
   whole capture horizon.
 
-### 3.23 Read-only audit surface: shared rules
-
-The five routes above (`/circuits`, `/relations`, `/devices/{id}/records`,
-`/residuals`, `/isolation`) share three properties:
-
-1. **Read-only.** None triggers analysis or a write (`api/server.py:718`), so a
-   UI refresh cannot become an unbounded operation on the event loop.
-2. **`503` without a facade.** `NullFacade` has no audit methods, so each route
-   answers `503` rather than an empty `200` (`test_audit_api_e2e.py:328`).
-3. **Contract header preserved.** Every response, including these, carries
-   `X-WattMosaic-Contract-Version` (`test_audit_api_e2e.py:282`).
-
-Bad numeric query parameters are transported as `400` with
-`{"error": "bad_request", "detail": …}`; this audit surface never answers `422`.
-
-### 3.23 `POST /physical-devices`
+### 3.24 `POST /physical-devices`
 
 Declare a physical device (append-only). The body is validated by the
 contract; a create answers **201** with `{"device": {...}, "created": true}`.
@@ -1159,7 +1159,7 @@ existing `device_id` answers **409** `conflict`; nothing is overwritten.
 Unknown keys, invalid enum values or missing required fields are **422**
 `unprocessable_entity`.
 
-### 3.24 `POST /entity-links`
+### 3.25 `POST /entity-links`
 
 Declare that an HA entity drives a device or component target (append-only,
 contiguous supersession for same-target role changes).
@@ -1194,7 +1194,7 @@ contiguous supersession for same-target role changes).
 - **422** — invalid role, missing field or unknown key (`unprocessable_entity`).
 - **400** — missing/malformed or non-object JSON.
 
-### 3.25 `POST /mapping-edges`
+### 3.26 `POST /mapping-edges`
 
 Declare a mapping edge between a subject (device, component or unknown
 profile) and a measurement endpoint. A new declaration appends a candidate
@@ -1260,7 +1260,7 @@ tolerate a higher minor/patch (extra fields are additive).
   updated to the actually bound port after `start()`.
 - **Read-only toward Home Assistant:** the HTTP API exposes no endpoint that
   can actuate a Home Assistant device. Commands control the *engine's* learning
-  lifecycle only; the declarative write routes (§3.23–§3.25) record the user's
+  lifecycle only; the declarative write routes (§3.24–§3.26) record the user's
   own topology/device declarations in the engine's database.
 
 ## 6. Minimal client example
