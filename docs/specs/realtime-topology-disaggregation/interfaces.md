@@ -590,6 +590,7 @@ class MatrixUpdater(Protocol):                         # M2
 | `GET /devices/{id}/records` | I6 | `EventInferenceRecord[]` (paged) |
 | `GET /groups`, `GET /groups/{id}` | D4 | `DeviceGroupEstimate` |
 | `GET /events?status=&since=` / `GET /events/{group_id}` | I6 | `EventGroup` + record revisions |
+| `GET /samples?reader_id=&since=&until=&limit=` | I6/storage | raw `ReaderMeasurement[]` in a window, oldest first, plus `raw_capture` state (ADR-0042) |
 | `GET /endpoints`, `PUT /endpoints/{id}`, `POST /endpoints/{id}/scope` | D2 | endpoints; scope confirm/reject (DEC-05/06) |
 | `POST /physical-devices` | D2 | declare a physical device: JSON object body; `201` on create and idempotent replay (`created: true/false`); `400` missing/malformed/non-object JSON; `404` not used; `409` conflicting declaration; `422` invalid declaration (unknown key, bad enum, missing field) |
 | `POST /entity-links` | D2 | declare an HA entity link: `201` on create and replay, role change appends a new row and returns the closed row(s) in `superseded`; `400` bad/non-object JSON; `404` unknown device/component target; `409` not used (same target/role replays, different role supersedes); `422` invalid role/declaration |
@@ -638,3 +639,9 @@ class MatrixUpdater(Protocol):                         # M2
 | `learning_observations` | 18 | L4 | observation_id | deterministic ids |
 | `reader_residual_series` | 19 | L3 | (reader_id, at) | old `residual_power` kept, flagged `scope_unknown` |
 | `unknown_load_profiles` | 19 | L4 | profile_id | |
+
+Migration 32 adds no table: it adds two indexes on `ct_samples`,
+`idx_ct_samples_observed(observed_at, sequence)` and
+`idx_ct_samples_ct_observed(ct_id, observed_at, sequence)`, so the observed-at
+window read in `GET /samples` stops at `limit` instead of sorting the whole
+capture horizon.

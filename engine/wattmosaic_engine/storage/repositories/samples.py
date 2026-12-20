@@ -137,6 +137,47 @@ class SamplesRepository(Repository):
             ).fetchall()
         return [self.reading_from_row(row) for row in rows]
 
+    def readings_window(
+        self,
+        reader_id: str | None = None,
+        start: datetime | None = None,
+        end: datetime | None = None,
+        limit: int = 200,
+    ) -> list[ReaderMeasurement]:
+        """Up to ``limit`` newest readings inside an optional window, oldest first.
+
+        Unlike :meth:`readings_between`, this accepts a missing reader (all
+        readers), either bound alone and a bounded row count, which is what the
+        Debug trace view needs around one event window.  Absent bounds mean no
+        bound rather than "now"; the caller chooses the window.
+
+        The order is ``observed_at DESC, sequence DESC`` because that is the
+        reader's own time axis, and it is what migration 32's indexes cover:
+        ``idx_ct_samples_observed`` for the all-reader read and
+        ``idx_ct_samples_ct_observed`` for one reader's window.  Both walk the
+        index backwards and stop at ``LIMIT``, so the read costs ``limit`` rows
+        rather than the whole capture horizon.
+        """
+        bounded = max(1, min(int(limit), 500))
+        query = "SELECT * FROM ct_samples WHERE 1=1"
+        params: list[Any] = []
+        if reader_id is not None:
+            query += " AND ct_id = ?"
+            params.append(str(reader_id))
+        if start is not None:
+            query += " AND observed_at >= ?"
+            params.append(iso(start))
+        if end is not None:
+            query += " AND observed_at <= ?"
+            params.append(iso(end))
+        query += " ORDER BY observed_at DESC, sequence DESC, id DESC LIMIT ?"
+        params.append(bounded)
+        # A bounded read may run alongside the writer (e.g. on an event
+        # window); the pooled read connection keeps it off the shared lock.
+        with self._reader() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [self.reading_from_row(row) for row in reversed(rows)]
+
     def recent_readings(
         self, reader_id: str, *, since: datetime, limit: int
     ) -> list[ReaderMeasurement]:

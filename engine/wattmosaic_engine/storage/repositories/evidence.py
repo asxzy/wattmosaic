@@ -442,6 +442,83 @@ class EvidenceRepository(Repository):
             ).fetchone()
         return None if row is None else self.group_from_row(row)
 
+    def group_revisions(self, group_id: str) -> list[EventGroup]:
+        """Every stored revision of one group, oldest revision first."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM event_groups WHERE group_id=? ORDER BY revision",
+                (str(group_id),),
+            ).fetchall()
+        return [self.group_from_row(row) for row in rows]
+
+    def members_for_group(self, group_id: str, revision: int) -> list[dict[str, Any]]:
+        """The recorded member rows of one stored group revision.
+
+        Reader rows are written by :meth:`put_group_revision` and subject rows
+        by :meth:`put_group_subjects`; both are returned with their
+        ``subject_kind`` so a reader can tell them apart without guessing.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT subject_kind, subject_id, delta_w, sigma_w, reader_id "
+                "FROM event_group_members WHERE group_id=? AND revision=? "
+                "ORDER BY subject_kind, subject_id, reader_id",
+                (str(group_id), int(revision)),
+            ).fetchall()
+        return [
+            {
+                "subject_kind": str(row["subject_kind"]),
+                "subject_id": str(row["subject_id"]),
+                "delta_w": row["delta_w"],
+                "sigma_w": row["sigma_w"],
+                "reader_id": row["reader_id"],
+            }
+            for row in rows
+        ]
+
+    def latest_groups(
+        self,
+        since: datetime | None = None,
+        status: EventGroupStatus | str | None = None,
+        *,
+        limit: int | None = 200,
+    ) -> list[EventGroup]:
+        """The newest stored revision of each group, newest group first.
+
+        :meth:`groups` returns every stored *row*, so a group with two revisions
+        occupies two slots.  A row-based ``LIMIT`` therefore silently drops
+        groups (600 groups x 2 revisions returned 500 groups for
+        ``limit=1000``), and a status filter applied to that truncated row set
+        loses older groups behind newer revisions of other groups.
+
+        Here the ``NOT EXISTS`` anti-join keeps exactly one row per group -- the
+        highest revision, sought through the ``(group_id, revision)`` primary
+        key -- and ``since``/``status`` are applied in SQL *before* the limit,
+        so ``limit`` counts groups rather than rows.  A filtered read therefore
+        reaches older groups instead of only the newest revisions.
+
+        Read-only; it decodes at most ``limit`` groups.
+        """
+        query = (
+            "SELECT * FROM event_groups g WHERE NOT EXISTS ("
+            "SELECT 1 FROM event_groups newer WHERE newer.group_id = g.group_id "
+            "AND newer.revision > g.revision)"
+        )
+        params: list[Any] = []
+        if since is not None:
+            query += " AND g.opened_at >= ?"
+            params.append(iso(since))
+        if status is not None:
+            query += " AND g.status = ?"
+            params.append(enum_value(status))
+        query += " ORDER BY g.opened_at DESC, g.group_id DESC"
+        if limit is not None:
+            query += " LIMIT ?"
+            params.append(int(limit))
+        with self._lock:
+            rows = self._conn.execute(query, params).fetchall()
+        return [self.group_from_row(row) for row in rows]
+
     def groups(
         self,
         since: datetime | None = None,
@@ -449,7 +526,11 @@ class EvidenceRepository(Repository):
         *,
         limit: int | None = None,
     ) -> list[EventGroup]:
-        """Groups, newest first, optionally filtered by opening time and status."""
+        """Groups, newest first, optionally filtered by opening time and status.
+
+        Every stored revision is a row, so one group can appear several times;
+        :meth:`latest_groups` is the per-group read the Debug view uses.
+        """
         query = "SELECT * FROM event_groups WHERE 1=1"
         params: list[Any] = []
         if since is not None:

@@ -64,6 +64,7 @@ from .core import (
     TOPOLOGY_BOOTSTRAP_WAIT_S,
     TOPOLOGY_RETRY_INTERVAL_S,
     ComponentStatus,
+    DebugApiMixin,
     DiagnosticsApiMixin,
     DiscoveryApiMixin,
     EndpointsApiMixin,
@@ -206,6 +207,7 @@ class EngineCore(
     DiscoveryApiMixin,
     EndpointsApiMixin,
     DiagnosticsApiMixin,
+    DebugApiMixin,
 ):
     """Owns runtime state and implements :class:`EngineFacade`.
 

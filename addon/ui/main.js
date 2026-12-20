@@ -14,6 +14,7 @@ import { discoverWindowSelect, runDiscovery, topologyDiscoverSlot, topologyLearn
 import { renderQuality } from './view-quality.js';
 import { renderDiagnostics } from './view-diagnostics.js';
 import { renderMatrix } from './view-matrix.js';
+import { renderDebug } from './view-debug.js';
 import { matrixContext } from './matrix-model.js';
 
 /* ---------------------------------------------------------------------- *
@@ -81,6 +82,7 @@ Object.assign(slots, {
   renderQuality,
   renderDiagnostics,
   renderMatrix,
+  renderDebug,
   residualDecompositionCard,
   mappingMatrixCard,
   groupRangesCard,

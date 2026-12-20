@@ -1075,7 +1075,74 @@ The five routes above (`/circuits`, `/relations`, `/devices/{id}/records`,
 Bad numeric query parameters are transported as `400` with
 `{"error": "bad_request", "detail": …}`; this audit surface never answers `422`.
 
-### 3.23 `POST /physical-devices`
+### 3.23 `GET /samples`
+
+Raw reader samples stored in `ct_samples`, **oldest first**
+(`api/routes/samples.py`, `core/debug_api.py`). This is the raw-capture read the
+`#/debug` view uses to show the readings behind an event window; the HA
+recorder remains the production history, so raw CT capture is off by default
+(ADR-0042).
+
+| Parameter | Default | Notes |
+| --- | --- | --- |
+| `reader_id` | all readers | exact reader id; an unknown reader is `200` + `[]` |
+| `since` | unbounded | ISO-8601 inclusive lower bound on `observed_at` (naive = UTC) |
+| `until` | unbounded | ISO-8601 inclusive upper bound on `observed_at` (naive = UTC) |
+| `limit` | `200` | integer, clamped to `1`–`500` |
+
+The `limit` keeps the **newest** rows inside the window, then the rows are
+returned oldest-first so the page can replay them in order. A malformed
+timestamp, a malformed `limit`, or `since` after `until` is `400 bad_request`.
+
+```json
+{
+  "samples": [
+    {
+      "reader_id": "ct_kitchen",
+      "observed_at": "2026-01-01T12:00:00Z",
+      "received_at": "2026-01-01T12:00:01Z",
+      "active_power_w": 412.5,
+      "current_rms_a": null,
+      "voltage_rms_v": null,
+      "reactive_power_var": null,
+      "power_factor": null,
+      "energy_wh": null,
+      "phase": "l1",
+      "leg": null,
+      "voltage_reference_v": null,
+      "measurement_type": "instantaneous",
+      "measurement_window_ms": null,
+      "calibration_version": "cal-3",
+      "measurement_basis": "ct_measured",
+      "quality_flags": [],
+      "sequence": 7
+    }
+  ],
+  "count": 1,
+  "reader_id": null,
+  "since": null,
+  "until": null,
+  "limit": 200,
+  "raw_capture": {"days": 2, "enabled": true}
+}
+```
+
+- **Absent is `null`, never `0`.** An unsupported measurement (`active_power_w`,
+  `current_rms_a`, …) stays `null` rather than being fabricated as zero
+  (HB §18).
+- **`raw_capture` is the honesty field.** With capture off the default answer is
+  `samples: []`, `count: 0`, with `{"days": 0, "enabled": false}` — an off
+  capture is not a fault. It mirrors the `raw_capture` detail in `GET /health`
+  (and `report.engine_health.raw_capture` in `GET /diagnostics`). When the
+  backend has no sample read (a bare `NullFacade`), the route still answers
+  `200` with an empty list and `raw_capture: null`.
+- **Bounded read.** The read runs off the event loop, over the pooled read
+  connection, and ordered by `observed_at DESC, sequence DESC` so the indexes
+  added in migration 32 (`idx_ct_samples_observed`,
+  `idx_ct_samples_ct_observed`) let it stop at `limit` instead of sorting the
+  whole capture horizon.
+
+### 3.24 `POST /physical-devices`
 
 Declare a physical device (append-only). The body is validated by the
 contract; a create answers **201** with `{"device": {...}, "created": true}`.
@@ -1092,7 +1159,7 @@ existing `device_id` answers **409** `conflict`; nothing is overwritten.
 Unknown keys, invalid enum values or missing required fields are **422**
 `unprocessable_entity`.
 
-### 3.24 `POST /entity-links`
+### 3.25 `POST /entity-links`
 
 Declare that an HA entity drives a device or component target (append-only,
 contiguous supersession for same-target role changes).
@@ -1127,7 +1194,7 @@ contiguous supersession for same-target role changes).
 - **422** — invalid role, missing field or unknown key (`unprocessable_entity`).
 - **400** — missing/malformed or non-object JSON.
 
-### 3.25 `POST /mapping-edges`
+### 3.26 `POST /mapping-edges`
 
 Declare a mapping edge between a subject (device, component or unknown
 profile) and a measurement endpoint. A new declaration appends a candidate
@@ -1193,7 +1260,7 @@ tolerate a higher minor/patch (extra fields are additive).
   updated to the actually bound port after `start()`.
 - **Read-only toward Home Assistant:** the HTTP API exposes no endpoint that
   can actuate a Home Assistant device. Commands control the *engine's* learning
-  lifecycle only; the declarative write routes (§3.23–§3.25) record the user's
+  lifecycle only; the declarative write routes (§3.24–§3.26) record the user's
   own topology/device declarations in the engine's database.
 
 ## 6. Minimal client example
