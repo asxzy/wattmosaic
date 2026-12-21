@@ -3002,12 +3002,19 @@ class RuntimeMixin:
         return out
 
     def _pulse_evidence_for_group(
-        self, group: EventGroup, cosampled: frozenset[frozenset[str]]
+        self,
+        group: EventGroup,
+        cosampled: frozenset[frozenset[str]],
+        view: Any | None = None,
     ) -> dict[str, dict[str, list[tuple[str, float, float]]]]:
         """child -> {co-sampled parent: [(verdict, parent_change, child_delta)]}.
 
         A confirmed single-sample pulse produces two synchronous verdicts (E6 §6).
-        Pulses are drained from the per-reader ring so each is consumed once.
+        A pulse is drained only once it was actually consumed: with no co-sampled
+        parent to judge it, it stays in the ring for a later fold (the previous
+        code drained the whole tail, so a pulse recorded before its parent had
+        enough samples was lost).  The drain is bounded by the fold's own window
+        so a pulse stamped after it is left for the fold that covers it.
         """
         out: dict[str, dict[str, list[tuple[str, float, float]]]] = {}
         if not cosampled:
@@ -3026,6 +3033,8 @@ class RuntimeMixin:
             return out
         since = min(stamps) - 120.0
         until = max(stamps) + 120.0
+        sigma_floor = float(getattr(view, "sigma_floor_w", 2.0) or 2.0)
+        edges = tuple(getattr(view, "edges", ()) or ())
         for child in readers:
             pring = self._pulse_rings.get(child)
             if pring is None:
@@ -3033,24 +3042,62 @@ class RuntimeMixin:
             pulses = [p for p in pring.peek(since=since) if p.post_t <= until]
             if not pulses:
                 continue
-            for other in self._sample_stamps:
-                if other == child or frozenset((other, child)) not in cosampled:
-                    continue
+            parents = [
+                other
+                for other in self._sample_stamps
+                if other != child and frozenset((other, child)) in cosampled
+            ]
+            if not parents:
+                # Nothing can judge this pulse yet: keep it for a later fold.
+                continue
+            for other in parents:
                 pring_other = self._sample_stamps[other]
                 pstamps, pvalues = pring_other.snapshot()
                 sigma = self.reader_state.sigma(other)
-                sigma_p = float(sigma) if sigma is not None and sigma > 0 else 1.0
+                sigma_p = float(sigma) if sigma is not None and sigma > 0 else sigma_floor
+                beta = 1.0
+                for edge in edges:
+                    if (
+                        edge.source_endpoint_id == other
+                        and edge.target_endpoint_id == child
+                        and str(getattr(edge.relation, "value", edge.relation)) == "contains"
+                        and edge.beta is not None
+                    ):
+                        beta = float(edge.beta)
+                        break
                 for pulse in pulses:
+                    # The child's monitor factor is applied exactly once, inside
+                    # ``sync_verdict``; the pulse delta is raw as reported.
                     for verdict, change, child_delta in pulse_verdicts(
-                        pulse, pstamps, pvalues, sigma_p=sigma_p
+                        pulse,
+                        pstamps,
+                        pvalues,
+                        sigma_p=sigma_p,
+                        beta=beta,
+                        sync_scale=self._pulse_factor_scale(child, pulse),
                     ):
                         if verdict == "neutral":
                             continue
                         out.setdefault(child, {}).setdefault(other, []).append(
                             (verdict, change or 0.0, child_delta)
                         )
-            pring.drain(since=since)
+            pring.drain(since=since, until=until)
         return out
+
+    def _pulse_factor_scale(self, child: str, pulse: Any) -> float:
+        """``1 / multiplier`` of the monitor factor in force at the pulse (P3)."""
+        registry = self._factor_registry_for_fold((child,))
+        if registry is None:
+            return 1.0
+        try:
+            at = datetime.fromtimestamp(float(pulse.post_t), tz=UTC)
+            resolution = registry.resolve(child, at)
+        except Exception:  # noqa: BLE001 - unknown factor: no scaling
+            return 1.0
+        if resolution.applied_by != "monitor" or resolution.factor is None:
+            return 1.0
+        multiplier = float(resolution.factor.multiplier)
+        return 1.0 / multiplier if multiplier > 0 and multiplier != 1.0 else 1.0
 
     #: Cross-device lag: a parent on another physical device may report the step
     #: one sample later.  Start its post window one parent sample interval after
@@ -3802,7 +3849,7 @@ class RuntimeMixin:
             # Non-co-sampled pairs keep the anchored-window verdict above.
             cosampled = self._refresh_cosampled()
             sync_changes = self._sync_changes_for_group(group, cosampled)
-            pulse_evidence = self._pulse_evidence_for_group(group, cosampled)
+            pulse_evidence = self._pulse_evidence_for_group(group, cosampled, view)
             absolute = self._t5_containment_series(aligned, readers)
             # E4 §1-2: the full series analysis is built once per aligned rebuild
             # and reused (same object) by every fold until the rebuild; no pair
