@@ -3822,6 +3822,12 @@ class RuntimeMixin:
             view = self.topology_inference
             if view is None:
                 return 0
+            # Ids of the rows that already exist in the ledger *before* the
+            # inferred-duplicate merge below.  That merge appends fresh edge
+            # objects, so a set taken after it would treat them as pre-existing
+            # and never write them (E6 §4: the inferred SAME_CONDUCTOR edge was
+            # added to the in-memory ledger and silently never persisted).
+            before = {id(edge) for edge in view.edges}
             from ..electrical.topology_inference import DeltaObservation
 
             obs = DeltaObservation.from_group(group)
@@ -3892,7 +3898,6 @@ class RuntimeMixin:
             changed = 0
             # observe_group keeps untouched edges as the very same objects:
             # only new or modified ledger rows need a write.
-            before = {id(edge) for edge in view.edges}
             for edge in updated.edges:
                 if id(edge) in before:
                     continue

@@ -9,6 +9,7 @@ and treats an inferred STRUCTURAL alias like a declared one for suppression.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import numpy as np
 from wattmosaic_engine.config.settings import EngineConfig
@@ -96,3 +97,83 @@ def test_inferred_structural_alias_is_suppressed_like_a_declared_one() -> None:
         if core.background_executor is not None:
             core.background_executor.shutdown(wait=False)
         core.db.close()
+
+
+async def test_live_fold_persists_the_inferred_same_conductor_edge(tmp_path: object) -> None:
+    """E6 §4: the edge merged into the live ledger must also reach the store.
+
+    Regression: ``_fold_group_ledger`` took its "already existed" id set after
+    the inferred-duplicate merge appended the fresh edge, so the new edge was
+    never written and vanished on the next restart.
+    """
+    from pathlib import Path
+
+    from wattmosaic_engine.contracts import (
+        EventGroup,
+        EventGroupStatus,
+        ReaderDelta,
+        VersionTriple,
+    )
+    from wattmosaic_engine.electrical.sync_evidence import SampleStampRing
+
+    path = tmp_path / "live_dups.db"  # type: ignore[operator]
+    now = [T0 + timedelta(days=7)]
+    db = Database(path)
+    core = EngineCore(
+        EngineConfig(database_path=str(path), ha_token="x", api_token="x", learning_enabled=False),
+        db,
+        clock=lambda: now[0],
+    )
+    try:
+        core._wire_v3_services()  # noqa: SLF001
+        rng = np.random.default_rng(11)
+        n = 2000
+        base = 300.0 + 100.0 * np.sin(np.arange(n) / 30.0) + rng.normal(0, 2, n)
+        copy = 0.95 * base + 100.0
+        stamps = [T0 + timedelta(seconds=120 * i) for i in range(n)]
+        for index, (reader, values) in enumerate((("main", base), ("copy", copy))):
+            ring = SampleStampRing(capacity=n + 1)
+            core._sample_stamps[reader] = ring  # noqa: SLF001
+            offset = timedelta(seconds=index * 37)
+            for stamp, value in zip(stamps, values, strict=True):
+                at = stamp + offset
+                core._t5_record(reader, at, float(value))  # noqa: SLF001
+                ring.record(at.timestamp(), float(value))
+        now[0] = T0 + timedelta(days=7)
+        group = EventGroup(
+            group_id="grp-dups",
+            revision=1,
+            status=EventGroupStatus.CONFIRMED,
+            opened_at=stamps[-1],
+            closed_at=stamps[-1] + timedelta(seconds=30),
+            reader_deltas=[
+                ReaderDelta(
+                    reader_id="copy",
+                    delta_w=50.0,
+                    sigma_w=1.0,
+                    completeness="complete",
+                )
+            ],
+            versions=VersionTriple(
+                topology_version_id="topo-0", mapping_version_id="map-0", model_set_id="mset-0"
+            ),
+        )
+        changed = core._fold_group_ledger(group)  # noqa: SLF001
+        assert changed >= 1
+        stored = {
+            row["edge_id"]: row for row in db.repos.topology_v3.edges()
+        }
+        matching = [
+            row
+            for row in stored.values()
+            if str(row.get("relation")) == "same_conductor"
+        ]
+        assert len(matching) == 1
+        assert matching[0]["declared_by"] == "inference"
+        assert matching[0]["source_endpoint_id"] == "copy"
+        assert matching[0]["target_endpoint_id"] == "main"
+    finally:
+        if core.background_executor is not None:
+            core.background_executor.shutdown(wait=False)
+        core.db.close()
+
