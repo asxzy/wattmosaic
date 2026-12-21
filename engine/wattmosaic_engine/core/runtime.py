@@ -3411,9 +3411,48 @@ class RuntimeMixin:
         ]
         if not fresh:
             return view
+        blocked = self._blocked_duplicate_pairs()
+        if blocked:
+            fresh = [
+                edge
+                for edge in fresh
+                if frozenset((edge.source_endpoint_id, edge.target_endpoint_id)) not in blocked
+            ]
+        if not fresh:
+            return view
         from dataclasses import replace as _replace
 
         return _replace(view, edges=(*view.edges, *fresh))
+
+    def _blocked_duplicate_pairs(self) -> frozenset[frozenset[str]]:
+        """SAME_CONDUCTOR pairs a stored row already says are not wanted.
+
+        A user declaration, a pin, a rejection or a closed row is user authority
+        (DEC-10): the detector re-emits the pair from the same two series, so
+        without this the merge below would re-add a rejected duplicate and the
+        fold's write would overwrite the REJECTED row with a fresh CANDIDATE.
+        """
+        blocked: set[frozenset[str]] = set()
+        try:
+            rows = self.db.repos.topology_v3.edges()
+        except Exception:  # noqa: BLE001 - unreadable store: no suppression known
+            return frozenset()
+        for row in rows:
+            if str(row.get("relation")) != "same_conductor":
+                continue
+            if (
+                str(row.get("declared_by")) == "inference"
+                and not row.get("pinned")
+                and row.get("valid_until") is None
+                and str(row.get("lifecycle")) not in ("rejected", "retired")
+            ):
+                continue
+            blocked.add(
+                frozenset(
+                    (str(row.get("source_endpoint_id")), str(row.get("target_endpoint_id")))
+                )
+            )
+        return frozenset(blocked)
 
     def _inferred_alias_constraints(
         self, view: Any

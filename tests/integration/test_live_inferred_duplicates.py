@@ -203,3 +203,36 @@ def test_detector_failure_does_not_start_the_hourly_window(monkeypatch: Any) -> 
         if core.background_executor is not None:
             core.background_executor.shutdown(wait=False)
         core.db.close()
+
+
+def test_rejected_inferred_duplicate_is_not_reemitted_by_the_merge() -> None:
+    from wattmosaic_engine.contracts import EdgeEvidence, TopologyEdgeV3
+
+    core = _core()
+    try:
+        edge = TopologyEdgeV3(
+            edge_id="te-inf-same::copy::main",
+            relation=RelationType.SAME_CONDUCTOR,
+            source_endpoint_id="copy",
+            target_endpoint_id="main",
+            lifecycle=TopologyEdgeState.REJECTED,
+            declared_by="inference",
+            evidence=EdgeEvidence(),
+            valid_from=T0,
+            valid_until=T0 + timedelta(hours=1),
+            pinned=False,
+        )
+        core.db.repos.topology_v3.upsert_edge(edge)
+        cached = edge.model_copy(
+            update={"lifecycle": TopologyEdgeState.CANDIDATE, "valid_until": None}
+        )
+        core._t5_inferred_duplicates = (cached,)  # noqa: SLF001
+        merged = core._merge_inferred_duplicate_edges(core.topology_inference)  # noqa: SLF001
+        assert not any(
+            str(getattr(e.relation, "value", e.relation)) == "same_conductor"
+            for e in merged.edges
+        )
+    finally:
+        if core.background_executor is not None:
+            core.background_executor.shutdown(wait=False)
+        core.db.close()
