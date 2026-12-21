@@ -177,3 +177,29 @@ async def test_live_fold_persists_the_inferred_same_conductor_edge(tmp_path: obj
             core.background_executor.shutdown(wait=False)
         core.db.close()
 
+
+
+def test_detector_failure_does_not_start_the_hourly_window(monkeypatch: Any) -> None:
+    from wattmosaic_engine.electrical import topology_inference as ti
+
+    core = _core([T0])
+    try:
+        calls = {"n": 0}
+        real = ti.detect_inferred_duplicates
+
+        def flaky(series, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("boom")
+            return real({"main": [1.0] * 10, "copy": [1.0] * 10}, **kwargs)
+
+        monkeypatch.setattr(ti, "detect_inferred_duplicates", flaky)
+        aligned = {"main": [1.0] * 10, "copy": [1.0] * 10}
+        core._maybe_cache_inferred_duplicates(aligned)  # noqa: SLF001
+        assert calls["n"] == 1
+        core._maybe_cache_inferred_duplicates(aligned)  # noqa: SLF001
+        assert calls["n"] == 2
+    finally:
+        if core.background_executor is not None:
+            core.background_executor.shutdown(wait=False)
+        core.db.close()

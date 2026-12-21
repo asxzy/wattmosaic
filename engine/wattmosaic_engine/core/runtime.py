@@ -3374,7 +3374,6 @@ class RuntimeMixin:
         last = getattr(self, "_last_inferred_duplicates_at", None)
         if last is not None and 0.0 <= (now - last).total_seconds() < self._DUP_INFER_EVERY_S:
             return
-        self._last_inferred_duplicates_at = now
         from ..electrical.topology_inference import detect_inferred_duplicates
 
         stamps = {reader: ring.stamps() for reader, ring in self._sample_stamps.items()}
@@ -3382,7 +3381,12 @@ class RuntimeMixin:
             series = {reader: list(values) for reader, values in aligned.items()}
             edges = detect_inferred_duplicates(series, timestamps=stamps, at=self._clock())
         except Exception:  # noqa: BLE001 - a detector failure must not abort the fold
-            edges = []
+            # Do not start the hourly window on a failure: the next aligned
+            # rebuild should retry instead of waiting an hour.
+            return
+        # Only a successful run counts: a single detector failure used to skip
+        # inference for the whole interval.
+        self._last_inferred_duplicates_at = now
         declared = self._declared_topology_constraints()[0]
         self._t5_inferred_duplicates = tuple(
             edge
