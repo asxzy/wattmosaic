@@ -65,6 +65,17 @@ or an active version is never pruned even when it is older than its horizon.
 Each horizon is validated in the range 1–3650 days. These are engine/env
 settings, not App options.
 
+The two dominant derived JSON columns are compressed at rest through the
+transparent `Z1:` payload codec (`WM_RETENTION_DAYS_SNAPSHOTS` and
+`WM_RETENTION_DAYS_HA_EVENTS` aside, no new setting): `inference_snapshots.payload_json`
+and `event_evidence.samples_json` store a row's full snapshot or window samples
+through `encode_if_worthwhile` (only when compression saves ≥ 10 %) and every
+reader decodes both the encoded and legacy plain-JSON forms. On the synthetic
+40-reader / 500-entity / 30 events-per-second run (`tools/dev/perf_runtime.py`,
+seed 20261119) growth fell from **134.2 MB/day** to **14.7 MB/day** (9.1×):
+`inference_snapshots` 99.8 → 7.2 MB/day, `event_evidence` 29.6 → 2.85 MB/day.
+No historical row is rewritten; the codec is a write-path marker.
+
 An explicit L2/L4 horizon must be at least as long as the raw horizon: evidence
 that does not outlive the raw window it explains cannot be audited.
 Before any migration numbered ≥ 13 the engine automatically writes a
