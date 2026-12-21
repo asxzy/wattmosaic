@@ -1784,17 +1784,31 @@ class RuntimeMixin:
             head_id = self.record_store.heads.get(group.group_id)
             head = self.record_store.records.get(head_id) if head_id is not None else None
             head_result = getattr(head, "result", None)
-            if head_result is not None and head_result.result_id == result.result_id:
-                # The same interpretation again (a steady heartbeat re-solving
-                # an unchanged state): the stored head already says this.
+            if (
+                head_result is not None
+                and head_result.result_id == result.result_id
+                and str(getattr(head_result.status, "value", head_result.status))
+                == str(getattr(result.status, "value", result.status))
+            ):
+                # The same interpretation *and* lifecycle again (a steady
+                # heartbeat re-solving an unchanged state): the stored head
+                # already says this.  ``result_id`` alone is not enough -- it
+                # hashes estimates, not the group's lifecycle, so a CONFIRMED
+                # group whose estimates are unchanged still needs its
+                # window-closure revision (HB §12.2 final event status).
                 raise _UnchangedInterpretation
-            record = self.record_store.open_provisional(
-                tuple(d.reader_id for d in group.reader_deltas),
+            # Append the inferred result itself: the record's ``status`` mirrors
+            # ``result.status`` by construction.  Opening a PROVISIONAL
+            # placeholder and overwriting its ``result`` left the stored record
+            # claiming ``provisional``/``initial`` for a CONFIRMED group.
+            record = self.record_store.append_result(
+                group.group_id,
+                result,
+                _record_reason(result),
                 at=at,
-                versions=result.versions,
-                group_id=group.group_id,
+                readers=tuple(d.reader_id for d in group.reader_deltas),
+                deltas={d.reader_id: d.delta_w for d in group.reader_deltas},
             )
-            record.result = result  # publish the full inferred result, not a stub
             evidence.put_record(record)
         except _UnchangedInterpretation:
             pass
@@ -4558,6 +4572,23 @@ _RECONCILIATION_REASONS = frozenset(
 
 class _UnchangedInterpretation(Exception):
     """Control flow: the result equals the group's stored head; append nothing."""
+
+
+def _record_reason(result: JointInferenceResult) -> Any:
+    """The record ``reason`` for an inferred result (HB §12.3 lifecycle).
+
+    ``window_closed`` when the group's lifecycle has finished, ``late_data``
+    once a revision has superseded an earlier one, and ``initial`` for the first
+    interpretation of a still-open group.  The reason describes *why* the
+    interpretation changed; the status itself always comes from the result.
+    """
+    status = str(getattr(result.status, "value", result.status))
+    if status in (EventGroupStatus.CONFIRMED.value, EventGroupStatus.UNRESOLVED.value):
+        return "window_closed"
+    if status == EventGroupStatus.REVISED.value:
+        return "late_data"
+    return "initial"
+
 
 
 #: Bound on the per-group "already inferred" fingerprints (oldest evicted).
