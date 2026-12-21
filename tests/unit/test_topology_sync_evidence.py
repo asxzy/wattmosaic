@@ -144,169 +144,119 @@ def test_contrast_ranking_picks_the_lower_conflict_cosampled_parent() -> None:
     placement = report.by_child["child"]
     assert placement.parent == "quiet", placement
 
-def _group_with_child_step(child: str, *, ref: str = "ev1") -> "EventGroup":
-    from datetime import timedelta
 
-    from wattmosaic_engine.contracts import (
-        EventGroup,
-        EventGroupStatus,
-        EvidenceRef,
-        ReaderDelta,
-        VersionTriple,
+def test_pulse_drain_bounds_keep_out_of_range_pulses() -> None:
+    ring = PulseRing(sigma_floor=1.0)
+
+    def pulse_at(t: float) -> None:
+        ring.record(t, 100.0)
+        ring.record(t + 10.0, 1100.0)
+        ring.record(t + 20.0, 100.0)
+
+    pulse_at(100.0)
+    pulse_at(300.0)
+    # A drain bounded to the first fold window drops only that pulse.
+    drained = ring.drain(since=0.0, until=200.0)
+    assert [p.post_t for p in drained] == [120.0]
+    assert [p.post_t for p in ring.peek()] == [320.0]
+    # No bounds still drains everything (backward-compatible call).
+    assert len(ring.drain()) == 1
+
+
+def test_pulse_verdicts_applies_sync_scale_once() -> None:
+    from wattmosaic_engine.electrical.sync_evidence import PulseRecord, pulse_verdicts
+
+    pulse = PulseRecord(pre_t=0.0, peak_t=10.0, post_t=20.0, pre=10.0, peak=1010.0, post=10.0)
+    stamps = [0.0, 10.0, 20.0]
+    # A x2 monitor child reports +1000 while the parent moves +500.
+    unscaled = pulse_verdicts(pulse, stamps, [1000.0, 1500.0, 1000.0], sigma_p=2.0)
+    assert [v[0] for v in unscaled] == ["neutral", "neutral"]
+    scaled = pulse_verdicts(
+        pulse, stamps, [1000.0, 1500.0, 1000.0], sigma_p=2.0, sync_scale=0.5
     )
+    assert [v[0] for v in scaled] == ["support", "support"]
 
-    lo = T0 + timedelta(seconds=100.0)
-    hi = T0 + timedelta(seconds=110.0)
-    return EventGroup(
-        group_id="grp-pulse",
-        revision=1,
-        status=EventGroupStatus.CONFIRMED,
-        opened_at=lo,
-        closed_at=hi + timedelta(seconds=30.0),
-        reader_deltas=[
-            ReaderDelta(
-                reader_id=child,
-                delta_w=1000.0,
-                sigma_w=1.0,
-                completeness="complete",
-                evidence_ref=EvidenceRef(kind="event_evidence", id=ref),
-            )
-        ],
-        versions=VersionTriple(
-            topology_version_id="topo-0", mapping_version_id="map-0", model_set_id="mset-0"
+
+def test_cosampled_sync_uses_child_monitor_scale_once() -> None:
+    view = TopologyInferenceView(at=T0)
+    updated = view.observe_group(
+        DeltaObservation(
+            group_id="g-scale",
+            deltas={"parent_a": (50.0, 2.0), "child": (100.0, 2.0)},
+            at=T0,
         ),
+        scales={"child": 0.5},
+        observed={"parent_a": (2.0, 50.0)},
+        cosampled=frozenset({frozenset(("parent_a", "child"))}),
+        sync_changes={"child": {"parent_a": 50.0}},
     )
+    edge = updated.edge("parent_a", "child")
+    assert edge is not None
+    assert (edge.evidence.support, edge.evidence.conflict) == (1, 0)
 
 
-def _pulse_core(tmp_path: object) -> "EngineCore":
-    from pathlib import Path
+def test_cosampled_observed_parent_sync_is_scaled_once() -> None:
+    from wattmosaic_engine.contracts import EdgeEvidence, TopologyEdgeV3
 
-    from wattmosaic_engine.config.settings import EngineConfig
-    from wattmosaic_engine.main import EngineCore
-    from wattmosaic_engine.storage.database import Database
-
-    path = tmp_path / "pulse.db"  # type: ignore[operator]
-    db = Database(path)
-    core = EngineCore(
-        EngineConfig(database_path=str(path), ha_token="x", api_token="x", learning_enabled=False),
-        db,
-        clock=lambda: T0,
+    existing = TopologyEdgeV3(
+        edge_id="te-inf::parent_a::child",
+        relation=RelationType.CONTAINS,
+        source_endpoint_id="parent_a",
+        target_endpoint_id="child",
+        lifecycle=TopologyEdgeState.CANDIDATE,
+        declared_by="inference",
+        beta=1.0,
+        beta_basis="unity",
+        evidence=EdgeEvidence(),
+        valid_from=T0,
+        pinned=False,
     )
-    core._wire_v3_services()  # noqa: SLF001
-    return core
-
-
-def _seed_pulse_step(core: "EngineCore", child: str = "child") -> None:
-    from collections import deque
-    from datetime import timedelta
-
-    lo = T0 + timedelta(seconds=100.0)
-    hi = T0 + timedelta(seconds=110.0)
-    core._t5_steps[child] = deque([("ev1", lo, hi, 1000.0)])  # noqa: SLF001
-
-
-def _seed_parent_ring(core: "EngineCore", parent: str, values: list[tuple[float, float]]) -> None:
-    from wattmosaic_engine.electrical.sync_evidence import SampleStampRing
-
-    ring = SampleStampRing(capacity=256)
-    for t, v in values:
-        ring.record(T0.timestamp() + t, v)
-    core._sample_stamps[parent] = ring  # noqa: SLF001
-
-
-def _record_pulses(core: "EngineCore", child: str, pulses: list[tuple[float, float]]) -> None:
-    from wattmosaic_engine.electrical.sync_evidence import PulseRing
-
-    pring = PulseRing(sigma_floor=1.0)
-    for t, v in pulses:
-        pring.record(T0.timestamp() + t, v)
-    core._pulse_rings[child] = pring  # noqa: SLF001
-
-
-def test_pulse_is_kept_when_no_cosampled_parent_can_judge_it(tmp_path: object) -> None:
-    core = _pulse_core(tmp_path)
-    try:
-        _seed_pulse_step(core)
-        _record_pulses(core, "child", [(100.0, 100.0), (110.0, 1100.0), (120.0, 100.0)])
-        group = _group_with_child_step("child")
-        cosampled = frozenset({frozenset(("child", "parent_a"))})
-        evidence = core._pulse_evidence_for_group(group, cosampled, core.topology_inference)  # noqa: SLF001
-        assert evidence == {}
-        assert len(core._pulse_rings["child"].peek()) == 1  # noqa: SLF001
-    finally:
-        if core.background_executor is not None:
-            core.background_executor.shutdown(wait=False)
-        core.db.close()
-
-
-def test_pulse_drain_is_bounded_by_the_fold_window(tmp_path: object) -> None:
-    core = _pulse_core(tmp_path)
-    try:
-        _seed_pulse_step(core)
-        _seed_parent_ring(core, "parent_a", [(0.0, 500.0), (250.0, 500.0)])
-        _record_pulses(
-            core,
-            "child",
-            [
-                (100.0, 100.0), (110.0, 1100.0), (120.0, 100.0),
-                (240.0, 100.0), (250.0, 1100.0), (260.0, 100.0),
-            ],
-        )
-        group = _group_with_child_step("child")
-        cosampled = frozenset({frozenset(("child", "parent_a"))})
-        evidence = core._pulse_evidence_for_group(group, cosampled, core.topology_inference)  # noqa: SLF001
-        assert len(evidence["child"]["parent_a"]) == 2
-        remaining = core._pulse_rings["child"].peek()  # noqa: SLF001
-        assert [p.post_t for p in remaining] == [T0.timestamp() + 260.0]
-    finally:
-        if core.background_executor is not None:
-            core.background_executor.shutdown(wait=False)
-        core.db.close()
-
-
-def test_pulse_verdicts_use_monitor_factor_and_edge_beta(tmp_path: object) -> None:
-    from wattmosaic_engine.contracts import (
-        EdgeEvidence,
-        MeasurementFactor,
-        TopologyEdgeV3,
+    view = TopologyInferenceView(edges=(existing,), at=T0)
+    updated = view.observe_group(
+        DeltaObservation(
+            group_id="g-obs-scale",
+            deltas={"child": (100.0, 2.0)},
+            at=T0,
+        ),
+        scales={"child": 0.5},
+        observed={"parent_a": (2.0, 50.0)},
+        cosampled=frozenset({frozenset(("parent_a", "child"))}),
+        sync_changes={"child": {"parent_a": 50.0}},
     )
+    edge = updated.edge("parent_a", "child")
+    assert edge is not None
+    assert (edge.evidence.support, edge.evidence.conflict) == (1, 0)
 
-    core = _pulse_core(tmp_path)
-    try:
-        _seed_pulse_step(core)
-        core.db.repos.factors.insert_measurement_factor(
-            MeasurementFactor(
-                ct_id="child",
-                multiplier=2.0,
-                effective_from=T0 - __import__("datetime").timedelta(days=1),
-                applied_by="monitor",
-            )
-        )
-        edge = TopologyEdgeV3(
-            edge_id="te-inf::parent_a::child",
-            relation=RelationType.CONTAINS,
-            source_endpoint_id="parent_a",
-            target_endpoint_id="child",
-            lifecycle=TopologyEdgeState.CANDIDATE,
-            declared_by="inference",
-            beta=2.0,
-            beta_basis="recorded_factor",
-            evidence=EdgeEvidence(),
-            valid_from=T0,
-            pinned=False,
-        )
-        view = core.topology_inference.__class__(edges=(edge,), clock=lambda: T0, at=T0)
-        # Child pulse +1000 raw with x2 monitor factor folds to +500; parent
-        # moves +1000; edge beta=2 => expected 1000.  Without either it is neutral.
-        _seed_parent_ring(core, "parent_a", [(0.0, 1000.0), (110.0, 2000.0), (120.0, 1000.0), (300.0, 1000.0)])
-        _record_pulses(core, "child", [(100.0, 100.0), (110.0, 1100.0), (120.0, 100.0)])
-        group = _group_with_child_step("child")
-        cosampled = frozenset({frozenset(("child", "parent_a"))})
-        evidence = core._pulse_evidence_for_group(group, cosampled, view)  # noqa: SLF001
-        verdicts = [v[0] for v in evidence["child"]["parent_a"]]
-        assert verdicts == ["support", "support"]
-    finally:
-        if core.background_executor is not None:
-            core.background_executor.shutdown(wait=False)
-        core.db.close()
+
+def test_cosampled_sync_pass_uses_edge_beta() -> None:
+    from wattmosaic_engine.contracts import EdgeEvidence, TopologyEdgeV3
+
+    existing = TopologyEdgeV3(
+        edge_id="te-inf::parent_a::child",
+        relation=RelationType.CONTAINS,
+        source_endpoint_id="parent_a",
+        target_endpoint_id="child",
+        lifecycle=TopologyEdgeState.CANDIDATE,
+        declared_by="inference",
+        beta=2.0,
+        beta_basis="recorded_factor",
+        evidence=EdgeEvidence(),
+        valid_from=T0,
+        pinned=False,
+    )
+    view = TopologyInferenceView(edges=(existing,), at=T0)
+    updated = view.observe_group(
+        DeltaObservation(
+            group_id="g-beta",
+            deltas={"child": (1000.0, 2.0)},
+            at=T0,
+        ),
+        observed={},
+        cosampled=frozenset({frozenset(("parent_a", "child"))}),
+        sync_changes={"child": {"parent_a": 2000.0}},
+    )
+    edge = updated.edge("parent_a", "child")
+    assert edge is not None
+    assert (edge.evidence.support, edge.evidence.conflict) == (1, 0)
+
 

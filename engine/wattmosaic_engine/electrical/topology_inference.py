@@ -1464,13 +1464,15 @@ class TopologyInferenceView:
                 if frozenset((parent, child)) in cosampled:
                     # E6 §6: the parent's change across exactly the child's
                     # sample pair, with no anchored window and no P6 spread veto.
+                    # ``decisive`` already carries the child's monitor scale
+                    # (applied once above), so ``sync_verdict`` must not apply it
+                    # again.
                     sync = (sync_changes or {}).get(child, {}).get(parent)
                     verdict = sync_verdict(
                         sync,
                         child_delta,
                         sigma_p=sigma_p,
                         beta=beta,
-                        sync_scale=float((scales or {}).get(child, 1.0)),
                     )
                 elif key[:2] in multi and anchored.get(parent) is None:
                     verdict = multi[key[:2]]
@@ -1513,13 +1515,14 @@ class TopologyInferenceView:
                 # did not move.  A measured level (P3 may simply not have flagged
                 # a small step on a busy feed) is classified like a co-step.
                 if frozenset((parent, child)) in cosampled:
+                    # ``decisive`` is already monitor-scaled (applied once
+                    # above); ``sync_verdict`` must not scale it a second time.
                     sync = (sync_changes or {}).get(child, {}).get(parent)
                     verdict = sync_verdict(
                         sync,
                         child_delta,
                         sigma_p=sigma_p,
                         beta=beta,
-                        sync_scale=float((scales or {}).get(child, 1.0)),
                     )
                 elif (parent, child) in multi and anchored.get(parent) is None:
                     verdict = multi[(parent, child)]
@@ -1620,16 +1623,25 @@ class TopologyInferenceView:
                     float((observed or {}).get(parent, (self.sigma_floor_w, None))[0] or self.sigma_floor_w),
                     self.sigma_floor_w,
                 )
+                key = (parent, child, _CONTAINS)
+                position = by_index.get(key)
+                existing = edges[position] if position is not None else None
+                # Use the edge's own recorded beta (a declared / learned basis
+                # ratio); a new edge starts at unity.  ``child_delta`` is
+                # already monitor-scaled, so no extra ``sync_scale`` applies.
+                beta = (
+                    existing.beta
+                    if existing is not None and existing.beta is not None
+                    else 1.0
+                )
                 verdict = sync_verdict(
                     change,
                     child_delta,
                     sigma_p=sigma_p,
-                    sync_scale=float((scales or {}).get(child, 1.0)),
+                    beta=beta,
                 )
                 if verdict is None:
                     continue
-                key = (parent, child, _CONTAINS)
-                position = by_index.get(key)
                 cause_here = f"{cause}::sync::{parent}::{child}"
                 if position is None:
                     if verdict != "support":
@@ -2820,6 +2832,8 @@ class TopologyInferenceView:
             edge
             for edge in edges
             if isinstance(edge, TopologyEdgeV3)
+            and edge.lifecycle not in (TopologyEdgeState.REJECTED, TopologyEdgeState.RETIRED)
+            and edge.valid_until is None
             and (edge.pinned or str(edge.declared_by) != "inference")
         ]
 
