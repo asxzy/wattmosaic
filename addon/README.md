@@ -88,6 +88,13 @@ Open the app → **Configuration**:
 | `database_path` | `/data/wattmosaic.db` | SQLite file inside the persistent volume. |
 | `retention_days_raw` | `7` | Raw sample/event retention (1–90 days; reduced from 30 to keep the database small on Pi-class hosts). |
 | `retention_days_aggregates` | `730` | Aggregate retention. |
+| `retention_days_snapshots` | `90` | Derived snapshot retention (1–3650 days). Lower it to shrink steady-state disk (90 d ≈ 0.65 GB at heavy synthetic load). |
+| `retention_days_records` | `90` | Inference-record retention (1–3650 days). |
+| `retention_days_ha_events` | `90` | HA-event retention (1–3650 days). |
+| `retention_days_groups` | `90` | Event-group and member retention (1–3650 days). |
+| `retention_days_residual_series` | `30` | Residual-series retention (1–3650 days). |
+| `evidence_retention_days` | `400` | Evidence summary-row retention (1–3650 days; 400 d ≈ 1.14 GB at heavy synthetic load). |
+| `evidence_raw_retention_days` | `30` | Thins high-resolution points inside evidence windows (1–3650 days). |
 | `raw_capture_days` | `0` | Debug only: days of full-rate CT readings kept locally (0–90; `0` = off). Production history comes from Home Assistant's recorder (`purge_keep_days`, default 10), so full-rate local capture is normally unnecessary. |
 | `queue_max_size` | `5000` | Bounded ingestion queue. |
 
