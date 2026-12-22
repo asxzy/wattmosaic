@@ -163,8 +163,24 @@ def make_group_id(sub_event_ids: Iterable[str]) -> str:
 
 
 def build_ha_sub_event(event: HAEvent) -> SubEvent:
-    """One HA change -> one sub-event at the event's own ``observed_at``."""
-    kind = SubEventKind.HA_ATTRIBUTE if event.attributes_delta else SubEventKind.HA_STATE
+    """One HA change -> one sub-event at the event's own ``observed_at``.
+
+    A change of state is a state sub-event even when the same HA update also
+    changed attributes: ``HASource``/replay report ``attributes_delta`` as the
+    attribute diff, which is non-empty whenever a light's brightness or a
+    switch's last-triggered stamp rides along with the toggle.  Only a change
+    that leaves the state as it was is an attribute sub-event.
+    """
+    state_changed = (
+        event.to_state is not None and event.from_state != event.to_state
+    ) or (
+        event.to_state is None and event.from_state is not None
+    )
+    kind = (
+        SubEventKind.HA_STATE
+        if state_changed or not event.attributes_delta
+        else SubEventKind.HA_ATTRIBUTE
+    )
     return SubEvent(
         sub_event_id=f"sub-ha-{event.event_id}",
         kind=kind,
