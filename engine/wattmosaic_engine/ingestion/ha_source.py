@@ -496,8 +496,9 @@ class HASource:
         self._link_lookup = link_lookup
         self._link_cache: dict[str, tuple[datetime, tuple[str, ...]]] = {}
         self._link_cache_owner: Any | None = link_lookup
-        # Bounded in-memory ring for events of unlinked entities (DEC-17).
-        # Supplied by the composition layer; nothing is persisted from it.
+        # Bounded in-memory ring for recent events of unlinked entities
+        # (DEC-17, amended): it serves grouping and candidate generation; the
+        # runtime persists every emitted HA event eagerly in ha_events_v3.
         self.candidate_ring = candidate_ring
         #: entity_id -> endpoint_id of an enabled measurement endpoint, or None.
         #: Supplied by the composition layer (``bind_ingestion``); discovery names
@@ -1288,10 +1289,19 @@ class HASource:
         # sample into an unlinked HA sub-event and flooded P5 with groups.
         reader_id = self.reader_for(entity_id)
         if reader_id is None:
-            if self._is_ha_event_source(entity_id, attributes, observed_at):
-                await self._emit_ha_event(entity_id, old_state, new_state, observed_at)
-            else:
+            if not self._is_ha_event_source(entity_id, attributes, observed_at):
                 self.stats["ha_events_filtered"] = self.stats.get("ha_events_filtered", 0) + 1
+            elif initial:
+                # ``_prime`` replays every current state on each connect or
+                # reconnect.  Those rows describe where HA already is (their
+                # ``last_updated`` can be days old), not a change that just
+                # happened, so they are state for reader seeding -- never HA
+                # event evidence.  Live state_changed frames (``initial=False``)
+                # still emit even when HA carries an old ``last_updated``
+                # through a reconnect race.
+                self.stats["ha_events_primed"] = self.stats.get("ha_events_primed", 0) + 1
+            else:
+                await self._emit_ha_event(entity_id, old_state, new_state, observed_at)
 
         raw_value = new_state.get("state")
         value_text = raw_value.strip().lower() if isinstance(raw_value, str) else ""
