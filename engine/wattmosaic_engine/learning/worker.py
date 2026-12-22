@@ -248,6 +248,10 @@ class LearningWorker:
         """
         if str(getattr(observation, "status", "")) != "confirmed":
             return False
+        # Group-only evidence (a non-separable group's identified sum, AT-07)
+        # is kept for reconciliation; a group id is never a trainable subject.
+        if bool((getattr(observation, "attributes", None) or {}).get("group_only")):
+            return False
         key = (str(observation.subject_kind), str(observation.subject_id))
         current = self._dirty.get(key)
         if current is not None:
@@ -357,6 +361,8 @@ class LearningWorker:
             observation = self._coerce_observation(row)
             if observation is None:
                 continue
+            if bool((observation.attributes or {}).get("group_only")):
+                continue
             if newest_at is None or observation.created_at >= newest_at:
                 newest_at = observation.created_at
                 newest = observation.observation_id
@@ -457,6 +463,8 @@ class LearningWorker:
             if observation is None:
                 continue
             if kind and str(observation.subject_kind) != kind:
+                continue
+            if bool((observation.attributes or {}).get("group_only")):
                 continue
             out.append(observation)
         out.sort(key=lambda o: (o.created_at, o.observation_id))

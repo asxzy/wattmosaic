@@ -115,7 +115,12 @@ class LearningRepository(Repository):
             # Latest confirmed observation per subject.
             obs = self._conn.execute(
                 """SELECT subject_kind, subject_id, MAX(created_at) AS latest
-                   FROM learning_observations WHERE status='confirmed'
+                   FROM learning_observations
+                   WHERE status='confirmed'
+                     AND COALESCE(
+                         CASE WHEN json_valid(attributes_json)
+                              THEN json_extract(attributes_json, '$.group_only')
+                         END, 0) <> 1
                    GROUP BY subject_kind, subject_id"""
             ).fetchall()
             if not obs:
