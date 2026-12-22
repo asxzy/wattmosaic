@@ -1065,12 +1065,72 @@ class TopologyApiMixin:
     def declare_topology_edge(
         self, *, relation: str, source: str, target: str, declared_by: str = "user"
     ) -> dict[str, Any]:
-        return self._v3_topology_service().declared_edge(
+        result = self._v3_topology_service().declared_edge(
             relation=relation, source=source, target=target, declared_by=declared_by
         )
+        # A declaration carries user authority over the live ledger too: an
+        # inferred SAME_CONDUCTOR row for the same pair must be retired in
+        # memory as well as in the store, and the declared alias constraints
+        # must be visible at the next fold.  The cached constraint snapshot is
+        # keyed on the active version id, so the promotion refreshes it.
+        self._sync_declared_ledger_authority(result, relation=relation, source=source, target=target)
+        return result
+
+    def _sync_declared_ledger_authority(
+        self,
+        result: Mapping[str, Any],
+        *,
+        relation: str,
+        source: str,
+        target: str,
+    ) -> None:
+        """Adopt a user declaration in the live ledger (ADR-0046, E6 §4).
+
+        "A declaration always wins": an inferred SAME_CONDUCTOR edge for the
+        declared pair is redundant once the installer declared it.  If the
+        ledger already holds that edge, retire it with ``valid_until=at`` so
+        the next fold cannot keep scoring it as a competing duplicate.  The
+        declared version's aliases take effect immediately, so the cached
+        constraint snapshot is dropped as well.
+        """
+        try:
+            declared = str(result.get("edge_id") or "")
+            at = self._clock()
+            self._sync_ledger_authority([declared] if declared else [])
+            ledger = getattr(self, "topology_inference", None)
+            if ledger is None:
+                return
+            updates = []
+            pair = frozenset((source, target))
+            if relation in ("same_conductor", "paired_leg"):
+                for edge in getattr(ledger, "edges", ()):
+                    rel = str(getattr(edge.relation, "value", edge.relation))
+                    state = str(getattr(edge.lifecycle, "value", edge.lifecycle))
+                    if (
+                        rel == "same_conductor"
+                        and str(getattr(edge, "declared_by", "")) == "inference"
+                        and not edge.pinned
+                        and state not in ("retired", "rejected")
+                        and frozenset((edge.source_endpoint_id, edge.target_endpoint_id)) == pair
+                    ):
+                        updates.append(
+                            edge.model_copy(
+                                update={
+                                    "lifecycle": TopologyEdgeState.RETIRED,
+                                    "valid_until": at,
+                                }
+                            )
+                        )
+            if updates:
+                self.topology_inference = ledger.with_user_authority(updates)
+            self._declared_constraints_cache = None
+        except Exception:  # noqa: BLE001 - degraded, never a crash
+            log.warning("live topology ledger not updated after declaration", exc_info=True)
 
     def pin_topology_edge(self, edge_id: str) -> dict[str, Any]:
-        return self._v3_topology_service().pin(edge_id)
+        result = self._v3_topology_service().pin(edge_id)
+        self._sync_ledger_authority([edge_id])
+        return result
 
     def reject_topology_edge(self, edge_id: str) -> dict[str, Any]:
         result = self._v3_topology_service().reject(edge_id)

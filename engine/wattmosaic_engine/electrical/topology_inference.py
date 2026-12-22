@@ -114,6 +114,7 @@ __all__: list[str] = [
     "detect_same_conductor",
     "detect_inferred_duplicates",
     "inferred_duplicate_analysis",
+    "inferred_duplicate_eligible_pairs",
     "infer_topology",
 ]
 
@@ -926,6 +927,56 @@ def _two_minute_bucket_means(
             out[reader] = {key: mean_of(group) for key, group in pairs.items()}
     return out
 
+def _duplicate_pair_fit(
+    means: Mapping[str, Mapping[int, float]],
+    counts: Mapping[str, int],
+    a: str,
+    b: str,
+    ts: Mapping[str, Sequence[float]],
+) -> tuple[bool, tuple[float, float, float] | None]:
+    """Fit one candidate pair: ``(evaluable, (correlation, slope, offset) | None)``.
+
+    ``evaluable`` is False when the pair does not have the required >= 24 h of
+    finite 2-minute means on both readers (a shorter overlap is *unobserved*,
+    never a contradiction).  An evaluable pair that fails the fit, or whose
+    readers are co-sampled (the legs of a balanced 240 V pair, not copies),
+    returns ``None``: that is a real verdict against the pair being a duplicate.
+    """
+    need_buckets = int(DUP_MIN_OVERLAP_H * 3600.0 / 120.0)
+    buckets_a = means.get(a, {})
+    buckets_b = means.get(b, {})
+    if counts.get(a, 0) < need_buckets or counts.get(b, 0) < need_buckets:
+        return False, None
+    keys = sorted(set(buckets_a) & set(buckets_b))
+    x = np.array([buckets_a[key] for key in keys], dtype=np.float64)
+    y = np.array([buckets_b[key] for key in keys], dtype=np.float64)
+    mask = np.isfinite(x) & np.isfinite(y)
+    if int(mask.sum()) < need_buckets:
+        return False, None
+    xs, ys = x[mask], y[mask]
+    if float(np.std(xs)) == 0 or float(np.std(ys)) == 0:
+        return True, None
+    corr = float(np.corrcoef(xs, ys)[0, 1])
+    if corr < DUP_CORR_MIN:
+        return True, None
+    slope, offset = np.polyfit(xs, ys, 1)
+    slope, offset = float(slope), float(offset)
+    if not (DUP_SLOPE_MIN <= slope <= DUP_SLOPE_MAX) or abs(offset) > DUP_OFFSET_MAX_W:
+        return True, None
+    if ts and co_sampled(ts.get(a, ()), ts.get(b, ())):
+        return True, None  # co-sampled legs of a balanced 240 V pair, not copies
+    return True, (corr, slope, offset)
+
+
+def _duplicate_bucket_counts(
+    means: Mapping[str, Mapping[int, float]],
+) -> dict[str, int]:
+    return {
+        reader: sum(1 for value in buckets.values() if math.isfinite(value))
+        for reader, buckets in means.items()
+    }
+
+
 def inferred_duplicate_analysis(
     series: Mapping[str, Sequence[float | None]],
     *,
@@ -943,37 +994,19 @@ def inferred_duplicate_analysis(
     if len(readers) < 2:
         return [], {}
     ts = timestamps or {}
-    need_buckets = int(DUP_MIN_OVERLAP_H * 3600.0 / 120.0)
     means = _two_minute_bucket_means(series, timestamps=ts)
+    counts = _duplicate_bucket_counts(means)
 
     correlations: dict[tuple[str, str], float] = {}
     fits: dict[tuple[str, str], tuple[float, float]] = {}
     for i, a in enumerate(readers):
-        buckets_a = means.get(a, {})
-        if sum(1 for value in buckets_a.values() if math.isfinite(value)) < need_buckets:
+        if counts.get(a, 0) < int(DUP_MIN_OVERLAP_H * 3600.0 / 120.0):
             continue
         for b in readers[i + 1 :]:
-            buckets_b = means.get(b, {})
-            if sum(1 for value in buckets_b.values() if math.isfinite(value)) < need_buckets:
+            _evaluable, fit = _duplicate_pair_fit(means, counts, a, b, ts)
+            if fit is None:
                 continue
-            keys = sorted(set(buckets_a) & set(buckets_b))
-            x = np.array([buckets_a[key] for key in keys], dtype=np.float64)
-            y = np.array([buckets_b[key] for key in keys], dtype=np.float64)
-            mask = np.isfinite(x) & np.isfinite(y)
-            if int(mask.sum()) < need_buckets:
-                continue
-            xs, ys = x[mask], y[mask]
-            if float(np.std(xs)) == 0 or float(np.std(ys)) == 0:
-                continue
-            corr = float(np.corrcoef(xs, ys)[0, 1])
-            if corr < DUP_CORR_MIN:
-                continue
-            slope, offset = np.polyfit(xs, ys, 1)
-            slope, offset = float(slope), float(offset)
-            if not (DUP_SLOPE_MIN <= slope <= DUP_SLOPE_MAX) or abs(offset) > DUP_OFFSET_MAX_W:
-                continue
-            if ts and co_sampled(ts.get(a, ()), ts.get(b, ())):
-                continue  # co-sampled legs of a balanced 240 V pair, not copies
+            corr, slope, offset = fit
             correlations[(a, b)] = corr
             fits[(a, b)] = (slope, offset)
 
@@ -1010,6 +1043,37 @@ def inferred_duplicate_analysis(
             "correlation": round(float(correlations[(a, b)]), 4),
         }
     return out, details
+
+
+def inferred_duplicate_eligible_pairs(
+    series: Mapping[str, Sequence[float | None]],
+    pairs: Iterable[Iterable[str]],
+    *,
+    timestamps: Mapping[str, Sequence[float]] | None = None,
+) -> frozenset[frozenset[str]]:
+    """Existing duplicate pairs the detector is able to evaluate right now.
+
+    A pair is eligible when both readers have at least :data:`DUP_MIN_OVERLAP_H`
+    of finite 2-minute means and their common finite overlap is that long.  An
+    eligible pair the detector did not emit is a conflict verdict for an existing
+    inferred SAME_CONDUCTOR edge; an ineligible pair is merely unobserved, never
+    evidence either way.
+    """
+    wanted = {frozenset(pair) for pair in pairs if len(set(pair)) == 2}
+    if not series or not wanted:
+        return frozenset()
+    ts = timestamps or {}
+    means = _two_minute_bucket_means(series, timestamps=ts)
+    counts = _duplicate_bucket_counts(means)
+    eligible: set[frozenset[str]] = set()
+    for pair in wanted:
+        a, b = sorted(pair)
+        if a not in means or b not in means:
+            continue
+        ok, _fit = _duplicate_pair_fit(means, counts, a, b, ts)
+        if ok:
+            eligible.add(pair)
+    return frozenset(eligible)
 
 
 def detect_inferred_duplicates(
@@ -1204,6 +1268,120 @@ class TopologyInferenceView:
             return self
         edges = tuple(by_id.get(edge.edge_id, edge) for edge in self.edges)
         return replace(self, edges=edges, _placements=None)
+
+    def with_inferred_duplicate_verdicts(
+        self,
+        verdicts: Mapping[frozenset[str], tuple[str, Mapping[str, Any] | None]],
+        *,
+        declared_pairs: frozenset[frozenset[str]] = frozenset(),
+        at: datetime | None = None,
+    ) -> TopologyInferenceView:
+        """E6 §4: fold the duplicate detector's verdicts into the normal lifecycle.
+
+        ``verdicts`` maps an unordered reader pair to ``("support" | "conflict",
+        diagnostics)`` from the duplicate detector's analysis.  An inferred
+        SAME_CONDUCTOR edge for that pair folds one decaying verdict (ADR-0043):
+        the pair is marked support or conflict whether or not the detector still
+        emits a fresh edge, so an existing CANDIDATE can reach STRUCTURAL and a
+        bad copy can fall back.  Pairs not in ``verdicts`` are unobserved and
+        untouched.  A declaration always wins: a pair already declared by the
+        installer (user SAME_CONDUCTOR/PAIRED_LEG) retires an inferred edge for
+        the same pair.  Non-SAME_CONDUCTOR edges are never changed here.
+
+        A detector verdict carries the analysis time in its diagnostics.  The
+        edge records that timestamp as its last support/conflict time, so the
+        same verdict re-offered on a later fold (every fold before the next
+        hourly analysis) is a no-op: one detector run is one verdict.
+        """
+        if not verdicts and not declared_pairs:
+            return self
+        stamp = at or self.at
+        edges = list(self.edges)
+        changed = False
+        by_pair: dict[frozenset[str], list[int]] = {}
+        for index, edge in enumerate(edges):
+            if _relation(edge.relation) == _SAME_CONDUCTOR:
+                by_pair.setdefault(
+                    frozenset((edge.source_endpoint_id, edge.target_endpoint_id)), []
+                ).append(index)
+        for pair, indices in by_pair.items():
+            for index in indices:
+                edge = edges[index]
+                if edge.pinned or edge.declared_by != "inference" or edge.lifecycle in _DORMANT:
+                    continue
+                verdict = verdicts.get(pair)
+                if verdict is None:
+                    if pair in declared_pairs and edge.lifecycle != TopologyEdgeState.RETIRED:
+                        # A declaration always wins: the inferred duplicate is
+                        # redundant, not wrong (like a declared alias retiring an
+                        # inferred CONTAINS edge).
+                        edges[index] = edge.model_copy(
+                            update={
+                                "lifecycle": TopologyEdgeState.RETIRED,
+                                "valid_until": stamp,
+                            }
+                        )
+                        changed = True
+                    continue
+                kind, detail = verdict
+                if pair in declared_pairs:
+                    if edge.lifecycle != TopologyEdgeState.RETIRED:
+                        edges[index] = edge.model_copy(
+                            update={
+                                "lifecycle": TopologyEdgeState.RETIRED,
+                                "valid_until": stamp,
+                            }
+                        )
+                        changed = True
+                    continue
+                analysis_at = str(detail.get("at") or "") if detail else ""
+                if analysis_at and analysis_at in (
+                    edge.evidence.last_support_at.isoformat()
+                    if edge.evidence.last_support_at is not None
+                    else None,
+                    edge.evidence.last_conflict_at.isoformat()
+                    if edge.evidence.last_conflict_at is not None
+                    else None,
+                ):
+                    continue
+                evidence_update = _fold_verdict(edge.evidence, kind, at=stamp)
+                if kind == "support":
+                    # One hourly detector run is one verdict.  Re-confirmation
+                    # in a later analysis window is a second independent cause;
+                    # a replayed summary within the window is not.
+                    prior_support_at = edge.evidence.last_support_at
+                    new_window = (
+                        analysis_at != ""
+                        and prior_support_at is not None
+                        and analysis_at != prior_support_at.isoformat()
+                    )
+                    causes = edge.evidence.independent_causes
+                    if new_window:
+                        causes = min(MIN_INDEPENDENT_CAUSES, causes + 1)
+                    evidence_update["independent_causes"] = causes
+                else:
+                    evidence_update["independent_causes"] = edge.evidence.independent_causes
+                evidence = edge.evidence.model_copy(update=evidence_update)
+                lifecycle = self._same_conductor_lifecycle(
+                    edge.model_copy(update={"evidence": evidence})
+                )
+                if evidence != edge.evidence or lifecycle != edge.lifecycle:
+                    edges[index] = edge.model_copy(
+                        update={"evidence": evidence, "lifecycle": lifecycle}
+                    )
+                    changed = True
+        if not changed:
+            return self
+        view = replace(self, edges=tuple(edges), _placements=None)
+        if self.versions is not None:
+            transitions = [
+                f"{old.edge_id}: {_value(old.lifecycle)} -> {_value(new.lifecycle)}"
+                for old, new in zip(self.edges, view.edges, strict=True)
+                if (old.edge_id, _value(old.lifecycle)) != (new.edge_id, _value(new.lifecycle))
+            ]
+            if transitions:
+                view = view._propose_version(transitions)
+        return view
 
     # -- incremental observations ------------------------------------------- #
     def observe_parent_only(self, reader_id: str, *, delta_w: float) -> TopologyInferenceView:
@@ -2686,6 +2864,61 @@ class TopologyInferenceView:
                 )
                 edges[i] = edge.model_copy(update={"lifecycle": TopologyEdgeState.PROVISIONAL})
         return transitions
+
+    @staticmethod
+    def _same_conductor_lifecycle(
+        edge: TopologyEdgeV3,
+        *,
+        declared: bool = False,
+    ) -> TopologyEdgeState:
+        """E6 §4: inferred SAME_CONDUCTOR follows the normal evidence lifecycle.
+
+        The containment-specific vetoes (step matching, lift, level containment,
+        scaled-copy, direction) do not apply to an affine copy; the lifecycle is
+        the shared evidence rule from the decaying support/conflict weights:
+        one verdict never passes CANDIDATE, two clean verdicts reach PROVISIONAL,
+        three clean verdicts (conflict ratio <= CONFLICT_RATIO_STRUCTURAL) with
+        two independent causes reach STRUCTURAL.  Two independent causes are the
+        detector window being re-confirmed at a second aligned rebuild.
+
+        Fixture/run drift means an all-or-nothing fit is slightly stricter than
+        the containment gates; the structural gate additionally requires two
+        independent causes, where the second and later hourly re-confirmations
+        count as independent (the first run is a single cause).  A STRUCTURAL
+        edge is not demoted while its recent conflict ratio stays below
+        :data:`KEEP_CONFLICT_RATIO_STRUCTURAL`.
+
+        A user declaration is never demoted by the evidence rule; it lives in
+        the version and is suppressed by :meth:`with_user_authority` instead.
+        """
+        if declared or edge.declared_by != "inference" or edge.pinned:
+            return edge.lifecycle
+        if edge.lifecycle in _DORMANT:
+            return edge.lifecycle
+        evidence = edge.evidence
+        sw = evidence.support_w or float(evidence.support)
+        cw = evidence.conflict_w or float(evidence.conflict)
+        total = sw + cw
+        ratio = evidence.conflict_ratio
+        lower, _upper = _wilson_bounds(cw, total)
+        if total >= MIN_EVENTS_CONFLICTED and lower > CONFLICT_RATIO_CONFLICTED:
+            return TopologyEdgeState.CONFLICTED
+        if sw >= MIN_SUPPORT_STRUCTURAL and ratio < CONFLICT_RATIO_STRUCTURAL and (
+            evidence.independent_causes >= MIN_INDEPENDENT_CAUSES
+            or edge.lifecycle == TopologyEdgeState.STRUCTURAL
+        ):
+            return TopologyEdgeState.STRUCTURAL
+        if (
+            edge.lifecycle == TopologyEdgeState.STRUCTURAL
+            and sw >= KEEP_SUPPORT_STRUCTURAL
+            and lower < KEEP_CONFLICT_RATIO_STRUCTURAL
+        ):
+            return TopologyEdgeState.STRUCTURAL
+        if sw >= MIN_SUPPORT_PROVISIONAL and ratio < CONFLICT_RATIO_PROVISIONAL:
+            return TopologyEdgeState.PROVISIONAL
+        if sw >= MIN_SUPPORT_CANDIDATE:
+            return TopologyEdgeState.CANDIDATE
+        return edge.lifecycle
 
     @staticmethod
     def _lifecycle(

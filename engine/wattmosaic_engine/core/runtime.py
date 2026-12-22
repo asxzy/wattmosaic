@@ -3389,9 +3389,14 @@ class RuntimeMixin:
         E6a only wired :func:`detect_inferred_duplicates` into the legacy
         ``infer_topology`` path, which has no live caller.  The live runtime runs
         it here, at an aligned rebuild, and adds the resulting edges to the T5
-        ledger through the normal lifecycle.  A declaration always wins: pairs
-        already declared by the installer are skipped.  Cached on the aligned
-        series object so no per-fold cost is added.
+        ledger through the normal lifecycle.  The same analysis is the verdict
+        for every inferred duplicate the ledger already holds: a pair the
+        detector still fits gets a support verdict (so an existing CANDIDATE
+        accumulates evidence and can reach STRUCTURAL), a pair it can evaluate
+        and no longer fits gets a conflict verdict, and a pair too short to
+        evaluate is left unobserved.  A declaration always wins: pairs already
+        declared by the installer are skipped, and an inferred row for a
+        declared/rejected pair is retired.
         """
         if aligned is None or not aligned:
             return
@@ -3403,7 +3408,10 @@ class RuntimeMixin:
         last = getattr(self, "_last_inferred_duplicates_at", None)
         if last is not None and 0.0 <= (now - last).total_seconds() < self._DUP_INFER_EVERY_S:
             return
-        from ..electrical.topology_inference import inferred_duplicate_analysis
+        from ..electrical.topology_inference import (
+            inferred_duplicate_analysis,
+            inferred_duplicate_eligible_pairs,
+        )
 
         try:
             # Keep the aligned grid (``step_s`` / ``start_ts``): the detector
@@ -3449,20 +3457,83 @@ class RuntimeMixin:
             if (key := (edge.source_endpoint_id, edge.target_endpoint_id)) in details
         }
         self._t5_dups_source = aligned
+        # E6 §4: the same analysis is a verdict for every inferred duplicate
+        # pair the ledger already holds (not only the pairs it emits now), so
+        # an existing CANDIDATE accumulates support and can reach STRUCTURAL,
+        # and a pair that stops passing collects conflict.  Pairs too short to
+        # evaluate are absent here (unobserved, never a contradiction).
+        blocked = self._blocked_duplicate_pairs()
+        existing_pairs: set[frozenset[str]] = set()
+        for edge in getattr(self.topology_inference, "edges", ()) or ():
+            if str(getattr(edge.relation, "value", edge.relation)) != "same_conductor":
+                continue
+            if str(getattr(edge, "declared_by", "")) != "inference":
+                continue
+            existing_pairs.add(
+                frozenset((edge.source_endpoint_id, edge.target_endpoint_id))
+            )
+        verdicts: dict[frozenset[str], tuple[str, dict[str, Any] | None]] = {}
+        for edge in kept:
+            pair = frozenset((edge.source_endpoint_id, edge.target_endpoint_id))
+            if pair in declared or pair in blocked:
+                continue
+            key = (edge.source_endpoint_id, edge.target_endpoint_id)
+            verdicts[pair] = (
+                "support",
+                {
+                    **details.get(key, details.get((key[1], key[0]), {})),
+                    "at": now.isoformat(),
+                },
+            )
+        # Existing inferred pairs the detector did not emit get their real
+        # verdict from the same aligned series: an evaluable pair that is not
+        # a mutual copy is in conflict; a pair too short to evaluate is
+        # unobserved (absent evidence is never a contradiction).
+        analysis_at = now.isoformat()
+        unresolved = [pair for pair in existing_pairs if pair not in verdicts]
+        if unresolved:
+            eligible = inferred_duplicate_eligible_pairs(
+                aligned, unresolved, timestamps=None
+            )
+            for pair in eligible:
+                if pair not in blocked and pair not in declared:
+                    # The analysis time is still carried: a conflict verdict
+                    # for an existing edge must also be consumed once.
+                    verdicts[pair] = ("conflict", {"at": analysis_at})
+        for pair in existing_pairs:
+            if pair in declared or pair in blocked:
+                # A user declaration/rejection for the pair: the declaration
+                # wins, so the ledger retires its inferred copy.  The conflict
+                # carries the analysis time so it is folded once, not per fold
+                # while the declaration stays in force.
+                verdicts.setdefault(pair, ("conflict", {"at": analysis_at}))
+        # A fresh edge merged at the end of this fold has no ledger row yet:
+        # its first support comes from `kept` above and lands on the merged
+        # object through `with_inferred_duplicate_verdicts` (one support keeps
+        # it CANDIDATE, so a single hour never makes it structural).
+        self._t5_inferred_duplicate_verdicts = verdicts
 
     def _merge_inferred_duplicate_edges(self, view: Any) -> Any:
-        """Add cached inferred SAME_CONDUCTOR edges to the ledger if absent."""
+        """Add cached inferred SAME_CONDUCTOR edges to the ledger if absent.
+
+        SAME_CONDUCTOR is symmetric: an existing row stored in the opposite
+        direction is still the same edge.  A direction-specific dedup would
+        treat a reversed row as absent and add a second CANDIDATE for the same
+        pair (then both rows would accumulate evidence separately).
+        """
         cached = getattr(self, "_t5_inferred_duplicates", ()) or ()
         if not cached:
             return view
-        existing = {
-            (edge.source_endpoint_id, edge.target_endpoint_id, str(getattr(edge.relation, "value", edge.relation)))
+        existing_pairs = {
+            frozenset((edge.source_endpoint_id, edge.target_endpoint_id))
             for edge in view.edges
+            if str(getattr(edge.relation, "value", edge.relation)) == "same_conductor"
         }
         fresh = [
             edge
             for edge in cached
-            if (edge.source_endpoint_id, edge.target_endpoint_id, "same_conductor") not in existing
+            if frozenset((edge.source_endpoint_id, edge.target_endpoint_id))
+            not in existing_pairs
         ]
         if not fresh:
             return view
@@ -4012,6 +4083,16 @@ class RuntimeMixin:
             # edges to the live ledger.  Cached per rebuild; never per group.
             self._maybe_cache_inferred_duplicates(aligned)
             view = self._merge_inferred_duplicate_edges(view)
+            # E6 §4: fold the detector's verdict into any existing inferred
+            # SAME_CONDUCTOR edge (declarations win).  Applying it before the
+            # declared constraints are read lets an edge that reaches STRUCTURAL
+            # here suppress the alias in this very fold.
+            pairs, aliases = self._declared_topology_constraints()
+            verdicts = getattr(self, "_t5_inferred_duplicate_verdicts", None) or {}
+            if verdicts or pairs:
+                view = view.with_inferred_duplicate_verdicts(
+                    verdicts, declared_pairs=pairs, at=self._clock()
+                )
             # E6 §6: co-sampled pairs get a synchronous verdict measured across
             # exactly the child's sample pair (no window, no P6 spread veto).
             # Non-co-sampled pairs keep the anchored-window verdict above.
@@ -4023,7 +4104,6 @@ class RuntimeMixin:
             # and reused (same object) by every fold until the rebuild; no pair
             # statistic is ever computed inside observe_group/settle.
             pair_analysis = self._t5_pair_analysis(absolute, readers, view=view)
-            pairs, aliases = self._declared_topology_constraints()
             # E6b: inferred aliases that have reached STRUCTURAL behave like
             # declared ones for T5 suppression (P4 / alias freshness).
             inferred_pairs, inferred_aliases = self._inferred_alias_constraints(view)
