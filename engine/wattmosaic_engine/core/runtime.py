@@ -460,11 +460,12 @@ class RuntimeMixin:
         # measurement (bounded: a few dozen steps per reader).
         self._t5_steps: dict[str, deque[tuple[str | None, datetime, datetime, float]]] = {}
         # P3: the monitor-applied factor registry is built once and rebuilt only
-        # when the factor table's row count changes (a factor insert).  Scaling
-        # a child's step delta by 1/multiplier lets a x2 child match parents
-        # that move r / 2.  Engine-applied factors are absent (P1 removed them).
+        # when the factor table's signature changes (an append).  Scaling a
+        # child's step delta by 1/multiplier lets a x2 child match parents that
+        # move r / 2.  Engine-applied factors are absent (P1 removed them).
+        # The registry always covers every CT: see ``_factor_registry_for_fold``.
         self._factor_registry: Any | None = None
-        self._factor_row_count: int | None = None
+        self._factor_signature: tuple[int, int] | None = None
         # E3 §1: level-containment series cached alongside the aligned series.
         # Child buckets are divided by the monitor-applied factor in force at
         # that bucket's time; parents are used as-is.  Rebuilt only when the
@@ -2672,41 +2673,49 @@ class RuntimeMixin:
         return out
 
     def _factor_registry_for_fold(self, readers: Sequence[str]) -> Any | None:
-        """The factor registry, rebuilt when the factor table's row count changes (P3).
+        """The factor registry over the whole factor table, rebuilt when it changes (P3).
 
-        ``None`` means no factor store / no readers: callers then use scale 1.0.
-        The registry's as-of lookups enforce the interval in force at each step;
+        ``None`` means no factor store: callers then use scale 1.0.  The
+        registry's as-of lookups enforce the interval in force at each step;
         only ``applied_by == "monitor"`` factors are reported by the scale
         helper, because engine-applied multipliers are already gone in P1.
+
+        The registry covers **every** CT, not just the ``readers`` of the group
+        being folded.  It used to be built from those readers alone and cached
+        under the table's row count, so the first fold of a group fixed the
+        registry's contents: a factor row for any other reader was invisible for
+        the life of the process (the count had not changed since), and a later
+        fold of a different reader set could return a registry missing its own
+        rows.  The table is append-only and small, so reading it whole is cheap
+        and the cache key is the table's own signature.
         """
         factors = getattr(getattr(self.db, "repos", None), "factors", None)
         if factors is None:
             return None
         try:
-            count_fn = getattr(factors, "count", None)
-            count = int(count_fn()) if count_fn is not None else None
+            signature_fn = getattr(factors, "signature", None)
+            signature = tuple(signature_fn()) if signature_fn is not None else None
         except Exception:  # noqa: BLE001 - no factor store: no scaling
             return None
         if (
             self._factor_registry is not None
-            and count is not None
-            and count == self._factor_row_count
+            and signature is not None
+            and signature == self._factor_signature
         ):
             return self._factor_registry
         from ..electrical.factors import FactorRegistry
 
-        rows: list[Any] = []
         try:
-            for reader in readers:
-                rows.extend(factors.factors_for_ct(str(reader)))
+            rows = list(factors.all_factors())
         except Exception:  # noqa: BLE001 - a broken store must not abort a fold
             return self._factor_registry
         try:
-            self._factor_registry = FactorRegistry(rows)
-            self._factor_row_count = count
+            registry = FactorRegistry(rows)
         except Exception:  # noqa: BLE001 - invalid intervals: no scaling
             return None
-        return self._factor_registry
+        self._factor_registry = registry
+        self._factor_signature = signature
+        return registry
 
     def _factor_scales(
         self, group: EventGroup, readers: Sequence[str]
