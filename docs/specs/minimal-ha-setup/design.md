@@ -39,7 +39,7 @@ A fresh setup asks only for the connection and the CT list (with an optional par
 | Step | id | Asked | On submit |
 | --- | --- | --- | --- |
 | Connection | `user` | `base_url` (URL), `api_token` (optional password, never pre-filled) | validate locally, set unique id = normalised base URL, abort if duplicate, probe engine |
-| Discovery | `hassio` / `hassio_confirm` | one-click confirm of announced host/port | same probe; no token |
+| Discovery | `hassio` / `hassio_confirm` | confirm of announced host/port; optional `api_token` password when the App requires one | same probe; empty token for an unprotected engine; token re-probed and stored on the flow when supplied |
 | CTs | `cts` | one dialog per CT: a parent dropdown (prefilled from inference when unambiguous); plus "enabled" checkbox; **no other fields** | store minimal assignment, advance to next CT |
 | Finish | (automatic) | nothing | write `PUT /topology` with inferred parent links, then `POST /topology/confirm` silently, create the entry |
 

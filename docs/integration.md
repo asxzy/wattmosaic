@@ -75,9 +75,16 @@ When the engine runs as a Home Assistant App, Home Assistant lists a
 `async_step_user`. The announced host and port are normalised through the same
 rule as the manual field, so both paths produce the same config entry, and the
 engine is probed before the confirmation screen appears — a stale announcement
-shows `cannot_connect`, never a broken entry. Discovery is plain HTTP on the
-Supervisor network, so an announced `scheme` is ignored. Confirming proceeds to
-step 2; a dismissed card is equivalent to choosing manual setup at step 1.
+shows `cannot_connect`, never a broken entry. The WattMosaic Engine App generates
+an API token by default, so that first unauthenticated probe answers 401 and the
+confirmation screen asks for the App's **API token** from its options (an
+optional password field, never pre-filled or echoed back; leave it empty when
+the engine has no token configured, and an empty retry keeps a token already
+accepted on this flow). The flow re-probes with the supplied token and only
+advances on success. Discovery is plain HTTP on the Supervisor network, so an
+announced `scheme` is ignored. Confirming proceeds to step 2; a dismissed card
+is equivalent to choosing manual setup at step 1. Discovery cannot read the
+App's own options file for the token; the user supplies it.
 
 ### Step 1 — Connect
 
