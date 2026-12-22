@@ -203,6 +203,32 @@ each fixture. Ranking scores every pairing, so the *write* needs one threshold:
 | Constant | Default | Meaning |
 | --- | --- | --- |
 | `AUTO_PLACE_FLOOR` | `0.75` | Minimum ranked confidence for a hypothesis to become a device. It is the default of `plan_placements(min_confidence=…)` — a parameter, never a stored setting, so one caller cannot change another's decision. A weaker hypothesis is reported with its rank and left alone, so the panel can say "best match 0.62, below your auto-place floor" instead of "nothing" (design OPEN-1). |
+| `MIN_RESPONSE_W` | `1.0` | Minimum measured step (W) for a response, reused by `plan_placements` as the solo-step floor: a co-toggle member placed from its own solo transition must have moved the row by at least this much, so a ~0.1 W flicker is refused instead of becoming a fixture's wattage. |
+
+### Class contradiction guard
+
+A `light.*` fixture cannot be auto-placed on a row whose declared endpoint
+metadata (`MeasurementEndpoint.display_name`) names a non-lighting circuit such
+as a kitchen plug, bidet, in-floor heating or phantom screen. The rule is
+deliberately narrow and uses declared data only:
+
+- only `light.*` fixtures are checked; `switch.*`, `binary_sensor.*` and every
+  other domain are unaffected (a switch may legitimately control a lamp or a
+  plug);
+- the row's declared label (with its endpoint id) must contain a lighting marker
+  (`light`, `lamp`, `lighting`, case-insensitive substring — so the label
+  `lights` matches); otherwise the placement is refused with the row and label
+  named;
+- absent or blank metadata (`display_name` is `None` or empty) is never
+  classified: the guard does not infer a circuit class from an endpoint id alone,
+  and keeps the pre-existing behaviour;
+- smart plugs are already refused as non-branch rows (`ROLE_OTHER`/owned); the
+  class guard does not change that;
+- the guard runs in both placement branches — the ordinary ranked placement and
+  the solo-step placement — and a refused fixture remains in `ranked` with
+  `placed: false` and its `reason`, not in `unresolved`;
+- no contract change is needed: the endpoint's declared `display_name` is the
+  metadata the discovery API passes as `reader_labels` to `plan_placements`.
 
 The ranking's components are reported as the contract's seven-component
 `ConfidenceVectorV3` (`response_rate`→`event_association`, `strength`→

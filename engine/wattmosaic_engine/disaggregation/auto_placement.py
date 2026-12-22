@@ -56,6 +56,7 @@ from wattmosaic_engine.contracts import (
 from wattmosaic_engine.ingestion.correlation import (
     CO_TOGGLE_S,
     CONTAINMENT_RIVAL_FLOOR,
+    MIN_RESPONSE_W,
     CorrelationReport,
     EntityObservation,
     SwitchMatch,
@@ -91,6 +92,13 @@ AUTO_PLACE_FLOOR = CONTAINMENT_RIVAL_FLOOR
 ROLE_MAIN = "main"
 ROLE_BRANCH = "branch"
 ROLE_OTHER = "other"
+
+#: A ``light.*`` fixture declared on a non-lighting circuit is a class
+#: contradiction.  The reader's declared label (and endpoint id) must contain
+#: one of these case-insensitive markers for a light fixture to be placed there;
+#: absent/blank metadata is never classified (see :func:`_non_lighting_refusal`).
+LIGHT_FIXTURE_DOMAIN = "light"
+LIGHTING_READER_MARKERS = ("light", "lamp", "lighting")
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
@@ -546,6 +554,39 @@ def _placeable(ct_id: str, *, readers: Mapping[str, str]) -> bool:
     words.
     """
     return readers.get(ct_id) == ROLE_BRANCH
+
+
+def _non_lighting_refusal(
+    entity_id: str,
+    reader_id: str,
+    reader_labels: Mapping[str, str | None],
+) -> str | None:
+    """Reason a light fixture cannot be placed on a declared non-lighting row.
+
+    Only the fixture's HA domain is consulted (``light.*``), and only the
+    **declared** reader metadata: the endpoint's display label (with the
+    endpoint id) must include a lighting marker (``light``, ``lamp``,
+    ``lighting``).  When the label is absent or blank the row is not classified
+    at all -- the guard never guesses a circuit class from an id alone, so an
+    install without declared labels keeps its previous behaviour.  Every other
+    fixture domain (switches, binary sensors, ...) is left alone: a switch may
+    legitimately control a lamp, and a plug row is already refused as a role.
+
+    Returned as prose because the panel renders refusals verbatim, and as a
+    refusal rather than ``unresolved`` because the ranking did identify the row.
+    """
+    if entity_id.partition(".")[0] != LIGHT_FIXTURE_DOMAIN:
+        return None
+    label = (reader_labels.get(reader_id) or "").strip()
+    if not label:
+        return None
+    declared = f"{label} {reader_id}".casefold()
+    if any(marker in declared for marker in LIGHTING_READER_MARKERS):
+        return None
+    return (
+        f"CT row {reader_id!r} is declared {label!r}, which is not a lighting "
+        "circuit; a light fixture cannot be placed there automatically"
+    )
 
 
 def _role_phrase(ct_ids: Sequence[str], *, readers: Mapping[str, str]) -> str:
@@ -1164,6 +1205,7 @@ def plan_placements(
     user_entities: Collection[str] = (),
     owned_readers: Mapping[str, str] | None = None,
     labels: Mapping[str, str] | None = None,
+    reader_labels: Mapping[str, str | None] | None = None,
     min_confidence: float = AUTO_PLACE_FLOOR,
     observations: Sequence[EntityObservation] = (),
     child_of: Mapping[str, str] | None = None,
@@ -1235,7 +1277,14 @@ def plan_placements(
        (``owned_readers``: reader id -> the subject it measures);
     5. **the entity is not already linked by a person** (``user_entities``);
     6. **the measured watts are positive** -- a transition that moved no measured
-       power is not evidence of a load.
+       power is not evidence of a load;
+    7. **a light fixture is not placed on a declared non-lighting row** --
+       when ``reader_labels`` supplies the reader's declared display label
+       and it lacks a lighting marker, a ``light.*`` entity is refused
+       (:func:`_non_lighting_refusal`).  Absent or blank metadata is never
+       classified.  A member placed from its own solo step passes the same
+       class gate and must also clear :data:`~wattmosaic_engine.ingestion.
+       correlation.MIN_RESPONSE_W`: a ~0.1 W solo flicker is not a load.
 
     Every entity the ranking scored appears in :attr:`PlacementPlan.ranked` with
     its best hypothesis, placed or refused, so a caller can show the ranked
@@ -1254,10 +1303,17 @@ def plan_placements(
     tie and admitted as an explanation of an open containment pair.  Omitting it
     changes nothing for an install whose wiring nobody declared, and an
     undeclared pair therefore keeps the R-3 refusal.
+
+    ``reader_labels`` is the declared metadata for the row itself: ``ct_id ->
+    endpoint display name`` (``None`` or absent when the endpoint has no
+    declared name).  Only ``light.*`` fixtures are class-checked against it, and
+    only when a non-blank label exists; see :func:`_non_lighting_refusal`.
+    Omitting it preserves the pre-guard behaviour.
     """
     owned = dict(owned_readers or {})
     known_entities = set(user_entities)
     label_for = labels or {}
+    reader_label_for = dict(reader_labels or {})
     wiring = dict(child_of or {})
     by_entity = _ranked_matches_for_entity(report)
     accepted: list[Placement] = []
@@ -1347,25 +1403,47 @@ def plan_placements(
                 and owner is None
                 and entity_id not in known_entities
             ):
-                accepted.append(
-                    Placement(
-                        device_id=auto_device_id(entity_id),
-                        entity_id=entity_id,
-                        reader_id=solo_reader,
-                        on_w=float(solo_w),
-                        dimming_curve=_curve_for_entity(
-                            observations, entity_id, solo_reader
-                        ),
-                        evidence=(
-                            f"co-toggles with a scene on CT row {solo_reader!r}, but was "
-                            "also measured switching on its own",
-                            f"placed at its own measured solo step of {solo_w:.2f} W",
-                            "individual evidence outranks the co-toggle group",
-                        ),
-                        name=label_for.get(entity_id) or None,
-                        match=solo_match,
-                    )
+                class_reason = _non_lighting_refusal(
+                    entity_id, solo_reader, reader_label_for
                 )
+                if class_reason is not None:
+                    # The solo step proves co-movement, not circuit class: a
+                    # light fixture still cannot sit on a declared non-lighting
+                    # row.  Refused, not unresolved -- the ranking found the row.
+                    refused[entity_id] = (
+                        f"{class_reason}; the measured solo step of {solo_w:.2f} W "
+                        "does not make it a lighting circuit"
+                    )
+                elif solo_w < MIN_RESPONSE_W:
+                    # A ~0.1 W flicker is not a load (the same absolute floor the
+                    # correlation gate uses).  The solo step proved timing, but
+                    # it is too small to attribute a fixture's wattage to.
+                    refused[entity_id] = (
+                        f"the measured solo step of {solo_w:.2f} W on CT row "
+                        f"{solo_reader!r} is below the {MIN_RESPONSE_W:.2f} W "
+                        "solo-step floor, so it is not evidence of a load and "
+                        "the fixture cannot be placed automatically"
+                    )
+                else:
+                    accepted.append(
+                        Placement(
+                            device_id=auto_device_id(entity_id),
+                            entity_id=entity_id,
+                            reader_id=solo_reader,
+                            on_w=float(solo_w),
+                            dimming_curve=_curve_for_entity(
+                                observations, entity_id, solo_reader
+                            ),
+                            evidence=(
+                                f"co-toggles with a scene on CT row {solo_reader!r}, but was "
+                                "also measured switching on its own",
+                                f"placed at its own measured solo step of {solo_w:.2f} W",
+                                "individual evidence outranks the co-toggle group",
+                            ),
+                            name=label_for.get(entity_id) or None,
+                            match=solo_match,
+                        )
+                    )
             else:
                 # The solo wattage was measured, but the ordinary placement gates
                 # refuse this row (tied/undeclared/owned/floor).  Never fall
@@ -1529,6 +1607,10 @@ def plan_placements(
             continue
         if role != ROLE_BRANCH:
             refused[entity_id] = f"CT row {reader_id!r} is not a load row"
+            continue
+        class_reason = _non_lighting_refusal(entity_id, reader_id, reader_label_for)
+        if class_reason is not None:
+            refused[entity_id] = class_reason
             continue
         owner = owned.get(reader_id)
         if owner is not None:

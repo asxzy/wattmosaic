@@ -286,13 +286,18 @@ T0 = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def _endpoint(
-    endpoint_id: str, entity_id: str, *, kind: EndpointKind = EndpointKind.CT
+    endpoint_id: str,
+    entity_id: str,
+    *,
+    kind: EndpointKind = EndpointKind.CT,
+    display_name: str | None = None,
 ) -> MeasurementEndpoint:
     main = kind == EndpointKind.PANEL_MAIN
     return MeasurementEndpoint(
         endpoint_id=endpoint_id,
         kind=kind,
         entity_id=entity_id,
+        display_name=display_name,
         scope=EndpointScope.PANEL_FEED if main else EndpointScope.CIRCUIT,
         scope_status=ScopeStatus.CONFIRMED if main else ScopeStatus.CANDIDATE,
         enabled=True,
@@ -445,6 +450,97 @@ def test_an_explicit_apply_writes_the_devices(tmp_path: Path) -> None:
     # also has.
     steps = sorted(item["on_w"] for item in result["accepted"])
     assert steps == pytest.approx([SECOND_W, FIXTURE_W], abs=0.05)
+
+
+def test_a_light_on_a_declared_non_lighting_row_is_not_applied(tmp_path: Path) -> None:
+    """Class contradictions stay ranked and refused, and write nothing.
+
+    The declared endpoint label is the circuit class the install actually
+    declared.  A light fixture matched to a row declared as a kitchen plug is a
+    contradiction, so discovery reports it as ranked + refused (the panel shows
+    why) but never turns it into a device or mapping edge.
+    """
+    endpoints = [
+        _endpoint("main", "sensor.main_power", kind=EndpointKind.PANEL_MAIN),
+        _endpoint("ct1", "sensor.ct1_power", display_name="kitchen plug"),
+    ]
+    core, db, _ = _core(tmp_path, endpoints=endpoints, auto_placement=True)
+
+    result = asyncio.run(core.discover_placements(lookback_hours=24, apply=True))
+
+    assert result["accepted"] == []
+    assert result["applied"] is False
+    assert db.repos.entities.devices() == []
+    assert db.repos.entities.links() == []
+    for entity_id in ("light.first", "light.second"):
+        reason = result["refused"][entity_id]
+        assert "kitchen plug" in reason, reason
+        assert "not a lighting circuit" in reason, reason
+        assert entity_id not in result["unresolved"]
+        (ranked,) = [row for row in result["ranked"] if row["entity_id"] == entity_id]
+        assert ranked["placed"] is False
+        assert ranked["reason"] == reason
+
+
+def test_a_light_on_a_declared_lighting_row_still_applies(tmp_path: Path) -> None:
+    """The legitimate live shape: a "lights" row still receives its lights."""
+    endpoints = [
+        _endpoint("main", "sensor.main_power", kind=EndpointKind.PANEL_MAIN),
+        _endpoint("ct1", "sensor.ct1_power", display_name="lights"),
+    ]
+    core, db, _ = _core(tmp_path, endpoints=endpoints, auto_placement=True)
+
+    result = asyncio.run(core.discover_placements(lookback_hours=24, apply=True))
+
+    assert result["applied"] is True
+    assert {item["entity_id"] for item in result["accepted"]} == {
+        "light.first",
+        "light.second",
+    }
+    assert set(_auto_devices(db)) == {
+        auto_device_id("light.first"),
+        auto_device_id("light.second"),
+    }
+
+
+def test_a_switch_on_a_declared_non_lighting_row_still_applies(tmp_path: Path) -> None:
+    """The class guard is only for light fixtures; a switch may control a plug."""
+    start = _start()
+    ct: list[dict] = [_sample(start, BASELINE_W)]
+    switch: list[dict] = [_sample(start, "off")]
+    moment = start
+    for _ in range(CYCLES):
+        on_at = moment + timedelta(minutes=10)
+        off_at = on_at + timedelta(minutes=3)
+        _fill(ct, moment, on_at, BASELINE_W)
+        switch.append(_sample(on_at, "on"))
+        _fill(ct, on_at, off_at, BASELINE_W + FIXTURE_W)
+        switch.append(_sample(off_at, "off"))
+        moment = off_at
+    _fill(ct, moment, moment + timedelta(minutes=5), BASELINE_W)
+    ct.sort(key=lambda item: item["lu"])
+    switch.sort(key=lambda item: item["lu"])
+    payload = {"sensor.ct1_power": ct, "switch.plug_controller": switch}
+    states = [{"entity_id": "switch.plug_controller", "state": "off", "attributes": {}}]
+    endpoints = [
+        _endpoint("main", "sensor.main_power", kind=EndpointKind.PANEL_MAIN),
+        _endpoint("ct1", "sensor.ct1_power", display_name="kitchen plug"),
+    ]
+    core, db, _ = _core(
+        tmp_path,
+        payload=payload,
+        states=states,
+        endpoints=endpoints,
+        auto_placement=True,
+    )
+
+    result = asyncio.run(core.discover_placements(lookback_hours=24, apply=True))
+
+    assert [item["entity_id"] for item in result["accepted"]] == [
+        "switch.plug_controller"
+    ]
+    assert result["applied"] is True
+    assert set(_auto_devices(db)) == {auto_device_id("switch.plug_controller")}
 
 
 def test_a_second_run_does_not_duplicate_or_withdraw(tmp_path: Path) -> None:
