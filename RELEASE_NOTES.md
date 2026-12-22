@@ -252,6 +252,65 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.8 — 2026-12-22 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- merge: resource-footprint fixes
+- merge: topology audit fixes
+- merge: placement audit fixes
+- merge: event-pipeline fixes
+- fix(placement): surface ranked refusals, groups and manual-confirm actions in the repair plan
+- test(topology): pin asymmetric mutual-containment resolution
+- fix(tools): report and exit honestly on light-toggle ingestion
+- docs: amend DEC-17 for eager HA event persistence and honest HA-only records
+- fix(runtime): persist every emitted HA event promptly and record HA-only groups honestly
+- fix(ingestion): suppress historical HA events during startup prime
+- fix(topology): count in-version inferred edges in the discovery summary
+- fix(topology): start edge health on the verdict that makes an edge STRUCTURAL
+- fix(placement): stop the light-toggle validator reading deferred evidence as a loss
+- fix(topology): read evidence_json in /health edge states
+- chore(tests): drop an unused import left by the declaration-carry test
+- fix(topology): apply E6 §4/§6 rules on the legacy infer_topology path and expose duplicate fits
+- fix(topology): fold inferred SAME_CONDUCTOR runs through the evidence lifecycle
+- fix(placement): run the L4 learning gate on the confirmed publish path and report real accounting
+- fix(placement): keep group-only evidence out of the learner's device dirty set
+- fix(topology): exclude co-sampled legs from live inferred duplicates
+- fix(topology): run the live inferred-duplicate detector on the 30 s grid over the whole memory
+- fix(topology): bucket inferred-duplicate means by time from the 30 s grid
+- fix(topology): accept numpy level series in containment, scaled-copy and co-response checks
+- fix(topology): scale only CONTAINS children in the containment series
+- fix(placement): persist confirmed event observations to S18 with their real HA transition
+- fix(placement): key the steady solve's confidence inputs by subject, not reader
+- fix(placement): adopt the stored record chain with real records on restart
+- fix(topology): build the fold factor registry from the whole table
+- fix(placement): hand runtime inference the event-window samples, HA event and reader quality
+- fix(placement): classify an HA state toggle as a state sub-event even when attributes change alongside it
+- fix(topology): carry only live declarations into a new topology version
+- fix(topology): do not re-emit an inferred duplicate pair a stored row rejects
+- fix(topology): only start the duplicate-detector interval after a successful run
+- fix(topology): persist inferred SAME_CONDUCTOR edges added by the live fold
+- fix(topology): stop double-applying monitor scale in co-sampled sync verdicts
+- fix(topology): bound pulse drain and apply monitor factor and beta to co-sampled pulses
+- fix(placement): append the inferred result as the record revision so status and reason track the group lifecycle
+- feat(addon): expose derived-table and evidence retention as App options
+- perf(storage): compress snapshot payloads and evidence samples at rest
+- feat(panel): show devices, current power, mapping status and reader totals in the matrix
+- fix(matrix): serve reader and physical totals from the snapshot; rebuild rows on new devices
+- fix(endpoints): confirming a single-subject scope maps the subject on the endpoint (DEC-05)
+- Merge pull request #12 from asxzy/asxzy/improve-ui-for-debugging
+- docs(api): renumber the write-route sections after adding GET /samples
+- feat(api,panel): add debug trace view and samples read route
+- feat(api): declarative write surfaces and runtime-owned learning status
+- feat(storage): append-only device and entity-link declaration primitives
+- feat(api): map UnprocessableRequest to HTTP 422
+- fix(runtime): persist linked HA events when grouping accepts them
+- fix(integration): retry failed state-link syncs and expose endpoint entity fields
+- feat(tools): add live attribution repair and light-toggle validation
+- fix(integration): declare valid load_state links and sync them hourly
+
 ## v0.3.0-dev.7 — 2026-12-17 (development channel)
 
 Automatic development build.
