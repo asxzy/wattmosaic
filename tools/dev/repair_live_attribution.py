@@ -16,9 +16,14 @@ anything:
   ``POST /api/v1/endpoints/{id}/scope`` route (never by writing scope columns).
   A user mapping edge for the plug is planned only once its scope is confirmed;
 * a light is repaired only when a discovery report already placed it on a
-  *lighting* circuit CT above :data:`MIN_LIGHT_CONFIDENCE`; the light gets a
-  physical device (if missing), a ``load_state`` link and one user mapping edge.
-  Every other light is recorded as ambiguous or unassessed and left alone;
+  *lighting* circuit CT at or above :data:`MIN_LIGHT_CONFIDENCE`; the light gets
+  a physical device (if missing), a ``load_state`` link and one user mapping
+  edge.  A missing or non-numeric confidence is refused with an explicit
+  reason, never treated as 0 or silently accepted.  ``--max-lights`` bounds the
+  number of new light paths (default: unlimited; ``0`` plans none; negative
+  values clamp to 0) and a light skipped by the limit is reported with that
+  reason.  Every other light is recorded as ambiguous or unassessed and left
+  alone;
 * topology edges are declared only for a ``panel_main`` endpoint whose
   ``panel_id`` matches CT circuit children, and only when no in-force edge
   already states that containment.  On an install without ``panel_main``
@@ -84,6 +89,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -152,6 +158,12 @@ VALID_TOPOLOGY_RELATIONS = frozenset(
 #: It is well above the auto-placement floor (0.75) because a user-declared
 #: mapping edge is authoritative, not a candidate suggestion.
 MIN_LIGHT_CONFIDENCE = 0.90
+
+#: ``--max-lights`` default: no cap, so a run with several eligible lights does
+#: not silently stop planning after the first one.  Pass a non-negative count
+#: to bound the number of new light paths; an existing complete path is not
+#: counted against it, and a negative value is clamped to 0.
+UNLIMITED_LIGHTS = -1
 
 #: The engine's auto-place floor (``AUTO_PLACE_FLOOR``, docs/api.md §3.8).
 #: Ranked candidates at or above it are surfaced with conditional
@@ -742,6 +754,17 @@ def plan_mapping_edge(
     )
 
 
+def _confidence_value(raw: Any) -> float | None:
+    """Parse a confidence score, keeping absent/None/non-numeric distinct."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
 def _light_path_state(
     conn: sqlite3.Connection,
     entity_id: str,
@@ -784,13 +807,25 @@ def plan_light(
     placement: dict[str, Any],
     endpoints: dict[str, _JSON],
     *,
-    max_lights: int,
+    max_lights: int | None = None,
 ) -> bool:
-    """Repair one light placement, or record why it was refused."""
+    """Repair one light placement, or record why it was refused.
+
+    ``max_lights`` bounds the number of *new* light paths; ``None`` means no
+    cap and a negative value is clamped to 0.  An existing complete path does
+    not spend the budget.  A placement with no recorded confidence is refused
+    explicitly rather than being read as 0.00.
+    """
     entity_id = str(placement.get("entity_id") or "")
     reader = str(placement.get("ct_id") or "")
-    confidence = float(placement.get("confidence") or 0.0)
+    confidence = _confidence_value(placement.get("confidence"))
     if not entity_id.startswith("light."):
+        return False
+    if confidence is None:
+        plan.ambiguous[entity_id] = (
+            "best placement has no confidence recorded, below the "
+            f"{MIN_LIGHT_CONFIDENCE:.2f} confidence a user-declared mapping needs"
+        )
         return False
     if confidence < MIN_LIGHT_CONFIDENCE:
         plan.ambiguous[entity_id] = (
@@ -826,8 +861,16 @@ def plan_light(
     if conflict:
         plan.ambiguous[entity_id] = conflict
         return False
-    if not already and len(plan.lights) >= max_lights:
-        plan.ambiguous[entity_id] = "another light already completes the attribution path"
+    if max_lights is None:
+        limit = UNLIMITED_LIGHTS
+    elif max_lights < 0:
+        limit = 0
+    else:
+        limit = max_lights
+    if not already and limit != UNLIMITED_LIGHTS and len(plan.lights) >= limit:
+        plan.ambiguous[entity_id] = (
+            f"--max-lights limit reached ({limit}); raise --max-lights to plan this light"
+        )
         return False
     existing = conn.execute(
         "SELECT * FROM physical_devices WHERE device_id=?", (device_id,)
@@ -981,7 +1024,7 @@ def _manual_action(
     """One operator-confirmation suggestion with complete API request bodies."""
     entity_id = str(item.get("entity_id") or "")
     ct_id = str(item.get("ct_id") or "")
-    confidence = float(item.get("confidence") or 0.0)
+    confidence = _confidence_value(item.get("confidence"))
     options: dict[str, _JSON] = {}
     if ct_id:
         options[ct_id] = {
@@ -1046,8 +1089,9 @@ def _manual_action(
     if co_toggle_group is not None:
         blockers.append("co_toggle_group")
         blockers.append("individual_wattage_not_identifiable")
-    below_floor = confidence < AUTO_PLACE_FLOOR or (
-        reason is not None and "below the auto-place floor" in reason
+    below_floor = confidence is None or (
+        confidence < AUTO_PLACE_FLOOR
+        or (reason is not None and "below the auto-place floor" in reason)
     )
     if below_floor:
         blockers.append("below_auto_place_floor")
@@ -1067,8 +1111,13 @@ def _manual_action(
             "not when sibling circuits are switched together by one automation."
         )
     if below_floor:
+        shown = (
+            "Ranked match has no recorded confidence"
+            if confidence is None
+            else f"Ranked match {confidence:.2f}"
+        )
         notes.append(
-            f"Ranked match {confidence:.2f} is below the auto-place floor "
+            f"{shown}, below the auto-place floor "
             f"{AUTO_PLACE_FLOOR:.2f}; map it only if you have verified the circuit by hand."
         )
     entry = inventory["entities"].get(entity_id) or {}
@@ -1172,9 +1221,15 @@ def plan_lights(
     discovery: dict[str, Any] | None,
     endpoints: dict[str, _JSON],
     *,
-    max_lights: int,
+    max_lights: int | None = None,
 ) -> None:
-    """Repair the best defensible light path(s); report every other light."""
+    """Repair the best defensible light path(s); report every other light.
+
+    Placements are deduped by entity id (accepted rows win; a higher-confidence
+    duplicate replaces an earlier one, with endpoint id breaking ties) and
+    ordered by descending confidence, then entity id, so the choice and the
+    limit cut are deterministic.
+    """
     if not discovery:
         plan.notes.append("no discovery report given: no light placement considered")
         return
@@ -1190,18 +1245,43 @@ def plan_lights(
     # Consider accepted placements plus any ranked placement the discovery tool
     # marked as placed; accepted rows win when an entity appears in both.
     placements: dict[str, dict[str, Any]] = {}
+
+    def _conf(item: dict[str, Any]) -> float:
+        value = _confidence_value(item.get("confidence"))
+        return value if value is not None else -1.0
+
+    accepted_ids: set[str] = set()
+
+    def _consider(item: dict[str, Any]) -> None:
+        entity_id = str(item.get("entity_id") or "")
+        if not entity_id.startswith("light."):
+            return
+        current = placements.get(entity_id)
+        if current is None:
+            placements[entity_id] = item
+            return
+        candidate_conf = _conf(item)
+        current_conf = _conf(current)
+        higher_conf = candidate_conf > current_conf
+        same_conf_earlier_endpoint = candidate_conf == current_conf and str(
+            item.get("ct_id") or ""
+        ) < str(current.get("ct_id") or "")
+        if higher_conf or same_conf_earlier_endpoint:
+            placements[entity_id] = item
+
     for item in accepted:
         entity_id = str(item.get("entity_id") or "")
-        if entity_id.startswith("light.") and entity_id not in placements:
-            placements[entity_id] = item
+        if entity_id.startswith("light."):
+            accepted_ids.add(entity_id)
+        _consider(item)
     for item in ranked_lights:
         entity_id = str(item.get("entity_id") or "")
-        if item.get("placed") and entity_id not in placements:
-            placements[entity_id] = item
+        if item.get("placed") and entity_id not in accepted_ids:
+            _consider(item)
     ordered = sorted(
         placements.values(),
         key=lambda item: (
-            -float(item.get("confidence") or 0.0),
+            -_conf(item),
             str(item.get("entity_id") or ""),
         ),
     )
@@ -1219,13 +1299,17 @@ def plan_lights(
         if specific:
             plan.ambiguous[entity_id] = str(specific)[:300]
         elif item.get("placed"):
+            shown = _confidence_value(item.get("confidence"))
+            conf_text = f"{shown:.2f}" if shown is not None else "no confidence recorded"
             plan.ambiguous[entity_id] = (
-                "placement was not selected for repair "
-                f"({float(item.get('confidence') or 0.0):.2f} on {item.get('ct_id')!r})"
+                f"placement was not selected for repair "
+                f"({conf_text} on {item.get('ct_id')!r})"
             )
         else:
+            shown = _confidence_value(item.get("confidence"))
+            conf_text = f"{shown:.2f}" if shown is not None else "no confidence recorded"
             plan.ambiguous[entity_id] = (
-                f"best ranked placement {float(item.get('confidence') or 0.0):.2f} on "
+                f"best ranked placement {conf_text} on "
                 f"{item.get('ct_id')!r} was not accepted by discovery; left unmapped"
             )
     for entity_id, reason in sorted(unresolved_reasons.items()):
@@ -1245,10 +1329,12 @@ def plan_lights(
     # Every ranked candidate (light and non-light) is listed with its exact
     # discovery state; the ranked lights that were not repaired get a concrete
     # manual-confirmation action with full API request bodies.
+    seen_ranked: set[str] = set()
     for item in ranked:
         entity_id = str(item.get("entity_id") or "")
-        if not entity_id:
+        if not entity_id or entity_id in seen_ranked:
             continue
+        seen_ranked.add(entity_id)
         reason = (
             item.get("reason")
             or refused_reasons.get(entity_id)
@@ -1386,7 +1472,7 @@ def build_plan(
     inventory: dict[str, Any],
     discovery: dict[str, Any] | None,
     *,
-    max_lights: int,
+    max_lights: int | None = None,
 ) -> Plan:
     plan = Plan()
     endpoints = {
@@ -2253,7 +2339,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ha-url", default=os.environ.get("HA_URL", ""))
     parser.add_argument("--ha-token", default=os.environ.get("HA_TOKEN", ""))
     parser.add_argument("--discovery-report", default="")
-    parser.add_argument("--max-lights", type=int, default=1)
+    parser.add_argument(
+        "--max-lights",
+        type=int,
+        default=None,
+        help=(
+            "maximum number of new light paths to repair (default: unlimited; "
+            "0 plans no new lights, negative values are clamped to 0)"
+        ),
+    )
     parser.add_argument("--report", default="", help="write the plan/result as JSON here")
     args = parser.parse_args(argv)
 
@@ -2281,7 +2375,11 @@ def main(argv: list[str] | None = None) -> int:
     readonly = api_phase or not args.apply
     conn = connect(args.db, readonly=readonly)
     try:
-        plan = build_plan(conn, inventory, discovery, max_lights=max(0, args.max_lights))
+        if args.max_lights is None:
+            max_lights: int | None = None
+        else:
+            max_lights = max(0, args.max_lights)
+        plan = build_plan(conn, inventory, discovery, max_lights=max_lights)
         if api_phase:
             mode = "api" if args.confirm_scopes and args.declare_topology else (
                 "confirm-scopes" if args.confirm_scopes else "declare-topology"
