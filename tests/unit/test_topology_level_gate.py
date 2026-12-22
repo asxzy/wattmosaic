@@ -206,3 +206,78 @@ def test_co_response_reads_numpy_level_series_without_ambiguous_truth() -> None:
         view = _observe(view, {"a": 20.0, "b": 20.0}, group_id=f"np{i}")
     correlated = [e for e in view.edges if e.relation == RelationType.CORRELATED]
     assert len(correlated) == 1
+
+
+def test_asymmetric_mutual_containment_does_not_confirm_a_cycle() -> None:
+    """Live recon 2026-12-21: both ``m -> s`` and ``s -> m`` existed.
+
+    The levels show ``m`` never drops below ``s`` (1000 W flat, while ``s``
+    falls from 500 W to 100 W at bucket 2273 of 3000), and the reverse edge's
+    child is above its parent for a full day of informative buckets.  With the
+    E4 pair analysis in hand the reverse is CONFLICTED, the forward is free to
+    confirm, and the structural pass keeps ``m`` as the direct parent of ``s``
+    with no leg ambiguity.  Before the E4 containment veto the reverse only
+    had symmetric step support and the cycle could not be resolved from levels.
+    """
+    import numpy as np
+    from wattmosaic_engine.electrical.topology_inference import (
+        DeltaObservation,
+        TopologyEvidence,
+    )
+    from wattmosaic_engine.electrical.topology_pairs import analyse_pairs
+
+    n = 3000
+    m = np.full(n, 1000.0)
+    s = np.full(n, 500.0)
+    s[2273:] = 100.0
+    absolute = {"m": m, "s": s}
+    analysis = analyse_pairs(absolute, {}, {})
+    forward_stats = analysis.stats_for("m", "s")
+    reverse_stats = analysis.stats_for("s", "m")
+    assert forward_stats is not None and reverse_stats is not None
+    assert forward_stats.informative_n == 0
+    assert forward_stats.contain_fraction == 1.0
+    assert reverse_stats.informative_n >= 2880
+    assert reverse_stats.contain_fraction == 0.0
+
+    edges = [
+        TopologyEdgeV3(
+            edge_id=f"te-inf::{parent}::{child}",
+            relation=RelationType.CONTAINS,
+            source_endpoint_id=parent,
+            target_endpoint_id=child,
+            lifecycle=TopologyEdgeState.PROVISIONAL,
+            declared_by="inference",
+            beta=1.0,
+            beta_basis="unity",
+            evidence=TopologyEvidence(
+                support=18, support_w=18.0, independent_causes=3, last_support_at=T0
+            ),
+            valid_from=T0,
+            pinned=False,
+        )
+        for parent, child in (("m", "s"), ("s", "m"))
+    ]
+    view = TopologyInferenceView(
+        clock=lambda: T0,
+        at=T0,
+        edges=tuple(edges),
+        absolute=absolute,
+        pairs=analysis,
+        require_direction=True,
+        causes_by_edge={
+            (e.source_endpoint_id, e.target_endpoint_id, "contains"): frozenset(
+                {"c1", "c2", "c3"}
+            )
+            for e in edges
+        },
+    )
+    view = view.observe_group(DeltaObservation(group_id="g0", deltas={"m": (50.0, 2.0), "s": (-50.0, 2.0)}, at=T0))
+
+    forward = view.edge("m", "s")
+    reverse = view.edge("s", "m")
+    assert forward is not None and reverse is not None
+    assert forward.lifecycle == TopologyEdgeState.STRUCTURAL
+    assert reverse.lifecycle == TopologyEdgeState.CONFLICTED
+    assert view.structure_decisions == {"s": "m"}
+    assert view.leg_unidentified == frozenset()
