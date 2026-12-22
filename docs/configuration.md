@@ -98,6 +98,34 @@ that does not outlive the raw window it explains cannot be audited.
 Before any migration numbered ≥ 13 the engine automatically writes a
 pre-migration backup next to the database (see [`docs/deployment.md`](deployment.md)).
 
+### What survives a restart
+
+The engine persists its per-reader detection state (P2: the recent-sample ring,
+the EWMA baseline, σ, the hold state and how many samples the reader has seen) in
+`engine_state` under `reader_state_v1`, and restores it at startup (ADR-0048).
+This is what lets step detection resume in seconds after a restart instead of
+re-learning noise for ~19 minutes; it is also the *only* restart evidence when
+`raw_capture_days` is 0, because then there is no `ct_samples` history to seed
+from.
+
+- **Cadence.** The state is written at most every 10 minutes from the
+  maintenance loop (on the background executor, never on the sample path) and
+  once on clean shutdown, so a restart resumes from the newest state.
+- **Size.** A few KB per reader, independent of how long the engine has run: the
+  ring is bounded by age and count and nothing in the blob is proportional to
+  history.
+- **Freshness.** An entry whose newest sample is older than 30 minutes is not
+  restored. After a longer outage the level may no longer describe the house, and
+  restoring it would make the first live sample look like a step; the reader
+  warms up normally instead.
+- **Scope.** Only readers that are still configured, enabled and not matched by
+  `WM_DISABLED_SENSORS` are restored. A missing, corrupt or older-format blob is
+  ignored silently and every reader warms up normally.
+
+No configuration is needed: there is no option to turn this on or off, and it
+does not require `raw_capture_days` (ADR-0042 stands). Deleting the
+`reader_state_v1` row from `engine_state` is equivalent to a fresh start.
+
 ### Debugging production with Home Assistant history
 
 By default the engine does not persist raw CT readings (`WM_RAW_CAPTURE_DAYS=0`,

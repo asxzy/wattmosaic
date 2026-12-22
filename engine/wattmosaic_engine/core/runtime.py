@@ -204,6 +204,13 @@ class RuntimeMixin:
         # Before warm start and the HA source: a configured-off sensor must
         # never be warm-started, ingested or remembered.
         self._apply_disabled_sensors()
+        # A restart resumes P2/P3 from the persisted reader-state blob.  This is
+        # the only restart evidence at the production default
+        # ``raw_capture_days: 0`` (ADR-0042, ADR-0048); it runs after the
+        # disabled-sensor reconcile so a configured-off reader is never restored,
+        # and before the ct_samples warm start so a re-offered backfill is
+        # recognised as duplicate rather than counted twice.
+        self._restore_reader_state()
         self._warm_start_readers()
         await self.hasource.start(
             on_reading=self.on_reading,
@@ -284,6 +291,14 @@ class RuntimeMixin:
         if self._t5_memory.readers():
             # The structural memory is saved every 30 min; keep the tail too.
             self._persist_structure_memory()
+        # Keep the tail of P2/P3 as well: every sample is already ingested by
+        # now, so the snapshot a restart resumes from is the newest one.  It is a
+        # few KB per reader and one short transaction; a failure must not stop
+        # shutdown.
+        try:
+            self._persist_reader_state_on_shutdown()
+        except Exception:  # noqa: BLE001 - shutdown must complete
+            log.debug("reader-state persist on shutdown failed", exc_info=True)
         try:
             self.db.checkpoint()
         except Exception:  # noqa: BLE001
@@ -2799,6 +2814,133 @@ class RuntimeMixin:
     #: would hand P3 a stale level and make the first live sample look like a
     #: step; after a longer outage the detector warms up normally instead.
     _WARM_START_WINDOW_S = 1800.0
+    #: How old a persisted reader-state entry may be and still be restored.  The
+    #: same horizon as :attr:`_WARM_START_WINDOW_S` and for the same reason: a
+    #: level from an outage longer than this would make the first live sample
+    #: look like a step, and a level that stale is not evidence about the house
+    #: any more.  Three missed writes of P2's 10-minute interval also land here.
+    _RESTORE_WINDOW_S = _WARM_START_WINDOW_S
+
+    def _restore_reader_state(self) -> tuple[str, ...]:
+        """Restore P2 (and prime P3) from the persisted reader-state blob.
+
+        With ``raw_capture_days: 0`` -- the production default, ADR-0042 -- there
+        is no ``ct_samples`` history, so this blob is the *only* restart evidence
+        and the only thing that keeps P3 from re-learning σ for ~19 minutes
+        (ADR-0048).  Restore is per reader and deliberately conservative:
+
+        * only readers that are still configured and enabled are restored
+          (this runs after :meth:`_apply_disabled_sensors`, like the warm start);
+        * an entry whose newest observation is older than
+          :attr:`_RESTORE_WINDOW_S` is ignored, so the reader warms up normally;
+        * a missing, corrupt, truncated or wrong-version blob is ignored and the
+          reader warms up normally -- never an error at startup.
+
+        Returns the reader ids actually restored.  Runs once, before ingestion.
+        """
+        repo = getattr(getattr(self.db, "repos", None), "samples", None)
+        getter = getattr(repo, "get_reader_state", None)
+        entities = getattr(getattr(self.db, "repos", None), "entities", None)
+        if getter is None or entities is None:
+            return ()
+        try:
+            blob = getter()
+        except Exception:  # noqa: BLE001 - a read failure means "no state"
+            log.debug("reader-state read failed", exc_info=True)
+            return ()
+        if not blob:
+            return ()
+        try:
+            allowed = self._restorable_readers(entities)
+        except Exception:  # noqa: BLE001 - restore is best effort
+            log.debug("reader-state endpoint read failed", exc_info=True)
+            return ()
+        if not allowed:
+            return ()
+        now = self._clock()
+        try:
+            restored = self.reader_state.restore_readers(
+                blob, allowed, now=now, max_age_s=self._RESTORE_WINDOW_S
+            )
+        except Exception:  # noqa: BLE001 - a bad blob never stops startup
+            log.debug("reader-state blob was not restored", exc_info=True)
+            return ()
+        rejected = len(allowed) - len(restored)
+        for reader in restored:
+            self.change_detector.prime(reader, self.reader_state.samples_seen(reader))
+            state = self.reader_state.reader_state(reader)
+            newest = None if state is None else (state.observed_at or state.last_confirmed_at)
+            if newest is not None:
+                last = self._reader_last_seen.get(reader)
+                self._reader_last_seen[reader] = newest if last is None else max(last, newest)
+        if restored:
+            log.info(
+                "reader state restored for %d readers (%d not restored)",
+                len(restored),
+                rejected,
+            )
+        return tuple(restored)
+
+    def _restorable_readers(self, entities: Any) -> tuple[str, ...]:
+        """Reader ids a restore may touch: configured, enabled, not disabled off."""
+        disabled = getattr(self, "disabled_sensors", DisabledSensors())
+        out: list[str] = []
+        for row in entities.endpoints(enabled_only=True):
+            reader = str(row["endpoint_id"])
+            if reader in disabled.endpoint_ids:
+                continue
+            out.append(reader)
+        return tuple(out)
+
+    def _persist_reader_state(self, *, force: bool = False) -> bool:
+        """Write P2's snapshot to ``engine_state`` (background job, throttled).
+
+        Bounded and infrequent by construction: the blob is a few KB per reader
+        (the ring is capped by age and count) and P2's own
+        ``should_persist``/``mark_persisted`` 10-minute deadline gates the write,
+        so a busy house costs one short transaction every 10 minutes.  Called
+        from the maintenance loop and from :meth:`stop`, never from the O(1) fast
+        path, and never on the asyncio loop (ADR-0033, DEC-37).  ``force`` skips
+        the deadline for the shutdown write, which must keep the tail.
+
+        Returns ``True`` when a write happened.  A failure is logged and
+        swallowed: degraded, never a crash loop.
+        """
+        repo = getattr(getattr(self.db, "repos", None), "samples", None)
+        putter = getattr(repo, "put_reader_state", None)
+        store = getattr(self, "reader_state", None)
+        if putter is None or store is None:
+            return False
+        now = self._clock()
+        if not force and not store.should_persist(now):
+            return False
+        if not store.readers():
+            # Nothing to say: do not overwrite a good blob with an empty one.
+            return False
+        try:
+            blob = store.snapshot_state()
+        except Exception:  # noqa: BLE001 - a snapshot failure must not abort a job
+            log.warning("reader-state snapshot failed", exc_info=True)
+            return False
+        try:
+            putter(blob)
+        except Exception:  # noqa: BLE001 - degraded, never a crash loop
+            log.warning("reader-state persist failed", exc_info=True)
+            return False
+        store.mark_persisted(now)
+        return True
+
+    def _persist_reader_state_on_shutdown(self) -> None:
+        """Keep the tail of P2 at shutdown.
+
+        Every sample is already ingested by now, so this snapshot is the newest
+        one a restart can resume from, and skipping it would restore the very
+        blind window this exists to remove.  It is forced past P2's 10-minute
+        deadline, runs after the workers are stopped (nothing can be mid-ingest),
+        and is one bounded write -- the same shape as
+        :meth:`_persist_structure_memory` on the line above it in :meth:`stop`.
+        """
+        self._persist_reader_state(force=True)
 
     def _warm_start_readers(self) -> None:
         """Seed P2 from recently stored readings so P3 is not blind after a restart."""
@@ -2826,7 +2968,10 @@ class RuntimeMixin:
                 at = reading.observed_at
                 self._reader_last_seen[reader] = at if last is None else max(last, at)
             if readings:
-                self.change_detector.prime(reader, len(readings))
+                # Prime with what P2 actually holds, not with the number of rows
+                # offered: after a restore those rows are already counted, and a
+                # re-offered backfill must not inflate the σ warm-up gate.
+                self.change_detector.prime(reader, self.reader_state.samples_seen(reader))
                 seeded += 1
         if seeded:
             log.info("warm start: seeded %d readers from stored readings", seeded)
@@ -5454,6 +5599,10 @@ class RuntimeMixin:
                 # event loop (DEC-37).  The capture purge owns ct_samples.
                 self.submit_background(self._prune_evidence)
                 self.submit_background(self._prune_derived)
+                # P2's snapshot: gated by its own 10-minute deadline inside the
+                # job, so a 60 s tick costs one attribute read when it is not
+                # due.  Off the loop and off the O(1) fast path (ADR-0048).
+                self.submit_background(self._persist_reader_state)
                 # A slow legacy drain can outlive a maintenance interval; never
                 # stack another purge on top of a still-running one.
                 if (
