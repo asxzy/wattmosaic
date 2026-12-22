@@ -71,6 +71,48 @@ def test_inferred_duplicate_is_added_to_the_live_ledger() -> None:
         core.db.close()
 
 
+def test_live_detector_uses_the_whole_30s_grid_not_a_short_stamp_ring() -> None:
+    """The live aligned series is a 30 s grid over days; sample rings are short.
+
+    Regression: ``_maybe_cache_inferred_duplicates`` converted each aligned
+    row to a plain list, losing the grid metadata, and passed the bounded
+    ``SampleStampRing`` stamps as per-reader timestamps.  The detector then
+    paired the first (oldest) aligned values with the last (newest) stamps and
+    saw only the ring's few recent buckets instead of the full day of
+    2-minute means, so a real affine copy across >24 h was never inferred.
+    """
+    from wattmosaic_engine.electrical.sync_evidence import SampleStampRing
+
+    now = [T0 + timedelta(days=7)]
+    core = _core(now)
+    try:
+        rng = np.random.default_rng(11)
+        n = 2000
+        base = 300.0 + 100.0 * np.sin(np.arange(n) / 30.0) + rng.normal(0, 2, n)
+        copy = 0.95 * base + 100.0
+        stamps = [T0 + timedelta(seconds=120 * i) for i in range(n)]
+        for index, (reader, values) in enumerate((("main", base), ("copy", copy))):
+            ring = SampleStampRing(capacity=64)
+            core._sample_stamps[reader] = ring  # noqa: SLF001
+            offset = timedelta(seconds=index * 37)  # different monitors, not co-sampled
+            for stamp, value in zip(stamps, values, strict=True):
+                at = stamp + offset
+                core._t5_record(reader, at, float(value))  # noqa: SLF001
+                ring.record(at.timestamp(), float(value))
+        aligned = core._t5_aligned_series()  # noqa: SLF001
+        assert aligned is not None
+        assert len(next(iter(aligned.values()))) > 64
+        core._maybe_cache_inferred_duplicates(aligned)  # noqa: SLF001
+        cached = core._t5_inferred_duplicates  # noqa: SLF001
+        assert len(cached) == 1
+        assert cached[0].relation == RelationType.SAME_CONDUCTOR
+        assert {cached[0].source_endpoint_id, cached[0].target_endpoint_id} == {"main", "copy"}
+    finally:
+        if core.background_executor is not None:
+            core.background_executor.shutdown(wait=False)
+        core.db.close()
+
+
 def test_inferred_structural_alias_is_suppressed_like_a_declared_one() -> None:
     from wattmosaic_engine.contracts import EdgeEvidence, TopologyEdgeV3
 
@@ -106,7 +148,6 @@ async def test_live_fold_persists_the_inferred_same_conductor_edge(tmp_path: obj
     the inferred-duplicate merge appended the fresh edge, so the new edge was
     never written and vanished on the next restart.
     """
-    from pathlib import Path
 
     from wattmosaic_engine.contracts import (
         EventGroup,
@@ -185,7 +226,7 @@ def test_detector_failure_does_not_start_the_hourly_window(monkeypatch: Any) -> 
     core = _core([T0])
     try:
         calls = {"n": 0}
-        real = ti.detect_inferred_duplicates
+        real = ti.inferred_duplicate_analysis
 
         def flaky(series, **kwargs):
             calls["n"] += 1
@@ -193,7 +234,7 @@ def test_detector_failure_does_not_start_the_hourly_window(monkeypatch: Any) -> 
                 raise RuntimeError("boom")
             return real({"main": [1.0] * 10, "copy": [1.0] * 10}, **kwargs)
 
-        monkeypatch.setattr(ti, "detect_inferred_duplicates", flaky)
+        monkeypatch.setattr(ti, "inferred_duplicate_analysis", flaky)
         aligned = {"main": [1.0] * 10, "copy": [1.0] * 10}
         core._maybe_cache_inferred_duplicates(aligned)  # noqa: SLF001
         assert calls["n"] == 1

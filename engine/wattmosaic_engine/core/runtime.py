@@ -3403,12 +3403,18 @@ class RuntimeMixin:
         last = getattr(self, "_last_inferred_duplicates_at", None)
         if last is not None and 0.0 <= (now - last).total_seconds() < self._DUP_INFER_EVERY_S:
             return
-        from ..electrical.topology_inference import detect_inferred_duplicates
+        from ..electrical.topology_inference import inferred_duplicate_analysis
 
-        stamps = {reader: ring.stamps() for reader, ring in self._sample_stamps.items()}
         try:
-            series = {reader: list(values) for reader, values in aligned.items()}
-            edges = detect_inferred_duplicates(series, timestamps=stamps, at=self._clock())
+            # Keep the aligned grid (``step_s`` / ``start_ts``): the detector
+            # buckets 2-minute means by grid time over the whole structural
+            # memory.  Passing the bounded sample rings as per-reader
+            # timestamps instead lost the grid and paired the oldest aligned
+            # values with the newest ring stamps, so only the ring's few
+            # recent buckets were ever compared.
+            edges, details = inferred_duplicate_analysis(
+                aligned, timestamps=None, at=self._clock()
+            )
         except Exception:  # noqa: BLE001 - a detector failure must not abort the fold
             # Do not start the hourly window on a failure: the next aligned
             # rebuild should retry instead of waiting an hour.
@@ -3417,11 +3423,17 @@ class RuntimeMixin:
         # inference for the whole interval.
         self._last_inferred_duplicates_at = now
         declared = self._declared_topology_constraints()[0]
-        self._t5_inferred_duplicates = tuple(
+        kept = tuple(
             edge
             for edge in edges
             if frozenset((edge.source_endpoint_id, edge.target_endpoint_id)) not in declared
         )
+        self._t5_inferred_duplicates = kept
+        self._t5_inferred_duplicate_details = {
+            (edge.source_endpoint_id, edge.target_endpoint_id): dict(details[key])
+            for edge in kept
+            if (key := (edge.source_endpoint_id, edge.target_endpoint_id)) in details
+        }
         self._t5_dups_source = aligned
 
     def _merge_inferred_duplicate_edges(self, view: Any) -> Any:
