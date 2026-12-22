@@ -113,6 +113,8 @@ __all__: list[str] = [
     "TopologyInferenceView",
     "detect_same_conductor",
     "detect_inferred_duplicates",
+    "inferred_duplicate_analysis",
+    "inferred_duplicate_eligible_pairs",
     "infer_topology",
 ]
 
@@ -410,15 +412,37 @@ def _coerce_group(value: EventGroup | DeltaObservation, sigma_floor_w: float) ->
 
 
 def _aligned_series(series: Mapping[str, Sequence[float | None]]) -> dict[str, list[float]]:
-    """Forward-fill every reader onto the union of timestamps (none stays None)."""
+    """Normalise every reader to one length, padding trailing unknowns with nan.
+
+    The live runtime hands one grid of equal-length rows (float64 arrays, NaN
+    for absent buckets), but direct callers may pass series of different
+    lengths.  Returning ``{}`` on unequal lengths made every caller index a
+    missing reader and raise ``KeyError``; a shorter row is now padded at the
+    tail with ``nan`` (absent is not zero).
+    """
     if not series:
         return {}
-    # Values only; the caller supplies already time-indexed series.  Equal
-    # lengths are the contract here, so pad trailing unknowns with nan.
-    lengths = {len(values) for values in series.values()}
-    if len(lengths) > 1:
-        return {}
-    return {rid: [float(v) if _finite(v) else math.nan for v in values] for rid, values in series.items()}
+    rows: dict[str, list[float]] = {}
+    longest = 0
+    for rid, values in series.items():
+        if isinstance(values, np.ndarray):
+            arr = np.asarray(values, dtype=np.float64)
+            row = [
+                float(v) if math.isfinite(float(v)) else math.nan
+                for v in arr.ravel().tolist()
+            ]
+        else:
+            row = [
+                float(v) if _finite(v) else math.nan
+                for v in values
+            ]
+        rows[rid] = row
+        if len(row) > longest:
+            longest = len(row)
+    return {
+        rid: (row + [math.nan] * (longest - len(row)) if len(row) < longest else row)
+        for rid, row in rows.items()
+    }
 
 
 def _containment_fraction(
@@ -432,7 +456,12 @@ def _containment_fraction(
     is reported as 1.0 in that case so a caller can treat a not-evaluated gate
     as passing without a second flag.
     """
-    if parent is None or child is None or not parent or not child:
+    if parent is None or child is None:
+        return 1.0, 0
+    if isinstance(parent, np.ndarray) or isinstance(child, np.ndarray):
+        if getattr(parent, "size", 1) == 0 or getattr(child, "size", 1) == 0:
+            return 1.0, 0
+    elif not parent or not child:
         return 1.0, 0
     if len(parent) != len(child):
         return 1.0, 0
@@ -676,7 +705,9 @@ def _scaled_copy(
     child: Sequence[float] | None,
 ) -> bool:
     """True when the child is a fixed fraction of the parent (one conductor)."""
-    if parent is None or child is None or len(parent) != len(child) or not parent:
+    if parent is None or child is None or len(parent) != len(child):
+        return False
+    if len(parent) == 0:
         return False
     ratios: list[float] = []
     parent_values: list[float] = []
@@ -830,6 +861,221 @@ def co_sampled(
     return matched(a, b) >= min_ratio and matched(b, a) >= min_ratio
 
 
+def _two_minute_bucket_means(
+    series: Mapping[str, Sequence[float | None]],
+    *,
+    timestamps: Mapping[str, Sequence[float]] | None,
+) -> dict[str, dict[int, float]]:
+    """Bucket each reader's samples into 2-minute means keyed by bucket index.
+
+    Three sources of timing describe how many samples make up 2 minutes:
+
+    * an aligned grid (``step_s`` / ``start_ts`` attributes, as the live
+      runtime's :class:`AlignedSeries` carries) groups samples by elapsed grid
+      time from index 0, so a 30 s grid averages four samples per bucket;
+    * per-reader sample timestamps bucket by wall-clock 120 s bins;
+    * a plain mapping with neither is treated as already on a per-sample grid:
+      consecutive pairs of samples are averaged, preserving the legacy direct
+      caller contract (a 1-minute raw series becomes 2-minute means).
+
+    Absent (non-finite) samples never contribute to a mean; an all-absent
+    bucket is ``nan`` (not zero).  Trailing unequal lengths are simply padded by
+    bucket absence rather than raising.
+    """
+    if not series:
+        return {}
+    step = getattr(series, "step_s", None)
+    has_grid = isinstance(step, (int, float)) and not isinstance(step, bool) and float(step) > 0
+    ts_map = timestamps or {}
+    out: dict[str, dict[int, float]] = {}
+
+    def mean_of(values: list[float]) -> float:
+        finite = [value for value in values if math.isfinite(value)]
+        if not finite:
+            return math.nan
+        return float(sum(finite) / len(finite))
+
+    def row_of(raw: Sequence[float | None]) -> list[float]:
+        if isinstance(raw, np.ndarray):
+            return [float(value) if math.isfinite(float(value)) else math.nan for value in raw.ravel().tolist()]
+        return [float(value) if _finite(value) else math.nan for value in raw]
+
+    for reader, raw in series.items():
+        values = row_of(raw)
+        buckets: dict[int, list[float]] = {}
+        stamps = list(ts_map.get(reader) or ())
+        if has_grid:
+            step_s = float(step)  # type: ignore[arg-type]
+            for index, value in enumerate(values):
+                key = int(math.floor(index * step_s / 120.0))
+                buckets.setdefault(key, []).append(value)
+            out[reader] = {key: mean_of(group) for key, group in buckets.items()}
+        elif stamps:
+            for index, value in enumerate(values):
+                if index >= len(stamps):
+                    break
+                stamp = stamps[index]
+                if not _finite(stamp):
+                    continue
+                key = int(math.floor(float(stamp) / 120.0))
+                buckets.setdefault(key, []).append(value)
+            out[reader] = {key: mean_of(group) for key, group in buckets.items()}
+        else:
+            pairs: dict[int, list[float]] = {}
+            for start in range(0, len(values) - 1, 2):
+                pairs[start // 2] = values[start : start + 2]
+            out[reader] = {key: mean_of(group) for key, group in pairs.items()}
+    return out
+
+def _duplicate_pair_fit(
+    means: Mapping[str, Mapping[int, float]],
+    counts: Mapping[str, int],
+    a: str,
+    b: str,
+    ts: Mapping[str, Sequence[float]],
+) -> tuple[bool, tuple[float, float, float] | None]:
+    """Fit one candidate pair: ``(evaluable, (correlation, slope, offset) | None)``.
+
+    ``evaluable`` is False when the pair does not have the required >= 24 h of
+    finite 2-minute means on both readers (a shorter overlap is *unobserved*,
+    never a contradiction).  An evaluable pair that fails the fit, or whose
+    readers are co-sampled (the legs of a balanced 240 V pair, not copies),
+    returns ``None``: that is a real verdict against the pair being a duplicate.
+    """
+    need_buckets = int(DUP_MIN_OVERLAP_H * 3600.0 / 120.0)
+    buckets_a = means.get(a, {})
+    buckets_b = means.get(b, {})
+    if counts.get(a, 0) < need_buckets or counts.get(b, 0) < need_buckets:
+        return False, None
+    keys = sorted(set(buckets_a) & set(buckets_b))
+    x = np.array([buckets_a[key] for key in keys], dtype=np.float64)
+    y = np.array([buckets_b[key] for key in keys], dtype=np.float64)
+    mask = np.isfinite(x) & np.isfinite(y)
+    if int(mask.sum()) < need_buckets:
+        return False, None
+    xs, ys = x[mask], y[mask]
+    if float(np.std(xs)) == 0 or float(np.std(ys)) == 0:
+        return True, None
+    corr = float(np.corrcoef(xs, ys)[0, 1])
+    if corr < DUP_CORR_MIN:
+        return True, None
+    slope, offset = np.polyfit(xs, ys, 1)
+    slope, offset = float(slope), float(offset)
+    if not (DUP_SLOPE_MIN <= slope <= DUP_SLOPE_MAX) or abs(offset) > DUP_OFFSET_MAX_W:
+        return True, None
+    if ts and co_sampled(ts.get(a, ()), ts.get(b, ())):
+        return True, None  # co-sampled legs of a balanced 240 V pair, not copies
+    return True, (corr, slope, offset)
+
+
+def _duplicate_bucket_counts(
+    means: Mapping[str, Mapping[int, float]],
+) -> dict[str, int]:
+    return {
+        reader: sum(1 for value in buckets.values() if math.isfinite(value))
+        for reader, buckets in means.items()
+    }
+
+
+def inferred_duplicate_analysis(
+    series: Mapping[str, Sequence[float | None]],
+    *,
+    timestamps: Mapping[str, Sequence[float]] | None = None,
+    at: datetime | None = None,
+) -> tuple[list[TopologyEdgeV3], dict[tuple[str, str], dict[str, float]]]:
+    """E6 §4: both the inferred SAME_CONDUCTOR edges and their fit diagnostics.
+
+    Returns ``(edges, details)`` where ``details`` is keyed by
+    ``(canonical, alias)`` and holds the fitted slope, offset and correlation
+    for every emitted edge.  The fit is computed once and shared by
+    :func:`detect_inferred_duplicates` and :func:`inferred_duplicate_details`.
+    """
+    readers = sorted(series)
+    if len(readers) < 2:
+        return [], {}
+    ts = timestamps or {}
+    means = _two_minute_bucket_means(series, timestamps=ts)
+    counts = _duplicate_bucket_counts(means)
+
+    correlations: dict[tuple[str, str], float] = {}
+    fits: dict[tuple[str, str], tuple[float, float]] = {}
+    for i, a in enumerate(readers):
+        if counts.get(a, 0) < int(DUP_MIN_OVERLAP_H * 3600.0 / 120.0):
+            continue
+        for b in readers[i + 1 :]:
+            _evaluable, fit = _duplicate_pair_fit(means, counts, a, b, ts)
+            if fit is None:
+                continue
+            corr, slope, offset = fit
+            correlations[(a, b)] = corr
+            fits[(a, b)] = (slope, offset)
+
+    best: dict[str, tuple[str, float]] = {}
+    for (a, b), corr in correlations.items():
+        if a not in best or corr > best[a][1]:
+            best[a] = (b, corr)
+        if b not in best or corr > best[b][1]:
+            best[b] = (a, corr)
+
+    out: list[TopologyEdgeV3] = []
+    details: dict[tuple[str, str], dict[str, float]] = {}
+    for (a, b) in sorted(correlations):
+        if best.get(a, (None, 0))[0] != b or best.get(b, (None, 0))[0] != a:
+            continue
+        canonical, alias = sorted((a, b))
+        slope, offset = fits[(a, b)]
+        out.append(
+            TopologyEdgeV3(
+                edge_id=f"te-inf-same::{canonical}::{alias}",
+                relation=RelationType.SAME_CONDUCTOR,
+                source_endpoint_id=canonical,
+                target_endpoint_id=alias,
+                lifecycle=TopologyEdgeState.CANDIDATE,
+                declared_by="inference",
+                evidence=TopologyEvidence(),
+                valid_from=at or datetime(2026, 1, 1, tzinfo=UTC),
+                pinned=False,
+            )
+        )
+        details[(canonical, alias)] = {
+            "slope": round(float(slope), 4),
+            "offset": round(float(offset), 4),
+            "correlation": round(float(correlations[(a, b)]), 4),
+        }
+    return out, details
+
+
+def inferred_duplicate_eligible_pairs(
+    series: Mapping[str, Sequence[float | None]],
+    pairs: Iterable[Iterable[str]],
+    *,
+    timestamps: Mapping[str, Sequence[float]] | None = None,
+) -> frozenset[frozenset[str]]:
+    """Existing duplicate pairs the detector is able to evaluate right now.
+
+    A pair is eligible when both readers have at least :data:`DUP_MIN_OVERLAP_H`
+    of finite 2-minute means and their common finite overlap is that long.  An
+    eligible pair the detector did not emit is a conflict verdict for an existing
+    inferred SAME_CONDUCTOR edge; an ineligible pair is merely unobserved, never
+    evidence either way.
+    """
+    wanted = {frozenset(pair) for pair in pairs if len(set(pair)) == 2}
+    if not series or not wanted:
+        return frozenset()
+    ts = timestamps or {}
+    means = _two_minute_bucket_means(series, timestamps=ts)
+    counts = _duplicate_bucket_counts(means)
+    eligible: set[frozenset[str]] = set()
+    for pair in wanted:
+        a, b = sorted(pair)
+        if a not in means or b not in means:
+            continue
+        ok, _fit = _duplicate_pair_fit(means, counts, a, b, ts)
+        if ok:
+            eligible.add(pair)
+    return frozenset(eligible)
+
+
 def detect_inferred_duplicates(
     series: Mapping[str, Sequence[float | None]],
     *,
@@ -847,81 +1093,8 @@ def detect_inferred_duplicates(
     exposed as API ``evidence_detail`` diagnostics by
     :func:`inferred_duplicate_details` (never in a contract model).
     """
-    readers = sorted(series)
-    if len(readers) < 2:
-        return []
-    ts = timestamps or {}
-    need_buckets = int(DUP_MIN_OVERLAP_H * 3600.0 / 120.0)
-    aligned = _aligned_series(series)
-
-    def two_min_means(values: Sequence[float]) -> np.ndarray:
-        arr = np.asarray(values, dtype=np.float64)
-        if arr.size < 2:
-            return np.empty(0, dtype=np.float64)
-        trimmed = arr[: arr.size // 2 * 2]
-        means = trimmed.reshape(-1, 2).mean(axis=1)
-        return means
-
-    means = {reader: two_min_means(aligned[reader]) for reader in readers}
-    qualified: dict[str, np.ndarray] = {}
-    for reader in readers:
-        valid = means[reader][np.isfinite(means[reader])]
-        if valid.size >= need_buckets:
-            qualified[reader] = means[reader]
-
-    correlations: dict[tuple[str, str], float] = {}
-    fits: dict[tuple[str, str], tuple[float, float]] = {}
-    for i, a in enumerate(readers):
-        if a not in qualified:
-            continue
-        for b in readers[i + 1 :]:
-            if b not in qualified:
-                continue
-            x, y = qualified[a], qualified[b]
-            mask = np.isfinite(x) & np.isfinite(y)
-            if int(mask.sum()) < need_buckets:
-                continue
-            xs, ys = x[mask], y[mask]
-            if float(np.std(xs)) == 0 or float(np.std(ys)) == 0:
-                continue
-            corr = float(np.corrcoef(xs, ys)[0, 1])
-            if corr < DUP_CORR_MIN:
-                continue
-            slope, offset = np.polyfit(xs, ys, 1)
-            slope, offset = float(slope), float(offset)
-            if not (DUP_SLOPE_MIN <= slope <= DUP_SLOPE_MAX) or abs(offset) > DUP_OFFSET_MAX_W:
-                continue
-            if ts and co_sampled(ts.get(a, ()), ts.get(b, ())):
-                continue  # co-sampled legs of a balanced 240 V pair, not copies
-            correlations[(a, b)] = corr
-            fits[(a, b)] = (slope, offset)
-
-    best: dict[str, tuple[str, float]] = {}
-    for (a, b), corr in correlations.items():
-        if a not in best or corr > best[a][1]:
-            best[a] = (b, corr)
-        if b not in best or corr > best[b][1]:
-            best[b] = (a, corr)
-
-    out: list[TopologyEdgeV3] = []
-    for (a, b) in sorted(correlations):
-        if best.get(a, (None, 0))[0] != b or best.get(b, (None, 0))[0] != a:
-            continue
-        canonical, alias = sorted((a, b))
-        out.append(
-            TopologyEdgeV3(
-                edge_id=f"te-inf-same::{canonical}::{alias}",
-                relation=RelationType.SAME_CONDUCTOR,
-                source_endpoint_id=canonical,
-                target_endpoint_id=alias,
-                lifecycle=TopologyEdgeState.CANDIDATE,
-                declared_by="inference",
-                evidence=TopologyEvidence(),
-                valid_from=at or datetime(2026, 1, 1, tzinfo=UTC),
-                pinned=False,
-            )
-        )
-    return out
+    edges, _details = inferred_duplicate_analysis(series, timestamps=timestamps, at=at)
+    return edges
 
 
 def inferred_duplicate_details(
@@ -935,29 +1108,8 @@ def inferred_duplicate_details(
     never in a contract model.  A caller may expose these alongside the edges
     emitted by :func:`detect_inferred_duplicates`.
     """
-    edges = detect_inferred_duplicates(series, timestamps=timestamps)
-    out: dict[tuple[str, str], dict[str, float]] = {}
-    readers = sorted(series)
-    aligned = _aligned_series(series)
-    need = int(DUP_MIN_OVERLAP_H * 3600.0 / 120.0)
-    means = {}
-    for reader in readers:
-        arr = np.asarray(aligned[reader], dtype=np.float64)
-        trimmed = arr[: arr.size // 2 * 2]
-        means[reader] = trimmed.reshape(-1, 2).mean(axis=1) if trimmed.size else arr
-    for edge in edges:
-        a, b = edge.source_endpoint_id, edge.target_endpoint_id
-        x, y = means[a], means[b]
-        mask = np.isfinite(x) & np.isfinite(y)
-        if int(mask.sum()) < need:
-            continue
-        slope, offset = np.polyfit(x[mask], y[mask], 1)
-        out[(a, b)] = {
-            "slope": round(float(slope), 4),
-            "offset": round(float(offset), 4),
-            "correlation": round(float(np.corrcoef(x[mask], y[mask])[0, 1]), 4),
-        }
-    return out
+    _edges, details = inferred_duplicate_analysis(series, timestamps=timestamps)
+    return details
 
 
 # --------------------------------------------------------------------------- #
@@ -1116,6 +1268,120 @@ class TopologyInferenceView:
             return self
         edges = tuple(by_id.get(edge.edge_id, edge) for edge in self.edges)
         return replace(self, edges=edges, _placements=None)
+
+    def with_inferred_duplicate_verdicts(
+        self,
+        verdicts: Mapping[frozenset[str], tuple[str, Mapping[str, Any] | None]],
+        *,
+        declared_pairs: frozenset[frozenset[str]] = frozenset(),
+        at: datetime | None = None,
+    ) -> TopologyInferenceView:
+        """E6 §4: fold the duplicate detector's verdicts into the normal lifecycle.
+
+        ``verdicts`` maps an unordered reader pair to ``("support" | "conflict",
+        diagnostics)`` from the duplicate detector's analysis.  An inferred
+        SAME_CONDUCTOR edge for that pair folds one decaying verdict (ADR-0043):
+        the pair is marked support or conflict whether or not the detector still
+        emits a fresh edge, so an existing CANDIDATE can reach STRUCTURAL and a
+        bad copy can fall back.  Pairs not in ``verdicts`` are unobserved and
+        untouched.  A declaration always wins: a pair already declared by the
+        installer (user SAME_CONDUCTOR/PAIRED_LEG) retires an inferred edge for
+        the same pair.  Non-SAME_CONDUCTOR edges are never changed here.
+
+        A detector verdict carries the analysis time in its diagnostics.  The
+        edge records that timestamp as its last support/conflict time, so the
+        same verdict re-offered on a later fold (every fold before the next
+        hourly analysis) is a no-op: one detector run is one verdict.
+        """
+        if not verdicts and not declared_pairs:
+            return self
+        stamp = at or self.at
+        edges = list(self.edges)
+        changed = False
+        by_pair: dict[frozenset[str], list[int]] = {}
+        for index, edge in enumerate(edges):
+            if _relation(edge.relation) == _SAME_CONDUCTOR:
+                by_pair.setdefault(
+                    frozenset((edge.source_endpoint_id, edge.target_endpoint_id)), []
+                ).append(index)
+        for pair, indices in by_pair.items():
+            for index in indices:
+                edge = edges[index]
+                if edge.pinned or edge.declared_by != "inference" or edge.lifecycle in _DORMANT:
+                    continue
+                verdict = verdicts.get(pair)
+                if verdict is None:
+                    if pair in declared_pairs and edge.lifecycle != TopologyEdgeState.RETIRED:
+                        # A declaration always wins: the inferred duplicate is
+                        # redundant, not wrong (like a declared alias retiring an
+                        # inferred CONTAINS edge).
+                        edges[index] = edge.model_copy(
+                            update={
+                                "lifecycle": TopologyEdgeState.RETIRED,
+                                "valid_until": stamp,
+                            }
+                        )
+                        changed = True
+                    continue
+                kind, detail = verdict
+                if pair in declared_pairs:
+                    if edge.lifecycle != TopologyEdgeState.RETIRED:
+                        edges[index] = edge.model_copy(
+                            update={
+                                "lifecycle": TopologyEdgeState.RETIRED,
+                                "valid_until": stamp,
+                            }
+                        )
+                        changed = True
+                    continue
+                analysis_at = str(detail.get("at") or "") if detail else ""
+                if analysis_at and analysis_at in (
+                    edge.evidence.last_support_at.isoformat()
+                    if edge.evidence.last_support_at is not None
+                    else None,
+                    edge.evidence.last_conflict_at.isoformat()
+                    if edge.evidence.last_conflict_at is not None
+                    else None,
+                ):
+                    continue
+                evidence_update = _fold_verdict(edge.evidence, kind, at=stamp)
+                if kind == "support":
+                    # One hourly detector run is one verdict.  Re-confirmation
+                    # in a later analysis window is a second independent cause;
+                    # a replayed summary within the window is not.
+                    prior_support_at = edge.evidence.last_support_at
+                    new_window = (
+                        analysis_at != ""
+                        and prior_support_at is not None
+                        and analysis_at != prior_support_at.isoformat()
+                    )
+                    causes = edge.evidence.independent_causes
+                    if new_window:
+                        causes = min(MIN_INDEPENDENT_CAUSES, causes + 1)
+                    evidence_update["independent_causes"] = causes
+                else:
+                    evidence_update["independent_causes"] = edge.evidence.independent_causes
+                evidence = edge.evidence.model_copy(update=evidence_update)
+                lifecycle = self._same_conductor_lifecycle(
+                    edge.model_copy(update={"evidence": evidence})
+                )
+                if evidence != edge.evidence or lifecycle != edge.lifecycle:
+                    edges[index] = edge.model_copy(
+                        update={"evidence": evidence, "lifecycle": lifecycle}
+                    )
+                    changed = True
+        if not changed:
+            return self
+        view = replace(self, edges=tuple(edges), _placements=None)
+        if self.versions is not None:
+            transitions = [
+                f"{old.edge_id}: {_value(old.lifecycle)} -> {_value(new.lifecycle)}"
+                for old, new in zip(self.edges, view.edges, strict=True)
+                if (old.edge_id, _value(old.lifecycle)) != (new.edge_id, _value(new.lifecycle))
+            ]
+            if transitions:
+                view = view._propose_version(transitions)
+        return view
 
     # -- incremental observations ------------------------------------------- #
     def observe_parent_only(self, reader_id: str, *, delta_w: float) -> TopologyInferenceView:
@@ -1404,10 +1670,22 @@ class TopologyInferenceView:
             and _value(e.lifecycle) == _value(TopologyEdgeState.STRUCTURAL)
         }
 
+        # Health is only recorded for an edge that was already STRUCTURAL when
+        # the fold began.  A decisive verdict on a PROVISIONAL edge may be the
+        # one that promotes it to STRUCTURAL inside ``_settle`` (the evidence
+        # rule or the structural pass); that verdict is held back and recorded
+        # once the settle shows the edge became STRUCTURAL.  Verdicts on edges
+        # that stay soft never enter the rolling confirmed-edge window.
+        pending_health: list[tuple[str, str, str]] = []
+
         def _track(parent: str, child: str, verdict: str) -> None:
             nonlocal health
+            if verdict is None:
+                return
             if (parent, child) in confirmed_now or (parent, child) in health.entries:
                 health = health.record(parent, child, verdict, at)
+            else:
+                pending_health.append((parent, child, verdict))
 
         # E6 §6: pairs already folded by a co-step/observed pass this group;
         # the synchronous pass below folds only the remaining ones (no double
@@ -1464,13 +1742,15 @@ class TopologyInferenceView:
                 if frozenset((parent, child)) in cosampled:
                     # E6 §6: the parent's change across exactly the child's
                     # sample pair, with no anchored window and no P6 spread veto.
+                    # ``decisive`` already carries the child's monitor scale
+                    # (applied once above), so ``sync_verdict`` must not apply it
+                    # again.
                     sync = (sync_changes or {}).get(child, {}).get(parent)
                     verdict = sync_verdict(
                         sync,
                         child_delta,
                         sigma_p=sigma_p,
                         beta=beta,
-                        sync_scale=float((scales or {}).get(child, 1.0)),
                     )
                 elif key[:2] in multi and anchored.get(parent) is None:
                     verdict = multi[key[:2]]
@@ -1513,13 +1793,14 @@ class TopologyInferenceView:
                 # did not move.  A measured level (P3 may simply not have flagged
                 # a small step on a busy feed) is classified like a co-step.
                 if frozenset((parent, child)) in cosampled:
+                    # ``decisive`` is already monitor-scaled (applied once
+                    # above); ``sync_verdict`` must not scale it a second time.
                     sync = (sync_changes or {}).get(child, {}).get(parent)
                     verdict = sync_verdict(
                         sync,
                         child_delta,
                         sigma_p=sigma_p,
                         beta=beta,
-                        sync_scale=float((scales or {}).get(child, 1.0)),
                     )
                 elif (parent, child) in multi and anchored.get(parent) is None:
                     verdict = multi[(parent, child)]
@@ -1620,16 +1901,25 @@ class TopologyInferenceView:
                     float((observed or {}).get(parent, (self.sigma_floor_w, None))[0] or self.sigma_floor_w),
                     self.sigma_floor_w,
                 )
+                key = (parent, child, _CONTAINS)
+                position = by_index.get(key)
+                existing = edges[position] if position is not None else None
+                # Use the edge's own recorded beta (a declared / learned basis
+                # ratio); a new edge starts at unity.  ``child_delta`` is
+                # already monitor-scaled, so no extra ``sync_scale`` applies.
+                beta = (
+                    existing.beta
+                    if existing is not None and existing.beta is not None
+                    else 1.0
+                )
                 verdict = sync_verdict(
                     change,
                     child_delta,
                     sigma_p=sigma_p,
-                    sync_scale=float((scales or {}).get(child, 1.0)),
+                    beta=beta,
                 )
                 if verdict is None:
                     continue
-                key = (parent, child, _CONTAINS)
-                position = by_index.get(key)
                 cause_here = f"{cause}::sync::{parent}::{child}"
                 if position is None:
                     if verdict != "support":
@@ -1662,6 +1952,7 @@ class TopologyInferenceView:
                     edge = edges[position]
                     if edge.pinned or edge.lifecycle in _DORMANT:
                         continue
+                    _track(parent, child, verdict)
                     causes.setdefault(key, set()).add(cause_here)
                     evidence = edge.evidence.model_copy(
                         update={
@@ -1712,6 +2003,7 @@ class TopologyInferenceView:
                         edge = edges[position]
                         if edge.pinned or edge.lifecycle in _DORMANT:
                             continue
+                        _track(parent, child, verdict)
                         causes.setdefault(key, set()).add(cause_here)
                         evidence = edge.evidence.model_copy(
                             update={
@@ -1733,8 +2025,12 @@ class TopologyInferenceView:
                 # reader's level covers the other's at all, on any length of
                 # series.  The new min-instant gate (E3 §1) would call a short
                 # crossing "not evaluated" and let it become CORRELATED.
-                contained = containment(list(absolute_now.get(a) or ()), list(absolute_now.get(b) or ()))[0] >= CONTAINMENT_MIN or containment(
-                    list(absolute_now.get(b) or ()), list(absolute_now.get(a) or ())
+                abs_a = absolute_now.get(a)
+                abs_b = absolute_now.get(b)
+                if abs_a is None or abs_b is None:
+                    continue
+                contained = containment(list(abs_a), list(abs_b))[0] >= CONTAINMENT_MIN or containment(
+                    list(abs_b), list(abs_a)
                 )[0] >= CONTAINMENT_MIN
                 if contained:
                     continue
@@ -1777,6 +2073,16 @@ class TopologyInferenceView:
             leg_report=leg_report if leg_report is not None else self.leg_report,
             current_report=current_report if current_report is not None else self.current_report,
         )
+        if pending_health:
+            structural_now = {
+                (edge.source_endpoint_id, edge.target_endpoint_id)
+                for edge in edges
+                if _relation(edge.relation) == _CONTAINS
+                and _value(edge.lifecycle) == _value(TopologyEdgeState.STRUCTURAL)
+            }
+            for parent, child, verdict in pending_health:
+                if (parent, child) in structural_now:
+                    health = health.record(parent, child, verdict, at)
         health = _prune_health(health, edges)
 
         view = replace(
@@ -2584,6 +2890,61 @@ class TopologyInferenceView:
         return transitions
 
     @staticmethod
+    def _same_conductor_lifecycle(
+        edge: TopologyEdgeV3,
+        *,
+        declared: bool = False,
+    ) -> TopologyEdgeState:
+        """E6 §4: inferred SAME_CONDUCTOR follows the normal evidence lifecycle.
+
+        The containment-specific vetoes (step matching, lift, level containment,
+        scaled-copy, direction) do not apply to an affine copy; the lifecycle is
+        the shared evidence rule from the decaying support/conflict weights:
+        one verdict never passes CANDIDATE, two clean verdicts reach PROVISIONAL,
+        three clean verdicts (conflict ratio <= CONFLICT_RATIO_STRUCTURAL) with
+        two independent causes reach STRUCTURAL.  Two independent causes are the
+        detector window being re-confirmed at a second aligned rebuild.
+
+        Fixture/run drift means an all-or-nothing fit is slightly stricter than
+        the containment gates; the structural gate additionally requires two
+        independent causes, where the second and later hourly re-confirmations
+        count as independent (the first run is a single cause).  A STRUCTURAL
+        edge is not demoted while its recent conflict ratio stays below
+        :data:`KEEP_CONFLICT_RATIO_STRUCTURAL`.
+
+        A user declaration is never demoted by the evidence rule; it lives in
+        the version and is suppressed by :meth:`with_user_authority` instead.
+        """
+        if declared or edge.declared_by != "inference" or edge.pinned:
+            return edge.lifecycle
+        if edge.lifecycle in _DORMANT:
+            return edge.lifecycle
+        evidence = edge.evidence
+        sw = evidence.support_w or float(evidence.support)
+        cw = evidence.conflict_w or float(evidence.conflict)
+        total = sw + cw
+        ratio = evidence.conflict_ratio
+        lower, _upper = _wilson_bounds(cw, total)
+        if total >= MIN_EVENTS_CONFLICTED and lower > CONFLICT_RATIO_CONFLICTED:
+            return TopologyEdgeState.CONFLICTED
+        if sw >= MIN_SUPPORT_STRUCTURAL and ratio < CONFLICT_RATIO_STRUCTURAL and (
+            evidence.independent_causes >= MIN_INDEPENDENT_CAUSES
+            or edge.lifecycle == TopologyEdgeState.STRUCTURAL
+        ):
+            return TopologyEdgeState.STRUCTURAL
+        if (
+            edge.lifecycle == TopologyEdgeState.STRUCTURAL
+            and sw >= KEEP_SUPPORT_STRUCTURAL
+            and lower < KEEP_CONFLICT_RATIO_STRUCTURAL
+        ):
+            return TopologyEdgeState.STRUCTURAL
+        if sw >= MIN_SUPPORT_PROVISIONAL and ratio < CONFLICT_RATIO_PROVISIONAL:
+            return TopologyEdgeState.PROVISIONAL
+        if sw >= MIN_SUPPORT_CANDIDATE:
+            return TopologyEdgeState.CANDIDATE
+        return edge.lifecycle
+
+    @staticmethod
     def _lifecycle(
         edge: TopologyEdgeV3,
         causes: Mapping[tuple[str, str, str], set[str]],
@@ -2820,6 +3181,8 @@ class TopologyInferenceView:
             edge
             for edge in edges
             if isinstance(edge, TopologyEdgeV3)
+            and edge.lifecycle not in (TopologyEdgeState.REJECTED, TopologyEdgeState.RETIRED)
+            and edge.valid_until is None
             and (edge.pinned or str(edge.declared_by) != "inference")
         ]
 
@@ -2986,17 +3349,41 @@ def infer_topology(
             )
         )
     edges.extend(detect_same_conductor(aligned, at=now))
+    # E6 §4 / §6: co-sampled readers are the legs of a balanced 240 V pair, not
+    # one conductor measured twice.  The aligned grid is forward-filled, so its
+    # columns are not the readers' own sample instants: the check uses each
+    # reader's real timestamps, never the grid indices.  It applies to both
+    # duplicate detectors (the coarse nesting port and the affine-copy one).
+    stamps = {
+        reader: [point[0].timestamp() for point in points]
+        for reader, points in series.items()
+    }
+
+    def _cosampled(a: str, b: str) -> bool:
+        return co_sampled(stamps.get(a, ()), stamps.get(b, ()))
+
+    edges = [
+        edge
+        for edge in edges
+        if _relation(edge.relation) != _SAME_CONDUCTOR
+        or not _cosampled(edge.source_endpoint_id, edge.target_endpoint_id)
+    ]
     # E6 §4: also infer SAME_CONDUCTOR from non-co-sampled affine copies.
-    # A declaration always wins: refuse an inferred edge for an already declared
-    # pair in either direction.
-    declared_pairs = {
+    # A declaration always wins: refuse an inferred edge for a pair already
+    # carrying a SAME_CONDUCTOR edge (user or the coarse detector).
+    taken_pairs = {
         frozenset((e.source_endpoint_id, e.target_endpoint_id))
         for e in edges
         if _relation(e.relation) == _SAME_CONDUCTOR
     }
     for edge in detect_inferred_duplicates(aligned, at=now):
-        if frozenset((edge.source_endpoint_id, edge.target_endpoint_id)) not in declared_pairs:
-            edges.append(edge)
+        pair = frozenset((edge.source_endpoint_id, edge.target_endpoint_id))
+        if pair in taken_pairs:
+            continue
+        if _cosampled(edge.source_endpoint_id, edge.target_endpoint_id):
+            continue
+        taken_pairs.add(pair)
+        edges.append(edge)
 
     view = TopologyInferenceView(
         edges=tuple(edges),

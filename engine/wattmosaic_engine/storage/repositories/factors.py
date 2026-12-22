@@ -80,5 +80,36 @@ class FactorsRepository(Repository):
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def all_factors(self) -> list[dict[str, Any]]:
+        """Every factor interval of every CT, ordered by CT and ``effective_from``.
+
+        The T5 fold keeps one :class:`FactorRegistry` for the whole process, so
+        it has to be built from the whole table: a registry assembled from one
+        group's readers answered "no factor" for every other reader whose rows
+        it had never loaded, and the cached row count then kept that incomplete
+        registry in place.  The read goes through the pooled reader seam (the
+        table holds one row per factor change) so it never holds the writer's
+        lock.
+        """
+        with self._reader() as conn:
+            rows = conn.execute(
+                "SELECT * FROM ct_measurement_factors "
+                "ORDER BY ct_id ASC, effective_from ASC, id ASC"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def signature(self) -> tuple[int, int]:
+        """``(row count, largest id)``: a cheap cache key for the whole table.
+
+        Rows are append-only, so the count alone changes on every insert.  The
+        largest id is included as well so a replaced table (a reset, a restore)
+        that happens to hold the same number of rows still invalidates.
+        """
+        with self._reader() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM ct_measurement_factors"
+            ).fetchone()
+        return (int(row[0]), int(row[1])) if row is not None else (0, 0)
+
 
 __all__ = ["FactorsRepository"]

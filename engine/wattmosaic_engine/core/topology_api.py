@@ -814,6 +814,15 @@ def topology_v3(
         for row in repo.edges()
         if row.get("declared_by") == "inference" and row.get("edge_id") not in version_ids
     ]
+    # The discovery summary covers every stored inferred pair, including those
+    # already promoted into the active version: a structural edge inferred by
+    # T5 is the strongest discovery result, not something outside discovery.
+    # Version membership is by edge id, so each row is counted at most once.
+    inferred_for_summary = [
+        TopologyEdgeV3(**_edge_row(row))
+        for row in repo.edges()
+        if row.get("declared_by") == "inference"
+    ]
     eligible = set(_SUGGESTION_LIFECYCLES)
     if wanted is not None and "candidate" in wanted:
         eligible = eligible | {TopologyEdgeState.CANDIDATE.value}
@@ -834,18 +843,32 @@ def topology_v3(
         "status": active.get("status"),
         "edges": output_edges,
         "primary_display_tree": [_display_node_dict(n) for n in graph.primary_display_tree()],
-        "discovery": _discovery_summary(stored_inferred),
+        "discovery": _discovery_summary(inferred_for_summary),
     }
 
 
-def with_evidence_detail(result: dict[str, Any], ledger: Any) -> dict[str, Any]:
-    """E4 §2: attach cached pair statistics to each CONTAINS edge row.
+def with_evidence_detail(
+    result: dict[str, Any],
+    ledger: Any,
+    duplicates: Mapping[tuple[str, str], Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """E4 §2 / E6 §4: attach cached pair statistics to each edge row.
 
     ``evidence_detail`` is a diagnostics-only dict in the API payload: lift,
-    match, mirror, containment violations and set-KCL.  The values come from
-    the pair analysis computed once per aligned rebuild, so this read is a
+    match, mirror, containment violations and set-KCL for a CONTAINS edge, and
+    the fitted slope/offset/correlation for an inferred SAME_CONDUCTOR edge
+    (E6 §4 requires the affine fit on the edge).  The values come from the pair
+    and duplicate analyses computed once per aligned rebuild, so this read is a
     cache lookup, never a fresh series computation.
     """
+    fits = duplicates or {}
+    for row in result.get("edges", ()):
+        if row.get("relation") != RelationType.SAME_CONDUCTOR.value:
+            continue
+        source, target = row.get("source_endpoint_id"), row.get("target_endpoint_id")
+        fit = fits.get((source, target)) or fits.get((target, source))
+        if fit is not None:
+            row["evidence_detail"] = dict(fit)
     pairs = getattr(ledger, "pairs", None)
     if pairs is None or not hasattr(pairs, "edge_details"):
         return result
@@ -1043,6 +1066,8 @@ class TopologyApiMixin:
 
         CONTAINS rows with an edge-health record (topology linking v2, M3) gain
         ``health``: the rolling verdict window, its timestamps and status.
+        Inferred SAME_CONDUCTOR rows carry the detector's fitted slope/offset/
+        correlation in ``evidence_detail`` (E6 §4).
         """
         result = self._v3_topology_service().topology(
             lifecycles=lifecycles,
@@ -1052,8 +1077,9 @@ class TopologyApiMixin:
         )
         ledger = getattr(self, "topology_inference", None)
         book = getattr(ledger, "health", None)
+        duplicates = getattr(self, "_t5_inferred_duplicate_details", None)
         return with_placements(
-            with_edge_health(with_evidence_detail(result, ledger), book),
+            with_edge_health(with_evidence_detail(result, ledger, duplicates), book),
             ledger,
             self.db,
             getattr(getattr(self, "disabled_sensors", None), "endpoint_ids", frozenset()),
@@ -1065,12 +1091,72 @@ class TopologyApiMixin:
     def declare_topology_edge(
         self, *, relation: str, source: str, target: str, declared_by: str = "user"
     ) -> dict[str, Any]:
-        return self._v3_topology_service().declared_edge(
+        result = self._v3_topology_service().declared_edge(
             relation=relation, source=source, target=target, declared_by=declared_by
         )
+        # A declaration carries user authority over the live ledger too: an
+        # inferred SAME_CONDUCTOR row for the same pair must be retired in
+        # memory as well as in the store, and the declared alias constraints
+        # must be visible at the next fold.  The cached constraint snapshot is
+        # keyed on the active version id, so the promotion refreshes it.
+        self._sync_declared_ledger_authority(result, relation=relation, source=source, target=target)
+        return result
+
+    def _sync_declared_ledger_authority(
+        self,
+        result: Mapping[str, Any],
+        *,
+        relation: str,
+        source: str,
+        target: str,
+    ) -> None:
+        """Adopt a user declaration in the live ledger (ADR-0046, E6 §4).
+
+        "A declaration always wins": an inferred SAME_CONDUCTOR edge for the
+        declared pair is redundant once the installer declared it.  If the
+        ledger already holds that edge, retire it with ``valid_until=at`` so
+        the next fold cannot keep scoring it as a competing duplicate.  The
+        declared version's aliases take effect immediately, so the cached
+        constraint snapshot is dropped as well.
+        """
+        try:
+            declared = str(result.get("edge_id") or "")
+            at = self._clock()
+            self._sync_ledger_authority([declared] if declared else [])
+            ledger = getattr(self, "topology_inference", None)
+            if ledger is None:
+                return
+            updates = []
+            pair = frozenset((source, target))
+            if relation in ("same_conductor", "paired_leg"):
+                for edge in getattr(ledger, "edges", ()):
+                    rel = str(getattr(edge.relation, "value", edge.relation))
+                    state = str(getattr(edge.lifecycle, "value", edge.lifecycle))
+                    if (
+                        rel == "same_conductor"
+                        and str(getattr(edge, "declared_by", "")) == "inference"
+                        and not edge.pinned
+                        and state not in ("retired", "rejected")
+                        and frozenset((edge.source_endpoint_id, edge.target_endpoint_id)) == pair
+                    ):
+                        updates.append(
+                            edge.model_copy(
+                                update={
+                                    "lifecycle": TopologyEdgeState.RETIRED,
+                                    "valid_until": at,
+                                }
+                            )
+                        )
+            if updates:
+                self.topology_inference = ledger.with_user_authority(updates)
+            self._declared_constraints_cache = None
+        except Exception:  # noqa: BLE001 - degraded, never a crash
+            log.warning("live topology ledger not updated after declaration", exc_info=True)
 
     def pin_topology_edge(self, edge_id: str) -> dict[str, Any]:
-        return self._v3_topology_service().pin(edge_id)
+        result = self._v3_topology_service().pin(edge_id)
+        self._sync_ledger_authority([edge_id])
+        return result
 
     def reject_topology_edge(self, edge_id: str) -> dict[str, Any]:
         result = self._v3_topology_service().reject(edge_id)
@@ -1140,6 +1226,7 @@ class TopologyApiMixin:
         structural_edges = 0
         ledger = getattr(self, "topology_inference", None)
         leg_unidentified = getattr(ledger, "leg_unidentified", frozenset()) if ledger else frozenset()
+        duplicates = getattr(self, "_t5_inferred_duplicate_details", None) or {}
         pairs = getattr(ledger, "pairs", None)
         details: dict[tuple[str, str], dict[str, Any]] = {}
         if pairs is not None and hasattr(pairs, "edge_details"):
@@ -1152,19 +1239,17 @@ class TopologyApiMixin:
             pairs.with_kcl_details(details)
         for edge in rows:
             lifecycle = str(_value(edge.get("lifecycle")))
-            evidence = edge.get("evidence")
-            if isinstance(evidence, str):
-                try:
-                    evidence = json.loads(evidence or "{}")
-                except (TypeError, ValueError):
-                    evidence = {}
-            evidence = evidence if isinstance(evidence, dict) else {}
+            # Raw repository rows key the blob as ``evidence_json``; normalise
+            # it through the same sanitising decoder every other stored-row
+            # read uses (legacy keys and corrupt JSON degrade to no evidence).
+            evidence = edge_evidence_payload(edge.get("evidence", edge.get("evidence_json", {})))
             sw = float(evidence.get("support_w") or 0.0)
             cw = float(evidence.get("conflict_w") or 0.0)
             decisive = sw + cw
             ratio = cw / decisive if decisive > 0 else 0.0
             if not decisive:
-                support, conflict = int(evidence.get("support") or 0), int(evidence.get("conflict") or 0)
+                support = int(evidence.get("support") or 0)
+                conflict = int(evidence.get("conflict") or 0)
                 decisive = support + conflict
                 ratio = conflict / decisive if decisive else 0.0
                 sw = float(support)
@@ -1172,20 +1257,27 @@ class TopologyApiMixin:
                 lifecycle == TopologyEdgeState.STRUCTURAL.value or bool(edge.get("pinned"))
             )
             structural_edges += int(is_structural)
+            relation = str(edge.get("relation"))
+            source = edge.get("source_endpoint_id")
+            target = edge.get("target_endpoint_id")
+            if relation == RelationType.SAME_CONDUCTOR.value:
+                # E6 §4: the affine fit of an inferred duplicate (diagnostics
+                # only; the pair may be stored in either direction).
+                detail = duplicates.get((source, target)) or duplicates.get((target, source))
+            else:
+                detail = details.get((source, target))
             edges.append(
                 {
                     "edge_id": edge.get("edge_id"),
-                    "source_endpoint_id": edge.get("source_endpoint_id"),
-                    "target_endpoint_id": edge.get("target_endpoint_id"),
+                    "source_endpoint_id": source,
+                    "target_endpoint_id": target,
                     "state": lifecycle,
                     "strength": sw,
                     "conflict_ratio": ratio,
                     "pinned": bool(edge.get("pinned")),
-                    "leg_unidentified": str(edge.get("target_endpoint_id")) in leg_unidentified,
+                    "leg_unidentified": str(target) in leg_unidentified,
                     # E4 §2 diagnostics; absent is None, never an invented 0.
-                    "evidence_detail": details.get(
-                        (edge.get("source_endpoint_id"), edge.get("target_endpoint_id"))
-                    ),
+                    "evidence_detail": detail,
                 }
             )
         try:

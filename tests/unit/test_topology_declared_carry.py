@@ -106,3 +106,22 @@ def test_inferred_edges_of_the_old_version_are_not_carried() -> None:
     ids = {edge.edge_id for edge in service.proposed[-1]}
     assert declared.edge_id in ids
     assert stale.edge_id not in ids
+
+
+def test_declared_in_force_excludes_rejected_retired_and_closed() -> None:
+    from datetime import timedelta
+
+    live = _edge(RelationType.PAIRED_LEG, "leg_a", "leg_b", TopologyEdgeState.STRUCTURAL, "user")
+    rejected = live.model_copy(
+        update={"edge_id": "decl::rejected", "lifecycle": TopologyEdgeState.REJECTED}
+    )
+    retired = live.model_copy(
+        update={"edge_id": "decl::retired", "lifecycle": TopologyEdgeState.RETIRED}
+    )
+    closed = live.model_copy(
+        update={"edge_id": "decl::closed", "valid_until": T0 + timedelta(hours=1)}
+    )
+    service = _Versions([live, rejected, retired, closed])
+    carried = TopologyInferenceView._declared_in_force(service)  # noqa: SLF001
+    assert [edge.edge_id for edge in carried] == [live.edge_id]
+

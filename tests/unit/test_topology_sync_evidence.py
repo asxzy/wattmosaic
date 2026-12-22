@@ -143,3 +143,120 @@ def test_contrast_ranking_picks_the_lower_conflict_cosampled_parent() -> None:
     )
     placement = report.by_child["child"]
     assert placement.parent == "quiet", placement
+
+
+def test_pulse_drain_bounds_keep_out_of_range_pulses() -> None:
+    ring = PulseRing(sigma_floor=1.0)
+
+    def pulse_at(t: float) -> None:
+        ring.record(t, 100.0)
+        ring.record(t + 10.0, 1100.0)
+        ring.record(t + 20.0, 100.0)
+
+    pulse_at(100.0)
+    pulse_at(300.0)
+    # A drain bounded to the first fold window drops only that pulse.
+    drained = ring.drain(since=0.0, until=200.0)
+    assert [p.post_t for p in drained] == [120.0]
+    assert [p.post_t for p in ring.peek()] == [320.0]
+    # No bounds still drains everything (backward-compatible call).
+    assert len(ring.drain()) == 1
+
+
+def test_pulse_verdicts_applies_sync_scale_once() -> None:
+    from wattmosaic_engine.electrical.sync_evidence import PulseRecord, pulse_verdicts
+
+    pulse = PulseRecord(pre_t=0.0, peak_t=10.0, post_t=20.0, pre=10.0, peak=1010.0, post=10.0)
+    stamps = [0.0, 10.0, 20.0]
+    # A x2 monitor child reports +1000 while the parent moves +500.
+    unscaled = pulse_verdicts(pulse, stamps, [1000.0, 1500.0, 1000.0], sigma_p=2.0)
+    assert [v[0] for v in unscaled] == ["neutral", "neutral"]
+    scaled = pulse_verdicts(
+        pulse, stamps, [1000.0, 1500.0, 1000.0], sigma_p=2.0, sync_scale=0.5
+    )
+    assert [v[0] for v in scaled] == ["support", "support"]
+
+
+def test_cosampled_sync_uses_child_monitor_scale_once() -> None:
+    view = TopologyInferenceView(at=T0)
+    updated = view.observe_group(
+        DeltaObservation(
+            group_id="g-scale",
+            deltas={"parent_a": (50.0, 2.0), "child": (100.0, 2.0)},
+            at=T0,
+        ),
+        scales={"child": 0.5},
+        observed={"parent_a": (2.0, 50.0)},
+        cosampled=frozenset({frozenset(("parent_a", "child"))}),
+        sync_changes={"child": {"parent_a": 50.0}},
+    )
+    edge = updated.edge("parent_a", "child")
+    assert edge is not None
+    assert (edge.evidence.support, edge.evidence.conflict) == (1, 0)
+
+
+def test_cosampled_observed_parent_sync_is_scaled_once() -> None:
+    from wattmosaic_engine.contracts import EdgeEvidence, TopologyEdgeV3
+
+    existing = TopologyEdgeV3(
+        edge_id="te-inf::parent_a::child",
+        relation=RelationType.CONTAINS,
+        source_endpoint_id="parent_a",
+        target_endpoint_id="child",
+        lifecycle=TopologyEdgeState.CANDIDATE,
+        declared_by="inference",
+        beta=1.0,
+        beta_basis="unity",
+        evidence=EdgeEvidence(),
+        valid_from=T0,
+        pinned=False,
+    )
+    view = TopologyInferenceView(edges=(existing,), at=T0)
+    updated = view.observe_group(
+        DeltaObservation(
+            group_id="g-obs-scale",
+            deltas={"child": (100.0, 2.0)},
+            at=T0,
+        ),
+        scales={"child": 0.5},
+        observed={"parent_a": (2.0, 50.0)},
+        cosampled=frozenset({frozenset(("parent_a", "child"))}),
+        sync_changes={"child": {"parent_a": 50.0}},
+    )
+    edge = updated.edge("parent_a", "child")
+    assert edge is not None
+    assert (edge.evidence.support, edge.evidence.conflict) == (1, 0)
+
+
+def test_cosampled_sync_pass_uses_edge_beta() -> None:
+    from wattmosaic_engine.contracts import EdgeEvidence, TopologyEdgeV3
+
+    existing = TopologyEdgeV3(
+        edge_id="te-inf::parent_a::child",
+        relation=RelationType.CONTAINS,
+        source_endpoint_id="parent_a",
+        target_endpoint_id="child",
+        lifecycle=TopologyEdgeState.CANDIDATE,
+        declared_by="inference",
+        beta=2.0,
+        beta_basis="recorded_factor",
+        evidence=EdgeEvidence(),
+        valid_from=T0,
+        pinned=False,
+    )
+    view = TopologyInferenceView(edges=(existing,), at=T0)
+    updated = view.observe_group(
+        DeltaObservation(
+            group_id="g-beta",
+            deltas={"child": (1000.0, 2.0)},
+            at=T0,
+        ),
+        observed={},
+        cosampled=frozenset({frozenset(("parent_a", "child"))}),
+        sync_changes={"child": {"parent_a": 2000.0}},
+    )
+    edge = updated.edge("parent_a", "child")
+    assert edge is not None
+    assert (edge.evidence.support, edge.evidence.conflict) == (1, 0)
+
+

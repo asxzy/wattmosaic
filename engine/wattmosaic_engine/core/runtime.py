@@ -149,6 +149,24 @@ class _EndpointResolver:
         return self._by_entity.get(entity_id)
 
 
+def _aware_at(value: Any) -> datetime:
+    """Comparable datetime for a factor interval bound (naive is UTC)."""
+    moment = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+    return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment
+
+
+def _scale_values(values: Any, scale: float) -> list[Any]:
+    """Scale one aligned reader's values, preserving absent (None and NaN)."""
+    try:
+        import numpy as np
+
+        if isinstance(values, np.ndarray):
+            return (values.astype(np.float64, copy=False) * scale).tolist()
+    except Exception:  # noqa: BLE001 - optional fast path only
+        pass
+    return [None if v is None else float(v) * scale for v in values]
+
+
 class RuntimeMixin:
     """Behaviour for one responsibility of :class:`EngineCore`."""
 
@@ -488,11 +506,12 @@ class RuntimeMixin:
         # measurement (bounded: a few dozen steps per reader).
         self._t5_steps: dict[str, deque[tuple[str | None, datetime, datetime, float]]] = {}
         # P3: the monitor-applied factor registry is built once and rebuilt only
-        # when the factor table's row count changes (a factor insert).  Scaling
-        # a child's step delta by 1/multiplier lets a x2 child match parents
-        # that move r / 2.  Engine-applied factors are absent (P1 removed them).
+        # when the factor table's signature changes (an append).  Scaling a
+        # child's step delta by 1/multiplier lets a x2 child match parents that
+        # move r / 2.  Engine-applied factors are absent (P1 removed them).
+        # The registry always covers every CT: see ``_factor_registry_for_fold``.
         self._factor_registry: Any | None = None
-        self._factor_row_count: int | None = None
+        self._factor_signature: tuple[int, int] | None = None
         # E3 §1: level-containment series cached alongside the aligned series.
         # Child buckets are divided by the monitor-applied factor in force at
         # that bucket's time; parents are used as-is.  Rebuilt only when the
@@ -500,6 +519,7 @@ class RuntimeMixin:
         self._t5_containment: Mapping[str, Any] | None = None
         self._t5_containment_source: Mapping[str, Any] | None = None
         self._t5_containment_registry: Any | None = None
+        self._t5_containment_children: frozenset[str] = frozenset()
         # E4 §1-2: chance-corrected pair analysis, computed once per aligned
         # rebuild and cached on the series object.  ``_t5_pairs_source`` is the
         # exact series object the analysis was built from, so a different series
@@ -507,6 +527,7 @@ class RuntimeMixin:
         # reuses the very same PairAnalysis object and its cached per-pair stats.
         self._t5_pairs: Any | None = None
         self._t5_pairs_source: Mapping[str, Any] | None = None
+        self._t5_pairs_edges: tuple[tuple[str, str, str, str], ...] = ()
         # Last sample per 30 s bucket per reader over a week, the input of T5's
         # aligned absolute series (topology linking v2, design §5 T5).  The P2
         # ring only covers minutes; this is O(1) per sample, bounded, compact
@@ -3384,41 +3405,49 @@ class RuntimeMixin:
         return out
 
     def _factor_registry_for_fold(self, readers: Sequence[str]) -> Any | None:
-        """The factor registry, rebuilt when the factor table's row count changes (P3).
+        """The factor registry over the whole factor table, rebuilt when it changes (P3).
 
-        ``None`` means no factor store / no readers: callers then use scale 1.0.
-        The registry's as-of lookups enforce the interval in force at each step;
+        ``None`` means no factor store: callers then use scale 1.0.  The
+        registry's as-of lookups enforce the interval in force at each step;
         only ``applied_by == "monitor"`` factors are reported by the scale
         helper, because engine-applied multipliers are already gone in P1.
+
+        The registry covers **every** CT, not just the ``readers`` of the group
+        being folded.  It used to be built from those readers alone and cached
+        under the table's row count, so the first fold of a group fixed the
+        registry's contents: a factor row for any other reader was invisible for
+        the life of the process (the count had not changed since), and a later
+        fold of a different reader set could return a registry missing its own
+        rows.  The table is append-only and small, so reading it whole is cheap
+        and the cache key is the table's own signature.
         """
         factors = getattr(getattr(self.db, "repos", None), "factors", None)
         if factors is None:
             return None
         try:
-            count_fn = getattr(factors, "count", None)
-            count = int(count_fn()) if count_fn is not None else None
+            signature_fn = getattr(factors, "signature", None)
+            signature = tuple(signature_fn()) if signature_fn is not None else None
         except Exception:  # noqa: BLE001 - no factor store: no scaling
             return None
         if (
             self._factor_registry is not None
-            and count is not None
-            and count == self._factor_row_count
+            and signature is not None
+            and signature == self._factor_signature
         ):
             return self._factor_registry
         from ..electrical.factors import FactorRegistry
 
-        rows: list[Any] = []
         try:
-            for reader in readers:
-                rows.extend(factors.factors_for_ct(str(reader)))
+            rows = list(factors.all_factors())
         except Exception:  # noqa: BLE001 - a broken store must not abort a fold
             return self._factor_registry
         try:
-            self._factor_registry = FactorRegistry(rows)
-            self._factor_row_count = count
+            registry = FactorRegistry(rows)
         except Exception:  # noqa: BLE001 - invalid intervals: no scaling
             return None
-        return self._factor_registry
+        self._factor_registry = registry
+        self._factor_signature = signature
+        return registry
 
     def _factor_scales(
         self, group: EventGroup, readers: Sequence[str]
@@ -3714,12 +3743,19 @@ class RuntimeMixin:
         return out
 
     def _pulse_evidence_for_group(
-        self, group: EventGroup, cosampled: frozenset[frozenset[str]]
+        self,
+        group: EventGroup,
+        cosampled: frozenset[frozenset[str]],
+        view: Any | None = None,
     ) -> dict[str, dict[str, list[tuple[str, float, float]]]]:
         """child -> {co-sampled parent: [(verdict, parent_change, child_delta)]}.
 
         A confirmed single-sample pulse produces two synchronous verdicts (E6 §6).
-        Pulses are drained from the per-reader ring so each is consumed once.
+        A pulse is drained only once it was actually consumed: with no co-sampled
+        parent to judge it, it stays in the ring for a later fold (the previous
+        code drained the whole tail, so a pulse recorded before its parent had
+        enough samples was lost).  The drain is bounded by the fold's own window
+        so a pulse stamped after it is left for the fold that covers it.
         """
         out: dict[str, dict[str, list[tuple[str, float, float]]]] = {}
         if not cosampled:
@@ -3738,6 +3774,8 @@ class RuntimeMixin:
             return out
         since = min(stamps) - 120.0
         until = max(stamps) + 120.0
+        sigma_floor = float(getattr(view, "sigma_floor_w", 2.0) or 2.0)
+        edges = tuple(getattr(view, "edges", ()) or ())
         for child in readers:
             pring = self._pulse_rings.get(child)
             if pring is None:
@@ -3745,24 +3783,62 @@ class RuntimeMixin:
             pulses = [p for p in pring.peek(since=since) if p.post_t <= until]
             if not pulses:
                 continue
-            for other in self._sample_stamps:
-                if other == child or frozenset((other, child)) not in cosampled:
-                    continue
+            parents = [
+                other
+                for other in self._sample_stamps
+                if other != child and frozenset((other, child)) in cosampled
+            ]
+            if not parents:
+                # Nothing can judge this pulse yet: keep it for a later fold.
+                continue
+            for other in parents:
                 pring_other = self._sample_stamps[other]
                 pstamps, pvalues = pring_other.snapshot()
                 sigma = self.reader_state.sigma(other)
-                sigma_p = float(sigma) if sigma is not None and sigma > 0 else 1.0
+                sigma_p = float(sigma) if sigma is not None and sigma > 0 else sigma_floor
+                beta = 1.0
+                for edge in edges:
+                    if (
+                        edge.source_endpoint_id == other
+                        and edge.target_endpoint_id == child
+                        and str(getattr(edge.relation, "value", edge.relation)) == "contains"
+                        and edge.beta is not None
+                    ):
+                        beta = float(edge.beta)
+                        break
                 for pulse in pulses:
+                    # The child's monitor factor is applied exactly once, inside
+                    # ``sync_verdict``; the pulse delta is raw as reported.
                     for verdict, change, child_delta in pulse_verdicts(
-                        pulse, pstamps, pvalues, sigma_p=sigma_p
+                        pulse,
+                        pstamps,
+                        pvalues,
+                        sigma_p=sigma_p,
+                        beta=beta,
+                        sync_scale=self._pulse_factor_scale(child, pulse),
                     ):
                         if verdict == "neutral":
                             continue
                         out.setdefault(child, {}).setdefault(other, []).append(
                             (verdict, change or 0.0, child_delta)
                         )
-            pring.drain(since=since)
+            pring.drain(since=since, until=until)
         return out
+
+    def _pulse_factor_scale(self, child: str, pulse: Any) -> float:
+        """``1 / multiplier`` of the monitor factor in force at the pulse (P3)."""
+        registry = self._factor_registry_for_fold((child,))
+        if registry is None:
+            return 1.0
+        try:
+            at = datetime.fromtimestamp(float(pulse.post_t), tz=UTC)
+            resolution = registry.resolve(child, at)
+        except Exception:  # noqa: BLE001 - unknown factor: no scaling
+            return 1.0
+        if resolution.applied_by != "monitor" or resolution.factor is None:
+            return 1.0
+        multiplier = float(resolution.factor.multiplier)
+        return 1.0 / multiplier if multiplier > 0 and multiplier != 1.0 else 1.0
 
     #: Cross-device lag: a parent on another physical device may report the step
     #: one sample later.  Start its post window one parent sample interval after
@@ -4025,9 +4101,14 @@ class RuntimeMixin:
         E6a only wired :func:`detect_inferred_duplicates` into the legacy
         ``infer_topology`` path, which has no live caller.  The live runtime runs
         it here, at an aligned rebuild, and adds the resulting edges to the T5
-        ledger through the normal lifecycle.  A declaration always wins: pairs
-        already declared by the installer are skipped.  Cached on the aligned
-        series object so no per-fold cost is added.
+        ledger through the normal lifecycle.  The same analysis is the verdict
+        for every inferred duplicate the ledger already holds: a pair the
+        detector still fits gets a support verdict (so an existing CANDIDATE
+        accumulates evidence and can reach STRUCTURAL), a pair it can evaluate
+        and no longer fits gets a conflict verdict, and a pair too short to
+        evaluate is left unobserved.  A declaration always wins: pairs already
+        declared by the installer are skipped, and an inferred row for a
+        declared/rejected pair is retired.
         """
         if aligned is None or not aligned:
             return
@@ -4039,42 +4120,177 @@ class RuntimeMixin:
         last = getattr(self, "_last_inferred_duplicates_at", None)
         if last is not None and 0.0 <= (now - last).total_seconds() < self._DUP_INFER_EVERY_S:
             return
-        self._last_inferred_duplicates_at = now
-        from ..electrical.topology_inference import detect_inferred_duplicates
+        from ..electrical.topology_inference import (
+            inferred_duplicate_analysis,
+            inferred_duplicate_eligible_pairs,
+        )
 
-        stamps = {reader: ring.stamps() for reader, ring in self._sample_stamps.items()}
         try:
-            series = {reader: list(values) for reader, values in aligned.items()}
-            edges = detect_inferred_duplicates(series, timestamps=stamps, at=self._clock())
+            # Keep the aligned grid (``step_s`` / ``start_ts``): the detector
+            # buckets 2-minute means by grid time over the whole structural
+            # memory.  Passing the bounded sample rings as per-reader
+            # timestamps instead lost the grid and paired the oldest aligned
+            # values with the newest ring stamps, so only the ring's few
+            # recent buckets were ever compared.
+            edges, details = inferred_duplicate_analysis(
+                aligned, timestamps=None, at=self._clock()
+            )
         except Exception:  # noqa: BLE001 - a detector failure must not abort the fold
-            edges = []
+            # Do not start the hourly window on a failure: the next aligned
+            # rebuild should retry instead of waiting an hour.
+            return
+        # Only a successful run counts: a single detector failure used to skip
+        # inference for the whole interval.
+        self._last_inferred_duplicates_at = now
         declared = self._declared_topology_constraints()[0]
-        self._t5_inferred_duplicates = tuple(
+        # E6 §4: the aligned grid carries no per-reader timestamps, so the
+        # detector could not apply its co-sampling check (``timestamps=None``).
+        # Co-sampled readers are the legs of a balanced 240 V pair, never
+        # duplicates; decide it here from the actual sample-stamp rings.
+        from ..electrical.sync_evidence import co_sampled_pair
+
+        def _cosampled(a: str, b: str) -> bool:
+            ring_a = self._sample_stamps.get(a)
+            ring_b = self._sample_stamps.get(b)
+            if ring_a is None or ring_b is None:
+                return False
+            return co_sampled_pair(ring_a.stamps(), ring_b.stamps())
+
+        kept = tuple(
             edge
             for edge in edges
             if frozenset((edge.source_endpoint_id, edge.target_endpoint_id)) not in declared
+            and not _cosampled(edge.source_endpoint_id, edge.target_endpoint_id)
         )
+        self._t5_inferred_duplicates = kept
+        self._t5_inferred_duplicate_details = {
+            (edge.source_endpoint_id, edge.target_endpoint_id): dict(details[key])
+            for edge in kept
+            if (key := (edge.source_endpoint_id, edge.target_endpoint_id)) in details
+        }
         self._t5_dups_source = aligned
+        # E6 §4: the same analysis is a verdict for every inferred duplicate
+        # pair the ledger already holds (not only the pairs it emits now), so
+        # an existing CANDIDATE accumulates support and can reach STRUCTURAL,
+        # and a pair that stops passing collects conflict.  Pairs too short to
+        # evaluate are absent here (unobserved, never a contradiction).
+        blocked = self._blocked_duplicate_pairs()
+        existing_pairs: set[frozenset[str]] = set()
+        for edge in getattr(self.topology_inference, "edges", ()) or ():
+            if str(getattr(edge.relation, "value", edge.relation)) != "same_conductor":
+                continue
+            if str(getattr(edge, "declared_by", "")) != "inference":
+                continue
+            existing_pairs.add(
+                frozenset((edge.source_endpoint_id, edge.target_endpoint_id))
+            )
+        verdicts: dict[frozenset[str], tuple[str, dict[str, Any] | None]] = {}
+        for edge in kept:
+            pair = frozenset((edge.source_endpoint_id, edge.target_endpoint_id))
+            if pair in declared or pair in blocked:
+                continue
+            key = (edge.source_endpoint_id, edge.target_endpoint_id)
+            verdicts[pair] = (
+                "support",
+                {
+                    **details.get(key, details.get((key[1], key[0]), {})),
+                    "at": now.isoformat(),
+                },
+            )
+        # Existing inferred pairs the detector did not emit get their real
+        # verdict from the same aligned series: an evaluable pair that is not
+        # a mutual copy is in conflict; a pair too short to evaluate is
+        # unobserved (absent evidence is never a contradiction).
+        analysis_at = now.isoformat()
+        unresolved = [pair for pair in existing_pairs if pair not in verdicts]
+        if unresolved:
+            eligible = inferred_duplicate_eligible_pairs(
+                aligned, unresolved, timestamps=None
+            )
+            for pair in eligible:
+                if pair not in blocked and pair not in declared:
+                    # The analysis time is still carried: a conflict verdict
+                    # for an existing edge must also be consumed once.
+                    verdicts[pair] = ("conflict", {"at": analysis_at})
+        for pair in existing_pairs:
+            if pair in declared or pair in blocked:
+                # A user declaration/rejection for the pair: the declaration
+                # wins, so the ledger retires its inferred copy.  The conflict
+                # carries the analysis time so it is folded once, not per fold
+                # while the declaration stays in force.
+                verdicts.setdefault(pair, ("conflict", {"at": analysis_at}))
+        # A fresh edge merged at the end of this fold has no ledger row yet:
+        # its first support comes from `kept` above and lands on the merged
+        # object through `with_inferred_duplicate_verdicts` (one support keeps
+        # it CANDIDATE, so a single hour never makes it structural).
+        self._t5_inferred_duplicate_verdicts = verdicts
 
     def _merge_inferred_duplicate_edges(self, view: Any) -> Any:
-        """Add cached inferred SAME_CONDUCTOR edges to the ledger if absent."""
+        """Add cached inferred SAME_CONDUCTOR edges to the ledger if absent.
+
+        SAME_CONDUCTOR is symmetric: an existing row stored in the opposite
+        direction is still the same edge.  A direction-specific dedup would
+        treat a reversed row as absent and add a second CANDIDATE for the same
+        pair (then both rows would accumulate evidence separately).
+        """
         cached = getattr(self, "_t5_inferred_duplicates", ()) or ()
         if not cached:
             return view
-        existing = {
-            (edge.source_endpoint_id, edge.target_endpoint_id, str(getattr(edge.relation, "value", edge.relation)))
+        existing_pairs = {
+            frozenset((edge.source_endpoint_id, edge.target_endpoint_id))
             for edge in view.edges
+            if str(getattr(edge.relation, "value", edge.relation)) == "same_conductor"
         }
         fresh = [
             edge
             for edge in cached
-            if (edge.source_endpoint_id, edge.target_endpoint_id, "same_conductor") not in existing
+            if frozenset((edge.source_endpoint_id, edge.target_endpoint_id))
+            not in existing_pairs
         ]
+        if not fresh:
+            return view
+        blocked = self._blocked_duplicate_pairs()
+        if blocked:
+            fresh = [
+                edge
+                for edge in fresh
+                if frozenset((edge.source_endpoint_id, edge.target_endpoint_id)) not in blocked
+            ]
         if not fresh:
             return view
         from dataclasses import replace as _replace
 
         return _replace(view, edges=(*view.edges, *fresh))
+
+    def _blocked_duplicate_pairs(self) -> frozenset[frozenset[str]]:
+        """SAME_CONDUCTOR pairs a stored row already says are not wanted.
+
+        A user declaration, a pin, a rejection or a closed row is user authority
+        (DEC-10): the detector re-emits the pair from the same two series, so
+        without this the merge below would re-add a rejected duplicate and the
+        fold's write would overwrite the REJECTED row with a fresh CANDIDATE.
+        """
+        blocked: set[frozenset[str]] = set()
+        try:
+            rows = self.db.repos.topology_v3.edges()
+        except Exception:  # noqa: BLE001 - unreadable store: no suppression known
+            return frozenset()
+        for row in rows:
+            if str(row.get("relation")) != "same_conductor":
+                continue
+            if (
+                str(row.get("declared_by")) == "inference"
+                and not row.get("pinned")
+                and row.get("valid_until") is None
+                and str(row.get("lifecycle")) not in ("rejected", "retired")
+            ):
+                continue
+            blocked.add(
+                frozenset(
+                    (str(row.get("source_endpoint_id")), str(row.get("target_endpoint_id")))
+                )
+            )
+        return frozenset(blocked)
 
     def _inferred_alias_constraints(
         self, view: Any
@@ -4276,65 +4492,123 @@ class RuntimeMixin:
     def _t5_containment_series(
         self, aligned: Mapping[str, Any] | None, readers: Sequence[str]
     ) -> Mapping[str, Any] | None:
-        """``aligned`` with each child divided by its monitor factor (E3 §1).
+        """``aligned`` with each CONTAINS child divided by its monitor factor (E3 §1).
 
         The live level-containment gate compares absolute series, so a x2 child
         reports ``r`` while its parents move ``r / 2``; without scaling it looks
-        twice its parent and every true edge fails containment.  Each child's
-        buckets are divided by the ``multiplier`` of the monitor-applied factor
-        in force at that bucket's time (P3's registry, as-of lookup); parents are
-        left as-is.  A reader with one factor interval covering the whole window
-        is scaled by a scalar.  The result is cached on the aligned series object
-        -- which itself is rebuilt at most every ``_T5_ALIGN_EVERY_S`` -- so the
-        ledger's structural analysis keeps its cache and the fold stays cheap.
+        twice its parent and every true edge fails containment.  Only readers
+        that are the *child* of a live CONTAINS edge are scaled, by the
+        ``multiplier`` of the monitor-applied factor in force at each bucket's
+        time (P3's registry, as-of lookup); a parent's series is used as-is (a
+        monitor factor on a parent must not rewrite the reference it is
+        compared against).  A reader with one factor interval covering the
+        whole window is scaled by a scalar.  The result is cached on the
+        aligned series object and the current child set, so the ledger's
+        structural analysis keeps its cache and the fold stays cheap; the grid
+        metadata of the aligned series is preserved.
         """
         if aligned is None or not aligned:
             return None
+        from ..electrical.topology_resolve import AlignedSeries
+
+        view = getattr(self, "topology_inference", None)
+        children: set[str] = set()
+        for edge in getattr(view, "edges", ()) or ():
+            if str(getattr(edge.relation, "value", edge.relation)) != "contains":
+                continue
+            if str(getattr(edge.lifecycle, "value", edge.lifecycle)) in ("rejected", "retired"):
+                continue
+            children.add(str(edge.target_endpoint_id))
+        child_set = frozenset(children)
         cached = self._t5_containment_source
         cached_registry = getattr(self, "_t5_containment_registry", None)
+        cached_children = getattr(self, "_t5_containment_children", frozenset())
         registry = self._factor_registry_for_fold(readers)
         if (
             cached is aligned
             and cached_registry is registry
+            and cached_children == child_set
             and self._t5_containment is not None
         ):
             return self._t5_containment
-        if registry is None:
+        if registry is None or not child_set:
             self._t5_containment_source = aligned
-            self._t5_containment_registry = None
+            self._t5_containment_registry = registry
+            self._t5_containment_children = child_set
             self._t5_containment = aligned
             return aligned
         step_s = float(getattr(aligned, "step_s", 30.0))
         start_ts = getattr(aligned, "start_ts", None)
-        out: dict[str, Any] = {}
-        for reader, values in aligned.items():
-            scales: dict[int, float] = {}
-            need_per_bucket = False
-            if start_ts is not None:
-                for index in range(len(values)):
-                    at = datetime.fromtimestamp(
-                        float(start_ts) + index * step_s, tz=UTC
-                    )
-                    resolution = registry.resolve(reader, at)
-                    if resolution.applied_by == "monitor" and resolution.factor is not None:
-                        multiplier = float(resolution.factor.multiplier)
-                        scale = 1.0 / multiplier if multiplier > 0 else 1.0
-                    else:
-                        scale = 1.0
-                    scales[index] = scale
-                    if index and scale != scales[0]:
-                        need_per_bucket = True
-            if not need_per_bucket:
-                scalar = scales.get(0, 1.0)
-                out[reader] = [None if v is None else float(v) * scalar for v in values]
-            else:
+        if start_ts is None:
+            # Without bucket times no as-of factor lookup is possible; the
+            # aligned series are the only honest level series.
+            self._t5_containment_source = aligned
+            self._t5_containment_registry = registry
+            self._t5_containment_children = child_set
+            self._t5_containment = aligned
+            return aligned
+        start = float(start_ts)
+        out: dict[str, Any] = dict(aligned)
+        scaled_any = False
+        for reader in sorted(child_set):
+            values = aligned.get(reader)
+            if values is None or len(values) == 0 or not registry.has_history(reader):
+                continue
+            end = start + (len(values) - 1) * step_s
+            first_at = datetime.fromtimestamp(start, tz=UTC)
+            last_at = datetime.fromtimestamp(end, tz=UTC)
+            first_resolution = registry.resolve(reader, first_at)
+            last_resolution = registry.resolve(reader, last_at)
+            first_factor = first_resolution.factor
+            same_factor = (
+                first_factor is not None
+                and last_resolution.factor is first_factor
+                and _aware_at(first_factor.effective_from) <= first_at
+                and (
+                    first_factor.effective_to is None
+                    or last_at < _aware_at(first_factor.effective_to)
+                )
+            )
+            if same_factor:
+                if (
+                    first_resolution.applied_by == "monitor"
+                    and float(first_factor.multiplier) != 1.0
+                ):
+                    scalar = 1.0 / float(first_factor.multiplier)
+                    out[reader] = _scale_values(values, scalar)
+                    scaled_any = True
+                continue
+            scales: list[float] = []
+            changed = False
+            for index in range(len(values)):
+                at = datetime.fromtimestamp(start + index * step_s, tz=UTC)
+                resolution = registry.resolve(reader, at)
+                if (
+                    resolution.applied_by == "monitor"
+                    and resolution.factor is not None
+                    and float(resolution.factor.multiplier) > 0
+                ):
+                    scale = 1.0 / float(resolution.factor.multiplier)
+                else:
+                    scale = 1.0
+                scales.append(scale)
+                if scale != 1.0:
+                    changed = True
+            if changed:
                 out[reader] = [
-                    None if v is None else float(v) * scales.get(i, 1.0)
+                    None if v is None else float(v) * scales[i]
                     for i, v in enumerate(values)
                 ]
-        result: Mapping[str, Any] = out
+                scaled_any = True
+        if not scaled_any:
+            result: Mapping[str, Any] = aligned
+        elif isinstance(aligned, AlignedSeries):
+            result = AlignedSeries(out, step_s=aligned.step_s, start_ts=aligned.start_ts)
+        else:
+            result = out
         self._t5_containment_source = aligned
         self._t5_containment_registry = registry
+        self._t5_containment_children = child_set
         self._t5_containment = result
         return result
 
@@ -4342,45 +4616,55 @@ class RuntimeMixin:
         self,
         absolute: Mapping[str, Any] | None,
         readers: Sequence[str],
+        *,
+        view: Any | None = None,
     ) -> Any | None:
         """E4 §1: pair analysis for one aligned rebuild, cached on the series.
 
         The analysis (per-reader step masks and per-pair lift/mirror/containment)
-        is a pure function of ``absolute`` and the current ledger edges.  Both
-        are stable between aligned rebuilds, so building it once here keeps it
-        entirely off the per-group fold path (the E3 level gate used to run a
-        containment kernel per edge per fold, ~4x replay slowdown).  Per-pair
-        stats are computed lazily on first lookup and cached on the shared
-        analysis, so only pairs with a ledger edge are ever evaluated, never
-        all ``n²`` pairs and never more than once per rebuild.
+        is a pure function of ``absolute`` and the current ledger edges.  The
+        ledger changes during a fold -- the inferred-duplicate merge adds edges
+        and the settle updates lifecycles -- so the cache key includes the live
+        CONTAINS edge set and lifecycles, and ``view`` is the fold's merged
+        view rather than the possibly stale attribute read before the merge.
+        Per-pair stats are computed lazily on first lookup and cached on the
+        shared analysis, so only pairs with a ledger edge are ever evaluated,
+        never all ``n²`` pairs and never more than once per edge state.
         """
         if absolute is None or not absolute:
             return None
+        ledger = view if view is not None else getattr(self, "topology_inference", None)
+        edges = tuple(getattr(ledger, "edges", ()) or ())
+        contains = [
+            (
+                str(getattr(edge, "edge_id", "")),
+                str(edge.source_endpoint_id),
+                str(edge.target_endpoint_id),
+                str(getattr(edge.lifecycle, "value", edge.lifecycle)),
+            )
+            for edge in edges
+            if str(getattr(edge.relation, "value", edge.relation)) == "contains"
+        ]
+        contains.sort()
+        signature = tuple(contains)
         cached = self._t5_pairs
-        if cached is not None and self._t5_pairs_source is absolute:
+        if (
+            cached is not None
+            and self._t5_pairs_source is absolute
+            and getattr(self, "_t5_pairs_edges", None) == signature
+        ):
             return cached
         from ..electrical.topology_pairs import analyse_pairs
 
-        view = getattr(self, "topology_inference", None)
-        edges = tuple(getattr(view, "edges", ()) or ())
         children_by_parent: dict[str, frozenset[str]] = {}
         non_leaf: set[str] = set()
-        pairs: set[tuple[str, str]] = set()
-        for edge in edges:
-            if str(getattr(edge.relation, "value", edge.relation)) != "contains":
-                continue
-            parent = str(edge.source_endpoint_id)
-            child = str(edge.target_endpoint_id)
-            pairs.add((parent, child))
-            pairs.add((child, parent))
+        for _edge_id, parent, child, lifecycle in signature:
             # A leaf so far (zero-floor veto) has no structural OR provisional
             # child (E4 §2).  Any CONTAINS edge with a live lifecycle disqualifies
             # its parent; the mirror still only uses structural children.
-            if str(getattr(edge.lifecycle, "value", edge.lifecycle)) not in (
-                "rejected", "retired", "conflicted"
-            ):
+            if lifecycle not in ("rejected", "retired", "conflicted"):
                 non_leaf.add(parent)
-            if str(getattr(edge.lifecycle, "value", edge.lifecycle)) == "structural":
+            if lifecycle == "structural":
                 children_by_parent.setdefault(parent, set()).add(child)
         # ``absolute`` is already factor-scaled (E3 §1); the child deltas in the
         # analysis are read from it, so no extra per-child scale is needed here.
@@ -4391,13 +4675,9 @@ class RuntimeMixin:
             {parent: frozenset(kids) for parent, kids in children_by_parent.items()},
             non_leaf=frozenset(non_leaf),
         )
-        # Per-pair stats are computed lazily on first lookup and cached on this
-        # shared object, so a pair is analysed at most once per rebuild (never
-        # once per fold) and never for pairs with no ledger edge.  ``pairs`` is
-        # only needed to know which readers are candidates; the lazy lookups in
-        # _lifecycle cover exactly those pairs.
         self._t5_pairs = analysis
         self._t5_pairs_source = absolute
+        self._t5_pairs_edges = signature
         return analysis
 
     def _load_structure_memory(self) -> None:
@@ -4487,6 +4767,12 @@ class RuntimeMixin:
             view = self.topology_inference
             if view is None:
                 return 0
+            # Ids of the rows that already exist in the ledger *before* the
+            # inferred-duplicate merge below.  That merge appends fresh edge
+            # objects, so a set taken after it would treat them as pre-existing
+            # and never write them (E6 §4: the inferred SAME_CONDUCTOR edge was
+            # added to the in-memory ledger and silently never persisted).
+            before = {id(edge) for edge in view.edges}
             from ..electrical.topology_inference import DeltaObservation
 
             obs = DeltaObservation.from_group(group)
@@ -4509,18 +4795,27 @@ class RuntimeMixin:
             # edges to the live ledger.  Cached per rebuild; never per group.
             self._maybe_cache_inferred_duplicates(aligned)
             view = self._merge_inferred_duplicate_edges(view)
+            # E6 §4: fold the detector's verdict into any existing inferred
+            # SAME_CONDUCTOR edge (declarations win).  Applying it before the
+            # declared constraints are read lets an edge that reaches STRUCTURAL
+            # here suppress the alias in this very fold.
+            pairs, aliases = self._declared_topology_constraints()
+            verdicts = getattr(self, "_t5_inferred_duplicate_verdicts", None) or {}
+            if verdicts or pairs:
+                view = view.with_inferred_duplicate_verdicts(
+                    verdicts, declared_pairs=pairs, at=self._clock()
+                )
             # E6 §6: co-sampled pairs get a synchronous verdict measured across
             # exactly the child's sample pair (no window, no P6 spread veto).
             # Non-co-sampled pairs keep the anchored-window verdict above.
             cosampled = self._refresh_cosampled()
             sync_changes = self._sync_changes_for_group(group, cosampled)
-            pulse_evidence = self._pulse_evidence_for_group(group, cosampled)
+            pulse_evidence = self._pulse_evidence_for_group(group, cosampled, view)
             absolute = self._t5_containment_series(aligned, readers)
             # E4 §1-2: the full series analysis is built once per aligned rebuild
             # and reused (same object) by every fold until the rebuild; no pair
             # statistic is ever computed inside observe_group/settle.
-            pair_analysis = self._t5_pair_analysis(absolute, readers)
-            pairs, aliases = self._declared_topology_constraints()
+            pair_analysis = self._t5_pair_analysis(absolute, readers, view=view)
             # E6b: inferred aliases that have reached STRUCTURAL behave like
             # declared ones for T5 suppression (P4 / alias freshness).
             inferred_pairs, inferred_aliases = self._inferred_alias_constraints(view)
@@ -4557,7 +4852,6 @@ class RuntimeMixin:
             changed = 0
             # observe_group keeps untouched edges as the very same objects:
             # only new or modified ledger rows need a write.
-            before = {id(edge) for edge in view.edges}
             for edge in updated.edges:
                 if id(edge) in before:
                     continue

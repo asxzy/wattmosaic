@@ -194,14 +194,26 @@ class PulseRing:
             self._pending = (at, value, at, value)
             return out
 
-    def drain(self, *, since: float | None = None) -> list[PulseRecord]:
-        """Return (and remove) recorded pulses, optionally only those after ``since``."""
+    def drain(
+        self, *, since: float | None = None, until: float | None = None
+    ) -> list[PulseRecord]:
+        """Return (and remove) recorded pulses, optionally only those in range.
+
+        ``since`` keeps pulses at or after it; ``until`` keeps pulses at or
+        before it.  Both bounds are inclusive, matching :meth:`peek`.  Pulses
+        outside ``[since, until]`` stay in the ring for a later fold.
+        """
         with self._lock:
-            if since is None:
+            if since is None and until is None:
                 out, self._pulses = self._pulses, []
-            else:
-                out = [p for p in self._pulses if p.post_t >= since]
-                self._pulses = [p for p in self._pulses if p.post_t < since]
+                return out
+            out = [
+                p
+                for p in self._pulses
+                if (since is None or p.post_t >= since)
+                and (until is None or p.post_t <= until)
+            ]
+            self._pulses = [p for p in self._pulses if p not in out]
             return out
 
     def peek(self, *, since: float | None = None) -> list[PulseRecord]:
@@ -320,17 +332,34 @@ def pulse_verdicts(
     *,
     sigma_p: float,
     beta: float = 1.0,
+    sync_scale: float = 1.0,
 ) -> tuple[tuple[str, float | None, float], ...]:
     """Two synchronous verdicts for one confirmed pulse (E6 §6).
 
     Returns ``((verdict, parent_change, child_delta), ...)`` for the ON step
     (pre -> peak) and the OFF step (peak -> post).  The child deltas come from
     the pulse itself; the parent changes are measured across each child sample
-    pair with :func:`_parent_change_at`.
+    pair with :func:`_parent_change_at`.  ``sync_scale`` is the child's monitor
+    factor inverse, applied exactly once by :func:`sync_verdict` (like the
+    synchronous step verdict).
     """
     up = _parent_change_at(parent_stamps, parent_values, pulse.pre_t, pulse.peak_t)
     down = _parent_change_at(parent_stamps, parent_values, pulse.peak_t, pulse.post_t)
     return (
-        (sync_verdict(up, pulse.up_delta, sigma_p=sigma_p, beta=beta) or "neutral", up, pulse.up_delta),
-        (sync_verdict(down, pulse.down_delta, sigma_p=sigma_p, beta=beta) or "neutral", down, pulse.down_delta),
+        (
+            sync_verdict(
+                up, pulse.up_delta, sigma_p=sigma_p, beta=beta, sync_scale=sync_scale
+            )
+            or "neutral",
+            up,
+            pulse.up_delta,
+        ),
+        (
+            sync_verdict(
+                down, pulse.down_delta, sigma_p=sigma_p, beta=beta, sync_scale=sync_scale
+            )
+            or "neutral",
+            down,
+            pulse.down_delta,
+        ),
     )
