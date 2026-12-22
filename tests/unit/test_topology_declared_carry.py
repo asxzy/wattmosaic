@@ -111,8 +111,6 @@ def test_inferred_edges_of_the_old_version_are_not_carried() -> None:
 def test_declared_in_force_excludes_rejected_retired_and_closed() -> None:
     from datetime import timedelta
 
-    from wattmosaic_engine.contracts import TopologyEdgeV3
-
     live = _edge(RelationType.PAIRED_LEG, "leg_a", "leg_b", TopologyEdgeState.STRUCTURAL, "user")
     rejected = live.model_copy(
         update={"edge_id": "decl::rejected", "lifecycle": TopologyEdgeState.REJECTED}
