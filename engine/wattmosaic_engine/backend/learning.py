@@ -40,6 +40,7 @@ class LearningMixin:
     learning: Any | None = None
     learning_active: bool = False
     learning_worker: Any | None = None
+    learning_accounting: Any | None = None
 
     def attach_learning_worker(self, worker: Any | None) -> None:
         """Attach the runtime-owned worker (``None`` detaches it; never stops it).
@@ -85,7 +86,25 @@ class LearningMixin:
         worker = getattr(self, "learning_worker", None)
         enabled = worker is not None
         active = bool(enabled and getattr(self, "learning_active", False))
-        status = build_learning_status(enabled=enabled, active=active)
+        accounting = getattr(self, "learning_accounting", None)
+        snapshot: dict[str, Any] = {}
+        if accounting is not None:
+            getter = getattr(accounting, "snapshot", None)
+            if callable(getter):
+                try:
+                    raw = getter()
+                except Exception:  # noqa: BLE001 - status must never fail
+                    raw = {}
+                if isinstance(raw, dict):
+                    snapshot = raw
+        status = build_learning_status(
+            enabled=enabled,
+            active=active,
+            samples_seen=int(snapshot.get("samples_seen", 0) or 0),
+            samples_accepted=int(snapshot.get("samples_accepted", 0) or 0),
+            samples_rejected=int(snapshot.get("samples_rejected", 0) or 0),
+            rejection_reasons=snapshot.get("rejection_reasons") or {},
+        )
         if worker is not None:
             status["worker"] = (
                 worker.status() if callable(getattr(worker, "status", None)) else None

@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import statistics
 import threading
 import time
@@ -40,11 +41,14 @@ from ..electrical.topology_change import ENDPOINT_SUBJECT_PREFIX
 from ..electrical.topology_graph import topology_root_readers
 from ..inference.matching import MatchStore
 from ..inference.orchestrator import infer_group, infer_steady
-from ..inference.records import EventRecordStore
+from ..inference.records import EventRecordStore, RecordWriter
 from ..ingestion.queue import BoundedQueue
+from ..learning.reporting import LearningAccounting
+from ..learning.thresholds import LearningThresholds
 from ..mapping.updater import MatrixUpdater
 from ..models.registry import DatabaseModelRepository, Registry
 from ..quality.engine import (
+    QUALITY_THRESHOLDS,
     channel_config_from_endpoints,
     excluded_readers,
     reader_state_quality_inputs,
@@ -416,13 +420,18 @@ class RuntimeMixin:
         """
         backend = self.inference_backend
         worker = getattr(self, "learning_worker", None)
-        if backend is not None and worker is not None:
+        if backend is not None:
             attach = getattr(backend, "attach_learning_worker", None)
-            if callable(attach):
+            if callable(attach) and worker is not None:
                 attach(worker)
-            else:
+            elif worker is not None:
                 with contextlib.suppress(Exception):
                     backend.learning_worker = worker
+            if hasattr(backend, "learning_accounting"):
+                with contextlib.suppress(Exception):
+                    backend.learning_accounting = getattr(
+                        self, "learning_accounting", None
+                    )
         if worker is not None:
             active = bool(getattr(self, "learning_active", False))
             if not active:
@@ -548,6 +557,10 @@ class RuntimeMixin:
         self.background_executor: BackgroundExecutor | None = None
         self.inference_executor: ThreadPoolExecutor | None = None
         self.learning_worker: Any | None = None
+        #: L4 intake accounting: one counter per evaluated observation, keyed by
+        #: the gate's rejection reason.  Owned by the runtime (the only place an
+        #: observation is evaluated) and read by the backend's learning status.
+        self.learning_accounting = LearningAccounting()
         self.grouping_engine: GroupingEngine | None = None
         # Topological self-healing (T5/T7) — built in _wire_v3_services.  The
         # inference view is the durable per-pair evidence ledger; the workflow
@@ -1638,6 +1651,7 @@ class RuntimeMixin:
         for reader in reader_ids:
             subject_set.update(map_view.subjects_on(reader))
         subjects = tuple(sorted(subject_set))
+        ha_events = self._bundle_ha_events(group)
         ha_subjects = self._ha_subjects(group)
         operator = build_observation_operator(
             topo_view, map_view, None, reader_ids, subjects, at
@@ -1645,6 +1659,9 @@ class RuntimeMixin:
         return {
             "group": group,
             "ha_subjects": ha_subjects,
+            "ha_events": ha_events,
+            "samples_by_reader": self._bundle_samples_by_reader(group),
+            "reader_quality": self._bundle_reader_quality(),
             "declared_single_subject": self._declared_single_subject_pairs(),
             "operator": operator,
             "models": self.model_registry_v3,
@@ -1654,6 +1671,125 @@ class RuntimeMixin:
             "versions": versions,
             "clock": self._clock,
         }
+
+    def _bundle_ha_events(self, group: EventGroup) -> dict[str, HAEvent]:
+        """The HA events behind a group's HA sub-events, keyed by event id.
+
+        A sub-event references its HA event only by id; the transition and
+        attribute delta live on the event itself.  Live entries in P5 carry
+        them; for a group reconstructed from storage (or evicted from P5's
+        bounded live set) the persisted ``ha_events_v3`` row is the fallback.
+        """
+        events: dict[str, HAEvent] = {}
+        engine = self.grouping_engine
+        if engine is not None:
+            try:
+                for event in engine.ha_events(group.group_id):
+                    events[event.event_id] = event
+            except Exception:  # noqa: BLE001 - a read failure must not kill inference
+                log.debug("live HA event lookup failed", exc_info=True)
+        for sub in group.sub_events:
+            ref = getattr(sub, "ref", None)
+            if getattr(ref, "kind", None) != "ha_event":
+                continue
+            event_id = str(ref.id)
+            if event_id in events:
+                continue
+            try:
+                event = self.ha_event_record(event_id)
+            except Exception:  # noqa: BLE001 - provenance is best-effort
+                event = None
+            if event is not None:
+                events[event_id] = event
+        return events
+
+    def _bundle_samples_by_reader(
+        self, group: EventGroup
+    ) -> dict[str, list[tuple[datetime, float | None]]]:
+        """P4 event-window samples (pre and post) per reader of this group.
+
+        The live :class:`WindowCollector` holds the pre-window ring samples and
+        the post-onset samples; a window already finalized by a tick or by a
+        previous publish keeps its post samples in the closed batch (and in
+        S16), while the pre-window is recovered from P2's ring over the
+        evidence window up to the group onset.  Samples are keyed by reader and
+        deduplicated by timestamp, never fabricated.
+        """
+        samples_by_reader: dict[str, list[tuple[datetime, float | None]]] = {}
+        refs: dict[str, str | None] = {}
+        for delta in group.reader_deltas:
+            ref = delta.evidence_ref
+            refs[delta.reader_id] = (
+                str(ref.id)
+                if ref is not None and getattr(ref, "kind", None) == "event_evidence"
+                else None
+            )
+        for reader, evidence_id in refs.items():
+            samples = self._window_samples_for(reader, evidence_id, group)
+            if samples:
+                samples_by_reader[reader] = samples
+        return samples_by_reader
+
+    def _window_samples_for(
+        self, reader: str, evidence_id: str | None, group: EventGroup
+    ) -> list[tuple[datetime, float | None]]:
+        collector = self.window_collector
+        live = collector.windows.get(reader)
+        if live is not None and (
+            evidence_id is None or live.evidence.evidence_id == evidence_id
+        ):
+            return _merge_window_samples(live.pre_samples, live.evidence.samples)
+        evidence = None
+        batch = collector.closed.get(reader)
+        if batch is not None and (
+            evidence_id is None or batch.evidence.evidence_id == evidence_id
+        ):
+            evidence = batch.evidence
+        if evidence is None and evidence_id is not None:
+            try:
+                evidence = self.db.repos.evidence.evidence(evidence_id)
+            except Exception:  # noqa: BLE001 - missing evidence is an honest gap
+                log.debug("event evidence lookup failed", exc_info=True)
+                evidence = None
+        if evidence is None:
+            return []
+        pre: list[tuple[datetime, float | None]] = []
+        try:
+            pre = [
+                (sample.observed_at, sample.active_power_w)
+                for sample in self.reader_state.window(
+                    reader, evidence.window_start, group.opened_at
+                )
+                if sample.observed_at < group.opened_at
+            ]
+        except Exception:  # noqa: BLE001 - the ring is bounded; no pre is possible
+            pre = []
+        return _merge_window_samples(pre, evidence.samples)
+
+    def _bundle_reader_quality(self) -> dict[str, float | None]:
+        """Per-reader quality score from the latest D3 quality report.
+
+        A reader absent from the report is omitted (absent stays ``None`` in
+        the confidence vector, never a fabricated score).
+        """
+        report = self.latest_quality
+        channels = getattr(report, "channels", None) or {}
+        scores: dict[str, float | None] = {}
+        if not isinstance(channels, Mapping):
+            return scores
+        for reader, info in channels.items():
+            if not isinstance(info, Mapping):
+                continue
+            raw = info.get("score")
+            if raw is None or isinstance(raw, bool):
+                continue
+            try:
+                value = float(raw)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(value):
+                scores[str(reader)] = min(1.0, max(0.0, value))
+        return scores
 
     def _ha_subjects(self, group: EventGroup) -> dict[str, tuple[tuple[str, str], ...]]:
         """Resolve each HA sub-event to the subjects its entity is linked to.
@@ -1669,14 +1805,12 @@ class RuntimeMixin:
         subjects.  The memo is local to the call, so a link edit between bundles
         is still observed.
         """
-        if self.grouping_engine is None:
-            return {}
         entities = getattr(getattr(self.db, "repos", None), "entities", None)
         if entities is None:
             return {}
         out: dict[str, tuple[tuple[str, str], ...]] = {}
         resolved: dict[tuple[str, Any], tuple[tuple[str, str], ...]] = {}
-        for event in self.grouping_engine.ha_events(group.group_id):
+        for event in self._bundle_ha_events(group).values():
             key = (event.entity_id, event.observed_at)
             subjects = resolved.get(key)
             if subjects is None:
@@ -1710,6 +1844,12 @@ class RuntimeMixin:
             bundle["clock"],
             ha_subjects=bundle.get("ha_subjects"),
             declared_single_subject=bundle.get("declared_single_subject", ()),
+            ha_events=bundle.get("ha_events"),
+            samples_by_reader=bundle.get("samples_by_reader"),
+            attrs=bundle.get("attrs"),
+            attrs_by_subject=bundle.get("attrs_by_subject"),
+            profiles=bundle.get("profiles"),
+            reader_quality=bundle.get("reader_quality"),
         )
 
     async def _event_loop(self) -> None:
@@ -1933,9 +2073,21 @@ class RuntimeMixin:
             and bool(getattr(self, "learning_active", False))
         ):
             try:
-                self.learning_worker.submit_observations(
-                    self._learning_observations(result)
+                observations = self._learning_observations(result, group, bundle)
+                accepted = self._record_learning_observations(
+                    observations, group=group, result=result, bundle=bundle
                 )
+                # Group-only evidence (AT-07 learning side) is retained for
+                # reconciliation and never submitted to the per-device worker.
+                for observation in self._group_learning_observations(
+                    group=group, result=result
+                ):
+                    self.db.repos.learning.put_observation(observation)
+                # S18 is authoritative: the worker's dirty set is only a cache
+                # and ``_train_subject`` re-reads the confirmed rows through
+                # ``source.observations``.  Persisting first (idempotently by
+                # deterministic id) is what lets a confirmed event ever train.
+                self.learning_worker.submit_observations(accepted)
                 if getattr(self.learning_worker, "is_enabled", True):
                     self.learning_worker.schedule()
             except Exception:  # noqa: BLE001
@@ -1973,10 +2125,58 @@ class RuntimeMixin:
         if stored is None:
             return
         record_id, revision = stored
-        # Only the chain link is needed (``record_id`` and the revision): the
-        # stored payload is never rewritten, and decoding it is not required.
+        loader = getattr(self.db.repos.evidence, "records_for_group", None)
+        if callable(loader):
+            try:
+                rows = loader(group_id)
+            except Exception:  # noqa: BLE001 - fall back to the chain link only
+                log.debug("record chain lookup failed for %s", group_id, exc_info=True)
+                rows = []
+            adopted: list[Any] = []
+            writer = RecordWriter(group_id=group_id)
+            previous: Any = None
+            try:
+                for row in rows:
+                    # ``record_from_row`` already rebuilt the trusted result
+                    # (including point bounds) from persisted, immutable JSON.
+                    # Rebuild the versioned wrapper from the same real objects
+                    # so a point-bound result is never re-validated from its
+                    # untrusted dict dump.
+                    rebuilt = writer.write(
+                        row.result,
+                        row.reason,
+                        previous=previous,
+                        at=row.created_at,
+                        record_id=row.record_id,
+                        status=row.result.status,
+                    )
+                    # Preserve the stored link verbatim (it is what the chain
+                    # validation checked on read).
+                    if rebuilt.previous_record_id != row.previous_record_id:
+                        rebuilt = rebuilt.model_copy(
+                            update={"previous_record_id": row.previous_record_id}
+                        )
+                    adopted.append(rebuilt)
+                    previous = rebuilt
+            except Exception:  # noqa: BLE001 - one unreadable row must not block
+                log.debug("record chain decode failed for %s", group_id, exc_info=True)
+                adopted = []
+            if adopted and adopted[-1].record_id == record_id:
+                for record in adopted:
+                    store.records[record.record_id] = record
+                store.heads[group_id] = record_id
+                return
+        # A repository exposing only the chain link has no payload to decode:
+        # keep the link (and the fields the store traverses) intact so the next
+        # append continues at ``revision + 1`` without rewriting the chain.
         store.records[record_id] = SimpleNamespace(  # type: ignore[assignment]
-            record_id=record_id, interpretation_revision=revision, result=None
+            record_id=record_id,
+            interpretation_revision=revision,
+            previous_record_id=None,
+            result=None,
+            reason=None,
+            created_at=None,
+            status=None,
         )
         store.heads[group_id] = record_id
 
@@ -2058,43 +2258,480 @@ class RuntimeMixin:
             linked=bool(data.get("linked")),
         )
 
-    def _learning_observations(self, result: JointInferenceResult) -> list[Any]:
-        """Derive valid L4 observations from a CONFIRMED result.
+    def _learning_observations(
+        self,
+        result: JointInferenceResult,
+        group: EventGroup | None = None,
+        bundle: Mapping[str, Any] | None = None,
+    ) -> list[Any]:
+        """Derive valid L4 observations from a CONFIRMED event result.
 
-        A device with no point (UNKNOWN / non-identifiable) contributes no
-        observation: a fabricated 0 W would poison learning (HB §18).
+        One observation per ``(subject, endpoint)`` carrying a delta, built by
+        the pure L4 builder so the deterministic id, identifiability filter and
+        ABSOLUTE_ANCHOR rule (``level_w`` only for a declared single-subject
+        endpoint measured directly) are the contract's, not a second copy.  A
+        device with no point or a non-identifiable member contributes no
+        observation (DEC-19, HB §18): a fabricated 0 W would poison learning.
+
+        The HA event behind the group supplies the transition the device
+        actually made (``to_state``) and its attribute delta.  Hardcoding
+        ``"on"`` and ``{}`` folded an OFF step into the ACTIVE level and lost
+        the ``off`` transition the fixed fitter learns.  A steady result has no
+        event group and no event evidence, so it yields nothing here.
         """
-        from ..contracts import EvidenceRef, LearningObservation, ModelBasis
+        from ..learning.observations import build_observations
 
-        observations: list[Any] = []
-        for estimate in result.device_estimates:
-            point = getattr(estimate, "point_w", None)
-            if point is None:
+        if getattr(result, "event_group_id", None) is None:
+            return []
+        versions = getattr(result, "versions", None) or getattr(group, "versions", None)
+        if versions is None:
+            return []
+        declared = (bundle or {}).get("declared_single_subject")
+        if declared is None:
+            declared = self._declared_single_subject_pairs()
+        anchors: dict[str, str] = {}
+        for reader_id, subject_id in sorted({(str(r), str(s)) for r, s in declared}):
+            anchors.setdefault(reader_id, subject_id)
+        observations = build_observations(
+            result,
+            group,  # type: ignore[arg-type] - EventGroup for every event publish
+            versions,
+            clock=lambda: result.computed_at,
+            single_subject_endpoints=anchors,
+        )
+        transitions, attrs_by_subject = self._ha_observation_context(group, bundle)
+        if not transitions and not attrs_by_subject:
+            return observations
+        enriched: list[Any] = []
+        for observation in observations:
+            subject = str(observation.subject_id)
+            transition = transitions.get(subject)
+            attrs = attrs_by_subject.get(subject) or {}
+            if transition is None and not attrs:
+                enriched.append(observation)
                 continue
-            sources = list(getattr(estimate, "source_reader_ids", []) or [])
-            endpoint = sources[0] if sources else ""
-            observations.append(
-                LearningObservation(
-                    observation_id=f"obs::{result.result_id}::{estimate.subject_id}",
-                    subject_kind="device",
-                    subject_id=str(estimate.subject_id),
-                    endpoint_id=endpoint,
-                    event_group_ref=EvidenceRef(
-                        kind="event_group", id=str(result.event_group_id or result.result_id)
-                    ),
-                    transition="on",
-                    attributes={},
-                    delta_w=float(point),
-                    level_w=None,
-                    status="confirmed",
-                    identifiability=getattr(
-                        estimate, "identifiability", "identifiable"
-                    ),
-                    basis=ModelBasis.DELTA,
-                    created_at=result.computed_at,
-                )
+            update: dict[str, Any] = {}
+            if transition:
+                update["transition"] = transition
+            if attrs:
+                # Provenance keys win over an HA attribute of the same name.
+                update["attributes"] = {**attrs, **observation.attributes}
+            enriched.append(observation.model_copy(update=update))
+        return enriched
+
+    # ------------------------------------------------------------------ #
+    # L4 learning gate (design §9): evaluate every device observation,
+    # keep every rejection with its reason, and hand only accepted rows to
+    # the background learner.
+    # ------------------------------------------------------------------ #
+    def _record_learning_observations(
+        self,
+        observations: Sequence[Any],
+        *,
+        group: EventGroup | None,
+        result: JointInferenceResult,
+        bundle: Mapping[str, Any] | None,
+        quality_by_reader: Mapping[str, bool] | None = None,
+        suspected_by_subject: Mapping[str, bool] | None = None,
+        independent_by_subject: Mapping[str, bool] | None = None,
+        unknown_share_by_subject: Mapping[str, float | None] | None = None,
+    ) -> list[Any]:
+        """Gate, stamp, account and persist L4 observations.
+
+        Returns only the observations the gate accepted (status ``confirmed``,
+        not group-only) for the worker's dirty set.  Every other row is still
+        persisted in S18 with its ``rejection_reason`` and ``gate_note`` so a
+        rejection is visible and reconcilable (design §9: "Rejections are kept
+        with a reason").  Group-only evidence is never a device update.
+
+        The gate inputs are derived once per publish from the same operator,
+        lifecycle and reader-quality evidence the inference used, so a factor
+        cannot disagree between two estimates of one result:
+        ``measurement_quality_ok`` from the reader's known quality score;
+        ``unknown_share`` from the solved unknown column(s) over the rows of
+        the reader whose scope column covers it (never a fabricated zero);
+        ``relationship_suspected`` from a ``SUSPECTED_CHANGE`` mapping or
+        topology edge on the subject's own reader (ADR-0043: a fresh candidate
+        edge is not suspected); ``independent_event`` from concurrent
+        unexplained HA sub-events in this group; ``model_consistency`` from the
+        active transition prior when the subject has one.
+        """
+        if not observations:
+            return []
+        from ..learning.sample_filter import GateInputs, evaluate_gate
+
+        thresholds = LearningThresholds()
+        transitions, attrs_by_subject = self._ha_observation_context(group, bundle)
+        if quality_by_reader is None:
+            quality_by_reader = self._quality_ok_by_reader(bundle)
+        if suspected_by_subject is None:
+            suspected_by_subject = self._suspected_subjects(result, bundle)
+        if independent_by_subject is None:
+            independent_by_subject = self._independent_subjects(
+                group, result, bundle, observations
             )
-        return observations
+        operator = (bundle or {}).get("operator")
+        if unknown_share_by_subject is None:
+            unknown_share_by_subject = self._unknown_share_for_subject(
+                result, group, operator, observations
+            )
+        accepted: list[Any] = []
+        for observation in observations:
+            subject_id = str(observation.subject_id)
+            attrs = attrs_by_subject.get(subject_id) or {}
+            transition = transitions.get(subject_id)
+            error_w, sigma_w = self._model_consistency_inputs(
+                subject_id=subject_id,
+                observation=observation,
+                transition=transition,
+                attrs=attrs,
+            )
+            inputs = GateInputs(
+                group_status=result.status,
+                measurement_quality_ok=bool(
+                    quality_by_reader.get(str(observation.endpoint_id), True)
+                ),
+                unknown_share=unknown_share_by_subject.get(subject_id),
+                relationship_suspected=bool(suspected_by_subject.get(subject_id, False)),
+                independent_event=bool(independent_by_subject.get(subject_id, True)),
+                model_consistent=True,
+                model_abs_error_w=error_w,
+                model_sigma_w=sigma_w,
+            )
+            decision = evaluate_gate(
+                observation,
+                inputs,
+                clock=lambda: result.computed_at,
+                thresholds=thresholds,
+            )
+            stamped = decision.apply(observation)
+            written = self.db.repos.learning.put_observation(stamped)
+            if written:
+                self.learning_accounting.record(
+                    decision.accepted, decision.rejection_reason
+                )
+                if decision.accepted and not decision.group_only:
+                    accepted.append(stamped)
+                continue
+            # A replay of the same immutable evidence keeps the stored row's
+            # status (``INSERT OR IGNORE``); only a confirmed row is trainable.
+            existing = self.db.repos.learning.observation_by_id(
+                stamped.observation_id
+            )
+            if (
+                existing is not None
+                and str(existing.get("status")) == "confirmed"
+                and not bool((existing.get("attributes") or {}).get("group_only"))
+            ):
+                accepted.append(stamped)
+        return accepted
+
+    # -- L4 gate inputs (design §9) ---------------------------------------- #
+    def _quality_ok_by_reader(self, bundle: Mapping[str, Any] | None) -> dict[str, bool]:
+        """Reader -> whether its known quality score is learnable.
+
+        A reader absent from the quality report is omitted (absent is not a
+        fabricated failure; the confidence vector keeps an absent score None).
+        """
+        quality = (bundle or {}).get("reader_quality")
+        if not isinstance(quality, Mapping):
+            return {}
+        good_min = float(QUALITY_THRESHOLDS["good_min"])
+        out: dict[str, bool] = {}
+        for reader_id, raw in quality.items():
+            if raw is None or isinstance(raw, bool):
+                continue
+            try:
+                out[str(reader_id)] = float(raw) >= good_min
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    def _suspected_subjects(
+        self, result: JointInferenceResult, bundle: Mapping[str, Any] | None
+    ) -> dict[str, bool]:
+        """Subject -> whether one of its relationship edges is SUSPECTED_CHANGE.
+
+        ADR-0043 removes the topology-confirmation hook: a fresh candidate edge
+        is not suspected.  Only an explicit ``SUSPECTED_CHANGE`` on the
+        subject's own mapping edge or on a topology edge touching its reader
+        holds the sample provisional.  Derived once per publish from the same
+        views the operator used.
+        """
+        versions = getattr(result, "versions", None) or (bundle or {}).get("versions")
+        service = self.version_service
+        if service is None or versions is None:
+            return {}
+        try:
+            mapping = service.mapping_view(versions.mapping_version_id)
+        except Exception:  # noqa: BLE001 - absent view means no suspicion
+            return {}
+        out: dict[str, bool] = {}
+        mapping_edges: tuple[Any, ...] = ()
+        edges_fn = getattr(mapping, "edges", None)
+        if callable(edges_fn):
+            try:
+                mapping_edges = tuple(edges_fn())
+            except Exception:  # noqa: BLE001
+                mapping_edges = ()
+        try:
+            topology = service.topology_view(versions.topology_version_id)
+            topology_edges = tuple(topology.edges())
+        except Exception:  # noqa: BLE001
+            topology_edges = ()
+        suspected_topology = {
+            str(edge.target_endpoint_id)
+            for edge in topology_edges
+            if _lifecycle_text(edge.lifecycle) == "suspected_change"
+        } | {
+            str(edge.source_endpoint_id)
+            for edge in topology_edges
+            if _lifecycle_text(edge.lifecycle) == "suspected_change"
+        }
+        for edge in mapping_edges:
+            subject = str(edge.subject_id)
+            if _lifecycle_text(edge.lifecycle) == "suspected_change" or str(edge.endpoint_id) in suspected_topology:
+                out[subject] = True
+        return out
+
+    def _independent_subjects(
+        self,
+        group: EventGroup | None,
+        result: JointInferenceResult,
+        bundle: Mapping[str, Any] | None,
+        observations: Sequence[Any],
+    ) -> dict[str, bool]:
+        """Subject -> no other unexplained HA sub-event in this group.
+
+        Every estate subject the result explains is mutually consistent: one
+        automation that toggles a light and its plug is explained by the
+        candidates the solver already attributed, so the two are not
+        "unexplained siblings".  A sibling whose HA entity is not linked to an
+        explained subject, or an HA sub-event the result did not explain at
+        all, is unexplained and makes every subject of this publish
+        non-independent.  Defaults to independent when no HA sub-event exists.
+        """
+        subjects = {str(o.subject_id) for o in observations}
+        if not subjects:
+            return {}
+        explained: set[str] = set()
+        for candidate in getattr(result, "candidates", None) or ():
+            if _lifecycle_text(getattr(candidate, "subject_kind", "")) == "unknown_scope":
+                continue
+            explained.add(str(getattr(candidate, "subject_id", "")))
+        for estimate in getattr(result, "group_estimates", None) or ():
+            explained.update(str(member) for member in estimate.member_ids)
+        ha_subjects = (bundle or {}).get("ha_subjects")
+        if not isinstance(ha_subjects, Mapping):
+            ha_subjects = {}
+        unexplained = False
+        if group is not None:
+            seen_events: set[str] = set()
+            for sub in getattr(group, "sub_events", None) or ():
+                ref = getattr(sub, "ref", None)
+                if getattr(ref, "kind", None) != "ha_event":
+                    continue
+                event_id = str(ref.id)
+                if event_id in seen_events:
+                    continue
+                seen_events.add(event_id)
+                linked = [
+                    (str(kind), str(sid))
+                    for kind, sid in (ha_subjects.get(event_id) or ())
+                    if str(kind) in {"device", "component", "unknown_profile"}
+                ]
+                if not linked or not any(sid in explained for _kind, sid in linked):
+                    unexplained = True
+                    break
+        return {subject: not unexplained for subject in subjects}
+
+    def _unknown_share_for_subject(
+        self,
+        result: JointInferenceResult,
+        group: EventGroup | None,
+        operator: Any,
+        observations: Sequence[Any],
+    ) -> dict[str, float | None]:
+        """Subject -> its reader's unknown-alternative share (design §9 step 4).
+
+        Mirrors :func:`~wattmosaic_engine.inference.joint.unknown_share` over
+        the published ``unknown_estimates`` and the group's measured deltas: a
+        scope's solved ΔU over every row that scope's ΔU column covers.  A
+        subject whose endpoint is covered by no scope with a solved ΔU has no
+        known share (``None``) -- absent evidence is never a fabricated zero.
+        """
+        if not observations:
+            return {}
+        deltas: dict[str, float] = {}
+        for rd in getattr(group, "reader_deltas", None) or ():
+            value = getattr(rd, "delta_w", None)
+            if value is not None:
+                deltas[str(rd.reader_id)] = float(value)
+        by_scope = {
+            str(est.scope_reader_id): est.delta_w
+            for est in (getattr(result, "unknown_estimates", None) or ())
+        }
+        rows_meta = tuple(getattr(operator, "rows", ()) or ())
+        scope_rows = tuple(getattr(operator, "unknown_scopes", ()) or ())
+        row_reader = {
+            index: str(meta.reader_id) for index, meta in enumerate(rows_meta)
+        }
+        share_by_scope: dict[str, float | None] = {}
+        for scope, rows in scope_rows:
+            scope_key = str(scope)
+            solved = by_scope.get(scope_key)
+            if solved is None:
+                share_by_scope[scope_key] = None
+                continue
+            total = 0.0
+            any_row = False
+            for index in rows:
+                reader = row_reader.get(index)
+                if reader is None:
+                    continue
+                value = deltas.get(reader)
+                if value is None:
+                    continue
+                any_row = True
+                total += abs(value)
+            share_by_scope[scope_key] = (
+                abs(float(solved)) / total if any_row and total > 0.0 else None
+            )
+        # A reader's own scope is the scope named after it; its ancestors are
+        # covered by the scope of the most-specific reader of the subject.
+        scope_rows_by_reader: dict[str, tuple[str, ...]] = {}
+        for scope, rows in scope_rows:
+            readers = tuple(
+                sorted({row_reader[i] for i in rows if i in row_reader})
+            )
+            if readers:
+                scope_rows_by_reader[str(scope)] = readers
+        out: dict[str, float | None] = {}
+        for observation in observations:
+            subject = str(observation.subject_id)
+            endpoint = str(getattr(observation, "endpoint_id", "") or "")
+            candidates = [endpoint] + [
+                scope
+                for scope, readers in scope_rows_by_reader.items()
+                if endpoint in readers
+            ]
+            chosen: float | None = None
+            found = False
+            for key in candidates:
+                if key in share_by_scope:
+                    value = share_by_scope[key]
+                    if value is None:
+                        continue
+                    if chosen is None or value > chosen:
+                        chosen = value
+                    found = True
+            out[subject] = chosen if found else None
+        return out
+
+    def _group_learning_observations(
+        self,
+        *,
+        group: EventGroup | None,
+        result: JointInferenceResult,
+    ) -> list[Any]:
+        """Group-only evidence for a non-separable group (DEC-19 / AT-07)."""
+        if getattr(result, "event_group_id", None) is None:
+            return []
+        versions = getattr(result, "versions", None) or getattr(group, "versions", None)
+        if versions is None:
+            return []
+        from ..learning.observations import build_group_observations
+
+        return build_group_observations(
+            result, versions, clock=lambda: result.computed_at
+        )
+
+    def _model_consistency_inputs(
+        self,
+        *,
+        subject_id: str,
+        observation: Any,
+        transition: str | None,
+        attrs: Mapping[str, Any],
+    ) -> tuple[float | None, float | None]:
+        """Absolute error and sigma against the active transition prior, if any."""
+        registry = self.model_registry_v3
+        if registry is None:
+            return None, None
+        prior_fn = getattr(registry, "transition_prior", None)
+        if not callable(prior_fn):
+            return None, None
+        label = transition or str(getattr(observation, "transition", "") or "")
+        if not label:
+            return None, None
+        try:
+            prior = prior_fn(subject_id, label, dict(attrs))
+        except Exception:  # noqa: BLE001 - no prior means no consistency claim
+            return None, None
+        if prior is None:
+            return None, None
+        mean = getattr(prior, "mean_w", None)
+        sigma = getattr(prior, "sigma_w", None)
+        delta = getattr(observation, "delta_w", None)
+        if mean is None or sigma is None or delta is None:
+            return None, None
+        try:
+            return abs(float(delta) - float(mean)), float(sigma)
+        except (TypeError, ValueError):
+            return None, None
+
+    def _ha_observation_context(
+        self,
+        group: EventGroup | None,
+        bundle: Mapping[str, Any] | None,
+    ) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
+        """Per-subject HA transition and attribute delta for a group's events.
+
+        Only the HA sub-events of this group are consulted, resolved to
+        subjects through the bundle's ``ha_subjects`` (DEC-08).  A state change
+        names the transition (``to_state``); an attribute-only update leaves
+        the inference transition in place and contributes its attributes.
+        """
+        if group is None or not bundle:
+            return {}, {}
+        ha_events = bundle.get("ha_events") or {}
+        ha_subjects = bundle.get("ha_subjects") or {}
+        if not isinstance(ha_events, Mapping) or not isinstance(ha_subjects, Mapping):
+            return {}, {}
+        ordered: list[tuple[datetime, str, Any]] = []
+        for sub in getattr(group, "sub_events", ()) or ():
+            ref = getattr(sub, "ref", None)
+            if getattr(ref, "kind", None) != "ha_event":
+                continue
+            event_id = str(ref.id)
+            event = ha_events.get(event_id)
+            if event is None:
+                continue
+            stamp = getattr(event, "observed_at", None) or getattr(sub, "observed_at", None)
+            ordered.append((stamp, event_id, event))
+        ordered.sort(key=lambda item: (item[0], item[1]))
+        transitions: dict[str, str] = {}
+        attrs: dict[str, dict[str, Any]] = {}
+        for _stamp, event_id, event in ordered:
+            subjects = ha_subjects.get(event_id) or ()
+            if not subjects:
+                continue
+            to_state = getattr(event, "to_state", None)
+            from_state = getattr(event, "from_state", None)
+            state_changed = (
+                (to_state is not None and from_state != to_state)
+                or (to_state is None and from_state is not None)
+            )
+            delta = getattr(event, "attributes_delta", None)
+            for kind, subject_id in subjects:
+                if str(kind) not in {"device", "component"}:
+                    continue
+                sid = str(subject_id)
+                if state_changed and isinstance(to_state, str) and to_state:
+                    transitions.setdefault(sid, to_state)
+                if isinstance(delta, Mapping) and delta:
+                    attrs.setdefault(sid, {}).update(delta)
+        return transitions, attrs
 
     def _publish_v3_snapshot(self) -> None:
         """Expose the current D4 snapshot copy-on-write for facade readers.
@@ -4657,6 +5294,23 @@ _INFERRED_FINGERPRINTS_MAX = 4096
 
 def _group_key(group: EventGroup | None) -> str | None:
     return None if group is None else group.group_id
+
+
+def _merge_window_samples(
+    *groups: Sequence[tuple[datetime, float | None]],
+) -> list[tuple[datetime, float | None]]:
+    """Merge P4 window sample sequences, deduplicated by observed time."""
+    merged: dict[datetime, float | None] = {}
+    for samples in groups:
+        for sample in samples:
+            at, value = sample[0], sample[1]
+            merged[at] = None if value is None else float(value)
+    return sorted(merged.items(), key=lambda item: item[0])
+
+
+def _lifecycle_text(value: Any) -> str:
+    """A relationship edge's lifecycle as its lowercase string value."""
+    return str(getattr(value, "value", value) or "").strip().lower()
 
 
 def _inference_fingerprint(group: EventGroup) -> tuple[Any, ...]:

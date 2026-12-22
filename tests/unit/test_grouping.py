@@ -32,6 +32,7 @@ from wattmosaic_engine.contracts import (
     HAEvent,
     MeasurementEvent,
     StepClass,
+    SubEventKind,
     VersionTriple,
 )
 from wattmosaic_engine.realtime.grouping import (
@@ -337,6 +338,43 @@ def test_sub_event_constructors_keep_own_timestamps() -> None:
     assert sub2.ref.id == "evd-1"
     assert sub2.observed_at == step.onset_lo
     assert sub2.timestamp_uncertainty_s == (step.onset_hi - step.onset_lo).total_seconds()
+
+
+def test_ha_state_change_with_incidental_attribute_delta_stays_a_state_sub_event() -> None:
+    """A real ON/OFF toggle is a state sub-event even when HA also changed attributes.
+
+    ``HASource`` and the replay harness always emit ``attributes_delta`` as the
+    diff of the entity's attributes.  Real lights and switches routinely change
+    an attribute (brightness, last_triggered, ...) alongside the state, and the
+    sub-event must still be ``HA_STATE`` so its transition reaches inference.
+    """
+    ev = HAEvent.make(
+        entity_id="light.kitchen",
+        observed_at=T0,
+        received_at=T0,
+        from_state="off",
+        to_state="on",
+        attributes_delta={"brightness": 255},
+        context_id="ctx-1",
+        linked=True,
+    )
+    sub = build_ha_sub_event(ev)
+    assert sub.kind == SubEventKind.HA_STATE
+
+
+def test_ha_attribute_only_change_is_an_attribute_sub_event() -> None:
+    ev = HAEvent.make(
+        entity_id="light.kitchen",
+        observed_at=T0,
+        received_at=T0,
+        from_state="on",
+        to_state="on",
+        attributes_delta={"brightness": 100},
+        context_id="ctx-1",
+        linked=True,
+    )
+    sub = build_ha_sub_event(ev)
+    assert sub.kind == SubEventKind.HA_ATTRIBUTE
 
 
 def test_form_groups_pure_function(repo: EvidenceRepository) -> None:

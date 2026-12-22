@@ -471,3 +471,530 @@ def test_light_watts_prefers_on_w_with_typical_w_fallback() -> None:
     # The live discovery report spells measured watts ``on_w``; older reports
     # used ``typical_w``.  Both must be reported without crashing.
     assert tool.MIN_LIGHT_CONFIDENCE > 0.75
+
+
+def _review_db(tmp_path: Path) -> Path:
+    """A database with a lighting CT and the two CTs the live pairs mention."""
+    db = tmp_path / "review.db"
+    conn = _base_db(db)
+    conn.executemany(
+        "INSERT INTO measurement_endpoints(endpoint_id, kind, entity_id, display_name, scope, "
+        "scope_status, scope_subject_id, panel_id, enabled) VALUES(?,?,?,?,?,?,?,?,?)",
+        [
+            ("phantom_screen", "ct", "sensor.phantom_power", "phantom screen", "circuit",
+             "candidate", None, "panel_a", 1),
+            ("lights_ct2", "ct", "sensor.lights2_power", "lights", "circuit",
+             "candidate", None, "panel_a", 1),
+        ],
+    )
+    conn.commit()
+    conn.close()
+    return db
+
+
+def _review_inventory(tmp_path: Path) -> Path:
+    inventory = _inventory()
+    inventory["entities"].extend(
+        [
+            {"entity_id": "light.strip_one", "device_id": "strip_ha"},
+            {"entity_id": "light.strip_two", "device_id": "strip_two_ha"},
+            {"entity_id": "light.soffit_a", "device_id": "soffit_a_ha"},
+            {"entity_id": "light.soffit_b", "device_id": "soffit_b_ha"},
+            {"entity_id": "light.front_fixture", "device_id": "front_ha"},
+            {"entity_id": "switch.hrv_socket", "device_id": "hrv_ha"},
+        ]
+    )
+    inventory["devices"].extend(
+        [
+            {"id": "strip_ha", "name": "Strip One", "area_id": "kitchen"},
+            {"id": "strip_two_ha", "name": "Strip Two", "area_id": "kitchen"},
+            {"id": "soffit_a_ha", "name": "Soffit A", "area_id": "exterior"},
+            {"id": "soffit_b_ha", "name": "Soffit B", "area_id": "exterior"},
+            {"id": "front_ha", "name": "Front Fixture", "area_id": "exterior"},
+            {"id": "hrv_ha", "name": "HRV Socket", "area_id": None},
+        ]
+    )
+    return _write_json(tmp_path / "review_inventory.json", inventory)
+
+
+def _review_discovery(tmp_path: Path) -> Path:
+    containment_reason = (
+        "CT rows 'phantom_screen' and 'lights_ct2' stepped by different amounts on the same "
+        "transitions, which is either a parent circuit that carries this one or two "
+        "independent circuits switched together; the evidence cannot tell which, so declare "
+        "the wiring by hand"
+    )
+    soffit_reason = (
+        "co-toggles with 'light.soffit_b' on CT row 'phantom_screen': the row moved once by "
+        "their total of 63.4 W, so no member's own wattage was measured; the group is "
+        "reported as one measured load"
+    )
+    front_reason = (
+        "best match 0.50 on CT row 'furnace_ct' is below the auto-place floor of 0.75; "
+        "place it by hand if you trust it"
+    )
+    hrv_reason = (
+        "CT rows 'phantom_screen' and 'lights_ct2' stepped by different amounts on the same "
+        "transitions, which is either a parent circuit that carries this one or two "
+        "independent circuits switched together; the evidence cannot tell which, so declare "
+        "the wiring by hand"
+    )
+    ranked = [
+        {
+            "entity_id": "light.good_light",
+            "ct_id": "lights_ct",
+            "confidence": 0.95,
+            "typical_w": 30.0,
+            "identifiable": True,
+            "placed": True,
+            "grouped_with": [],
+            "contained_by": [],
+            "contained_readers": [],
+            "is_container": False,
+            "containment_open": False,
+            "tied_with": [],
+            "reason": None,
+        },
+        {
+            "entity_id": "light.strip_one",
+            "ct_id": "phantom_screen",
+            "confidence": 0.834,
+            "typical_w": 65.25,
+            "identifiable": False,
+            "placed": False,
+            "grouped_with": [],
+            "contained_by": ["lights_ct2"],
+            "contained_readers": [],
+            "is_container": False,
+            "containment_open": True,
+            "tied_with": [],
+            "reason": containment_reason,
+        },
+        {
+            "entity_id": "light.strip_two",
+            "ct_id": "phantom_screen",
+            "confidence": 0.834,
+            "typical_w": 65.25,
+            "identifiable": False,
+            "placed": False,
+            "grouped_with": [],
+            "contained_by": ["lights_ct2"],
+            "contained_readers": [],
+            "is_container": False,
+            "containment_open": True,
+            "tied_with": [],
+            "reason": containment_reason,
+        },
+        {
+            "entity_id": "light.soffit_a",
+            "ct_id": "phantom_screen",
+            "confidence": 0.818,
+            "typical_w": None,
+            "identifiable": True,
+            "placed": False,
+            "grouped_with": ["light.soffit_a", "light.soffit_b"],
+            "contained_by": [],
+            "contained_readers": [],
+            "is_container": True,
+            "containment_open": False,
+            "tied_with": [],
+            "reason": soffit_reason,
+        },
+        {
+            "entity_id": "light.soffit_b",
+            "ct_id": "phantom_screen",
+            "confidence": 0.818,
+            "typical_w": None,
+            "identifiable": True,
+            "placed": False,
+            "grouped_with": ["light.soffit_a", "light.soffit_b"],
+            "contained_by": [],
+            "contained_readers": [],
+            "is_container": True,
+            "containment_open": False,
+            "tied_with": [],
+            "reason": soffit_reason,
+        },
+        {
+            "entity_id": "light.front_fixture",
+            "ct_id": "furnace_ct",
+            "confidence": 0.50,
+            "typical_w": 546.89,
+            "identifiable": True,
+            "placed": False,
+            "grouped_with": [],
+            "contained_by": [],
+            "contained_readers": [],
+            "is_container": False,
+            "containment_open": False,
+            "tied_with": [],
+            # Older/live reports may omit `reason` on ranked rows; the
+            # refused/unresolved maps still carry the specific sentence.
+        },
+        {
+            "entity_id": "switch.hrv_socket",
+            "ct_id": "phantom_screen",
+            "confidence": 0.99,
+            "typical_w": 155.0,
+            "identifiable": False,
+            "placed": False,
+            "grouped_with": [],
+            "contained_by": [],
+            "contained_readers": ["lights_ct2"],
+            "is_container": True,
+            "containment_open": True,
+            "tied_with": [],
+            "reason": hrv_reason,
+        },
+    ]
+    return _write_json(
+        tmp_path / "review_discovery.json",
+        {
+            "accepted": [
+                {
+                    "entity_id": "light.good_light",
+                    "ct_id": "lights_ct",
+                    "confidence": 0.95,
+                    "on_w": 30.0,
+                    "placed": True,
+                }
+            ],
+            "ranked": ranked,
+            "refused": {
+                "light.strip_one": containment_reason,
+                "light.soffit_a": soffit_reason,
+                "light.front_fixture": front_reason,
+                "switch.hrv_socket": hrv_reason,
+            },
+            "unresolved": {
+                "light.ambiguous_light": "no fixture-level evidence in the window",
+                "light.unranked_light": "no fixture evidence",
+            },
+            "groups": [
+                {
+                    "ct_id": "lights_ct2",
+                    "ct_label": "lights",
+                    "panel_name": "panel_a",
+                    "total_w": 377.84,
+                    "r2": 0.9976,
+                    "r2_null_p95": 0.7794,
+                    "r2_margin": 0.2182,
+                    "individually_identifiable": False,
+                    "members": [
+                        {
+                            "entity_id": "light.front_fixture",
+                            "name": "Front Fixture",
+                            "estimated_w": None,
+                        }
+                    ],
+                    "evidence": [
+                        "1 fixture on this circuit, no co-toggling partner (light.front_fixture)",
+                        "measured together at 377.8 W on a 10.6 W baseline; R^2 1.00",
+                    ],
+                    "source": "aggregate_fit",
+                },
+                {
+                    "ct_id": "phantom_screen",
+                    "ct_label": "phantom screen",
+                    "panel_name": "panel_a",
+                    "total_w": 63.37,
+                    "r2": None,
+                    "r2_null_p95": None,
+                    "r2_margin": None,
+                    "individually_identifiable": False,
+                    "members": [
+                        {
+                            "entity_id": "light.soffit_a",
+                            "name": "Soffit A",
+                            "estimated_w": None,
+                        },
+                        {
+                            "entity_id": "light.soffit_b",
+                            "name": "Soffit B",
+                            "estimated_w": None,
+                        },
+                    ],
+                    "evidence": [
+                        "2 fixtures co-toggle within 5 s and share one switch",
+                        "measured together at 63.4 W on 'phantom_screen'",
+                    ],
+                    "residual_of_w": None,
+                    "source": "co_toggle",
+                },
+            ],
+        },
+    )
+
+
+def test_ranked_refusals_groups_and_manual_actions_are_surfaced(tmp_path: Path) -> None:
+    db = _review_db(tmp_path)
+    inventory = _review_inventory(tmp_path)
+    discovery = _review_discovery(tmp_path)
+    report = tmp_path / "review-dry.json"
+
+    assert _run(tmp_path, db, inventory, discovery, "--dry-run", "--report", str(report)) == 0
+    result = json.loads(report.read_text())
+    plan = result["plan"]
+
+    # The light under the 0.90 repair gate is still repaired as before.
+    assert plan["repaired_lights"] == ["light.good_light"]
+
+    # Specific discovery reasons are preserved verbatim instead of replaced by
+    # "not accepted by discovery; left unmapped".
+    assert plan["ambiguous"]["light.strip_one"] == (
+        "CT rows 'phantom_screen' and 'lights_ct2' stepped by different amounts on the same "
+        "transitions, which is either a parent circuit that carries this one or two "
+        "independent circuits switched together; the evidence cannot tell which, so declare "
+        "the wiring by hand"
+    )
+    assert "below the auto-place floor of 0.75" in plan["ambiguous"]["light.front_fixture"]
+    assert plan["ambiguous"]["light.ambiguous_light"] == "no fixture-level evidence in the window"
+    assert plan["ambiguous"]["light.unranked_light"] == "no fixture evidence"
+
+    # Both group kinds are carried with their measured facts and absent values.
+    groups = plan["groups"]
+    assert {group["source"] for group in groups} == {"aggregate_fit", "co_toggle"}
+    by_source = {group["source"]: group for group in groups}
+    co = by_source["co_toggle"]
+    assert co["ct_id"] == "phantom_screen"
+    assert co["total_w"] == 63.37
+    assert co["r2"] is None
+    assert co["individually_identifiable"] is False
+    assert co["residual_of_w"] is None
+    assert all(member["estimated_w"] is None for member in co["members"])
+    assert [member["entity_id"] for member in co["members"]] == [
+        "light.soffit_a",
+        "light.soffit_b",
+    ]
+    fit = by_source["aggregate_fit"]
+    assert fit["ct_id"] == "lights_ct2"
+    assert fit["total_w"] == 377.84
+    assert fit["r2"] == 0.9976
+    assert fit["individually_identifiable"] is False
+    assert fit["members"][0]["estimated_w"] is None
+
+    # Every ranked candidate is listed, with its discovery state and reason.
+    ranked = {entry["entity_id"]: entry for entry in plan["ranked_candidates"]}
+    assert ranked["light.good_light"]["status"] == "repaired"
+    assert ranked["light.strip_one"]["status"] == "ambiguous"
+    assert ranked["light.strip_one"]["identifiable"] is False
+    assert ranked["light.strip_one"]["containment_open"] is True
+    assert ranked["light.strip_one"]["contained_by"] == ["lights_ct2"]
+    assert ranked["light.strip_one"]["reason"].startswith("CT rows 'phantom_screen'")
+    assert ranked["light.soffit_a"]["grouped_with"] == [
+        "light.soffit_a",
+        "light.soffit_b",
+    ]
+    assert ranked["light.soffit_a"]["reason"].startswith("co-toggles with")
+    assert ranked["light.front_fixture"]["reason"] == (
+        "best match 0.50 on CT row 'furnace_ct' is below the auto-place floor of 0.75; "
+        "place it by hand if you trust it"
+    )
+    assert ranked["switch.hrv_socket"]["is_light"] is False
+    assert ranked["switch.hrv_socket"]["status"] == "ambiguous"
+
+    # Manual confirmation actions are suggestions only: complete API bodies,
+    # no forbidden mapping_edge_id, and never counted as writes.
+    actions = {item["entity_id"]: item for item in plan["manual_actions"]}
+    assert "light.good_light" not in actions
+    assert "switch.hrv_socket" not in actions
+    assert set(actions) == {
+        "light.strip_one",
+        "light.strip_two",
+        "light.soffit_a",
+        "light.soffit_b",
+        "light.front_fixture",
+    }
+    strip = actions["light.strip_one"]
+    assert strip["requires_confirmation"] is True
+    assert strip["action"] == "confirm_light_placement"
+    assert strip["device_id"] == tool.auto_device_id("light.strip_one")
+    assert "not_identifiable" in strip["blockers"]
+    assert "open_containment" in strip["blockers"]
+    options = {option["endpoint_id"]: option for option in strip["endpoint_options"]}
+    assert set(options) == {"phantom_screen"}
+    option = options["phantom_screen"]
+    assert "ranked" in option["basis"]
+    assert option["confidence"] == 0.834
+    assert option["typical_w"] == 65.25
+    paths = [(step["method"], step["path"]) for step in option["steps"]]
+    assert paths == [
+        ("POST", "/api/v1/physical-devices"),
+        ("POST", "/api/v1/entity-links"),
+        ("POST", "/api/v1/mapping-edges"),
+    ]
+    device_body = option["steps"][0]["body"]
+    assert device_body["device_id"] == tool.auto_device_id("light.strip_one")
+    assert device_body["name"] == "Strip One"
+    assert device_body["ha_device_id"] == "strip_ha"
+    assert device_body["area_id"] == "kitchen"
+    link_body = option["steps"][1]["body"]
+    assert link_body == {
+        "entity_id": "light.strip_one",
+        "target_kind": "device",
+        "target_id": tool.auto_device_id("light.strip_one"),
+        "role": "load_state",
+    }
+    edge_body = option["steps"][2]["body"]
+    assert edge_body == {
+        "subject_kind": "device",
+        "subject_id": tool.auto_device_id("light.strip_one"),
+        "endpoint_id": "phantom_screen",
+        "observability": "direct",
+        "promote": True,
+    }
+    assert "mapping_edge_id" not in edge_body
+
+    # A co-toggle member carries the group's measured total and the warning
+    # that its own wattage is absent, and shares the group endpoint option.
+    soffit = actions["light.soffit_a"]
+    assert "co_toggle_group" in soffit["blockers"]
+    assert "individual_wattage_not_identifiable" in soffit["blockers"]
+    assert "individual shares are not claimed" in soffit["notes"][0]
+    assert soffit["endpoint_options"][0]["endpoint_id"] == "phantom_screen"
+    assert "co_toggle_group" in soffit["endpoint_options"][0]["basis"]
+    assert soffit["endpoint_options"][0]["group_source"] == "co_toggle"
+    assert soffit["endpoint_options"][0]["group_total_w"] == 63.37
+    assert soffit["endpoint_options"][0]["estimated_w"] is None
+
+    # A ranked-below-floor light gets both the ranked endpoint and the
+    # stronger group endpoint as separate options so the operator chooses.
+    front = actions["light.front_fixture"]
+    assert "below_auto_place_floor" in front["blockers"]
+    front_options = {option["endpoint_id"]: option for option in front["endpoint_options"]}
+    assert set(front_options) == {"furnace_ct", "lights_ct2"}
+    assert front_options["furnace_ct"]["basis"] == ["ranked"]
+    assert front_options["furnace_ct"]["confidence"] == 0.50
+    assert front_options["lights_ct2"]["basis"] == ["aggregate_fit"]
+    assert front_options["lights_ct2"]["group_source"] == "aggregate_fit"
+    assert front_options["lights_ct2"]["group_total_w"] == 377.84
+    assert front_options["lights_ct2"]["steps"][2]["body"]["endpoint_id"] == "lights_ct2"
+
+    # Open-containment pairs are surfaced for topology review; no topology
+    # edge is invented or planned automatically.
+    assert plan["topology_edges"] == []
+    review = {item["entity_id"]: item for item in plan["topology_review"]}
+    assert set(review) == {"light.strip_one", "light.strip_two", "switch.hrv_socket"}
+    assert review["light.strip_one"]["ct_id"] == "phantom_screen"
+    assert review["light.strip_one"]["contained_by"] == ["lights_ct2"]
+    assert review["light.strip_one"]["route"] == "POST /api/v1/topology/edges"
+    assert review["light.strip_one"]["requires_confirmation"] is True
+    assert review["switch.hrv_socket"]["contained_readers"] == ["lights_ct2"]
+
+    # Manual actions are not database writes.
+    assert all(
+        item["device_id"] != tool.auto_device_id("light.strip_one")
+        for item in plan["devices"]
+    )
+    assert all(
+        item["subject_id"] != tool.auto_device_id("light.strip_one")
+        for item in plan["mapping_edges"]
+    )
+
+
+def test_manual_actions_are_never_applied_to_the_database(tmp_path: Path) -> None:
+    db = _review_db(tmp_path)
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "UPDATE measurement_endpoints SET scope_status='confirmed', enabled=1 "
+        "WHERE endpoint_id='plug_good'"
+    )
+    conn.commit()
+    conn.close()
+    inventory = _review_inventory(tmp_path)
+    discovery = _review_discovery(tmp_path)
+    report = tmp_path / "review-apply.json"
+
+    assert _run(tmp_path, db, inventory, discovery, "--apply", "--report", str(report)) == 0
+    result = json.loads(report.read_text())
+    assert result["ok"] is True
+    plan = result["plan"]
+    assert len(plan["manual_actions"]) == 5
+    conn = tool.connect(str(db), readonly=True)
+    try:
+        # Only the repaired good light was written; every manual suggestion was
+        # left for the operator to confirm through the API.
+        written_devices = {
+            row["device_id"]
+            for row in tool._rows(conn, "SELECT device_id FROM physical_devices")
+        }
+        assert tool.auto_device_id("light.good_light") in written_devices
+        for entity_id in (
+            "light.strip_one",
+            "light.strip_two",
+            "light.soffit_a",
+            "light.soffit_b",
+            "light.front_fixture",
+        ):
+            assert tool.auto_device_id(entity_id) not in written_devices
+        edges = tool._rows(conn, "SELECT subject_id, endpoint_id FROM mapping_edges")
+        assert all(
+            row["subject_id"] != tool.auto_device_id("light.strip_one") for row in edges
+        )
+        assert conn.execute("SELECT COUNT(*) FROM topology_edges").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_ranked_light_with_multiple_controls_is_surfaced_not_auto_repaired(
+    tmp_path: Path,
+) -> None:
+    db = _review_db(tmp_path)
+    inventory = _inventory()
+    inventory["entities"].extend(
+        [
+            {"entity_id": "light.soffit_east", "device_id": "soffit_east_ha"},
+            {"entity_id": "switch.soffit_music", "device_id": "soffit_east_ha"},
+            {"entity_id": "switch.soffit_remote_access", "device_id": "soffit_east_ha"},
+        ]
+    )
+    inventory["devices"].append(
+        {"id": "soffit_east_ha", "name": "Soffit East", "area_id": "exterior"}
+    )
+    inventory_path = _write_json(tmp_path / "multi_inventory.json", inventory)
+    discovery_path = _write_json(
+        tmp_path / "multi_discovery.json",
+        {
+            "accepted": [
+                {
+                    "entity_id": "light.soffit_east",
+                    "ct_id": "lights_ct",
+                    "confidence": 0.95,
+                    "on_w": 30.0,
+                    "placed": True,
+                }
+            ],
+            "ranked": [
+                {
+                    "entity_id": "light.soffit_east",
+                    "ct_id": "lights_ct",
+                    "confidence": 0.95,
+                    "typical_w": 30.0,
+                    "identifiable": True,
+                    "placed": True,
+                    "grouped_with": [],
+                    "contained_by": [],
+                    "contained_readers": [],
+                    "is_container": False,
+                    "containment_open": False,
+                    "tied_with": [],
+                }
+            ],
+            "refused": {},
+            "unresolved": {},
+            "groups": [],
+        },
+    )
+    report = tmp_path / "multi-dry.json"
+
+    assert (
+        _run(tmp_path, db, inventory_path, discovery_path, "--dry-run", "--report", str(report))
+        == 0
+    )
+    plan = json.loads(report.read_text())["plan"]
+    assert plan["repaired_lights"] == []
+    assert "more than one control entity" in plan["ambiguous"]["light.soffit_east"]
+    actions = {item["entity_id"]: item for item in plan["manual_actions"]}
+    action = actions["light.soffit_east"]
+    assert "multiple_control_entities" in action["blockers"]
+    assert any("switch.soffit_music" in note for note in action["notes"])

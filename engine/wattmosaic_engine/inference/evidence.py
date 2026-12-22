@@ -126,6 +126,9 @@ class EvidenceInputs:
     attrs: Mapping[str, Any] | None = None
     profiles: Mapping[str, Any] | None = None
     ha_events: Mapping[str, HAEvent] | None = None
+    #: Per-subject attribute deltas from the HA event that named the subject.
+    #: When absent, every candidate falls back to the shared ``attrs``.
+    attrs_by_subject: Mapping[str, Mapping[str, Any]] | None = None
 
 
 @dataclass(frozen=True)
@@ -627,6 +630,10 @@ def score_candidate(
     operator = inputs.operator
     models = inputs.models
     attrs: Mapping[str, Any] = inputs.attrs if inputs.attrs is not None else {}
+    if inputs.attrs_by_subject is not None:
+        subject_attrs = inputs.attrs_by_subject.get(candidate.subject_id)
+        if subject_attrs is not None:
+            attrs = subject_attrs
     transition = candidate.transition
     if facts is None:
         facts = _group_facts(inputs)

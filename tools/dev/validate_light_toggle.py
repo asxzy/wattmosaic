@@ -38,11 +38,29 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 _JSON = dict[str, Any]
+
+#: How far before the toggle a group may have opened and still be searched.
+#: A group's ``opened_at`` is the instant of its *first* sub-event and never
+#: moves when a later revision joins it, so a group opened a few minutes before
+#: the toggle can hold the toggle as revision 2.  The report window is only
+#: 15-30 s, so the search window is deliberately wider than the wait; it is a
+#: read bound, not a claim that the engine was slow.
+DEFAULT_GROUP_LOOKBACK_S = 1800.0
+
+#: How long to keep reading after the light is restored, so a group that is only
+#: persisted when it closes is still observed.  An *unlinked* HA event is
+#: ring-held and written when its group first becomes evidence (DEC-17), and a
+#: group closes ``quiet_s`` (60 s) after its last sub-event -- far outside the
+#: 15-30 s toggle window.  The phase is a bounded re-read, never a second toggle,
+#: and it is reported separately so a finding made after the window is never
+#: presented as if it arrived inside it.
+DEFAULT_SETTLE_SECONDS = 90.0
+MAX_SETTLE_SECONDS = 180.0
 
 
 def now_utc() -> datetime:
@@ -421,6 +439,7 @@ def _db_event_evidence(
     *,
     observed_times: list[str] | None = None,
     entity_event_times: list[str] | None = None,
+    lookback_s: float = DEFAULT_GROUP_LOOKBACK_S,
 ) -> _JSON:
     """Find groups referencing any of the entity's events, plus their inference records.
 
@@ -431,13 +450,32 @@ def _db_event_evidence(
     after the group opened still counts).  Groups opened before the toggle are
     included when they cite a matching member: a group that was already open
     and then grew with this toggle is still this toggle's group.
+
+    Linked HA events can reach ``event_groups`` without a persisted
+    ``ha_events_v3`` row when an HA-only group never reaches inference (no
+    reader delta), so the group's sub-event references and observed timestamps
+    are checked as well as the event ids.
+
+    The search must not be bounded by ``opened_at >= since_iso`` alone.  A
+    group's ``opened_at`` is the instant of its **first** sub-event and never
+    moves, while the toggle joins it as a *later* revision: on the reference
+    install the toggle landed in a group that had opened 9 s earlier and only
+    closed 105 s later, so the report's 25 s window found nothing and the run
+    read as a false negative.  Rows are therefore scanned from
+    ``since_iso - lookback_s`` (or while still open), and a match is only
+    reported when a sub-event reference or observed time actually matches.
     """
+    floor_iso = (
+        datetime.fromisoformat(since_iso) - timedelta(seconds=max(0.0, lookback_s))
+    ).isoformat()
     groups: list[_JSON] = []
     rows = _rows(
         conn,
         "SELECT group_id, revision, status, opened_at, closed_at, sub_events_json, "
         "reader_deltas_json, grouping_reasons_json, versions_json FROM event_groups "
-        "ORDER BY revision DESC, opened_at DESC",
+        "WHERE opened_at >= ? OR closed_at IS NULL OR closed_at >= ? "
+        "ORDER BY opened_at DESC, revision DESC",
+        (floor_iso, since_iso),
     )
     wanted = set(event_ids)
     wanted_times = {
@@ -492,6 +530,12 @@ def _db_event_evidence(
             row.pop("sub_events_json", None)
             row["matching_sub_event_refs"] = ref_matches
             row["matching_sub_event_times"] = time_matches
+            row["sub_event_count"] = len(subs)
+            # A group that opened before the toggle is not a failure of the
+            # engine: its first sub-event predates the change under test and
+            # the toggle joined it later.  Say so instead of implying the
+            # window was empty.
+            row["opened_before_toggle"] = _ts_before(row.get("opened_at"), since_iso)
             row["matched_by"] = sorted(
                 {
                     label
@@ -502,7 +546,6 @@ def _db_event_evidence(
                     if matched
                 }
             )
-            row["opened_before_toggle"] = _ts_before(row.get("opened_at"), since_iso)
             groups.append(row)
     group_ids = sorted({str(group["group_id"]) for group in groups})
     records: list[_JSON] = []
@@ -626,6 +669,98 @@ def _set_ingestion_verdict(
                 (observed.get("attribution") or {}).get("outcome") == "numeric_estimate"
             ),
         }
+def _evidence_verdict(
+    *,
+    ha_changed: bool,
+    evidence_events: list[_JSON],
+    groups: list[_JSON],
+    records: list[_JSON],
+    settle_seconds: float = 0.0,
+    settle_events: list[_JSON] | None = None,
+    settle_groups: list[_JSON] | None = None,
+    settle_records: list[_JSON] | None = None,
+) -> _JSON:
+    """What the run actually observed, in words that do not overclaim.
+
+    The report used to answer one question -- "was anything in the 25 s window?" --
+    and phrase a miss as "no HA event change was observed".  On the reference
+    install the toggle *was* ingested: it joined a group that had opened 9 s
+    earlier and both the unlinked event and the group's revision were written
+    when that group closed, 105 s after the toggle.  The window was honest and the
+    sentence was not.
+
+    So the verdict separates three facts that were being collapsed:
+
+    * **in_window** -- evidence read while the toggle window was open;
+    * **deferred** -- evidence that only appeared in the bounded settle re-read,
+      which is the expected shape for an unlinked event (DEC-17 defers it to the
+      group that becomes evidence) and never a fault;
+    * **group_opened_before_toggle** -- the toggle joined an event that had
+      already begun, so its ``opened_at`` legitimately predates the window and a
+      query bounded by ``opened_at`` would have missed it.
+    """
+    settle_events = settle_events or []
+    settle_groups = settle_groups or []
+    settle_records = settle_records or []
+    deferred = bool(
+        (not evidence_events and settle_events)
+        or (not groups and settle_groups)
+        or (not records and settle_records)
+    )
+    events = evidence_events or settle_events
+    all_groups = groups or settle_groups
+    all_records = records or settle_records
+    joined_earlier = [
+        str(group.get("group_id"))
+        for group in all_groups
+        if group.get("opened_before_toggle")
+    ]
+    warnings: list[str] = []
+    notes: list[str] = []
+    if not ha_changed:
+        warnings.append("HA light state did not change within the bounded wait")
+    if not events and not all_groups:
+        warnings.append(
+            "no HA event change was observed in ha_events_v3 or event_groups within the "
+            f"toggle window or the {settle_seconds:.0f} s settle re-read"
+        )
+    elif not events and all_groups:
+        warnings.append(
+            "HA change reached event_groups as a sub-event, but no ha_events_v3 row was "
+            "persisted; an unlinked event is written when its group becomes evidence "
+            "(DEC-17), so a run that ended before the group closed cannot see the row"
+        )
+    if deferred:
+        notes.append(
+            "evidence appeared only after the toggle window closed: an unlinked HA event "
+            "is deferred to its group and persisted when that group becomes evidence, so "
+            "a short window reads as a miss without the engine having dropped anything"
+        )
+    if joined_earlier:
+        notes.append(
+            "the toggle joined a group that had already opened ("
+            + ", ".join(sorted(joined_earlier))
+            + "); a group's opened_at is its first sub-event and never moves, so a "
+            "query bounded by opened_at alone misses a later revision of it"
+        )
+    if not all_records and all_groups:
+        notes.append(
+            "the group exists without an inference record: an HA-only group closes "
+            "UNRESOLVED and is never inferred, which is the expected HB §18 shape when "
+            "no reader delta was attached to the change"
+        )
+    return {
+        "in_window": {
+            "ha_event": bool(evidence_events),
+            "event_group": bool(groups),
+            "inference_record": bool(records),
+        },
+        "deferred_to_settle": deferred,
+        "group_opened_before_toggle": sorted(joined_earlier),
+        "observed_after_settle": bool(all_groups or events or all_records),
+        "warnings": warnings,
+        "notes": notes,
+    }
 
 
 def _target_attribution(
@@ -740,6 +875,52 @@ def restore_service_for(state: str, brightness: Any) -> tuple[str, dict[str, Any
     return "turn_off", {}
 
 
+def restore_light(
+    ha: HaClient,
+    entity_id: str,
+    original_state: str,
+    original_brightness: Any,
+) -> _JSON:
+    """Return ``entity_id`` to its captured state and report what happened.
+
+    Called once in the normal path (before the settle re-read, so the evidence a
+    restore itself produces is inside the observation period) and again from the
+    failure path, where it is the safety net.  It never raises: a restore that
+    fails is reported, not masked over the original outcome.
+    """
+    restore: _JSON = {}
+    try:
+        service, body = restore_service_for(original_state, original_brightness)
+        payload: dict[str, Any] = {"entity_id": entity_id, **body}
+        ha.call_service("light", service, payload)
+        restore["service"] = f"light.{service}"
+        restore["payload"] = payload
+        restore["attempted_at"] = iso(now_utc())
+        wait_until = time.monotonic() + 10.0
+        final_state: _JSON = {}
+        while True:
+            try:
+                final_state = ha.get_state(entity_id)
+                if str(final_state.get("state")) == original_state:
+                    break
+            except RuntimeError as exc:
+                final_state = {"error": str(exc)}
+            if time.monotonic() >= wait_until:
+                break
+            time.sleep(1.0)
+        restore["restored_state"] = final_state.get("state")
+        restore["restored_brightness"] = (final_state.get("attributes") or {}).get("brightness")
+        restore["restored"] = str(final_state.get("state")) == original_state and (
+            original_state != "on"
+            or original_brightness is None
+            or (final_state.get("attributes") or {}).get("brightness") == original_brightness
+        )
+    except Exception as exc:  # noqa: BLE001 - never mask the original outcome
+        restore["error"] = f"{type(exc).__name__}: {exc}"
+        restore["restored"] = False
+    return restore
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Toggle one mapped light through HA REST and report WattMosaic evidence.",
@@ -757,6 +938,15 @@ def main(argv: list[str] | None = None) -> int:
         help="safe light.* entity to toggle; default auto-discovers the one mapped light",
     )
     parser.add_argument("--wait-seconds", type=float, default=25.0, help="bounded 15-30 s")
+    parser.add_argument(
+        "--settle-seconds",
+        type=float,
+        default=DEFAULT_SETTLE_SECONDS,
+        help=(
+            "bounded re-read after the light is restored, so evidence an unlinked "
+            f"event only produces when its group closes is still observed (0-{MAX_SETTLE_SECONDS:g} s)"
+        ),
+    )
     parser.add_argument("--poll-interval", type=float, default=2.0)
     parser.add_argument("--report", default="", help="write the local JSON report here")
     args = parser.parse_args(argv)
@@ -765,6 +955,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("HA URL/token are required (--ha-url/--ha-token or HA_HOST/HA_TOKEN)")
     if not 15.0 <= args.wait_seconds <= 30.0:
         parser.error("--wait-seconds must be bounded to 15-30 seconds")
+    if not 0.0 <= args.settle_seconds <= MAX_SETTLE_SECONDS:
+        parser.error(f"--settle-seconds must be between 0 and {MAX_SETTLE_SECONDS:g}")
     if not args.api_token:
         print("warning: no WM_API_TOKEN; API calls may be rejected if a token is configured", file=sys.stderr)
 
@@ -892,6 +1084,67 @@ def main(argv: list[str] | None = None) -> int:
             evidence_events, evidence = collect_evidence(
                 conn, entity_id, since_iso, observed_times
             )
+        window_evidence = {
+            "events": list(evidence_events),
+            "groups": list(evidence["groups"]),
+            "records": list(evidence["records"]),
+        }
+
+        # -- restore the light before the settle re-read ---------------------- #
+        # Restoring first means the off-transition (and anything it explains) is
+        # observed by the same bounded re-read instead of after it.  The finally
+        # block still restores on a failure path.
+        report["restore"] = restore_light(
+            ha,
+            entity_id,
+            str(report["baseline"].get("ha_state") or "off"),
+            report["baseline"].get("ha_brightness"),
+        )
+        if not report["restore"].get("restored", False):
+            exit_code = 1
+
+        # -- bounded settle re-read ------------------------------------------- #
+        # An unlinked HA event is ring-held and written only when its group first
+        # becomes evidence, and a group closes ``quiet_s`` (60 s) after its last
+        # sub-event, so a 25 s window cannot see it.  Re-read for a bounded
+        # period and report it separately: evidence found here is *late*, not
+        # absent, and must never be presented as if it had arrived in the window.
+        settle = {"seconds": max(0.0, args.settle_seconds), "poll_interval": args.poll_interval}
+        settle_evidence = {"events": [], "groups": [], "records": []}
+        if conn is not None and settle["seconds"] > 0:
+            settle_deadline = time.monotonic() + settle["seconds"]
+            settle_started_at = iso(now_utc())
+            while True:
+                settle_events = _db_ha_events(conn, entity_id, since_iso)
+                settle_ids = [str(item["event_id"]) for item in settle_events]
+                settle_snapshot = _db_event_evidence(
+                    conn,
+                    entity_id,
+                    settle_ids,
+                    since_iso,
+                    observed_times=observed_times,
+                )
+                settle_evidence = {
+                    "events": settle_events,
+                    "groups": settle_snapshot["groups"],
+                    "records": settle_snapshot["records"],
+                }
+                if time.monotonic() >= settle_deadline:
+                    break
+                if settle_events and settle_snapshot["groups"]:
+                    # A row and its group are the whole point of the re-read;
+                    # stop early instead of always sleeping the full period.
+                    break
+                time.sleep(
+                    min(args.poll_interval, max(0.0, settle_deadline - time.monotonic()))
+                )
+            settle["started_at"] = settle_started_at
+            settle["finished_at"] = iso(now_utc())
+        settle["ha_event"] = bool(settle_evidence["events"])
+        settle["event_group"] = bool(settle_evidence["groups"])
+        settle["inference_record"] = bool(settle_evidence["records"])
+        report["settle"] = settle
+
         after_health = api.get("/health")
         after_diagnostics = api.get("/diagnostics")
         after_matrix = api.get("/matrix")
@@ -901,11 +1154,38 @@ def main(argv: list[str] | None = None) -> int:
         after_events = api.get("/events")
 
         snapshot_summary = _snapshot_target(after_snapshot, str(selection.get("device_id") or ""))
+        # The report's evidence is the union of the window and the settle
+        # re-read: a finding after the window is still a finding, and
+        # ``evidence_verdict`` says which phase produced it.
+        evidence_events = settle_evidence["events"] or window_evidence["events"]
+        merged_groups = {
+            str(group.get("group_id")): group
+            for group in [*window_evidence["groups"], *settle_evidence["groups"]]
+        }
+        merged_records = {
+            str(record.get("record_id")): record
+            for record in [*window_evidence["records"], *settle_evidence["records"]]
+        }
+        evidence = {
+            "groups": [merged_groups[key] for key in sorted(merged_groups)],
+            "members": evidence["members"],
+            "records": [merged_records[key] for key in sorted(merged_records)],
+        }
         attribution = _target_attribution(
             evidence["records"],
             snapshot_summary,
             str(selection.get("device_id") or ""),
             evidence["groups"],
+        )
+        verdict = _evidence_verdict(
+            ha_changed=ha_changed,
+            evidence_events=window_evidence["events"],
+            groups=window_evidence["groups"],
+            records=window_evidence["records"],
+            settle_seconds=settle["seconds"],
+            settle_events=settle_evidence["events"],
+            settle_groups=settle_evidence["groups"],
+            settle_records=settle_evidence["records"],
         )
         report["observed"] = {
             "captured_at": iso(now_utc()),
@@ -935,6 +1215,7 @@ def main(argv: list[str] | None = None) -> int:
             "event_group_members": evidence["members"],
             "event_inference_records": evidence["records"],
             "attribution": attribution,
+            "verdict": verdict,
             "ingested": {
                 "ha_event": bool(evidence_events),
                 "event_group": bool(evidence["groups"]),
@@ -947,65 +1228,50 @@ def main(argv: list[str] | None = None) -> int:
         if conn is not None:
             report["observed"]["db"] = _db_baseline(conn)
         _set_ingestion_verdict(report, evidence_events, evidence)
+        if verdict["warnings"] or verdict["notes"]:
+            combined = list(report.get("warnings") or [])
+            for text in verdict["warnings"]:
+                if text not in combined:
+                    combined.append(text)
+            if combined:
+                report["warnings"] = combined
+                report["warning"] = "; ".join(combined)
+            if verdict["notes"]:
+                report["notes"] = verdict["notes"]
     except Exception as exc:  # noqa: BLE001 - report the failure honestly, still restore
         report["error"] = f"{type(exc).__name__}: {exc}"
         exit_code = 1
     finally:
         # -- restore the original state even after a partial failure --------- #
-        restore: _JSON = {}
-        if "baseline" in report and "entity" in report:
+        # The normal path already restored before the settle re-read; this is the
+        # safety net for a run that failed before reaching it.
+        if "restore" not in report and "baseline" in report and "entity" in report:
             entity_id = str(report["entity"]["entity_id"])
-            try:
-                baseline = report["baseline"]
-                original_state = str(baseline.get("ha_state") or "off")
-                original_brightness = baseline.get("ha_brightness")
-                service, body = restore_service_for(original_state, original_brightness)
-                payload: dict[str, Any] = {"entity_id": entity_id, **body}
-                ha.call_service("light", service, payload)
-                restore["service"] = f"light.{service}"
-                restore["payload"] = payload
-                restore["attempted_at"] = iso(now_utc())
-                wait_until = time.monotonic() + 10.0
-                final_state: _JSON = {}
-                while True:
-                    try:
-                        final_state = ha.get_state(entity_id)
-                        if str(final_state.get("state")) == original_state:
-                            break
-                    except RuntimeError as exc:
-                        final_state = {"error": str(exc)}
-                    if time.monotonic() >= wait_until:
-                        break
-                    time.sleep(1.0)
-                restore["restored_state"] = final_state.get("state")
-                restore["restored_brightness"] = (final_state.get("attributes") or {}).get(
-                    "brightness"
-                )
-                restore["restored"] = str(final_state.get("state")) == original_state and (
-                    original_state != "on"
-                    or original_brightness is None
-                    or (final_state.get("attributes") or {}).get("brightness")
-                    == original_brightness
-                )
-            except Exception as exc:  # noqa: BLE001 - never mask the original outcome
-                restore["error"] = f"{type(exc).__name__}: {exc}"
-                restore["restored"] = False
-                if exit_code == 0:
-                    exit_code = 1
-        report["restore"] = restore
+            baseline = report["baseline"]
+            report["restore"] = restore_light(
+                ha,
+                entity_id,
+                str(baseline.get("ha_state") or "off"),
+                baseline.get("ha_brightness"),
+            )
+            if not report["restore"].get("restored", False) and exit_code == 0:
+                exit_code = 1
         # The restore toggle is a second emitted event; re-read the database
         # once after it so the report reflects the final persisted evidence and
         # does not report ingestion missing when the group/member/record landed
         # while the restore was in flight.
         if conn is not None and "observed" in report and "toggle" in report:
             try:
+                window = locals().get("window_evidence") or {}
                 again_events, again = collect_evidence(
                     conn, entity_id, since_iso, observed_times
                 )
                 if (
-                    len(again_events) != len(evidence_events)
-                    or len(again.get("groups") or []) != len(evidence.get("groups") or [])
-                    or len(again.get("records") or []) != len(evidence.get("records") or [])
+                    len(again_events) != len(window.get("events", evidence_events))
+                    or len(again.get("groups") or [])
+                    != len(window.get("groups", evidence.get("groups") or []))
+                    or len(again.get("records") or [])
+                    != len(window.get("records", evidence.get("records") or []))
                 ):
                     report["observed"]["post_restore_db"] = {
                         "ha_events": len(again_events),
@@ -1054,14 +1320,17 @@ def main(argv: list[str] | None = None) -> int:
         observed = report["observed"]
         print(
             "ingested: ha_event_row={ha} event_groups={groups} inference_records={records} "
-            "observed={seen} attribution={outcome}".format(
+            "observed={seen} attribution={outcome} late={late}".format(
                 ha=observed["ingested"]["ha_event"],
                 groups=len(observed["event_groups"]),
                 records=len(observed["event_inference_records"]),
                 seen=observed["ingested"]["ha_change_observed"],
                 outcome=observed["attribution"]["outcome"],
+                late=bool((observed.get("verdict") or {}).get("deferred_to_settle")),
             )
         )
+        for note in (observed.get("verdict") or {}).get("notes") or []:
+            print(f"note: {note}", file=sys.stderr)
         warnings_out = report.get("warnings") or (
             [report.get("warning")] if report.get("warning") else []
         )

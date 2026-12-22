@@ -85,3 +85,46 @@ def test_unchanged_content_and_lifecycle_is_not_reinterpreted() -> None:
     # not append a third interpretation.
     assert core._build_input_bundle(core.grouping_engine.current(group_id)) is None
     assert core.db.repos.evidence.records_for_group(group_id) == before
+
+
+def test_adopted_stored_chain_is_readable_and_continuable() -> None:
+    """A restart adopts the real stored chain, not an empty placeholder.
+
+    ``_adopt_record_head`` is invoked after a process restart when the
+    in-memory record store is empty but the database already holds the group's
+    interpretation chain.  The adopted head must still answer the record read
+    API (``latest``/``history``, route responses) with its stored status,
+    reason and result, and the next append must continue at ``head + 1``.
+    """
+    core, published = _confirmed_light_group()
+    group_id = published[-1].event_group_id
+    stored = core.db.repos.evidence.records_for_group(group_id)
+    stored_before = [record.model_dump(mode="json") for record in stored]
+    # Stored rows are the persistent contract (no ``status`` field); the
+    # versioned wrapper adds it from ``result.status`` and must carry the same
+    # payload.
+    expected = [
+        {**record, "status": record["result"]["status"]} for record in stored_before
+    ]
+
+    # Simulate a fresh process: the store starts empty, then adopts the head.
+    core.record_store.records.clear()
+    core.record_store.heads.clear()
+    core._adopt_record_head(group_id)
+
+    head = core.record_store.latest(group_id)
+    assert head is not None
+    assert head.status == EventGroupStatus.CONFIRMED
+    assert head.reason == "window_closed"
+    assert head.result is not None
+    assert head.result.device_estimates, "adopted head lost the stored result"
+    history = core.record_store.history(group_id)
+    assert [record.interpretation_revision for record in history] == [1, 2]
+    assert [record.record_id for record in history] == [record.record_id for record in stored]
+    assert history[1].previous_record_id == history[0].record_id
+    assert [record.model_dump(mode="json") for record in history] == expected
+
+    # Continuing the chain from the adopted head appends revision 3 linked to 2.
+    continued = core.record_store.append_result(group_id, published[-1], "replay", at=head.created_at)
+    assert continued.interpretation_revision == 3
+    assert continued.previous_record_id == head.record_id
