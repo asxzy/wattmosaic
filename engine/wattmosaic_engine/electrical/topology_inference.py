@@ -432,7 +432,12 @@ def _containment_fraction(
     is reported as 1.0 in that case so a caller can treat a not-evaluated gate
     as passing without a second flag.
     """
-    if parent is None or child is None or not parent or not child:
+    if parent is None or child is None:
+        return 1.0, 0
+    if isinstance(parent, np.ndarray) or isinstance(child, np.ndarray):
+        if getattr(parent, "size", 1) == 0 or getattr(child, "size", 1) == 0:
+            return 1.0, 0
+    elif not parent or not child:
         return 1.0, 0
     if len(parent) != len(child):
         return 1.0, 0
@@ -676,7 +681,9 @@ def _scaled_copy(
     child: Sequence[float] | None,
 ) -> bool:
     """True when the child is a fixed fraction of the parent (one conductor)."""
-    if parent is None or child is None or len(parent) != len(child) or not parent:
+    if parent is None or child is None or len(parent) != len(child):
+        return False
+    if len(parent) == 0:
         return False
     ratios: list[float] = []
     parent_values: list[float] = []
@@ -1745,8 +1752,12 @@ class TopologyInferenceView:
                 # reader's level covers the other's at all, on any length of
                 # series.  The new min-instant gate (E3 §1) would call a short
                 # crossing "not evaluated" and let it become CORRELATED.
-                contained = containment(list(absolute_now.get(a) or ()), list(absolute_now.get(b) or ()))[0] >= CONTAINMENT_MIN or containment(
-                    list(absolute_now.get(b) or ()), list(absolute_now.get(a) or ())
+                abs_a = absolute_now.get(a)
+                abs_b = absolute_now.get(b)
+                if abs_a is None or abs_b is None:
+                    continue
+                contained = containment(list(abs_a), list(abs_b))[0] >= CONTAINMENT_MIN or containment(
+                    list(abs_b), list(abs_a)
                 )[0] >= CONTAINMENT_MIN
                 if contained:
                     continue

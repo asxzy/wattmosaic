@@ -170,3 +170,39 @@ def test_x2_child_is_compared_at_r_over_f_and_passes() -> None:
     from wattmosaic_engine.electrical.topology_inference import _containment_gate
 
     assert _containment_gate(absolute["p"], absolute["c"]) is True
+
+
+def test_numpy_level_series_are_handled_by_the_containment_guards() -> None:
+    """The 30 s structure memory hands the ledger numpy rows, not lists."""
+    import numpy as np
+    from wattmosaic_engine.electrical.topology_inference import (
+        _containment_fraction,
+        _containment_gate,
+        _scaled_copy,
+    )
+
+    parent = np.full(CONTAINMENT_MIN_INSTANTS, 1000.0)
+    child = np.full(CONTAINMENT_MIN_INSTANTS, 500.0)
+    fraction, comparable = _containment_fraction(parent, child)
+    assert comparable == CONTAINMENT_MIN_INSTANTS
+    assert fraction == 1.0
+    assert _containment_gate(parent, child) is True
+    assert _scaled_copy(np.array([300.0, 1000.0]), np.array([150.0, 500.0])) is True
+    assert _scaled_copy(parent, child) is False
+
+
+def test_co_response_reads_numpy_level_series_without_ambiguous_truth() -> None:
+    import numpy as np
+
+    view = TopologyInferenceView(
+        clock=lambda: T0,
+        at=T0,
+        absolute={
+            "a": np.array([900.0, 1200.0, 950.0, 1250.0, 1000.0] * 2),
+            "b": np.array([1300.0, 1000.0, 1400.0, 900.0, 1350.0] * 2),
+        },
+    )
+    for i in range(6):
+        view = _observe(view, {"a": 20.0, "b": 20.0}, group_id=f"np{i}")
+    correlated = [e for e in view.edges if e.relation == RelationType.CORRELATED]
+    assert len(correlated) == 1
