@@ -814,6 +814,15 @@ def topology_v3(
         for row in repo.edges()
         if row.get("declared_by") == "inference" and row.get("edge_id") not in version_ids
     ]
+    # The discovery summary covers every stored inferred pair, including those
+    # already promoted into the active version: a structural edge inferred by
+    # T5 is the strongest discovery result, not something outside discovery.
+    # Version membership is by edge id, so each row is counted at most once.
+    inferred_for_summary = [
+        TopologyEdgeV3(**_edge_row(row))
+        for row in repo.edges()
+        if row.get("declared_by") == "inference"
+    ]
     eligible = set(_SUGGESTION_LIFECYCLES)
     if wanted is not None and "candidate" in wanted:
         eligible = eligible | {TopologyEdgeState.CANDIDATE.value}
@@ -834,7 +843,7 @@ def topology_v3(
         "status": active.get("status"),
         "edges": output_edges,
         "primary_display_tree": [_display_node_dict(n) for n in graph.primary_display_tree()],
-        "discovery": _discovery_summary(stored_inferred),
+        "discovery": _discovery_summary(inferred_for_summary),
     }
 
 

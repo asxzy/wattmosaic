@@ -149,6 +149,43 @@ def test_inferred_edges_outside_version_are_suggestions(core: EngineCore) -> Non
     assert cand["needed"]["provisional"]["independent_causes"] == 1
 
 
+def test_discovery_summary_counts_inferred_edges_in_the_active_version(core: EngineCore) -> None:
+    """The discovery summary is about all stored inferred pairs, not only
+    suggestions outside the active version.
+
+    Regression: the 2026-12-21 live recon had five inferred STRUCTURAL edges in
+    the active version and reported ``discovery.counts.structural: 0`` because
+    the summary was fed only edges outside the version.
+    """
+    repo = core.db.repos.topology_v3
+    in_version = _inferred(
+        "inf-struct", "ct_main", "ct_a", TopologyEdgeState.STRUCTURAL,
+        support=9, conflict=0, independent_causes=3,
+    )
+    outside = _inferred(
+        "inf-prov", "ct_main", "ct_b", TopologyEdgeState.PROVISIONAL,
+        support=4, conflict=0, independent_causes=2,
+    )
+    declared = _version_edge("v-declared", "ct_main", "ct_c")
+    repo.upsert_edge(in_version)
+    repo.upsert_edge(outside)
+    repo.upsert_edge(declared)
+    _promote(core, [in_version, declared])
+
+    payload = core.topology_v3()
+    discovery = payload["discovery"]
+    # The in-version inferred structural edge is counted exactly once; the
+    # user-declared version edge is not an inference discovery and the
+    # out-of-version provisional suggestion is counted too.
+    assert discovery["counts"] == {
+        "candidate": 0,
+        "provisional": 1,
+        "structural": 1,
+        "conflicted": 0,
+    }
+    assert {pair["edge_id"] for pair in discovery["top_pairs"]} == {"inf-prov"}
+
+
 def test_candidate_visible_only_when_lifecycles_requested(core: EngineCore) -> None:
     repo = core.db.repos.topology_v3
     version_edge = _version_edge("v1", "ct_main", "ct_a")
