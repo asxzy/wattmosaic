@@ -1,0 +1,325 @@
+/* ==========================================================================
+   WattMosaic Engine panel — reasons.js
+   --------------------------------------------------------------------------
+   Native ES module; relative imports only so the same file works at "/" and
+   under /api/hassio_ingress/<token>/.  No build step, no network beyond origin.
+
+   Plain-language explanations for two questions the panel must answer without
+   pretending to know more than the engine reported:
+
+   * ``statusBanner(health, status, snapshot, quality, diagnostics)`` — one
+     sentence about what the engine is doing and up to three next links.
+     Every branch is driven by a reported fact; when a payload is missing or
+     partial the banner stays silent rather than guessing "not configured".
+   * ``absentReason(kind, context)`` — a short reason string to place beside
+     an em dash / unknown / unavailable value.  Never invents a cause: when
+     the engine is silent it returns the documented fallback.
+   ========================================================================== */
+
+import { el } from './core.js';
+
+const _obj = (value) => (value && typeof value === 'object' ? value : null);
+const _isNum = (value) => typeof value === 'number' && Number.isFinite(value);
+
+//: Returned whenever the engine publishes no reason for an absent value.
+const ABSENT_FALLBACK = 'reason not reported';
+
+//: The next links the banner may offer, in priority order, capped at three.
+const LINKS = {
+  topology: { href: '#/topology', text: 'Topology' },
+  devices: { href: '#/devices', text: 'Devices' },
+  quality: { href: '#/quality', text: 'Data quality' },
+  diagnostics: { href: '#/diagnostics', text: 'Diagnostics' },
+  debug: { href: '#/debug', text: 'Debug trace' },
+};
+
+const _links = (...keys) => keys.filter((key) => LINKS[key]).slice(0, 3).map((key) => ({ ...LINKS[key] }));
+
+// Counts of endpoints in lifecycle/scope terms, tolerant of either shape
+// (``/endpoints`` returns ``{endpoints: [...]}``; a list is accepted too).
+function _endpoints(raw) {
+  if (Array.isArray(raw)) return raw;
+  const wrapped = _obj(raw);
+  if (wrapped && Array.isArray(wrapped.endpoints)) return wrapped.endpoints;
+  return [];
+}
+
+// Field getters that read the live shapes and their additive aliases, so a
+// real payload and a hand-built test fixture both resolve.
+const _topology = (health) => _obj(_obj(_obj(health)?.details)?.topology);
+const _learning = (health, status) =>
+  _obj(_obj(_obj(health)?.details)?.learning_status) ||
+  _obj(_obj(status)?.learning) ||
+  null;
+
+function _modelsUnavailable(health, diagnostics) {
+  const diag = _obj(diagnostics);
+  if (!diag) return false;
+  const models = _obj(diag.models);
+  if (!models) return false;
+  return models.available === false;
+}
+
+function _qualityScore(status, quality) {
+  const q = _obj(quality);
+  if (q && q.overall_score !== null && q.overall_score !== undefined && q.overall_score !== ''
+    && _isNum(Number(q.overall_score))) return Number(q.overall_score);
+  const s = _obj(_obj(status)?.quality);
+  if (s && s.overall_score !== null && s.overall_score !== undefined && s.overall_score !== ''
+    && _isNum(Number(s.overall_score))) return Number(s.overall_score);
+  return null;
+}
+
+// Statistics the banner may quote for the healthy message.  All are optional;
+// an absent value is skipped rather than rendered as a zero.
+function _estimateCounts(snapshot) {
+  const snap = _obj(snapshot);
+  if (!snap || !Array.isArray(snap.device_estimates)) return { loads: null, estimated: null };
+  const estimates = snap.device_estimates;
+  const estimated = estimates.filter((d) => {
+    const e = _obj(d);
+    if (!e) return false;
+    if (e.identifiability === 'non_identifiable' || e.identifiability === 'group_identifiable') return false;
+    if (String(e.status || '').toLowerCase() === 'unknown') return false;
+    if (e.point_w === null || e.point_w === undefined || e.point_w === '') return false;
+    return _isNum(Number(e.point_w));
+  }).length;
+  return { loads: estimates.length, estimated };
+}
+
+function _lastUpdate(snapshot, health, status) {
+  const snap = _obj(snapshot);
+  const candidates = [
+    snap && (snap.observed_at || snap.computed_at || snap.timestamp),
+    _obj(health)?.ha_last_event_at,
+    _obj(status)?.inference?.last_run_at,
+  ];
+  for (const value of candidates) {
+    if (typeof value === 'string' && value) {
+      const date = new Date(value);
+      if (!Number.isNaN(date.getTime())) {
+        const seconds = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
+        if (seconds < 60) return `${seconds}s ago`;
+        if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+        if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+        return `${Math.floor(seconds / 86400)}d ago`;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Plain-language status for the top of a view.
+ *
+ * Returns ``{tone, headline, detail, links}``.  ``tone`` is one of
+ * ``ok|info|warn|bad``; ``links`` has at most three ``{href, text}`` entries
+ * and every href is an in-panel ``#/…`` route.  Unknown or partial inputs
+ * yield the ``quiet`` tone (no banner) rather than a false "not configured".
+ */
+function statusBanner(health, status, snapshot, quality, diagnostics) {
+  const h = _obj(health);
+  const st = _obj(status);
+  const diag = _obj(diagnostics);
+  const topo = _topology(h);
+
+  const snap = _obj(snapshot);
+  const qual = _obj(quality);
+  if (!h && !st && !snap && !qual && !diag) {
+    return { tone: 'quiet', headline: '', detail: '', links: [] };
+  }
+
+  // 1. Topology not configured: only when the engine actually says so.
+  if (topo && topo.configured === false) {
+    return {
+      tone: 'warn',
+      headline: 'No circuits are declared yet.',
+      detail: 'Open the integration options to connect your CTs.',
+      links: _links('topology', 'diagnostics'),
+    };
+  }
+
+  // 2. Declared topology, discovery never run.
+  const endpoints = _endpoints(diag && diag.endpoints);
+  const discovery = _obj(diag && diag.discovery);
+  const discovered = discovery && _isNum(Number(discovery.discovered))
+    ? Number(discovery.discovered)
+    : discovery && Array.isArray(discovery.confirmed)
+      ? discovery.confirmed.length
+      : null;
+  const allCandidate = endpoints.length > 0 && endpoints.every((e) => {
+    const ep = _obj(e);
+    if (!ep) return true;
+    const state = String(ep.state || ep.lifecycle || ep.status || ep.scope_status || '').toLowerCase();
+    return state === 'candidate' || state === 'unconfirmed';
+  });
+  if (topo && topo.configured === true && ((discovered === 0 && !endpoints.length) || (discovered !== null && discovered === 0) || (discovery && _isNum(Number(discovery.count)) && Number(discovery.count) === 0) || allCandidate)) {
+    return {
+      tone: 'info',
+      headline: 'Circuits are declared.',
+      detail: 'Run Discover devices & topology on Topology to place loads (Preview first).',
+      links: _links('topology', 'diagnostics'),
+    };
+  }
+
+  // 3. No samples seen yet / learning has 0 samples.
+  // "No samples" is only reported when the payload actually carries a sample
+  // count.  A partial payload without the learning block stays quiet.
+  const learning = _learning(h, st);
+  const nestedLearning = _obj(_obj(_obj(st)?.inference)?.backend_status)?.learning_status || null;
+  let samplesRaw = null;
+  if (learning && learning.samples_seen !== undefined && learning.samples_seen !== null) {
+    samplesRaw = learning.samples_seen;
+  } else if (nestedLearning && nestedLearning.samples_seen !== undefined && nestedLearning.samples_seen !== null) {
+    samplesRaw = nestedLearning.samples_seen;
+  }
+  const samplesSeen = samplesRaw !== null ? Number(samplesRaw) : null;
+  const ingestedRaw = _obj(_obj(h)?.details)?.samples_ingested;
+  const ingested = ingestedRaw !== undefined && ingestedRaw !== null ? Number(ingestedRaw) : null;
+  if ((samplesSeen !== null && samplesSeen === 0) || (ingested !== null && ingested === 0)) {
+    return {
+      tone: 'warn',
+      headline: 'Learning has 0 samples.',
+      detail: 'Check the Home Assistant connection and wait for readers to report.',
+      links: _links('diagnostics', 'devices', 'debug'),
+    };
+  }
+
+  // 4. Inference backend running without learned load models.
+  if (_modelsUnavailable(h, diagnostics) || (diag && _obj(diag.models) && diag.models.reason === 'no model registry wired')) {
+    return {
+      tone: 'warn',
+      headline: 'The inference backend is running without learned load models.',
+      detail: 'Loads cannot be estimated until learning completes.',
+      links: _links('diagnostics', 'devices', 'debug'),
+    };
+  }
+
+  // 5. Channel quality low.
+  const score = _qualityScore(st, quality);
+  if (score !== null && score < 0.6) {
+    const pct = Math.round(score * 100);
+    return {
+      tone: 'warn',
+      headline: `${pct}% of reader channels are current.`,
+      detail: 'Check Data quality for the readers that are stale or missing.',
+      links: _links('quality', 'topology', 'debug'),
+    };
+  }
+
+  // 6. Healthy with estimates.
+  const counts = _estimateCounts(snapshot);
+  const lastUpdate = _lastUpdate(snapshot, h, st);
+  if (counts.loads !== null && counts.loads > 0 && (counts.estimated || 0) > 0) {
+    const summary = `${counts.estimated} of ${counts.loads} loads estimated`;
+    return {
+      tone: 'ok',
+      headline: 'Running.',
+      detail: lastUpdate ? `${summary}, last update ${lastUpdate}.` : `${summary}.`,
+      links: _links('devices', 'quality', 'diagnostics'),
+    };
+  }
+  if (counts.loads !== null && counts.loads > 0) {
+    return {
+      tone: 'info',
+      headline: 'Running.',
+      detail: `0 of ${counts.loads} loads estimated yet — learning is in progress.`,
+      links: _links('devices', 'quality', 'diagnostics'),
+    };
+  }
+
+  return { tone: 'quiet', headline: '', detail: '', links: [] };
+}
+
+/**
+ * Render the banner model as a DOM node, or ``null`` when it should stay
+ * silent.  Uses a distinct ``.status-banner`` class so it never collides with
+ * the engine-unreachable ``.banner`` shell element, and renders links as
+ * plain anchors — no inline handlers.
+ */
+function renderStatusBanner(model) {
+  const m = _obj(model);
+  if (!m || !m.tone || m.tone === 'quiet' || !m.headline) return null;
+  const linkEls = (Array.isArray(m.links) ? m.links : [])
+    .map((link) => {
+      const href = String((_obj(link) && link.href) || '');
+      if (!href.startsWith('#/')) return null;
+      return el('a', { class: 'status-banner-link', href }, String(link.text || href));
+    })
+    .filter(Boolean)
+    .slice(0, 3);
+  const body = [
+    el('div', { class: 'status-banner-body' }, [
+      el('strong', {}, String(m.headline)),
+      m.detail ? el('p', {}, String(m.detail)) : null,
+      linkEls.length
+        ? el('div', { class: 'status-banner-links' }, linkEls)
+        : null,
+    ]),
+  ];
+  return el('div', {
+    class: 'status-banner',
+    role: 'status',
+    dataset: { tone: m.tone },
+  }, body);
+}
+
+/**
+ * Short reason beside an absent value (an em dash, ``unknown`` or an
+ * unavailable entity).  ``kind`` names the place the value is missing; the
+ * context is the engine facts for that value.  Always returns a non-empty
+ * string: when the engine reports nothing, the documented fallback is used.
+ */
+function absentReason(kind, context) {
+  const ctx = _obj(context) || {};
+  const k = String(kind || '').toLowerCase();
+
+  const ident = String(ctx.identifiability || '').toLowerCase();
+  const stale = ctx.stale === true || ctx.stale === 'true' || Boolean(ctx.stale_reason) || Boolean(ctx.stale_sample);
+  const staleText = typeof ctx.stale_reason === 'string' && ctx.stale_reason
+    ? ctx.stale_reason
+    : (typeof ctx.stale_sample === 'string' && ctx.stale_sample ? ctx.stale_sample : null);
+  const modelValidity = String(ctx.model_validity || '').toLowerCase();
+  const tier = String(ctx.evidence_tier || ctx.confidence_tier || '').toLowerCase();
+  const hasModel = ctx.has_model === true || (ctx.models && ctx.models.available === true);
+
+  if (ident === 'non_identifiable') {
+    const group = ctx.group_id ? 'group' : 'shared circuit';
+    return `not yet an estimate (positions unidentifiable — ${group})`;
+  }
+  if (ident === 'group_identifiable') {
+    return 'not yet an estimate (positions unidentifiable — group)';
+  }
+  if (ident === 'insufficient_evidence') {
+    return 'not yet an estimate (insufficient evidence)';
+  }
+  if (stale) {
+    const detail = staleText || (typeof ctx.age === 'string' && ctx.age ? ctx.age : null);
+    return detail
+      ? `reader stale (last sample ${detail.replace(/^age=/, '')})`
+      : 'reader stale (no recent sample)';
+  }
+  if (ctx.unknown_model === true || modelValidity === 'no_unknown_model' || ctx.no_unknown_model === true) {
+    return 'no unknown-load model';
+  }
+  if (modelValidity === 'invalid' || modelValidity === 'not_learned' || (ctx.learned === false && k !== 'matrix')) {
+    return 'not learned yet';
+  }
+  if (tier === 'tier_0_unknown' || tier === 'tier0') {
+    // A tier-0 device with no other fact is simply not learned yet.
+    return 'not learned yet';
+  }
+  if (k === 'cycle' || k === 'this_cycle' || ctx.cycle === true) {
+    return 'no value in this cycle';
+  }
+  if (ctx.reason && typeof ctx.reason === 'string') return ctx.reason;
+  if (k === 'matrix' && !hasModel) return ABSENT_FALLBACK;
+  return ABSENT_FALLBACK;
+}
+
+export {
+  statusBanner,
+  renderStatusBanner,
+  absentReason,
+  ABSENT_FALLBACK,
+};

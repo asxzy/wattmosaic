@@ -17,6 +17,7 @@ import { card, el, emptyState, get, label, render, statCard, state, watts } from
 import { applyFilters, cellView, leafReaders, matrixObserveVersion, matrixContext, matrixObserveChange, rowTree } from './matrix-model.js';
 import { matrixApplyFilter, matrixCellsCard, matrixCompactCell, matrixHeaderRowEls, matrixHeaderTable, matrixLegend, matrixPivotCard, matrixTraceCard } from './matrix-cell.js';
 import { matrixDrillDrawer, matrixIdentifiabilityCard, matrixReaderDrill, matrixRowDrill, matrixSourceLedgerCard } from './matrix-drill.js';
+import { renderStatusBanner, statusBanner } from './reasons.js';
 
 // The compact default hides the debug trace, raw ids, source ledger and
 // identifiability cards.  They move behind the "Diagnostic" toggle (DEC-29).
@@ -344,6 +345,9 @@ async function renderMatrix(root, signal) {
       ]),
     ])
   );
+
+  const banner = renderStatusBanner(statusBanner(null, status, snapshot, null, null));
+  if (banner) root.append(banner);
 
   if (!payload) {
     root.append(_matrixIsUnavailable());

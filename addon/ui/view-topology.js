@@ -8,6 +8,7 @@
 import { slots } from './slots.js';
 import { STRINGS, ago, badge, card, clear, describeError, el, emptyState, frag, get, label, notice, notify, percent, post, render, sourceTone, statCard, state, statusBadge, toneFor, watts } from './core.js';
 import { suspectedChangesCard, versionHistoryCard } from './view-devices.js';
+import { renderStatusBanner, statusBanner } from './reasons.js';
 
 /* --- Topology --------------------------------------------------------- */
 
@@ -129,6 +130,8 @@ async function renderTopology(root, signal) {
 
   clear(root);
   root.append(topologyHead(topology.configured === false ? null : topology));
+  const banner = renderStatusBanner(statusBanner(health, status, null, null, null));
+  if (banner) root.append(banner);
 
   // "No topology configured" means the engine has no measurement endpoint at
   // all — exactly ``health.details.topology.configured === false``.  An

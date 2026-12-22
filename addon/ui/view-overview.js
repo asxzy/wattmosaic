@@ -8,6 +8,7 @@
 import { slots } from './slots.js';
 import { SOURCE_SWATCH, ago, badge, card, duration, el, emptyState, fetchOverview, get, kv, label, notice, num, percent, render, setConnection, setFooter, sourceTone, statCard, state, statusBadge, tierBadge, titleCase, toneFor, watts } from './core.js';
 import { cellView } from './matrix-model.js';
+import { renderStatusBanner, statusBanner } from './reasons.js';
 
 /* ====================================================================== *
  *  U2 — v3 overview model (pure, node-testable).
@@ -345,6 +346,9 @@ async function renderOverview(root, signal) {
     );
   }
 
+  const banner = renderStatusBanner(statusBanner(health, status, snapshot, null, null));
+  if (banner) root.append(banner);
+
   root.append(overviewStats(health, status, recon));
   root.append(overviewHero(recon, health, snapshot));
 
@@ -356,9 +360,9 @@ async function renderOverview(root, signal) {
 
   root.append(overviewDevices(devices, snapshot));
 
-  const groupRanges = slots.groupRangesCard(devices);
+  const groupRanges = slots.groupRangesCard ? slots.groupRangesCard(devices) : null;
   if (groupRanges) root.append(groupRanges);
-  if (residuals) root.append(slots.residualDecompositionCard(residuals));
+  if (residuals && slots.residualDecompositionCard) root.append(slots.residualDecompositionCard(residuals));
 
   // U2 v3 cards, built from the data this view already fetched.
   const model = v3ViewModel(overviewMatrixPayload(snapshot, devices, residuals));
