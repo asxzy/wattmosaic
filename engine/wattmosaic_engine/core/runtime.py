@@ -2002,9 +2002,14 @@ class RuntimeMixin:
             and bool(getattr(self, "learning_active", False))
         ):
             try:
-                self.learning_worker.submit_observations(
-                    self._learning_observations(result)
-                )
+                observations = self._learning_observations(result, group, bundle)
+                # S18 is authoritative: the worker's dirty set is only a cache
+                # and ``_train_subject`` re-reads the confirmed rows through
+                # ``source.observations``.  Persisting first (idempotently by
+                # deterministic id) is what lets a confirmed event ever train.
+                for observation in observations:
+                    self.db.repos.learning.put_observation(observation)
+                self.learning_worker.submit_observations(observations)
                 if getattr(self.learning_worker, "is_enabled", True):
                     self.learning_worker.schedule()
             except Exception:  # noqa: BLE001
@@ -2175,43 +2180,119 @@ class RuntimeMixin:
             linked=bool(data.get("linked")),
         )
 
-    def _learning_observations(self, result: JointInferenceResult) -> list[Any]:
-        """Derive valid L4 observations from a CONFIRMED result.
+    def _learning_observations(
+        self,
+        result: JointInferenceResult,
+        group: EventGroup | None = None,
+        bundle: Mapping[str, Any] | None = None,
+    ) -> list[Any]:
+        """Derive valid L4 observations from a CONFIRMED event result.
 
-        A device with no point (UNKNOWN / non-identifiable) contributes no
-        observation: a fabricated 0 W would poison learning (HB §18).
+        One observation per ``(subject, endpoint)`` carrying a delta, built by
+        the pure L4 builder so the deterministic id, identifiability filter and
+        ABSOLUTE_ANCHOR rule (``level_w`` only for a declared single-subject
+        endpoint measured directly) are the contract's, not a second copy.  A
+        device with no point or a non-identifiable member contributes no
+        observation (DEC-19, HB §18): a fabricated 0 W would poison learning.
+
+        The HA event behind the group supplies the transition the device
+        actually made (``to_state``) and its attribute delta.  Hardcoding
+        ``"on"`` and ``{}`` folded an OFF step into the ACTIVE level and lost
+        the ``off`` transition the fixed fitter learns.  A steady result has no
+        event group and no event evidence, so it yields nothing here.
         """
-        from ..contracts import EvidenceRef, LearningObservation, ModelBasis
+        from ..learning.observations import build_observations
 
-        observations: list[Any] = []
-        for estimate in result.device_estimates:
-            point = getattr(estimate, "point_w", None)
-            if point is None:
+        if getattr(result, "event_group_id", None) is None:
+            return []
+        versions = getattr(result, "versions", None) or getattr(group, "versions", None)
+        if versions is None:
+            return []
+        declared = (bundle or {}).get("declared_single_subject")
+        if declared is None:
+            declared = self._declared_single_subject_pairs()
+        anchors: dict[str, str] = {}
+        for reader_id, subject_id in sorted({(str(r), str(s)) for r, s in declared}):
+            anchors.setdefault(reader_id, subject_id)
+        observations = build_observations(
+            result,
+            group,  # type: ignore[arg-type] - EventGroup for every event publish
+            versions,
+            clock=lambda: result.computed_at,
+            single_subject_endpoints=anchors,
+        )
+        transitions, attrs_by_subject = self._ha_observation_context(group, bundle)
+        if not transitions and not attrs_by_subject:
+            return observations
+        enriched: list[Any] = []
+        for observation in observations:
+            subject = str(observation.subject_id)
+            transition = transitions.get(subject)
+            attrs = attrs_by_subject.get(subject) or {}
+            if transition is None and not attrs:
+                enriched.append(observation)
                 continue
-            sources = list(getattr(estimate, "source_reader_ids", []) or [])
-            endpoint = sources[0] if sources else ""
-            observations.append(
-                LearningObservation(
-                    observation_id=f"obs::{result.result_id}::{estimate.subject_id}",
-                    subject_kind="device",
-                    subject_id=str(estimate.subject_id),
-                    endpoint_id=endpoint,
-                    event_group_ref=EvidenceRef(
-                        kind="event_group", id=str(result.event_group_id or result.result_id)
-                    ),
-                    transition="on",
-                    attributes={},
-                    delta_w=float(point),
-                    level_w=None,
-                    status="confirmed",
-                    identifiability=getattr(
-                        estimate, "identifiability", "identifiable"
-                    ),
-                    basis=ModelBasis.DELTA,
-                    created_at=result.computed_at,
-                )
+            update: dict[str, Any] = {}
+            if transition:
+                update["transition"] = transition
+            if attrs:
+                # Provenance keys win over an HA attribute of the same name.
+                update["attributes"] = {**attrs, **observation.attributes}
+            enriched.append(observation.model_copy(update=update))
+        return enriched
+
+    def _ha_observation_context(
+        self,
+        group: EventGroup | None,
+        bundle: Mapping[str, Any] | None,
+    ) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
+        """Per-subject HA transition and attribute delta for a group's events.
+
+        Only the HA sub-events of this group are consulted, resolved to
+        subjects through the bundle's ``ha_subjects`` (DEC-08).  A state change
+        names the transition (``to_state``); an attribute-only update leaves
+        the inference transition in place and contributes its attributes.
+        """
+        if group is None or not bundle:
+            return {}, {}
+        ha_events = bundle.get("ha_events") or {}
+        ha_subjects = bundle.get("ha_subjects") or {}
+        if not isinstance(ha_events, Mapping) or not isinstance(ha_subjects, Mapping):
+            return {}, {}
+        ordered: list[tuple[datetime, str, Any]] = []
+        for sub in getattr(group, "sub_events", ()) or ():
+            ref = getattr(sub, "ref", None)
+            if getattr(ref, "kind", None) != "ha_event":
+                continue
+            event_id = str(ref.id)
+            event = ha_events.get(event_id)
+            if event is None:
+                continue
+            stamp = getattr(event, "observed_at", None) or getattr(sub, "observed_at", None)
+            ordered.append((stamp, event_id, event))
+        ordered.sort(key=lambda item: (item[0], item[1]))
+        transitions: dict[str, str] = {}
+        attrs: dict[str, dict[str, Any]] = {}
+        for _stamp, event_id, event in ordered:
+            subjects = ha_subjects.get(event_id) or ()
+            if not subjects:
+                continue
+            to_state = getattr(event, "to_state", None)
+            from_state = getattr(event, "from_state", None)
+            state_changed = (
+                (to_state is not None and from_state != to_state)
+                or (to_state is None and from_state is not None)
             )
-        return observations
+            delta = getattr(event, "attributes_delta", None)
+            for kind, subject_id in subjects:
+                if str(kind) not in {"device", "component"}:
+                    continue
+                sid = str(subject_id)
+                if state_changed and isinstance(to_state, str) and to_state:
+                    transitions.setdefault(sid, to_state)
+                if isinstance(delta, Mapping) and delta:
+                    attrs.setdefault(sid, {}).update(delta)
+        return transitions, attrs
 
     def _publish_v3_snapshot(self) -> None:
         """Expose the current D4 snapshot copy-on-write for facade readers.
