@@ -101,8 +101,15 @@ def test_every_config_option_has_a_run_sh_mapping() -> None:
     cfg = _config()
     table = _option_table()
 
-    assert set(cfg["options"]) == set(cfg["schema"])
-    assert set(table) == set(cfg["options"])
+    # Optional schema keys (``...?``) may be omitted from ``options`` so the
+    # Supervisor leaves them unset; required schema keys must ship a default,
+    # every shipped option must be in the schema, and every schema key must be
+    # mapped by run.sh.
+    schema = cfg["schema"]
+    assert set(cfg["options"]) <= set(schema)
+    required = {k for k, v in schema.items() if not str(v).endswith("?")}
+    assert required <= set(cfg["options"]), "required schema keys need a default"
+    assert set(table) == set(schema)
 
 
 # --------------------------------------------------------------------------- #
