@@ -113,6 +113,7 @@ __all__: list[str] = [
     "TopologyInferenceView",
     "detect_same_conductor",
     "detect_inferred_duplicates",
+    "inferred_duplicate_analysis",
     "infer_topology",
 ]
 
@@ -410,15 +411,37 @@ def _coerce_group(value: EventGroup | DeltaObservation, sigma_floor_w: float) ->
 
 
 def _aligned_series(series: Mapping[str, Sequence[float | None]]) -> dict[str, list[float]]:
-    """Forward-fill every reader onto the union of timestamps (none stays None)."""
+    """Normalise every reader to one length, padding trailing unknowns with nan.
+
+    The live runtime hands one grid of equal-length rows (float64 arrays, NaN
+    for absent buckets), but direct callers may pass series of different
+    lengths.  Returning ``{}`` on unequal lengths made every caller index a
+    missing reader and raise ``KeyError``; a shorter row is now padded at the
+    tail with ``nan`` (absent is not zero).
+    """
     if not series:
         return {}
-    # Values only; the caller supplies already time-indexed series.  Equal
-    # lengths are the contract here, so pad trailing unknowns with nan.
-    lengths = {len(values) for values in series.values()}
-    if len(lengths) > 1:
-        return {}
-    return {rid: [float(v) if _finite(v) else math.nan for v in values] for rid, values in series.items()}
+    rows: dict[str, list[float]] = {}
+    longest = 0
+    for rid, values in series.items():
+        if isinstance(values, np.ndarray):
+            arr = np.asarray(values, dtype=np.float64)
+            row = [
+                float(v) if math.isfinite(float(v)) else math.nan
+                for v in arr.ravel().tolist()
+            ]
+        else:
+            row = [
+                float(v) if _finite(v) else math.nan
+                for v in values
+            ]
+        rows[rid] = row
+        if len(row) > longest:
+            longest = len(row)
+    return {
+        rid: (row + [math.nan] * (longest - len(row)) if len(row) < longest else row)
+        for rid, row in rows.items()
+    }
 
 
 def _containment_fraction(
@@ -837,54 +860,105 @@ def co_sampled(
     return matched(a, b) >= min_ratio and matched(b, a) >= min_ratio
 
 
-def detect_inferred_duplicates(
+def _two_minute_bucket_means(
+    series: Mapping[str, Sequence[float | None]],
+    *,
+    timestamps: Mapping[str, Sequence[float]] | None,
+) -> dict[str, dict[int, float]]:
+    """Bucket each reader's samples into 2-minute means keyed by bucket index.
+
+    Three sources of timing describe how many samples make up 2 minutes:
+
+    * an aligned grid (``step_s`` / ``start_ts`` attributes, as the live
+      runtime's :class:`AlignedSeries` carries) groups samples by elapsed grid
+      time from index 0, so a 30 s grid averages four samples per bucket;
+    * per-reader sample timestamps bucket by wall-clock 120 s bins;
+    * a plain mapping with neither is treated as already on a per-sample grid:
+      consecutive pairs of samples are averaged, preserving the legacy direct
+      caller contract (a 1-minute raw series becomes 2-minute means).
+
+    Absent (non-finite) samples never contribute to a mean; an all-absent
+    bucket is ``nan`` (not zero).  Trailing unequal lengths are simply padded by
+    bucket absence rather than raising.
+    """
+    if not series:
+        return {}
+    step = getattr(series, "step_s", None)
+    has_grid = isinstance(step, (int, float)) and not isinstance(step, bool) and float(step) > 0
+    ts_map = timestamps or {}
+    out: dict[str, dict[int, float]] = {}
+
+    def mean_of(values: list[float]) -> float:
+        finite = [value for value in values if math.isfinite(value)]
+        if not finite:
+            return math.nan
+        return float(sum(finite) / len(finite))
+
+    def row_of(raw: Sequence[float | None]) -> list[float]:
+        if isinstance(raw, np.ndarray):
+            return [float(value) if math.isfinite(float(value)) else math.nan for value in raw.ravel().tolist()]
+        return [float(value) if _finite(value) else math.nan for value in raw]
+
+    for reader, raw in series.items():
+        values = row_of(raw)
+        buckets: dict[int, list[float]] = {}
+        stamps = list(ts_map.get(reader) or ())
+        if has_grid:
+            step_s = float(step)  # type: ignore[arg-type]
+            for index, value in enumerate(values):
+                key = int(math.floor(index * step_s / 120.0))
+                buckets.setdefault(key, []).append(value)
+            out[reader] = {key: mean_of(group) for key, group in buckets.items()}
+        elif stamps:
+            for index, value in enumerate(values):
+                if index >= len(stamps):
+                    break
+                stamp = stamps[index]
+                if not _finite(stamp):
+                    continue
+                key = int(math.floor(float(stamp) / 120.0))
+                buckets.setdefault(key, []).append(value)
+            out[reader] = {key: mean_of(group) for key, group in buckets.items()}
+        else:
+            pairs: dict[int, list[float]] = {}
+            for start in range(0, len(values) - 1, 2):
+                pairs[start // 2] = values[start : start + 2]
+            out[reader] = {key: mean_of(group) for key, group in pairs.items()}
+    return out
+
+def inferred_duplicate_analysis(
     series: Mapping[str, Sequence[float | None]],
     *,
     timestamps: Mapping[str, Sequence[float]] | None = None,
     at: datetime | None = None,
-) -> list[TopologyEdgeV3]:
-    """E6 §4: infer SAME_CONDUCTOR between affine copies that are not co-sampled.
+) -> tuple[list[TopologyEdgeV3], dict[tuple[str, str], dict[str, float]]]:
+    """E6 §4: both the inferred SAME_CONDUCTOR edges and their fit diagnostics.
 
-    Two readers are duplicates when the correlation of their 2-minute means is
-    >= 0.985 over >= 24 h of overlap, the fitted slope is within [0.9, 1.1] and
-    the offset is at most 150 W, each is the other's best match, and they are
-    **not co-sampled**.  A declaration always wins (callers filter out pairs
-    already declared).  Two co-sampled readers that pass are the legs of a
-    balanced 240 V pair, not duplicates.  The fitted slope and offset are
-    exposed as API ``evidence_detail`` diagnostics by
-    :func:`inferred_duplicate_details` (never in a contract model).
+    Returns ``(edges, details)`` where ``details`` is keyed by
+    ``(canonical, alias)`` and holds the fitted slope, offset and correlation
+    for every emitted edge.  The fit is computed once and shared by
+    :func:`detect_inferred_duplicates` and :func:`inferred_duplicate_details`.
     """
     readers = sorted(series)
     if len(readers) < 2:
-        return []
+        return [], {}
     ts = timestamps or {}
     need_buckets = int(DUP_MIN_OVERLAP_H * 3600.0 / 120.0)
-    aligned = _aligned_series(series)
-
-    def two_min_means(values: Sequence[float]) -> np.ndarray:
-        arr = np.asarray(values, dtype=np.float64)
-        if arr.size < 2:
-            return np.empty(0, dtype=np.float64)
-        trimmed = arr[: arr.size // 2 * 2]
-        means = trimmed.reshape(-1, 2).mean(axis=1)
-        return means
-
-    means = {reader: two_min_means(aligned[reader]) for reader in readers}
-    qualified: dict[str, np.ndarray] = {}
-    for reader in readers:
-        valid = means[reader][np.isfinite(means[reader])]
-        if valid.size >= need_buckets:
-            qualified[reader] = means[reader]
+    means = _two_minute_bucket_means(series, timestamps=ts)
 
     correlations: dict[tuple[str, str], float] = {}
     fits: dict[tuple[str, str], tuple[float, float]] = {}
     for i, a in enumerate(readers):
-        if a not in qualified:
+        buckets_a = means.get(a, {})
+        if sum(1 for value in buckets_a.values() if math.isfinite(value)) < need_buckets:
             continue
         for b in readers[i + 1 :]:
-            if b not in qualified:
+            buckets_b = means.get(b, {})
+            if sum(1 for value in buckets_b.values() if math.isfinite(value)) < need_buckets:
                 continue
-            x, y = qualified[a], qualified[b]
+            keys = sorted(set(buckets_a) & set(buckets_b))
+            x = np.array([buckets_a[key] for key in keys], dtype=np.float64)
+            y = np.array([buckets_b[key] for key in keys], dtype=np.float64)
             mask = np.isfinite(x) & np.isfinite(y)
             if int(mask.sum()) < need_buckets:
                 continue
@@ -911,10 +985,12 @@ def detect_inferred_duplicates(
             best[b] = (a, corr)
 
     out: list[TopologyEdgeV3] = []
+    details: dict[tuple[str, str], dict[str, float]] = {}
     for (a, b) in sorted(correlations):
         if best.get(a, (None, 0))[0] != b or best.get(b, (None, 0))[0] != a:
             continue
         canonical, alias = sorted((a, b))
+        slope, offset = fits[(a, b)]
         out.append(
             TopologyEdgeV3(
                 edge_id=f"te-inf-same::{canonical}::{alias}",
@@ -928,7 +1004,33 @@ def detect_inferred_duplicates(
                 pinned=False,
             )
         )
-    return out
+        details[(canonical, alias)] = {
+            "slope": round(float(slope), 4),
+            "offset": round(float(offset), 4),
+            "correlation": round(float(correlations[(a, b)]), 4),
+        }
+    return out, details
+
+
+def detect_inferred_duplicates(
+    series: Mapping[str, Sequence[float | None]],
+    *,
+    timestamps: Mapping[str, Sequence[float]] | None = None,
+    at: datetime | None = None,
+) -> list[TopologyEdgeV3]:
+    """E6 §4: infer SAME_CONDUCTOR between affine copies that are not co-sampled.
+
+    Two readers are duplicates when the correlation of their 2-minute means is
+    >= 0.985 over >= 24 h of overlap, the fitted slope is within [0.9, 1.1] and
+    the offset is at most 150 W, each is the other's best match, and they are
+    **not co-sampled**.  A declaration always wins (callers filter out pairs
+    already declared).  Two co-sampled readers that pass are the legs of a
+    balanced 240 V pair, not duplicates.  The fitted slope and offset are
+    exposed as API ``evidence_detail`` diagnostics by
+    :func:`inferred_duplicate_details` (never in a contract model).
+    """
+    edges, _details = inferred_duplicate_analysis(series, timestamps=timestamps, at=at)
+    return edges
 
 
 def inferred_duplicate_details(
@@ -942,29 +1044,8 @@ def inferred_duplicate_details(
     never in a contract model.  A caller may expose these alongside the edges
     emitted by :func:`detect_inferred_duplicates`.
     """
-    edges = detect_inferred_duplicates(series, timestamps=timestamps)
-    out: dict[tuple[str, str], dict[str, float]] = {}
-    readers = sorted(series)
-    aligned = _aligned_series(series)
-    need = int(DUP_MIN_OVERLAP_H * 3600.0 / 120.0)
-    means = {}
-    for reader in readers:
-        arr = np.asarray(aligned[reader], dtype=np.float64)
-        trimmed = arr[: arr.size // 2 * 2]
-        means[reader] = trimmed.reshape(-1, 2).mean(axis=1) if trimmed.size else arr
-    for edge in edges:
-        a, b = edge.source_endpoint_id, edge.target_endpoint_id
-        x, y = means[a], means[b]
-        mask = np.isfinite(x) & np.isfinite(y)
-        if int(mask.sum()) < need:
-            continue
-        slope, offset = np.polyfit(x[mask], y[mask], 1)
-        out[(a, b)] = {
-            "slope": round(float(slope), 4),
-            "offset": round(float(offset), 4),
-            "correlation": round(float(np.corrcoef(x[mask], y[mask])[0, 1]), 4),
-        }
-    return out
+    _edges, details = inferred_duplicate_analysis(series, timestamps=timestamps)
+    return details
 
 
 # --------------------------------------------------------------------------- #
