@@ -252,6 +252,19 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.9 — 2026-12-22 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- merge: omit disabled L2/L4 retention options from shipped App options
+- merge: topology tree stats and v3 edge strength fixes
+- fix(addon): omit disabled L2/L4 horizons from shipped options
+- test(addon): pin the Supervisor options/schema contract for L2/L4 horizons
+- fix(topology): expose strength and conflict_ratio on /topology/v3 edges
+- fix(topology): recompute /topology/tree stats from the placement tree
+
 ## v0.3.0-dev.8 — 2026-12-22 (development channel)
 
 Automatic development build.
