@@ -28,6 +28,7 @@ from ...contracts import (
     utcnow,
 )
 from ...contracts.foundation import _BOUNDS_ALLOW_POINT
+from ..payload import decode_payload, encode_if_worthwhile
 from ..repositories import Repository, enum_value, iso
 
 #: Dedicated columns of the rebuilt ``inference_results``, in INSERT order.
@@ -342,7 +343,7 @@ class InferenceRepository(Repository):
                     snapshot.versions.mapping_version_id,
                     snapshot.versions.model_set_id,
                     content_hash,
-                    _dump(snapshot.model_dump(mode="json")),
+                    encode_if_worthwhile(_dump(snapshot.model_dump(mode="json")))[0],
                     iso(utcnow()),
                 ),
             )
@@ -357,7 +358,7 @@ class InferenceRepository(Repository):
         if row is None:
             return None
         result = dict(row)
-        result["payload"] = json.loads(row["payload_json"])
+        result["payload"] = decode_payload(row["payload_json"])
         return result
 
     def snapshot_as_of(self, at: datetime) -> dict[str, Any] | None:
@@ -375,7 +376,7 @@ class InferenceRepository(Repository):
         if row is None:
             return None
         result = dict(row)
-        result["payload"] = json.loads(row["payload_json"])
+        result["payload"] = decode_payload(row["payload_json"])
         return result
 
     # -- v3 group estimates ------------------------------------------------ #

@@ -3,11 +3,14 @@
 **Why this exists.**  ``topology_versions.payload_json`` stores a whole
 topology snapshot as JSON text and is rewritten on every topology change; the
 reference install's newest snapshot is 37 302 bytes and compresses to 3 151
-bytes (zlib, 8.4 % of the original).  Nothing else in the schema is both large
-and read back through a single API: ``device_events.attributes_json`` is a
-handful of scalars, and the evidence columns are per-record blobs that are
-small individually.  The task asks for compression "where it pays", so the
-codec covers exactly the columns named here and nothing else.
+bytes (zlib, 8.4 % of the original).  The per-publish JSON columns are the
+largest derived payloads the engine writes: ``inference_snapshots.payload_json``
+and ``event_evidence.samples_json`` store a row's full snapshot or window
+samples as JSON text, and on the 40-reader/500-entity synthetic run they were
+~100 MB/day and ~30 MB/day of file growth.  Both are written through
+:func:`encode_if_worthwhile` and read through :func:`decode_payload`; other
+columns (``device_events.attributes_json``, the group revision JSON) are
+smaller and stay plain JSON for now.
 
 **Why it is reversible without rewriting history.**  A stored value is either
 

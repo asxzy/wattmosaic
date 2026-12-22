@@ -35,6 +35,7 @@ from typing import Any
 
 from ..contracts import utcnow
 from .migrations import migration_tier_tables
+from .payload import decode_payload, encode_if_worthwhile
 
 #: The tier vocabulary, in order.  Exactly these four names are valid
 #: (``09-api-and-data-contracts.md`` §7.8.1); no other value may be published.
@@ -412,10 +413,7 @@ def _thin_samples(raw: str) -> tuple[list[list[Any]], int]:
     values (data gaps) stay ``None`` -- never turned into ``0.0``.  Idempotent:
     thinning an already-thin list drops nothing.
     """
-    try:
-        samples = json.loads(raw or "[]")
-    except (TypeError, ValueError):
-        return [], 0
+    samples = decode_payload(raw)
     if not isinstance(samples, list) or len(samples) <= _SUMMARY_POINT_LIMIT:
         return samples if isinstance(samples, list) else [], 0
 
@@ -474,9 +472,10 @@ def apply_evidence_retention(
             if window_start <= sample_cutoff:
                 kept, dropped = _thin_samples(row["samples_json"])
                 if dropped:
+                    stored, _ = encode_if_worthwhile(json.dumps(kept, default=str))
                     conn.execute(
                         "UPDATE event_evidence SET samples_json=? WHERE evidence_id=?",
-                        (json.dumps(kept, default=str), evidence_id),
+                        (stored, evidence_id),
                     )
                     counts["rows_thinned"] += 1
                     counts["samples_dropped"] += dropped
@@ -622,10 +621,7 @@ def _snapshot_referenced_ids(conn: sqlite3.Connection) -> dict[str, frozenset[st
         return empty
     if row is None or not row[0]:
         return empty
-    try:
-        payload = json.loads(row[0])
-    except (TypeError, ValueError):
-        return empty
+    payload = decode_payload(row[0])
     if not isinstance(payload, dict):
         return empty
 

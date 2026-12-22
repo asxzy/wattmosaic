@@ -55,11 +55,20 @@ RETENTION_DAYS_RAW_RANGE: tuple[int, int] = (1, 90)
 #: parity test.
 RAW_CAPTURE_DAYS_RANGE: tuple[int, int] = (0, 90)
 
-#: Accepted range for every derived-table retention horizon, in days.  The
-#: add-on does not expose these (they are engine/env settings), but the same
-#: 1-3650 band is used so an operator cannot disable pruning with a nonsense
-#: value or request an unbounded horizon the prune layer cannot honour.
+#: Accepted range for every derived-table retention horizon, in days.  The five
+#: derived horizons and the two evidence horizons are App options with the same
+#: 1-3650 band (pinned together by ``tests/unit/test_derived_retention_options.py``);
+#: the bound keeps an operator from disabling pruning with a nonsense value or
+#: requesting an unbounded horizon the prune layer cannot honour.
 RETENTION_DAYS_DERIVED_RANGE: tuple[int, int] = (1, 3650)
+
+#: Accepted range for the two evidence horizons the prune job actually reads:
+#: ``evidence_retention_days`` (``WM_EVIDENCE_RETENTION_DAYS``, summary rows) and
+#: ``evidence_raw_retention_days`` (``WM_EVIDENCE_RAW_RETENTION_DAYS``, the
+#: high-resolution samples inside them), in days.  Same 1-3650 band as the
+#: derived horizons and the App schema options ``evidence_retention_days`` /
+#: ``evidence_raw_retention_days``.
+EVIDENCE_RETENTION_DAYS_RANGE: tuple[int, int] = (1, 3650)
 
 #: Accepted range for the L3 aggregate horizon, in days.
 RETENTION_DAYS_AGGREGATES_RANGE: tuple[int, int] = (30, 36500)
@@ -305,10 +314,12 @@ class EngineConfig:
     #: event source whatever its domain.  ``WM_HA_EVENT_DOMAINS`` replaces it.
     ha_event_domains: tuple[str, ...] | None = None
     #: Evidence retention horizon in days (DEC-30).  Evidence is long-term and
-    #: only an explicit operator action bounds it.
+    #: only an explicit operator action bounds it.  Read by ``_prune_evidence``;
+    #: App option ``evidence_retention_days`` (WM_EVIDENCE_RETENTION_DAYS).
     evidence_retention_days: int = 400
     #: Raw evidence retention horizon in days; raw samples expire sooner than
-    #: the derived evidence that cites them.
+    #: the derived evidence that cites them.  Read by ``_prune_evidence``;
+    #: App option ``evidence_raw_retention_days`` (WM_EVIDENCE_RAW_RETENTION_DAYS).
     evidence_raw_retention_days: int = 30
 
     # -- V2 derived-table age retention (Z11) ------------------------------ #
@@ -650,10 +661,17 @@ class EngineConfig:
         problems.extend(self._lag_window_problems())
         if not math.isfinite(self.unknown_penalty_scale) or self.unknown_penalty_scale < 0:
             problems.append("unknown_penalty_scale must be finite and non-negative")
-        if self.evidence_retention_days < 1:
-            problems.append("evidence_retention_days must be positive")
-        if self.evidence_raw_retention_days < 1:
-            problems.append("evidence_raw_retention_days must be positive")
+        ev_low, ev_high = EVIDENCE_RETENTION_DAYS_RANGE
+        if not ev_low <= self.evidence_retention_days <= ev_high:
+            problems.append(
+                f"evidence_retention_days must be in {ev_low}-{ev_high} "
+                f"(got {self.evidence_retention_days})"
+            )
+        if not ev_low <= self.evidence_raw_retention_days <= ev_high:
+            problems.append(
+                f"evidence_raw_retention_days must be in {ev_low}-{ev_high} "
+                f"(got {self.evidence_raw_retention_days})"
+            )
         raw_low, raw_high = RETENTION_DAYS_RAW_RANGE
         if not raw_low <= self.retention_days_raw <= raw_high:
             problems.append(

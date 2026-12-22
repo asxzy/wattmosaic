@@ -21,10 +21,34 @@ item is in [verification-report.md](verification-report.md) §8 and §10 and in
         `raw_capture_days=7` the raw share returns (**≈ 507 MB/day** in
         `ct_samples`, **≈ 1.39 GB/day** total). Evidence and full numbers in
         `docs/specs/raw-capture/verification.md` §AC9.
-  - [ ] Store snapshots as change points or deltas, or shorten the default
-        snapshot horizon for Pi-class installs.
-  - [ ] Expose the derived-table retention settings (`WM_RETENTION_DAYS_*`) as
-        App options (today they are engine/env settings only).
+  - [x] Store snapshots / evidence samples compressed at rest (`Z1:` codec in
+        `storage/payload.py`, wired to `inference_snapshots.payload_json` and
+        `event_evidence.samples_json`; dual-read, no historical rewrite). Measured
+        with `tools/dev/perf_runtime.py` (seed 20261119, 40 readers x 500 entities,
+        30 events/s, 3600 s): total growth **134.2 MB/day -> 14.7 MB/day** (9.1x);
+        `inference_snapshots` 99.8 -> 7.2 MB/day, `event_evidence` 29.6 -> 2.85
+        MB/day. Fast path p99 57 -> 42 us, `/healthz` p99 11.9 -> 9.4 ms (gates
+        green).
+  - [ ] Shorten the default snapshot horizon for Pi-class installs (still 90
+        days). At default horizons (90 d snapshots, 400 d evidence) these two
+        tables imply ~20.8 GB steady state before compression (8.98 GB
+        `inference_snapshots` + 11.84 GB `event_evidence`) and ~1.79 GB after
+        (0.65 GB + 1.14 GB).
+  - [x] Expose the derived-table retention settings (`WM_RETENTION_DAYS_*`) as
+        App options. `addon/config.yaml` and `addon/run.sh` now carry
+        `retention_days_snapshots`, `retention_days_records`,
+        `retention_days_ha_events`, `retention_days_groups`,
+        `retention_days_residual_series` (defaults 90/90/90/90/30 d) plus the
+        two evidence horizons the prune job actually reads,
+        `evidence_retention_days` (400 d) and `evidence_raw_retention_days`
+        (30 d), all bounded 1-3650 d and mapped to the same `WM_*` env vars by
+        `run.sh` (parity pinned by
+        `tests/unit/test_derived_retention_options.py`). Defaults were left
+        unchanged; steady-state trade-off documented in
+        `docs/configuration.md` (90 d snapshots + 400 d evidence ≈ 1.79 GB:
+        0.65 GB + 1.14 GB). Note `retention_days_evidence` (null = disabled)
+        remains the separate opt-in L2 version-history bound, not the derived
+        evidence tier.
   - [ ] Re-run `tools/dev/perf_runtime.py` and record per-table growth after each change.
 
 ## 2. Group estimates need co-switch history

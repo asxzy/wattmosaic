@@ -36,6 +36,7 @@ from ...contracts import (
     SubEvent,
     VersionTriple,
 )
+from ..payload import decode_payload, encode_if_worthwhile
 from ..repositories import Repository, as_utc, enum_value, iso
 from .inference import repair_point_bounds
 
@@ -57,6 +58,7 @@ class EvidenceRepository(Repository):
         """
         samples = [[iso(at), None if value is None else float(value)] for at, value in evidence.samples]
         flags = [enum_value(flag) for flag in evidence.quality_flags]
+        encoded_samples, _ = encode_if_worthwhile(json.dumps(samples, default=str))
         with self._lock:
             self._conn.execute(
                 """INSERT INTO event_evidence(evidence_id, reader_id, measurement_event_id,
@@ -69,7 +71,7 @@ class EvidenceRepository(Repository):
                     evidence.measurement_event_id,
                     iso(evidence.window_start),
                     iso(evidence.window_end),
-                    json.dumps(samples, default=str),
+                    encoded_samples,
                     evidence.baseline_w,
                     evidence.sigma_w,
                     float(evidence.delta_w),
@@ -104,16 +106,21 @@ class EvidenceRepository(Repository):
 
     @staticmethod
     def _evidence_values(evidence: EventEvidence) -> tuple[Any, ...]:
+        # DEC-30/REQ-103: compress the at-rest samples payload when it pays;
+        # ``decode_payload`` reads both this form and a legacy plain-JSON row.
+        samples_json, _ = encode_if_worthwhile(
+            json.dumps(
+                [[iso(at), None if value is None else float(value)] for at, value in evidence.samples],
+                default=str,
+            )
+        )
         return (
             evidence.evidence_id,
             evidence.reader_id,
             evidence.measurement_event_id,
             iso(evidence.window_start),
             iso(evidence.window_end),
-            json.dumps(
-                [[iso(at), None if value is None else float(value)] for at, value in evidence.samples],
-                default=str,
-            ),
+            samples_json,
             evidence.baseline_w,
             evidence.sigma_w,
             float(evidence.delta_w),
@@ -203,9 +210,10 @@ class EvidenceRepository(Repository):
                 return 0
             kept, dropped = _thin_samples(row[0])
             if dropped:
+                stored, _ = encode_if_worthwhile(json.dumps(kept, default=str))
                 self._conn.execute(
                     "UPDATE event_evidence SET samples_json=? WHERE evidence_id=?",
-                    (json.dumps(kept, default=str), str(evidence_id)),
+                    (stored, str(evidence_id)),
                 )
             return int(dropped)
 
@@ -242,7 +250,7 @@ class EvidenceRepository(Repository):
         data.pop("revision", None)
         samples = [
             (as_utc(at), None if value is None else float(value))
-            for at, value in json.loads(data.pop("samples_json") or "[]")
+            for at, value in (decode_payload(data.pop("samples_json")) or [])
         ]
         data["samples"] = samples
         data["quality_flags"] = [QualityFlag(f) for f in json.loads(data.pop("quality_flags_json") or "[]")]

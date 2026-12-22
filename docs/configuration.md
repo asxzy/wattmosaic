@@ -48,13 +48,13 @@ incompatible contract. The `/mapping` endpoint and v2 forms are gone — use
 | `WM_RETENTION_DAYS_AGGREGATES` | `730` | L3 aggregate retention (30–36500 days). |
 | `WM_RETENTION_DAYS_EVIDENCE` | unset | L2 event-evidence horizon in days. Empty disables it: evidence is long-term and only an explicit operator action bounds it. |
 | `WM_RETENTION_DAYS_VERSIONS` | unset | L4 version-history horizon in days. Empty disables it, for the same reason. |
-| `WM_EVIDENCE_RETENTION_DAYS` | `400` | Derived-evidence horizon (DEC-30). |
-| `WM_EVIDENCE_RAW_RETENTION_DAYS` | `30` | Thins the high-resolution points inside `event_evidence.samples_json`; expires sooner than derived evidence. It no longer deletes `ct_samples`. |
-| `WM_RETENTION_DAYS_SNAPSHOTS` | `90` | Age horizon for `inference_snapshots` (~51–52 MB/day). |
-| `WM_RETENTION_DAYS_RECORDS` | `90` | Age horizon for `event_inference_records`. |
-| `WM_RETENTION_DAYS_HA_EVENTS` | `90` | Age horizon for `ha_events_v3`. |
-| `WM_RETENTION_DAYS_GROUPS` | `90` | Age horizon for `event_groups` and `event_group_members`. |
-| `WM_RETENTION_DAYS_RESIDUAL_SERIES` | `30` | Age horizon for `reader_residual_series` (change-point series; cheap). |
+| `WM_EVIDENCE_RETENTION_DAYS` | `400` | Derived-evidence horizon (DEC-30) for `event_evidence` summary rows. App option `evidence_retention_days`. |
+| `WM_EVIDENCE_RAW_RETENTION_DAYS` | `30` | Thins the high-resolution points inside `event_evidence.samples_json`; expires sooner than derived evidence. It no longer deletes `ct_samples`. App option `evidence_raw_retention_days`. |
+| `WM_RETENTION_DAYS_SNAPSHOTS` | `90` | Age horizon for `inference_snapshots` (~7.2 MB/day compressed at the heavy synthetic load). App option `retention_days_snapshots`. |
+| `WM_RETENTION_DAYS_RECORDS` | `90` | Age horizon for `event_inference_records`. App option `retention_days_records`. |
+| `WM_RETENTION_DAYS_HA_EVENTS` | `90` | Age horizon for `ha_events_v3`. App option `retention_days_ha_events`. |
+| `WM_RETENTION_DAYS_GROUPS` | `90` | Age horizon for `event_groups` and `event_group_members`. App option `retention_days_groups`. |
+| `WM_RETENTION_DAYS_RESIDUAL_SERIES` | `30` | Age horizon for `reader_residual_series` (change-point series; cheap). App option `retention_days_residual_series`. |
 
 The five derived-table horizons (Z11) were previously unbounded (~69 MB/day,
 ≈25 GB/year). They are pruned by the same background retention job as evidence,
@@ -62,8 +62,33 @@ in bounded chunks (DEC-37, ≤ 2 s CPU per pass). **Provenance always wins over
 age:** a row still cited by the current inference snapshot, a non-finalized group
 (or a group with a newer revision), an unreferenced-but-active inference record,
 or an active version is never pruned even when it is older than its horizon.
-Each horizon is validated in the range 1–3650 days. These are engine/env
-settings, not App options.
+Each derived, derived-evidence and evidence-samples horizon is validated in the
+range 1–3650 days. All seven are App options (`retention_days_snapshots`,
+`retention_days_records`, `retention_days_ha_events`, `retention_days_groups`,
+`retention_days_residual_series`, `evidence_retention_days`,
+`evidence_raw_retention_days`) with the same bounds and the shipped defaults
+(90/90/90/90/30 and 400/30 days), so an upgrade changes nothing until an operator
+lowers them. `retention_days_evidence` / `retention_days_versions` above are
+separate opt-in L2/L4 version-history horizons, not these derived-table tiers.
+
+Steady-state trade-off at the heavy synthetic load (`tools/dev/perf_runtime.py`,
+seed 20261119: 40 readers × 1 Hz, 500 HA entities, 30 events/s): the default
+90-day snapshot horizon plus the 400-day evidence horizon imply **≈ 0.65 GB**
+(`inference_snapshots`, 7.2 MB/day) + **≈ 1.14 GB** (`event_evidence`, 2.85 MB/day)
+= **≈ 1.79 GB** steady state after the `Z1:` compression (≈ 20.8 GB before
+it). Lowering `retention_days_snapshots` is the main lever; lowering
+`evidence_retention_days` trades replay/audit history for disk.
+
+The two dominant derived JSON columns are compressed at rest through the
+transparent `Z1:` payload codec (`WM_RETENTION_DAYS_SNAPSHOTS` and
+`WM_RETENTION_DAYS_HA_EVENTS` aside, no new setting): `inference_snapshots.payload_json`
+and `event_evidence.samples_json` store a row's full snapshot or window samples
+through `encode_if_worthwhile` (only when compression saves ≥ 10 %) and every
+reader decodes both the encoded and legacy plain-JSON forms. On the synthetic
+40-reader / 500-entity / 30 events-per-second run (`tools/dev/perf_runtime.py`,
+seed 20261119) growth fell from **134.2 MB/day** to **14.7 MB/day** (9.1×):
+`inference_snapshots` 99.8 → 7.2 MB/day, `event_evidence` 29.6 → 2.85 MB/day.
+No historical row is rewritten; the codec is a write-path marker.
 
 An explicit L2/L4 horizon must be at least as long as the raw horizon: evidence
 that does not outlive the raw window it explains cannot be audited.
@@ -318,8 +343,9 @@ switch is `AND`-ed with each per-artifact flag.
   non-negative, `lag_window_max_s` must be positive and at least the floor,
   `step_journal_max_age_s` must be positive and `step_journal_max_count` a
   positive integer;
-- `retention_days_raw` must be in 1–90, aggregates in 30–36500, and each derived
-  horizon must be in 1–3650;
+- `retention_days_raw` must be in 1–90, aggregates in 30–36500, each derived
+  horizon in 1–3650, and the evidence horizons (`evidence_retention_days`,
+  `evidence_raw_retention_days`) in 1–3650;
 - an explicit L2/L4 horizon must be ≥ the raw horizon;
 - isolation windows must be finite, non-negative, and the power window ≥ the
   isolation window; isolation override maps may only use known timing keys.

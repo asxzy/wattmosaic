@@ -233,16 +233,23 @@ class SnapshotAssembler:
     @staticmethod
     def _decode(row: Mapping[str, Any]) -> InferenceSnapshot:
         """Decode an S17 ``latest_snapshot`` row into a contract object."""
+        from ..storage.payload import decode_payload  # noqa: PLC0415 - keep storage out of module load
+
         payload = row.get("payload")
         if isinstance(payload, InferenceSnapshot):
             return payload
         if isinstance(payload, Mapping):
             data = dict(payload)
         elif isinstance(payload, str):
-            data = json.loads(payload)
+            decoded = decode_payload(payload)
+            data = decoded if isinstance(decoded, dict) else {}
         else:
             raw = row.get("payload_json")
-            data = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
+            if isinstance(raw, str):
+                decoded = decode_payload(raw)
+                data = decoded if isinstance(decoded, dict) else {}
+            else:
+                data = dict(raw or {})
         # The stored payload may contain point-width Bounds that the public
         # validator only admits through the private constructor (I5's MEASURED
         # estimates).  Open the shared repair gate while validating.
