@@ -48,6 +48,12 @@ EVIDENCE_OPTIONS: dict[str, str] = {
     "evidence_raw_retention_days": "evidence_raw_retention_days",
 }
 ALL_OPTIONS = {**DERIVED_OPTIONS, **EVIDENCE_OPTIONS}
+#: The opt-in L2/L4 horizons. Unlike the other options these default to *unset*
+#: (disabled), so their shipped App default is an omitted key, not a value.
+OPTIONAL_HORIZON_OPTIONS: dict[str, str] = {
+    "retention_days_evidence": "retention_days_evidence",
+    "retention_days_versions": "retention_days_versions",
+}
 
 #: The defaults pinned by this task: an upgrade must not change behaviour.
 SHIPPED_DEFAULTS: dict[str, int] = {
@@ -86,6 +92,211 @@ def _engine() -> EngineConfig:
         {"WM_HA_URL": "http://homeassistant:8123", "WM_HA_TOKEN": "t"},
         dotenv_path="/nonexistent.env",
     )
+
+
+# --------------------------------------------------------------------------- #
+# Supervisor contract for the shipped options/schema pair
+#
+# Mirrors ``supervisor/apps/options.py`` (AppOptions): every key in ``options``
+# is validated against its schema entry *even when it is optional*, and a
+# ``None`` value is rejected outright ("Missing required option"). An optional
+# key (schema ending in ``?``) is only allowed to be absent, and every present
+# ``int(a,b)`` value must be an int within the declared inclusive range.
+# --------------------------------------------------------------------------- #
+
+_SCHEMA_ELEMENT_RE = re.compile(
+    r"^(?P<base>[a-z]+)(?:\((?P<args>[^)]*)\))?(?P<optional>\?)?$"
+)
+
+
+def _supervisor_validate(options: dict, schema: dict) -> list[str]:
+    """Return the Supervisor's validation errors for an options/schema pair.
+
+    Only the schema types ``addon/config.yaml`` uses are modelled (the
+    ``int(a,b)``, ``float(a,b)``, ``str``/``password``/``url`` and
+    ``list(a|b)`` forms).  An unknown declaration raises, so a new schema type
+    cannot silently slip past this check.
+    """
+    errors: list[str] = []
+    for key, decl in schema.items():
+        declaration = str(decl)
+        match = _SCHEMA_ELEMENT_RE.match(declaration)
+        assert match is not None, f"unexpected schema declaration: {declaration!r}"
+        if not match.group("optional") and key not in options:
+            errors.append(f"Missing required option '{key}'")
+    for key, value in options.items():
+        if key not in schema:
+            # The Supervisor ignores unknown option keys (with a warning).
+            continue
+        declaration = str(schema[key])
+        match = _SCHEMA_ELEMENT_RE.match(declaration)
+        assert match is not None, f"unexpected schema declaration: {declaration!r}"
+        if value is None:
+            errors.append(
+                f"option '{key}' is null; omit an optional key instead of setting null"
+            )
+            continue
+        base = match.group("base")
+        args = match.group("args")
+        if base == "int":
+            if not isinstance(value, int) or isinstance(value, bool):
+                errors.append(f"option '{key}' should be int, got {value!r}")
+                continue
+            low, high = (int(a) for a in args.split(",")) if args else (None, None)
+            if (low is not None and value < low) or (
+                high is not None and value > high
+            ):
+                errors.append(f"option '{key}'={value} is out of range {declaration}")
+        elif base == "float":
+            if not isinstance(value, (int, float)) or isinstance(value, bool):
+                errors.append(f"option '{key}' should be float, got {value!r}")
+                continue
+            bounds = args.split(",") if args else ["", ""]
+            low = float(bounds[0]) if bounds[0] else None
+            high = float(bounds[1]) if len(bounds) > 1 and bounds[1] else None
+            if (low is not None and value < low) or (high is not None and value > high):
+                errors.append(f"option '{key}'={value} is out of range {declaration}")
+        elif base == "bool":
+            if not isinstance(value, bool):
+                errors.append(f"option '{key}' should be bool, got {value!r}")
+        elif base in ("str", "password"):
+            if not isinstance(value, str):
+                errors.append(f"option '{key}' should be str, got {value!r}")
+        elif base == "url":
+            if not isinstance(value, str) or not value.startswith(("http://", "https://")):
+                errors.append(f"option '{key}' should be a url, got {value!r}")
+        elif base == "list":
+            allowed = (args or "").split("|")
+            if str(value) not in allowed:
+                errors.append(f"option '{key}'={value!r} not in {allowed}")
+        else:
+            raise AssertionError(f"unmodelled schema type for {key}: {declaration!r}")
+    return errors
+
+
+# --------------------------------------------------------------------------- #
+# L2/L4 horizons: opt-in (unset = disabled), shipped validly to the Supervisor
+# --------------------------------------------------------------------------- #
+
+
+def test_shipped_options_satisfy_the_supervisor_contract() -> None:
+    """A fresh install must start with the shipped defaults unmodified."""
+    cfg = _config()
+    assert _supervisor_validate(cfg["options"], cfg["schema"]) == []
+
+
+@pytest.mark.parametrize("option", sorted(OPTIONAL_HORIZON_OPTIONS))
+def test_l2_l4_option_is_optional_in_schema_and_omitted_from_shipped_options(
+    option: str,
+) -> None:
+    cfg = _config()
+    assert str(cfg["schema"][option]) == "int(1,3650)?"
+    assert option not in cfg["options"], (
+        "the Supervisor rejects null for an optional int(1,3650)?; the key "
+        "must be omitted from options: so the horizon starts disabled"
+    )
+
+
+@pytest.mark.parametrize("option", sorted(OPTIONAL_HORIZON_OPTIONS))
+def test_supervisor_helper_rejects_null_and_bad_values_for_optional_int(
+    option: str,
+) -> None:
+    """Prove the contract check bites: null and invalid values are refused."""
+    schema = {option: _config()["schema"][option]}
+    assert _supervisor_validate({option: None}, schema), "null must be rejected"
+    for bad in (0, 3651, "not-a-day", [30], {"days": 30}):
+        assert _supervisor_validate({option: bad}, schema), bad
+
+
+@pytest.mark.parametrize("option", sorted(OPTIONAL_HORIZON_OPTIONS))
+def test_supervisor_helper_accepts_an_in_range_int_for_optional_int(
+    option: str,
+) -> None:
+    schema = {option: _config()["schema"][option]}
+    assert _supervisor_validate({}, schema) == []
+    for good in (1, 30, 3650):
+        assert _supervisor_validate({option: good}, schema) == [], good
+
+
+@pytest.mark.parametrize("option", sorted(OPTIONAL_HORIZON_OPTIONS))
+def test_l2_l4_engine_and_run_sh_default_to_disabled(option: str) -> None:
+    table = _option_table()
+    assert table[option][1] == "", "run.sh default must be empty (disabled)"
+    assert getattr(EngineConfig(), OPTIONAL_HORIZON_OPTIONS[option]) is None
+    assert getattr(_engine(), OPTIONAL_HORIZON_OPTIONS[option]) is None
+
+
+@pytest.mark.parametrize("option", sorted(OPTIONAL_HORIZON_OPTIONS))
+def test_shipped_options_resolve_l2_l4_to_none_in_the_engine(
+    option: str, tmp_path: Path
+) -> None:
+    """run.sh -> env -> EngineConfig: the shipped App install starts disabled."""
+    cfg = _config()
+    printed = _print_config(tmp_path, {**cfg["options"], "ha_token": "x"})
+    env_name, _default = _option_table()[option]
+    assert printed[env_name] == ""
+    engine_env = {**printed, "WM_HA_URL": "http://homeassistant:8123", "WM_HA_TOKEN": "t"}
+    engine = EngineConfig.from_env(engine_env, dotenv_path="/nonexistent.env")
+    assert getattr(engine, OPTIONAL_HORIZON_OPTIONS[option]) is None
+    assert not [p for p in engine.validate() if option in p]
+
+
+@pytest.mark.parametrize("option", sorted(OPTIONAL_HORIZON_OPTIONS))
+def test_user_set_l2_l4_option_reaches_the_engine(option: str, tmp_path: Path) -> None:
+    printed = _print_config(
+        tmp_path,
+        {"ha_url": "http://homeassistant:8123", "ha_token": "x", option: 30},
+    )
+    env_name, _default = _option_table()[option]
+    assert printed[env_name] == "30"
+    engine = EngineConfig.from_env(
+        {**printed, "WM_HA_URL": "http://homeassistant:8123", "WM_HA_TOKEN": "t"},
+        dotenv_path="/nonexistent.env",
+    )
+    assert getattr(engine, OPTIONAL_HORIZON_OPTIONS[option]) == 30
+    assert not [p for p in engine.validate() if option in p]
+
+
+@pytest.mark.parametrize("option", sorted(OPTIONAL_HORIZON_OPTIONS))
+def test_run_sh_rejects_a_non_numeric_l2_l4_option(
+    option: str, tmp_path: Path
+) -> None:
+    options_file = tmp_path / "options.json"
+    options_file.write_text(
+        json.dumps(
+            {"ha_url": "http://homeassistant:8123", "ha_token": "x", option: "abc"}
+        ),
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        ["bash", str(RUN_SH), "--print-config"],
+        cwd=REPO_ROOT,
+        env={
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            "HOME": str(tmp_path),
+            "WM_OPTIONS_FILE": str(options_file),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode != 0, proc.stdout
+    assert "must be numeric" in proc.stdout
+
+
+@pytest.mark.parametrize("option", sorted(OPTIONAL_HORIZON_OPTIONS))
+def test_schema_accepts_below_raw_horizon_but_engine_refuses_it(option: str) -> None:
+    """The schema cannot express 'at least retention_days_raw'; the engine does."""
+    schema = {option: _config()["schema"][option]}
+    assert _supervisor_validate({option: 3}, schema) == []
+    engine = _engine()
+    engine_env = {
+        "WM_HA_URL": "http://homeassistant:8123",
+        "WM_HA_TOKEN": "t",
+        _option_table()[option][0]: "3",
+    }
+    below = EngineConfig.from_env(engine_env, dotenv_path="/nonexistent.env")
+    assert any(option in p for p in below.validate())
+    assert not [p for p in engine.validate() if option in p]
 
 
 # --------------------------------------------------------------------------- #

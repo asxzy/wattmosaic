@@ -88,6 +88,8 @@ Open the app → **Configuration**:
 | `database_path` | `/data/wattmosaic.db` | SQLite file inside the persistent volume. |
 | `retention_days_raw` | `7` | Raw sample/event retention (1–90 days; reduced from 30 to keep the database small on Pi-class hosts). |
 | `retention_days_aggregates` | `730` | Aggregate retention. |
+| `retention_days_evidence` | *(unset)* | Opt-in L2 event-evidence horizon (1–3650 days). Leave unset to disable; if set it must be at least `retention_days_raw`. |
+| `retention_days_versions` | *(unset)* | Opt-in L4 version-history horizon (1–3650 days). Leave unset to disable; if set it must be at least `retention_days_raw`. |
 | `retention_days_snapshots` | `90` | Derived snapshot retention (1–3650 days). Lower it to shrink steady-state disk (90 d ≈ 0.65 GB at heavy synthetic load). |
 | `retention_days_records` | `90` | Inference-record retention (1–3650 days). |
 | `retention_days_ha_events` | `90` | HA-event retention (1–3650 days). |

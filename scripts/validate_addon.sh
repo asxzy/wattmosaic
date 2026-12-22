@@ -287,11 +287,19 @@ for entry in cfg.get("map") or []:
 # options/schema consistency
 options = cfg.get("options") or {}
 schema = cfg.get("schema") or {}
-if set(options) != set(schema):
+if not set(options) <= set(schema):
     errors.append(
-        "options/schema keys differ: options-only=%s schema-only=%s"
-        % (sorted(set(options) - set(schema)), sorted(set(schema) - set(options)))
+        "options without a schema declaration: %s"
+        % (sorted(set(options) - set(schema)),)
     )
+for key in sorted(set(schema) - set(options)):
+    if not str(schema[key]).endswith("?"):
+        errors.append("required schema option %s has no shipped default" % key)
+for key, value in sorted(options.items()):
+    if value is None:
+        errors.append(
+            "option %s is null; omit optional keys (the Supervisor rejects null)" % key
+        )
 
 TYPE_RE = {
     "bool": lambda v: isinstance(v, bool),
@@ -302,8 +310,13 @@ TYPE_RE = {
 for key, decl in schema.items():
     decl = str(decl)
     base = decl.rstrip("?").split("(", 1)[0]
-    value = options.get(key)
-    if decl.endswith("?") and (value is None or value == ""):
+    if key not in options:
+        # Absent is how an optional key is disabled (the Supervisor requires
+        # every key that IS present to be non-null and well typed). A null
+        # value was reported above and is not validated further here.
+        continue
+    value = options[key]
+    if value is None:
         continue
     checker = TYPE_RE.get(base)
     if checker is None:
