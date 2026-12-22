@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import statistics
 import threading
 import time
@@ -1593,6 +1594,7 @@ class RuntimeMixin:
         for reader in reader_ids:
             subject_set.update(map_view.subjects_on(reader))
         subjects = tuple(sorted(subject_set))
+        ha_events = self._bundle_ha_events(group)
         ha_subjects = self._ha_subjects(group)
         operator = build_observation_operator(
             topo_view, map_view, None, reader_ids, subjects, at
@@ -1600,6 +1602,9 @@ class RuntimeMixin:
         return {
             "group": group,
             "ha_subjects": ha_subjects,
+            "ha_events": ha_events,
+            "samples_by_reader": self._bundle_samples_by_reader(group),
+            "reader_quality": self._bundle_reader_quality(),
             "declared_single_subject": self._declared_single_subject_pairs(),
             "operator": operator,
             "models": self.model_registry_v3,
@@ -1609,6 +1614,125 @@ class RuntimeMixin:
             "versions": versions,
             "clock": self._clock,
         }
+
+    def _bundle_ha_events(self, group: EventGroup) -> dict[str, HAEvent]:
+        """The HA events behind a group's HA sub-events, keyed by event id.
+
+        A sub-event references its HA event only by id; the transition and
+        attribute delta live on the event itself.  Live entries in P5 carry
+        them; for a group reconstructed from storage (or evicted from P5's
+        bounded live set) the persisted ``ha_events_v3`` row is the fallback.
+        """
+        events: dict[str, HAEvent] = {}
+        engine = self.grouping_engine
+        if engine is not None:
+            try:
+                for event in engine.ha_events(group.group_id):
+                    events[event.event_id] = event
+            except Exception:  # noqa: BLE001 - a read failure must not kill inference
+                log.debug("live HA event lookup failed", exc_info=True)
+        for sub in group.sub_events:
+            ref = getattr(sub, "ref", None)
+            if getattr(ref, "kind", None) != "ha_event":
+                continue
+            event_id = str(ref.id)
+            if event_id in events:
+                continue
+            try:
+                event = self.ha_event_record(event_id)
+            except Exception:  # noqa: BLE001 - provenance is best-effort
+                event = None
+            if event is not None:
+                events[event_id] = event
+        return events
+
+    def _bundle_samples_by_reader(
+        self, group: EventGroup
+    ) -> dict[str, list[tuple[datetime, float | None]]]:
+        """P4 event-window samples (pre and post) per reader of this group.
+
+        The live :class:`WindowCollector` holds the pre-window ring samples and
+        the post-onset samples; a window already finalized by a tick or by a
+        previous publish keeps its post samples in the closed batch (and in
+        S16), while the pre-window is recovered from P2's ring over the
+        evidence window up to the group onset.  Samples are keyed by reader and
+        deduplicated by timestamp, never fabricated.
+        """
+        samples_by_reader: dict[str, list[tuple[datetime, float | None]]] = {}
+        refs: dict[str, str | None] = {}
+        for delta in group.reader_deltas:
+            ref = delta.evidence_ref
+            refs[delta.reader_id] = (
+                str(ref.id)
+                if ref is not None and getattr(ref, "kind", None) == "event_evidence"
+                else None
+            )
+        for reader, evidence_id in refs.items():
+            samples = self._window_samples_for(reader, evidence_id, group)
+            if samples:
+                samples_by_reader[reader] = samples
+        return samples_by_reader
+
+    def _window_samples_for(
+        self, reader: str, evidence_id: str | None, group: EventGroup
+    ) -> list[tuple[datetime, float | None]]:
+        collector = self.window_collector
+        live = collector.windows.get(reader)
+        if live is not None and (
+            evidence_id is None or live.evidence.evidence_id == evidence_id
+        ):
+            return _merge_window_samples(live.pre_samples, live.evidence.samples)
+        evidence = None
+        batch = collector.closed.get(reader)
+        if batch is not None and (
+            evidence_id is None or batch.evidence.evidence_id == evidence_id
+        ):
+            evidence = batch.evidence
+        if evidence is None and evidence_id is not None:
+            try:
+                evidence = self.db.repos.evidence.evidence(evidence_id)
+            except Exception:  # noqa: BLE001 - missing evidence is an honest gap
+                log.debug("event evidence lookup failed", exc_info=True)
+                evidence = None
+        if evidence is None:
+            return []
+        pre: list[tuple[datetime, float | None]] = []
+        try:
+            pre = [
+                (sample.observed_at, sample.active_power_w)
+                for sample in self.reader_state.window(
+                    reader, evidence.window_start, group.opened_at
+                )
+                if sample.observed_at < group.opened_at
+            ]
+        except Exception:  # noqa: BLE001 - the ring is bounded; no pre is possible
+            pre = []
+        return _merge_window_samples(pre, evidence.samples)
+
+    def _bundle_reader_quality(self) -> dict[str, float | None]:
+        """Per-reader quality score from the latest D3 quality report.
+
+        A reader absent from the report is omitted (absent stays ``None`` in
+        the confidence vector, never a fabricated score).
+        """
+        report = self.latest_quality
+        channels = getattr(report, "channels", None) or {}
+        scores: dict[str, float | None] = {}
+        if not isinstance(channels, Mapping):
+            return scores
+        for reader, info in channels.items():
+            if not isinstance(info, Mapping):
+                continue
+            raw = info.get("score")
+            if raw is None or isinstance(raw, bool):
+                continue
+            try:
+                value = float(raw)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(value):
+                scores[str(reader)] = min(1.0, max(0.0, value))
+        return scores
 
     def _ha_subjects(self, group: EventGroup) -> dict[str, tuple[tuple[str, str], ...]]:
         """Resolve each HA sub-event to the subjects its entity is linked to.
@@ -1624,14 +1748,12 @@ class RuntimeMixin:
         subjects.  The memo is local to the call, so a link edit between bundles
         is still observed.
         """
-        if self.grouping_engine is None:
-            return {}
         entities = getattr(getattr(self.db, "repos", None), "entities", None)
         if entities is None:
             return {}
         out: dict[str, tuple[tuple[str, str], ...]] = {}
         resolved: dict[tuple[str, Any], tuple[tuple[str, str], ...]] = {}
-        for event in self.grouping_engine.ha_events(group.group_id):
+        for event in self._bundle_ha_events(group).values():
             key = (event.entity_id, event.observed_at)
             subjects = resolved.get(key)
             if subjects is None:
@@ -1665,6 +1787,12 @@ class RuntimeMixin:
             bundle["clock"],
             ha_subjects=bundle.get("ha_subjects"),
             declared_single_subject=bundle.get("declared_single_subject", ()),
+            ha_events=bundle.get("ha_events"),
+            samples_by_reader=bundle.get("samples_by_reader"),
+            attrs=bundle.get("attrs"),
+            attrs_by_subject=bundle.get("attrs_by_subject"),
+            profiles=bundle.get("profiles"),
+            reader_quality=bundle.get("reader_quality"),
         )
 
     async def _event_loop(self) -> None:
@@ -4597,6 +4725,18 @@ _INFERRED_FINGERPRINTS_MAX = 4096
 
 def _group_key(group: EventGroup | None) -> str | None:
     return None if group is None else group.group_id
+
+
+def _merge_window_samples(
+    *groups: Sequence[tuple[datetime, float | None]],
+) -> list[tuple[datetime, float | None]]:
+    """Merge P4 window sample sequences, deduplicated by observed time."""
+    merged: dict[datetime, float | None] = {}
+    for samples in groups:
+        for sample in samples:
+            at, value = sample[0], sample[1]
+            merged[at] = None if value is None else float(value)
+    return sorted(merged.items(), key=lambda item: item[0])
 
 
 def _inference_fingerprint(group: EventGroup) -> tuple[Any, ...]:

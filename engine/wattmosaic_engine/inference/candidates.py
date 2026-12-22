@@ -33,6 +33,7 @@ from wattmosaic_engine.contracts import (
     CandidateHypothesis,
     CandidateSource,
     EventGroup,
+    HAEvent,
     SubEvent,
     SubEventKind,
 )
@@ -105,12 +106,20 @@ class _Acc:
     subject_id: str
     sources: list[CandidateSource] = field(default_factory=list)
     transitions: list[str] = field(default_factory=list)
+    attrs: dict[str, Any] = field(default_factory=dict)
 
-    def add(self, source: CandidateSource, transition: str | None = None) -> None:
+    def add(
+        self,
+        source: CandidateSource,
+        transition: str | None = None,
+        attrs: Mapping[str, Any] | None = None,
+    ) -> None:
         if source not in self.sources:
             self.sources.append(source)
         if transition is not None and transition not in self.transitions:
             self.transitions.append(transition)
+        if attrs and not self.attrs:
+            self.attrs = dict(attrs)
 
     @property
     def key(self) -> tuple[str, str]:
@@ -194,10 +203,20 @@ def _deepest_scope(reader: str, operator: ObservationOperator) -> str:
     return reader
 
 
+def _event_for(
+    sub: Any, ha_events: Mapping[str, HAEvent] | None
+) -> HAEvent | None:
+    """The HA event a sub-event references, when the caller supplied them."""
+    if ha_events is None or getattr(sub.ref, "kind", None) != "ha_event":
+        return None
+    return ha_events.get(str(sub.ref.id))
+
+
 def _source_ha(
     accs: dict[tuple[str, str], _Acc],
     group: EventGroup,
     ha_subjects: Mapping[str, Sequence[tuple[str, str]]] | None = None,
+    ha_events: Mapping[str, HAEvent] | None = None,
 ) -> None:
     """Source 1/2 — the subjects named by the group's HA sub-events.
 
@@ -209,26 +228,35 @@ def _source_ha(
     candidate (an opaque event id is never a device).  When it is ``None`` the
     legacy behaviour applies: the subject is parsed from the reference itself
     (``device:<id>``), which is how pure callers and replays name subjects.
+
+    ``ha_events`` (optional) maps event id to the HA event itself.  The state
+    transition and attribute delta live on the event, never on the reference,
+    so without it a runtime candidate has no transition to score against.
     """
     for sub in group.sub_events:
+        event = _event_for(sub, ha_events)
+        attrs = event.attributes_delta if event is not None else None
         if _kind(sub) == SubEventKind.HA_STATE.value:
-            source, transition = CandidateSource.HA_STATE, _transition(sub.ref)
+            transition = _transition(event) if event is not None else _transition(sub.ref)
+            source = CandidateSource.HA_STATE
         elif _kind(sub) == SubEventKind.HA_ATTRIBUTE.value:
             source, transition = CandidateSource.HA_ATTRIBUTE, None
         elif _kind(sub) == SubEventKind.PLUG_STEP.value:
             source, transition = CandidateSource.PLUG, None
         else:
             continue
+        if attrs is None and event is None:
+            attrs = getattr(sub.ref, "attributes_delta", None)
         ref_kind = getattr(sub.ref, "kind", None)
         if ha_subjects is not None and ref_kind == "ha_event":
             for subject in ha_subjects.get(str(sub.ref.id), ()):
                 acc = _acced(accs, (str(subject[0]), str(subject[1])))
                 if acc is not None:
-                    acc.add(source, transition)
+                    acc.add(source, transition, attrs)
             continue
         acc = _acced(accs, _subject(sub.ref))
         if acc is not None:
-            acc.add(source, transition)
+            acc.add(source, transition, attrs)
 
     for sub in group.sub_events:
         source = _ref_source(sub.ref)
@@ -283,6 +311,7 @@ def _source_profiles(
     affected: tuple[str, ...],
     operator: ObservationOperator,
     ha_subjects: Mapping[str, Sequence[tuple[str, str]]] | None = None,
+    ha_events: Mapping[str, HAEvent] | None = None,
 ) -> None:
     # Source 3 — subjects with a learned profile whose DeltaPrior fits ±3σ of
     # some affected reader's delta.  A declared prior always contributes a
@@ -305,14 +334,18 @@ def _source_profiles(
     seen: set[tuple[str, str]] = set()
     for sub in group.sub_events:
         keys = _sub_event_subjects(sub, ha_subjects)
+        event = _event_for(sub, ha_events)
         for key in keys:
             if key[0] not in {"device", "component"} or key in seen:
                 continue
             seen.add(key)
-            transition = _transition(sub.ref)
-            prior = models.transition_prior(
-                key[1], transition or "on", getattr(sub.ref, "attributes_delta", {}) or {}
+            transition = _transition(event) if event is not None else _transition(sub.ref)
+            attrs = (
+                event.attributes_delta
+                if event is not None
+                else (getattr(sub.ref, "attributes_delta", {}) or {})
             )
+            prior = models.transition_prior(key[1], transition or "on", attrs)
             if prior is None:
                 continue
             for reader in affected:
@@ -323,7 +356,7 @@ def _source_profiles(
                     continue
                 acc = _acced(accs, key)
                 if acc is not None:
-                    acc.add(CandidateSource.LEARNED_PROFILE, transition)
+                    acc.add(CandidateSource.LEARNED_PROFILE, transition, attrs)
 
     # Source 4 — prior mapping edges from any affected reader.
     for reader in affected:
@@ -427,7 +460,7 @@ def _prior_fit(
     if acc.subject_kind not in {"device", "component"}:
         return 0.0
     transition = acc.transitions[0] if acc.transitions else "on"
-    prior = models.transition_prior(acc.subject_id, transition, {})
+    prior = models.transition_prior(acc.subject_id, transition, acc.attrs)
     if prior is None:
         return 0.0
     deltas = [d.delta_w for d in group.reader_deltas if d.delta_w is not None]
@@ -489,6 +522,7 @@ def generate_candidates(
     pending_delayed: PendingDelayed | None = None,
     ring: Collection[SubEvent] | None = None,
     ha_subjects: Mapping[str, Sequence[tuple[str, str]]] | None = None,
+    ha_events: Mapping[str, HAEvent] | None = None,
 ) -> CandidateSet:
     """Generate, filter, rank and cap candidate hypotheses for ``group``.
 
@@ -501,15 +535,20 @@ def generate_candidates(
     affected = _affected_readers(group)
     accs: dict[tuple[str, str], _Acc] = {}
 
-    _source_ha(accs, group, ha_subjects)
+    _source_ha(accs, group, ha_subjects, ha_events)
     if ring:
         for sub in ring:
             if _kind(sub) == SubEventKind.HA_STATE.value:
                 acc = _acced(accs, _subject(sub.ref))
                 if acc is not None:
-                    acc.add(CandidateSource.HA_STATE, _transition(sub.ref))
+                    event = _event_for(sub, ha_events)
+                    transition = (
+                        _transition(event) if event is not None else _transition(sub.ref)
+                    )
+                    acc.add(CandidateSource.HA_STATE, transition)
     _source_profiles(
-        accs, group, models, unknown_profiles or {}, mapping, affected, operator, ha_subjects
+        accs, group, models, unknown_profiles or {}, mapping, affected, operator,
+        ha_subjects, ha_events,
     )
     _source_pending(accs, group, pending_delayed)
     _source_groups(accs, groups)

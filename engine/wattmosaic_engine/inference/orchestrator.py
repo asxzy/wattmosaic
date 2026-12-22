@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Collection, Mapping, Sequence
+from datetime import datetime
 from types import MappingProxyType
 from typing import Any
 
@@ -32,6 +33,7 @@ from wattmosaic_engine.contracts import (
     DeltaPrior,
     EventGroup,
     EventGroupStatus,
+    HAEvent,
     IdentifiabilityStatus,
     InferenceMethod,
     JointInferenceResult,
@@ -53,7 +55,12 @@ from wattmosaic_engine.runtime.interfaces import (
 )
 
 from .candidates import generate_candidates
-from .estimates import DirectReading, EstimateInputs, assemble_status_estimates
+from .estimates import (
+    DirectReading,
+    EstimateInputs,
+    assemble_status_estimates,
+    contributing_readers,
+)
 from .evidence import EvidenceInputs, score_and_record
 from .identifiability import (
     GroupIdentifiability,
@@ -216,14 +223,21 @@ def _unknown_priors(
 
 
 def _model_priors_delta(
-    models: ModelSetView, candidates: Sequence[Any]
+    models: ModelSetView,
+    candidates: Sequence[Any],
+    attrs_by_subject: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, DeltaPrior]:
     priors: dict[str, DeltaPrior] = {}
     for candidate in candidates:
         if _name(candidate.subject_kind) not in ("device", "component"):
             continue
+        attrs = (
+            attrs_by_subject.get(candidate.subject_id, {})
+            if attrs_by_subject is not None
+            else {}
+        )
         prior = models.transition_prior(
-            candidate.subject_id, candidate.transition or "on", {}
+            candidate.subject_id, candidate.transition or "on", attrs
         )
         if prior is not None:
             priors[candidate.subject_id] = prior
@@ -356,6 +370,12 @@ def infer_group(
     *,
     ha_subjects: Mapping[str, Sequence[tuple[str, str]]] | None = None,
     declared_single_subject: Collection[tuple[str, str]] = (),
+    ha_events: Mapping[str, HAEvent] | None = None,
+    samples_by_reader: Mapping[str, Sequence[tuple[datetime, float | None]]] | None = None,
+    attrs: Mapping[str, Any] | None = None,
+    attrs_by_subject: Mapping[str, Mapping[str, Any]] | None = None,
+    profiles: Mapping[str, Any] | None = None,
+    reader_quality: Mapping[str, float | None] | None = None,
 ) -> JointInferenceResult:
     """Compose I1→I2→I3→I4→I5→I6 for one event group (pure).
 
@@ -372,12 +392,31 @@ def infer_group(
     SINGLE_SUBJECT scope naming that subject (DEC-05).  Without it, no reading
     is treated as a DIRECT one — a one-subject circuit CT is ESTIMATED or a
     group/unknown, never MEASURED (HB §8.5).
+
+    ``ha_events`` maps each HA sub-event's event id to the immutable
+    :class:`HAEvent` itself: the state transition and attribute delta live on
+    the event, never on the opaque sub-event reference.  ``samples_by_reader``
+    is P4's event-window evidence (pre and post samples) per reader, which I2
+    scores the temporal response against.  ``attrs_by_subject`` /
+    ``profiles`` / ``reader_quality`` are optional per-subject/reader
+    declarations; when ``attrs_by_subject`` is omitted it is derived from the
+    HA events linked to each subject.  All are pure values, so the call stays
+    deterministic and replayable.
     """
     at = clock()
 
+    resolved_attrs = _attrs_by_subject(
+        group, ha_subjects, ha_events, attrs_by_subject
+    )
+
     # -- I1: candidate generation (mapping reconstructed from the operator) -- #
     candidate_set = generate_candidates(
-        group, operator, models, _OperatorMapping(operator), ha_subjects=ha_subjects
+        group,
+        operator,
+        models,
+        _OperatorMapping(operator),
+        ha_subjects=ha_subjects,
+        ha_events=ha_events,
     )
     candidates = [
         candidate
@@ -386,7 +425,16 @@ def infer_group(
     ]
 
     # -- I2: evidence terms A-H + temporal fit as a solve penalty ------------ #
-    evidence_inputs = EvidenceInputs(group=group, operator=operator, models=models)
+    evidence_inputs = EvidenceInputs(
+        group=group,
+        operator=operator,
+        models=models,
+        samples_by_reader=samples_by_reader,
+        attrs=attrs,
+        profiles=profiles,
+        ha_events=ha_events,
+        attrs_by_subject=resolved_attrs,
+    )
     scored, evidence = score_and_record(list(candidates), evidence_inputs)
     scored = [
         candidate.model_copy(
@@ -422,7 +470,7 @@ def infer_group(
         delta_y,
         sigma,
         scored,
-        _model_priors_delta(models, scored),
+        _model_priors_delta(models, scored, resolved_attrs),
         _unknown_priors(residual, scopes, at),
         mode="delta",
     )
@@ -477,6 +525,7 @@ def infer_group(
         if value is not None
     }
     direct = _group_direct_readings(group, operator, declared_single_subject)
+    ages_by_reader = _sample_ages(samples_by_reader, at)
     devices, group_estimates = assemble_status_estimates(
         EstimateInputs(
             report=report,
@@ -488,10 +537,12 @@ def infer_group(
             method=InferenceMethod.JOINT_DELTA,
             direct=direct,
             model_levels=_model_levels(models, report.subject_ids, at),
-            reader_quality={
-                meta.reader_id: ({} if meta.sigma_w is None else {"quality": 1.0})
-                for meta in operator.rows
-            },
+            reader_quality=_subject_reader_quality(
+                report.subject_ids, operator, direct, reader_quality
+            ),
+            ages_s=_subject_ages(
+                report.subject_ids, operator, direct, ages_by_reader
+            ),
             events=[
                 sub.ref for sub in group.sub_events if _name(sub.kind) == "ha_state"
             ],
@@ -529,6 +580,121 @@ def infer_group(
         versions=versions,
         computed_at=at,
     )
+
+
+def _attrs_by_subject(
+    group: EventGroup,
+    ha_subjects: Mapping[str, Sequence[tuple[str, str]]] | None,
+    ha_events: Mapping[str, HAEvent] | None,
+    supplied: Mapping[str, Mapping[str, Any]] | None,
+) -> dict[str, dict[str, Any]]:
+    """Resolve the HA attribute delta of each subject named by this group.
+
+    A caller may supply the mapping explicitly; otherwise each HA sub-event's
+    event supplies its ``attributes_delta`` to the subjects its entity is
+    linked to (DEC-08).  A subject keeps the first non-empty delta so a
+    repeated HA event does not overwrite the transition that opened it.
+    """
+    if supplied is not None:
+        return {str(k): dict(v) for k, v in supplied.items()}
+    resolved: dict[str, dict[str, Any]] = {}
+    if not ha_events:
+        return resolved
+    for sub in group.sub_events:
+        if _name(sub.kind) not in {"ha_state", "ha_attribute"}:
+            continue
+        ref = sub.ref
+        if getattr(ref, "kind", None) != "ha_event":
+            continue
+        event = ha_events.get(str(ref.id))
+        if event is None:
+            continue
+        attrs = dict(event.attributes_delta or {})
+        subjects: Sequence[tuple[str, str]] = ()
+        if ha_subjects is not None:
+            subjects = ha_subjects.get(str(ref.id), ())
+        for _kind, subject_id in subjects:
+            sid = str(subject_id)
+            if attrs and not resolved.get(sid):
+                resolved[sid] = attrs
+            else:
+                resolved.setdefault(sid, {})
+    return resolved
+
+
+def _sample_ages(
+    samples_by_reader: Mapping[str, Sequence[tuple[datetime, float | None]]] | None,
+    at: datetime,
+) -> dict[str, float]:
+    """Age in seconds of each reader's newest event-window sample at ``at``."""
+    ages: dict[str, float] = {}
+    if not samples_by_reader:
+        return ages
+    for reader, samples in samples_by_reader.items():
+        newest: datetime | None = None
+        for sample in samples:
+            if not sample:
+                continue
+            stamp = sample[0]
+            if newest is None or stamp > newest:
+                newest = stamp
+        if newest is None:
+            continue
+        try:
+            ages[str(reader)] = max(0.0, (at - newest).total_seconds())
+        except TypeError:
+            continue
+    return ages
+
+
+def _subject_reader_quality(
+    subject_ids: Sequence[str],
+    operator: ObservationOperator,
+    direct: Mapping[str, DirectReading],
+    reader_quality: Mapping[str, float | None] | None,
+) -> dict[str, dict[str, float | None]]:
+    """Per-subject ``{reader_id: quality}`` for the readers that carry it."""
+    if not reader_quality:
+        return {}
+    out: dict[str, dict[str, float | None]] = {}
+    for subject_id in subject_ids:
+        direct_reading = direct.get(subject_id)
+        readers = (
+            (direct_reading.reader_id,)
+            if direct_reading is not None
+            else contributing_readers(operator, subject_id)
+        )
+        scores = {
+            reader: reader_quality.get(reader)
+            for reader in readers
+            if reader_quality.get(reader) is not None
+        }
+        if scores:
+            out[subject_id] = scores
+    return out
+
+
+def _subject_ages(
+    subject_ids: Sequence[str],
+    operator: ObservationOperator,
+    direct: Mapping[str, DirectReading],
+    ages_by_reader: Mapping[str, float],
+) -> dict[str, float]:
+    """Per-subject age of its newest contributing reading (seconds)."""
+    if not ages_by_reader:
+        return {}
+    out: dict[str, float] = {}
+    for subject_id in subject_ids:
+        direct_reading = direct.get(subject_id)
+        readers = (
+            (direct_reading.reader_id,)
+            if direct_reading is not None
+            else contributing_readers(operator, subject_id)
+        )
+        ages = [ages_by_reader[reader] for reader in readers if reader in ages_by_reader]
+        if ages:
+            out[subject_id] = min(ages)
+    return out
 
 
 def _group_direct_readings(
