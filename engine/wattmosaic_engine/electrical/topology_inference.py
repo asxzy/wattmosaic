@@ -3325,17 +3325,41 @@ def infer_topology(
             )
         )
     edges.extend(detect_same_conductor(aligned, at=now))
+    # E6 §4 / §6: co-sampled readers are the legs of a balanced 240 V pair, not
+    # one conductor measured twice.  The aligned grid is forward-filled, so its
+    # columns are not the readers' own sample instants: the check uses each
+    # reader's real timestamps, never the grid indices.  It applies to both
+    # duplicate detectors (the coarse nesting port and the affine-copy one).
+    stamps = {
+        reader: [point[0].timestamp() for point in points]
+        for reader, points in series.items()
+    }
+
+    def _cosampled(a: str, b: str) -> bool:
+        return co_sampled(stamps.get(a, ()), stamps.get(b, ()))
+
+    edges = [
+        edge
+        for edge in edges
+        if _relation(edge.relation) != _SAME_CONDUCTOR
+        or not _cosampled(edge.source_endpoint_id, edge.target_endpoint_id)
+    ]
     # E6 §4: also infer SAME_CONDUCTOR from non-co-sampled affine copies.
-    # A declaration always wins: refuse an inferred edge for an already declared
-    # pair in either direction.
-    declared_pairs = {
+    # A declaration always wins: refuse an inferred edge for a pair already
+    # carrying a SAME_CONDUCTOR edge (user or the coarse detector).
+    taken_pairs = {
         frozenset((e.source_endpoint_id, e.target_endpoint_id))
         for e in edges
         if _relation(e.relation) == _SAME_CONDUCTOR
     }
     for edge in detect_inferred_duplicates(aligned, at=now):
-        if frozenset((edge.source_endpoint_id, edge.target_endpoint_id)) not in declared_pairs:
-            edges.append(edge)
+        pair = frozenset((edge.source_endpoint_id, edge.target_endpoint_id))
+        if pair in taken_pairs:
+            continue
+        if _cosampled(edge.source_endpoint_id, edge.target_endpoint_id):
+            continue
+        taken_pairs.add(pair)
+        edges.append(edge)
 
     view = TopologyInferenceView(
         edges=tuple(edges),

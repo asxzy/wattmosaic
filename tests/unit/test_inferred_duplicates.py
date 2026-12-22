@@ -139,3 +139,64 @@ def test_timestamp_bucketing_counts_a_full_day_of_samples() -> None:
         timestamps={"main": short_stamps, "copy": short_copy},
     )
     assert short == []
+
+
+def _observation_records(series: dict[str, list[float]], offsets: dict[str, float]) -> list[dict]:
+    """HB §17-shaped observation records: one sample per reader per minute."""
+    from datetime import UTC, datetime, timedelta
+
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    length = len(next(iter(series.values())))
+    records = []
+    for index in range(length):
+        stamp = start + timedelta(seconds=60 * index)
+        samples = {
+            reader: {
+                "value_w": float(values[index]),
+                "state_timestamp": (stamp + timedelta(seconds=offsets.get(reader, 0.0))).isoformat(),
+            }
+            for reader, values in series.items()
+        }
+        records.append({"timestamp": stamp.isoformat(), "reader_samples": samples})
+    return records
+
+
+def _same_conductor_pairs(view: object) -> set[frozenset[str]]:
+    return {
+        frozenset((edge.source_endpoint_id, edge.target_endpoint_id))
+        for edge in view.edges  # type: ignore[attr-defined]
+        if str(getattr(edge.relation, "value", edge.relation)) == "same_conductor"
+    }
+
+
+def test_legacy_infer_topology_never_calls_cosampled_legs_a_duplicate() -> None:
+    """E6 §4/§6: two legs of one monitor publish together and are not a copy.
+
+    Regression: ``infer_topology`` ran the duplicate detectors on the aligned
+    (forward-filled) grid with no timestamps, so a balanced 240 V pair -- an
+    exact affine copy of itself -- was reported as SAME_CONDUCTOR.
+    """
+    from wattmosaic_engine.electrical.topology_inference import infer_topology
+
+    rng = np.random.default_rng(3)
+    n = 1440
+    base = (300 + 100 * np.sin(np.arange(n) / 30.0) + rng.normal(0, 2, n)).tolist()
+    legs = [0.95 * x + 100 for x in base]
+    view = infer_topology(
+        _observation_records({"meter_l1": base, "meter_l2": legs}, {"meter_l1": 0.0, "meter_l2": 1.0})
+    )
+    assert _same_conductor_pairs(view) == frozenset()
+
+
+def test_legacy_infer_topology_keeps_a_non_cosampled_affine_copy() -> None:
+    """A second monitor on the same conductor is a real duplicate (E6 §4)."""
+    from wattmosaic_engine.electrical.topology_inference import infer_topology
+
+    rng = np.random.default_rng(3)
+    n = 1440
+    base = (300 + 100 * np.sin(np.arange(n) / 30.0) + rng.normal(0, 2, n)).tolist()
+    copy = [0.95 * x + 100 for x in base]
+    view = infer_topology(
+        _observation_records({"main": base, "copy": copy}, {"main": 0.0, "copy": 37.0})
+    )
+    assert _same_conductor_pairs(view) == {frozenset(("copy", "main"))}

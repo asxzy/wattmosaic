@@ -213,3 +213,64 @@ def test_version_edges_lifecycle_filter_unchanged(core: EngineCore) -> None:
     payload = core.topology_v3(lifecycles=["structural"])
     version_edges = [e for e in payload["edges"] if e["in_version"]]
     assert [e["edge_id"] for e in version_edges] == ["v1"]
+
+
+def test_inferred_same_conductor_carries_its_affine_fit(core: EngineCore) -> None:
+    """E6 §4: the inferred duplicate exposes its fitted slope/offset/correlation.
+
+    Regression: ``evidence_detail`` was filled for CONTAINS rows only, so the
+    panel could show a duplicate suggestion but never the affine fit the spec
+    requires on that edge.
+    """
+    repo = core.db.repos.topology_v3
+    version_edge = _version_edge("v1", "ct_main", "ct_a")
+    duplicate = TopologyEdgeV3(
+        edge_id="te-inf-same::copy::main",
+        relation=RelationType.SAME_CONDUCTOR,
+        source_endpoint_id="copy",
+        target_endpoint_id="main",
+        lifecycle=TopologyEdgeState.PROVISIONAL,
+        declared_by="inference",
+        evidence=EdgeEvidence(support=3, independent_causes=2),
+        valid_from=T0,
+        pinned=False,
+    )
+    repo.upsert_edge(version_edge)
+    repo.upsert_edge(duplicate)
+    _promote(core, [version_edge])
+    core._t5_inferred_duplicate_details = {  # noqa: SLF001
+        ("copy", "main"): {"slope": 0.95, "offset": 100.0, "correlation": 0.992}
+    }
+
+    row = {e["edge_id"]: e for e in core.topology_v3()["edges"]}["te-inf-same::copy::main"]
+    assert row["evidence_detail"] == {"slope": 0.95, "offset": 100.0, "correlation": 0.992}
+
+    # A pair stored in the opposite direction still gets its fit.
+    core._t5_inferred_duplicate_details = {  # noqa: SLF001
+        ("main", "copy"): {"slope": 0.95, "offset": 100.0, "correlation": 0.992}
+    }
+    row = {e["edge_id"]: e for e in core.topology_v3()["edges"]}["te-inf-same::copy::main"]
+    assert row["evidence_detail"] == {"slope": 0.95, "offset": 100.0, "correlation": 0.992}
+
+
+def test_same_conductor_without_a_fit_reports_absent_not_zero(core: EngineCore) -> None:
+    """Absent is ``None`` (HB §18): no analysis yet must not invent a slope of 0."""
+    repo = core.db.repos.topology_v3
+    version_edge = _version_edge("v1", "ct_main", "ct_a")
+    duplicate = TopologyEdgeV3(
+        edge_id="te-inf-same::copy::main",
+        relation=RelationType.SAME_CONDUCTOR,
+        source_endpoint_id="copy",
+        target_endpoint_id="main",
+        lifecycle=TopologyEdgeState.PROVISIONAL,
+        declared_by="inference",
+        evidence=EdgeEvidence(support=3, independent_causes=2),
+        valid_from=T0,
+        pinned=False,
+    )
+    repo.upsert_edge(version_edge)
+    repo.upsert_edge(duplicate)
+    _promote(core, [version_edge])
+
+    row = {e["edge_id"]: e for e in core.topology_v3()["edges"]}["te-inf-same::copy::main"]
+    assert row["evidence_detail"] is None
