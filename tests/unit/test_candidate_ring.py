@@ -1,8 +1,10 @@
-"""P1 — bounded in-memory ring of HA events (DEC-17).
+"""P1 — bounded in-memory ring of HA events (DEC-17, amended).
 
-Events of unlinked entities are held for grouping/candidate generation, never
-persisted.  The ring is bounded by both count (10 000) and age (30 min),
-whichever is smaller, and offers ``window(since, until)`` and ``by_context(id)``.
+Events of unlinked entities are held for grouping/candidate generation; the
+ring itself never persists anything (the runtime persists emitted events
+eagerly in ``ha_events_v3``).  The ring is bounded by both count (10 000) and
+age (30 min), whichever is smaller, and offers ``window(since, until)`` and
+``by_context(id)``.
 """
 
 from __future__ import annotations
@@ -105,7 +107,7 @@ def test_explicit_now_drives_eviction() -> None:
 
 
 def test_ring_is_in_memory_only() -> None:
-    """Nothing is persisted from the ring (DEC-17): it holds objects only."""
+    """Nothing is persisted *by the ring*: it holds objects only."""
     ring = CandidateRing(capacity=2)
     assert not hasattr(ring, "db")
     assert not hasattr(ring, "connection")

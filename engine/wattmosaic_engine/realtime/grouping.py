@@ -6,8 +6,9 @@ sub-event:
 
 * reader steps (:class:`~wattmosaic_engine.contracts.MeasurementEvent`, via their
   immutable P4 :class:`~wattmosaic_engine.contracts.EventEvidence`);
-* HA events (:class:`~wattmosaic_engine.contracts.HAEvent`), including ring-held
-  unlinked events (DEC-17 — persisted only once their group becomes evidence);
+* HA events (:class:`~wattmosaic_engine.contracts.HAEvent`), linked or
+  unlinked (the runtime persists every emitted HA event eagerly; the candidate
+  ring still holds unlinked events for grouping and candidate generation);
 * smart-plug steps (a reader step carrying ``PLUG_STEP`` provenance).
 
 Each sub-event keeps its **own** timestamp; two transitions of one entity are
@@ -26,9 +27,17 @@ these holds:
 Lifecycle and timers are driven by the injected clock (no wall clock, no DB
 inside the pure helpers).  ``on_ready(group)`` fires at MATCHING and
 ``on_revised(group)`` fires when a late sub-event creates a revision after
-PROVISIONAL/CONFIRMED.  Every revision (including the first) is persisted
-through S16 ``put_group_revision``; when a group first becomes evidence the
-ring-held unlinked HA events it references are persisted too (DEC-17).
+PROVISIONAL/CONFIRMED.  ``on_ha_group(group)`` fires once when a group holds HA
+changes but no reader delta (and once more when it closes UNRESOLVED), so an
+HA-only event still gets an explicit interpretation record (HB §18).
+
+Every revision (including the first) is persisted through S16
+``put_group_revision``.  A revision is immutable, so when a group's membership
+grows the new content is appended as ``revision + 1``.  To keep a dense group's
+cost bounded those appends are coalesced: a dirty group is re-persisted after
+``persist_coalesce_s``, doubling per flush up to ``persist_max_interval_s``, and
+always on close.  The ring-held unlinked HA events a published revision
+references are offered again on write (idempotent and batched).
 
 Production code never imports :mod:`wattmosaic_engine.runtime.fakes`.  The
 :class:`TopologyView` used for co-movement is the only topology dependency;
@@ -72,6 +81,8 @@ from .step_matching import (
 __all__ = [
     "STRUCTURAL_LIFECYCLES",
     "DEFAULT_CONTEXT_MAX_SPREAD_S",
+    "DEFAULT_PERSIST_COALESCE_S",
+    "DEFAULT_PERSIST_MAX_INTERVAL_S",
     "DEFAULT_QUIET_S",
     "DEFAULT_TOLERANCE_S",
     "AMBIGUOUS_REASON",
@@ -104,6 +115,14 @@ DEFAULT_RETAIN_CLOSED_S = 3600.0
 #: Longest span of one group from its first sub-event (seconds).  Covers the
 #: default 120 s post-window plus the reader cadence; see ``_within_span``.
 DEFAULT_MAX_SPAN_S = 180.0
+#: A group whose membership grew is re-persisted after at most this delay, so a
+#: member that joined an open group reaches ``event_groups`` in seconds rather
+#: than at the next close (the live install's group revision trailed its ON
+#: event by ~1 m 45 s).  The delay doubles per re-persist up to
+#: ``persist_max_interval_s``, which keeps a dense group's re-serialisation
+#: logarithmic in time instead of quadratic in members.
+DEFAULT_PERSIST_COALESCE_S = 2.0
+DEFAULT_PERSIST_MAX_INTERVAL_S = 60.0
 
 GroupSink = Callable[[EventGroup], None]
 GroupPersistence = Callable[[EventGroup], None]
@@ -141,6 +160,11 @@ class GroupConfig:
     quiet_s: float = DEFAULT_QUIET_S
     retain_closed_s: float = DEFAULT_RETAIN_CLOSED_S
     max_span_s: float = DEFAULT_MAX_SPAN_S
+    #: Delay before a grown group's new revision is written (see
+    #: ``DEFAULT_PERSIST_COALESCE_S``), doubling up to
+    #: ``persist_max_interval_s``.  ``0`` persists on every join.
+    persist_coalesce_s: float = DEFAULT_PERSIST_COALESCE_S
+    persist_max_interval_s: float = DEFAULT_PERSIST_MAX_INTERVAL_S
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "context_max_spread_s", _seconds(self.context_max_spread_s, "context_max_spread_s"))
@@ -148,6 +172,14 @@ class GroupConfig:
         object.__setattr__(self, "quiet_s", _seconds(self.quiet_s, "quiet_s"))
         object.__setattr__(self, "retain_closed_s", _seconds(self.retain_closed_s, "retain_closed_s"))
         object.__setattr__(self, "max_span_s", _seconds(self.max_span_s, "max_span_s"))
+        object.__setattr__(
+            self, "persist_coalesce_s", _seconds(self.persist_coalesce_s, "persist_coalesce_s")
+        )
+        object.__setattr__(
+            self,
+            "persist_max_interval_s",
+            _seconds(self.persist_max_interval_s, "persist_max_interval_s"),
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -618,13 +650,21 @@ class GroupingEngine:
         A :class:`TopologyView` for co-movement (K08 fake in tests, T1 in
         production).
     ring:
-        Optional P1 candidate ring.  Ring-held *unlinked* HA events that join a
-        group are persisted when that group first becomes evidence (DEC-17).
+        Optional P1 candidate ring.  The runtime persists every emitted HA
+        event eagerly; the ring keeps recent unlinked events available for
+        grouping and candidate generation.
     persist_ha_event:
-        Optional sink for those unlinked events (e.g. S16 ``put_ha_event``).
+        Optional sink for the ring-held events a persisted revision references
+        (an idempotent batched safety net; e.g. S16 ``put_ha_events``).
     on_ready / on_revised:
         Callbacks; ``on_ready`` fires once at MATCHING, ``on_revised`` fires with
         each REVISED group after PROVISIONAL/CONFIRMED.
+    on_ha_group:
+        Callback for a group that holds HA changes but no reader delta.  Such a
+        group is never "ready" for a numeric solve (``on_ready`` would claim
+        watts it does not have), yet it still needs an interpretation record:
+        HB §18's honest outcome is an explicit null/group, not silence.  Fired
+        once when the group forms and once when it closes.
     config:
         Grouping tunables (spread / tolerance / quiet period).
     """
@@ -639,6 +679,7 @@ class GroupingEngine:
         persist_ha_event: HAPersistence | None = None,
         on_ready: GroupSink | None = None,
         on_revised: GroupSink | None = None,
+        on_ha_group: GroupSink | None = None,
         config: GroupConfig | None = None,
         put_group_revision: GroupPersistence | None = None,
         step_matcher: StepMatcher | None = None,
@@ -651,6 +692,7 @@ class GroupingEngine:
         self.persist_ha_event = persist_ha_event
         self.on_ready = on_ready
         self.on_revised = on_revised
+        self.on_ha_group = on_ha_group
         self.config = config or GroupConfig()
         self.step_matcher = step_matcher
         self._entries: dict[str, _Entry] = {}
@@ -664,6 +706,18 @@ class GroupingEngine:
         #: Content each stored revision froze; a change means a new revision.
         self._content: dict[tuple[str, int], tuple[Any, ...]] = {}
         self._latest_revision: dict[str, int] = {}
+        #: Groups whose content grew after its current revision was stored and
+        #: whose next revision is not written yet: ``group_id -> (due_at,
+        #: interval_s)``.  A dense group's re-serialisation is O(members), so
+        #: persisting on every join made the cost quadratic; joins coalesce
+        #: into the pending write (never moving its deadline out), the interval
+        #: doubles per write up to ``persist_max_interval_s`` and a close always
+        #: flushes.
+        self._dirty: dict[str, tuple[datetime, float]] = {}
+        #: Backoff state of a previously dirty group: ``group_id ->
+        #: (next_interval_s, last_write_at)``.  A quiet group resets to the base
+        #: coalescing delay, so an isolated later change is still prompt.
+        self._persist_backoff: dict[str, tuple[float, datetime]] = {}
         self._update_lifecycle = getattr(repository, "update_group_lifecycle", None)
         # ``_persisted`` starts empty on every process start, but group ids are
         # content-derived: a restart that replays HA states or backfills history
@@ -702,6 +756,101 @@ class GroupingEngine:
             ),
         )
 
+    def _coalesce_interval(self, group_id: str, now: datetime) -> float:
+        """Coalescing delay for the next growth of ``group_id``."""
+        base = self.config.persist_coalesce_s
+        if base <= 0.0:
+            return 0.0
+        cap = max(base, self.config.persist_max_interval_s)
+        state = self._persist_backoff.get(group_id)
+        if state is None:
+            return base
+        interval, last_write = state
+        if now - last_write >= timedelta(seconds=cap):
+            # The group has been quiet long enough: an isolated new change
+            # must be persisted promptly again, not at the old burst backoff.
+            self._persist_backoff.pop(group_id, None)
+            return base
+        return min(max(interval, base), cap)
+
+    def _mark_dirty(self, group: EventGroup, now: datetime) -> None:
+        """Note ``group`` needs its grown content written soon (coalesced)."""
+        now = _aware(now)
+        group_id = group.group_id
+        if group_id in self._dirty:
+            # Already scheduled: more joins coalesce into that pending write.
+            # Never push its deadline out -- a burst of joins must not delay
+            # the first flushed revision towards ``persist_max_interval_s``.
+            return
+        interval = self._coalesce_interval(group_id, now)
+        self._dirty[group_id] = (now + timedelta(seconds=interval), interval)
+
+    def _flush_entry(self, entry: _Entry, now: datetime, *, force: bool = False) -> EventGroup | None:
+        """Write a dirty group's grown content once its coalescing delay elapsed."""
+        now = _aware(now)
+        group_id = entry.group.group_id
+        marker = self._dirty.get(group_id)
+        if marker is None:
+            return None
+        due, interval = marker
+        if not force and now < due:
+            return None
+        if self._content_key(entry.group) == self._content.get(
+            (group_id, entry.group.revision)
+        ):
+            # The stored revision already freezes this content (e.g. only the
+            # lifecycle moved): the lifecycle path writes it; nothing to flush.
+            self._dirty.pop(group_id, None)
+            self._persist_backoff.pop(group_id, None)
+            return None
+        self._dirty.pop(group_id, None)
+        before = entry.group.revision
+        entry.group = self._persist(entry.group)
+        base = self.config.persist_coalesce_s
+        if base > 0.0 and entry.group.revision != before:
+            cap = max(base, self.config.persist_max_interval_s)
+            self._persist_backoff[group_id] = (
+                min(max(interval, base) * 2.0, cap),
+                now,
+            )
+        if entry.group.revision != before:
+            # The revision number itself is part of the published content, so
+            # the event loop must hear about the new revision too.
+            if entry.group.status == EventGroupStatus.REVISED:
+                if self.on_revised is not None:
+                    self.on_revised(entry.group)
+            else:
+                self._refresh_ready(entry)
+        return entry.group
+
+    def _flush_dirty(self, now: datetime) -> None:
+        """Flush every grown group whose coalescing delay elapsed."""
+        for group_id in list(self._dirty):
+            entry = self._entries.get(group_id)
+            if entry is None:
+                self._dirty.pop(group_id, None)
+                continue
+            self._flush_entry(entry, now)
+
+    def _note_growth(self, entry: _Entry, now: datetime) -> None:
+        """Mark a stored group whose content grew for a coalesced re-persist.
+
+        Never compares the content here: the content key is O(members), and this
+        runs on every join (a dense group made that quadratic).  ``_flush_entry``
+        compares once when the coalescing delay is due.
+        """
+        if (entry.group.group_id, entry.group.revision) not in self._persisted:
+            return
+        self._mark_dirty(entry.group, now)
+
+    def flush_dirty(self, now: datetime, *, force: bool = False) -> None:
+        """Write grown groups whose coalescing delay elapsed (or all if forced)."""
+        if force:
+            for entry in list(self._entries.values()):
+                self._flush_entry(entry, now, force=True)
+            return
+        self._flush_dirty(now)
+
     def _persist(self, group: EventGroup) -> EventGroup:
         """Write ``group`` append-only and return the revision that now stands.
 
@@ -725,6 +874,9 @@ class GroupingEngine:
             if self._lifecycle.get(key) != lifecycle and self._update_lifecycle is not None:
                 self._update_lifecycle(group)
                 self._lifecycle[key] = lifecycle
+            # Any dirty marker on this key is already frozen by the stored row
+            # (the content branch above would have bumped the revision).
+            self._dirty.pop(group.group_id, None)
             return group
         if self._has_revision is not None and self._has_revision(*key):
             # Re-derived after a restart: the stored revision stays the audit
@@ -737,6 +889,7 @@ class GroupingEngine:
             if self._update_lifecycle is not None:
                 self._update_lifecycle(group)
             self._lifecycle[key] = lifecycle
+            self._dirty.pop(group.group_id, None)
             return group
         self._put_group(group)
         self._persisted.add(key)
@@ -745,9 +898,9 @@ class GroupingEngine:
             self._latest_revision.get(group.group_id, 0), group.revision
         )
         self._lifecycle[key] = lifecycle
-        # DEC-17: when a group first becomes evidence, persist the ring-held
-        # unlinked HA events it references (linked events are persisted by the
-        # runtime as soon as grouping accepts them).
+        self._dirty.pop(group.group_id, None)
+        # Every emitted HA event is persisted eagerly by the runtime; this
+        # re-offer is an idempotent batched safety net for ring-held events.
         if self.ring is not None and self.persist_ha_event is not None:
             referenced = {sub.ref.id for sub in group.sub_events if sub.ref.kind == "ha_event"}
             if referenced:
@@ -1230,7 +1383,14 @@ class GroupingEngine:
                 )
             self._attach_candidates(target, _aware(event.observed_at))
             target.last_activity = now
-            self._refresh_ready(target)
+            # Order matters: a due coalesced flush publishes its own new
+            # revision (once, after the write), so refresh only when no flush
+            # happened to avoid queueing the same group twice.
+            before = target.group.revision
+            self._note_growth(target, now)
+            flushed = self._flush_entry(target, now)
+            if flushed is None or flushed.revision == before:
+                self._refresh_ready(target)
             return target.group
 
         group = form_groups(
@@ -1252,6 +1412,11 @@ class GroupingEngine:
             )
             if self.on_ready is not None:
                 self.on_ready(entry.group)
+        elif self.on_ha_group is not None:
+            # An HA-only group has no numeric solve to wait for, but HB §18
+            # requires an explicit outcome; deliver it once at formation (and
+            # once at close) rather than once per joining member.
+            self.on_ha_group(entry.group)
         return entry.group
 
     def _journal_entry_for(
@@ -1509,7 +1674,11 @@ class GroupingEngine:
             if self.on_ready is not None:
                 self.on_ready(entry.group)
         elif target is not None:
-            self._refresh_ready(entry)
+            before = entry.group.revision
+            self._note_growth(entry, now)
+            flushed = self._flush_entry(entry, now)
+            if flushed is None or flushed.revision == before:
+                self._refresh_ready(entry)
 
         # A fully-explained group with all windows closed and quiet becomes
         # CONFIRMED (DEC-14/§12.3).  HA-only groups stay DETECTED.
@@ -1725,6 +1894,9 @@ class GroupingEngine:
         for entry in self._entries.values():
             if not self._joinable(entry) or entry.group.versions == versions:
                 continue
+            # Write any coalesced growth first: the close is a lifecycle move of
+            # the stored revision, so the content it finalizes must be on disk.
+            self._flush_entry(entry, now, force=True)
             status = (
                 EventGroupStatus.CONFIRMED
                 if entry.group.reader_deltas
@@ -1736,12 +1908,19 @@ class GroupingEngine:
             )
             entry.terminal = True
             closed.append(entry.group)
+            if (
+                status == EventGroupStatus.UNRESOLVED
+                and not entry.group.reader_deltas
+                and self.on_ha_group is not None
+            ):
+                self.on_ha_group(entry.group)
         return closed
 
     # -- clock-driven lifecycle -------------------------------------------- #
     def tick(self, now: datetime) -> list[EventGroup]:
-        """Advance the injected clock: close quiet windows, resolve unknowns."""
+        """Advance the injected clock: flush grown groups, close quiet ones."""
         now = _aware(now)
+        self._flush_dirty(now)
         changed: list[EventGroup] = []
         for entry in list(self._entries.values()):
             group = entry.group
@@ -1773,6 +1952,11 @@ class GroupingEngine:
                     group.model_copy(update={"status": EventGroupStatus.UNRESOLVED, "closed_at": now})
                 )
                 changed.append(entry.group)
+                if self.on_ha_group is not None:
+                    # The honest HA-only outcome (a null/group, never silence)
+                    # must be (re)delivered when the group closes so its record
+                    # carries the closed status.
+                    self.on_ha_group(entry.group)
         self._evict_closed(now)
         return changed
 
@@ -1792,8 +1976,14 @@ class GroupingEngine:
             and now - _aware(entry.group.closed_at or entry.last_activity) >= horizon
         ]
         for group_id in stale:
+            # A pending coalesced write must land before its working set goes.
+            entry = self._entries.get(group_id)
+            if entry is not None and group_id in self._dirty:
+                self._flush_entry(entry, now, force=True)
             del self._entries[group_id]
             self._latest_revision.pop(group_id, None)
+            self._dirty.pop(group_id, None)
+            self._persist_backoff.pop(group_id, None)
         if stale:
             gone = set(stale)
             for key in [k for k in self._persisted if k[0] in gone]:
