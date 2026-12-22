@@ -1230,19 +1230,17 @@ class TopologyApiMixin:
             pairs.with_kcl_details(details)
         for edge in rows:
             lifecycle = str(_value(edge.get("lifecycle")))
-            evidence = edge.get("evidence")
-            if isinstance(evidence, str):
-                try:
-                    evidence = json.loads(evidence or "{}")
-                except (TypeError, ValueError):
-                    evidence = {}
-            evidence = evidence if isinstance(evidence, dict) else {}
+            # Raw repository rows key the blob as ``evidence_json``; normalise
+            # it through the same sanitising decoder every other stored-row
+            # read uses (legacy keys and corrupt JSON degrade to no evidence).
+            evidence = edge_evidence_payload(edge.get("evidence", edge.get("evidence_json", {})))
             sw = float(evidence.get("support_w") or 0.0)
             cw = float(evidence.get("conflict_w") or 0.0)
             decisive = sw + cw
             ratio = cw / decisive if decisive > 0 else 0.0
             if not decisive:
-                support, conflict = int(evidence.get("support") or 0), int(evidence.get("conflict") or 0)
+                support = int(evidence.get("support") or 0)
+                conflict = int(evidence.get("conflict") or 0)
                 decisive = support + conflict
                 ratio = conflict / decisive if decisive else 0.0
                 sw = float(support)
