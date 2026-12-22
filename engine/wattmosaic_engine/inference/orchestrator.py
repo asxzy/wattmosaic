@@ -917,6 +917,24 @@ def infer_steady(
         operator, readings, levels, sigmas, established, declared_single_subject
     )
     direct = _steady_direct_readings(operator, readings, declared_single_subject)
+    # ``EstimateInputs`` keys both maps by *subject*, not reader.  Keying them
+    # by reader id left every steady estimate's measurement_quality and
+    # freshness absent, even though the reading was present.  A reader with a
+    # finite held level has a usable quality score (the same "usable row"
+    # condition the absolute solver applies; a declared-noise floor is not
+    # invented here).
+    steady_quality: dict[str, float | None] = {
+        meta.reader_id: (None if levels.get(meta.reader_id) is None else 1.0)
+        for meta in operator.rows
+    }
+    steady_ages: dict[str, float] = {
+        meta.reader_id: max(
+            0.0,
+            (at - readings[meta.reader_id].last_confirmed_at).total_seconds(),
+        )
+        for meta in operator.rows
+        if meta.reader_id in readings
+    }
 
     devices, groups = assemble_status_estimates(
         EstimateInputs(
@@ -929,18 +947,12 @@ def infer_steady(
             method=InferenceMethod.JOINT_ABSOLUTE,
             direct=direct,
             model_levels=_model_levels(models, report.subject_ids, at),
-            reader_quality={
-                meta.reader_id: ({} if meta.sigma_w is None else {"quality": 1.0})
-                for meta in operator.rows
-            },
-            ages_s={
-                meta.reader_id: max(
-                    0.0,
-                    (at - readings[meta.reader_id].last_confirmed_at).total_seconds(),
-                )
-                for meta in operator.rows
-                if meta.reader_id in readings
-            },
+            reader_quality=_subject_reader_quality(
+                report.subject_ids, operator, direct, steady_quality
+            ),
+            ages_s=_subject_ages(
+                report.subject_ids, operator, direct, steady_ages
+            ),
         )
     )
 

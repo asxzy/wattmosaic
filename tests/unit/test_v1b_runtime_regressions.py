@@ -202,6 +202,11 @@ def test_steady_pass_publishes_a_single_subject_endpoint_that_never_steps() -> N
     tv = estimates["tv"]
     assert str(tv.status) == "measured" and tv.point_w == pytest.approx(3.2)
     assert tv.bounds.lower_w == tv.bounds.upper_w == tv.point_w
+    # The steady solve must name its confidence inputs per subject, not by
+    # reader id: a held reading yields a measurement_quality and freshness
+    # score (absent stays None when there is no reading).
+    assert tv.confidence.measurement_quality is not None
+    assert tv.confidence.freshness is not None
     calls = core.infer_steady_calls
     core._steady_pass()  # unchanged level: no re-publish
     assert core.infer_steady_calls == calls
