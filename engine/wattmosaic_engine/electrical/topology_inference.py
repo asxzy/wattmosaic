@@ -1670,10 +1670,22 @@ class TopologyInferenceView:
             and _value(e.lifecycle) == _value(TopologyEdgeState.STRUCTURAL)
         }
 
+        # Health is only recorded for an edge that was already STRUCTURAL when
+        # the fold began.  A decisive verdict on a PROVISIONAL edge may be the
+        # one that promotes it to STRUCTURAL inside ``_settle`` (the evidence
+        # rule or the structural pass); that verdict is held back and recorded
+        # once the settle shows the edge became STRUCTURAL.  Verdicts on edges
+        # that stay soft never enter the rolling confirmed-edge window.
+        pending_health: list[tuple[str, str, str]] = []
+
         def _track(parent: str, child: str, verdict: str) -> None:
             nonlocal health
+            if verdict is None:
+                return
             if (parent, child) in confirmed_now or (parent, child) in health.entries:
                 health = health.record(parent, child, verdict, at)
+            else:
+                pending_health.append((parent, child, verdict))
 
         # E6 §6: pairs already folded by a co-step/observed pass this group;
         # the synchronous pass below folds only the remaining ones (no double
@@ -1940,6 +1952,7 @@ class TopologyInferenceView:
                     edge = edges[position]
                     if edge.pinned or edge.lifecycle in _DORMANT:
                         continue
+                    _track(parent, child, verdict)
                     causes.setdefault(key, set()).add(cause_here)
                     evidence = edge.evidence.model_copy(
                         update={
@@ -1990,6 +2003,7 @@ class TopologyInferenceView:
                         edge = edges[position]
                         if edge.pinned or edge.lifecycle in _DORMANT:
                             continue
+                        _track(parent, child, verdict)
                         causes.setdefault(key, set()).add(cause_here)
                         evidence = edge.evidence.model_copy(
                             update={
@@ -2059,6 +2073,16 @@ class TopologyInferenceView:
             leg_report=leg_report if leg_report is not None else self.leg_report,
             current_report=current_report if current_report is not None else self.current_report,
         )
+        if pending_health:
+            structural_now = {
+                (edge.source_endpoint_id, edge.target_endpoint_id)
+                for edge in edges
+                if _relation(edge.relation) == _CONTAINS
+                and _value(edge.lifecycle) == _value(TopologyEdgeState.STRUCTURAL)
+            }
+            for parent, child, verdict in pending_health:
+                if (parent, child) in structural_now:
+                    health = health.record(parent, child, verdict, at)
         health = _prune_health(health, edges)
 
         view = replace(
