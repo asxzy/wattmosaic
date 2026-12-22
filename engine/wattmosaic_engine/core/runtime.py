@@ -41,7 +41,7 @@ from ..electrical.topology_change import ENDPOINT_SUBJECT_PREFIX
 from ..electrical.topology_graph import topology_root_readers
 from ..inference.matching import MatchStore
 from ..inference.orchestrator import infer_group, infer_steady
-from ..inference.records import EventRecordStore
+from ..inference.records import EventRecordStore, RecordWriter
 from ..ingestion.queue import BoundedQueue
 from ..mapping.updater import MatrixUpdater
 from ..models.registry import DatabaseModelRepository, Registry
@@ -2042,10 +2042,58 @@ class RuntimeMixin:
         if stored is None:
             return
         record_id, revision = stored
-        # Only the chain link is needed (``record_id`` and the revision): the
-        # stored payload is never rewritten, and decoding it is not required.
+        loader = getattr(self.db.repos.evidence, "records_for_group", None)
+        if callable(loader):
+            try:
+                rows = loader(group_id)
+            except Exception:  # noqa: BLE001 - fall back to the chain link only
+                log.debug("record chain lookup failed for %s", group_id, exc_info=True)
+                rows = []
+            adopted: list[Any] = []
+            writer = RecordWriter(group_id=group_id)
+            previous: Any = None
+            try:
+                for row in rows:
+                    # ``record_from_row`` already rebuilt the trusted result
+                    # (including point bounds) from persisted, immutable JSON.
+                    # Rebuild the versioned wrapper from the same real objects
+                    # so a point-bound result is never re-validated from its
+                    # untrusted dict dump.
+                    rebuilt = writer.write(
+                        row.result,
+                        row.reason,
+                        previous=previous,
+                        at=row.created_at,
+                        record_id=row.record_id,
+                        status=row.result.status,
+                    )
+                    # Preserve the stored link verbatim (it is what the chain
+                    # validation checked on read).
+                    if rebuilt.previous_record_id != row.previous_record_id:
+                        rebuilt = rebuilt.model_copy(
+                            update={"previous_record_id": row.previous_record_id}
+                        )
+                    adopted.append(rebuilt)
+                    previous = rebuilt
+            except Exception:  # noqa: BLE001 - one unreadable row must not block
+                log.debug("record chain decode failed for %s", group_id, exc_info=True)
+                adopted = []
+            if adopted and adopted[-1].record_id == record_id:
+                for record in adopted:
+                    store.records[record.record_id] = record
+                store.heads[group_id] = record_id
+                return
+        # A repository exposing only the chain link has no payload to decode:
+        # keep the link (and the fields the store traverses) intact so the next
+        # append continues at ``revision + 1`` without rewriting the chain.
         store.records[record_id] = SimpleNamespace(  # type: ignore[assignment]
-            record_id=record_id, interpretation_revision=revision, result=None
+            record_id=record_id,
+            interpretation_revision=revision,
+            previous_record_id=None,
+            result=None,
+            reason=None,
+            created_at=None,
+            status=None,
         )
         store.heads[group_id] = record_id
 
