@@ -148,4 +148,121 @@ def build_display_tree_v3(
     }
 
 
-__all__ = ["TREE_VERSION", "build_display_tree_v3", "device_node"]
+def placement_tree_stats(
+    roots: Sequence[Mapping[str, Any]],
+    *,
+    endpoints: Iterable[Any] = (),
+    same_conductor: Iterable[Sequence[str]] = (),
+) -> dict[str, int]:
+    """Counts for ``/topology/tree`` derived from the placement tree drawn.
+
+    ``EngineCore.panel_tree`` replaces the legacy builder's roots with the E6
+    placement tree; its ``stats`` must describe the rendered tree, not the
+    legacy projection.  This helper walks ``roots`` (pure) and counts:
+
+    * ``panels`` -- distinct non-null ``panel_id`` of the readers in the tree.
+    * ``circuits`` / ``channels`` -- distinct reader ids drawn in the tree.  A
+      ``both_legs`` child is drawn under both parents; it is one measurement.
+      Hardware-disabled endpoints still have a reader node and stay counted,
+      as the legacy builder counted every endpoint in ``graph.endpoints``.
+    * ``devices`` -- distinct device ids anywhere in the tree (including the
+      "Unplaced devices" group; never dropped, never double counted).
+    * ``unplaced_devices`` -- distinct devices under ``group:Unplaced devices``.
+    * ``unplaced_circuits`` -- distinct circuits under
+      ``group:Unplaced measurements``; a root that carries children is drawn at
+      the top level and is not unplaced.
+    * ``max_depth`` -- deepest ``depth_hint`` drawn.
+    * ``feed_circuits`` -- readers whose declared scope is ``panel_feed``.
+    * ``duplicate_feeds`` -- active SAME_CONDUCTOR pairs whose both members are
+      drawn ``panel_feed`` readers (two monitors on one board feed).  A
+      duplicate load is not a duplicate feed.
+
+    Missing metadata is absent, never invented: an endpoint not in ``endpoints``
+    contributes no panel and no feed scope.  ``flat`` is intentionally not
+    derived here; the panel reads only ``stats`` and ``roots``.
+    """
+    meta: dict[str, Any] = {}
+    for endpoint in endpoints:
+        endpoint_id = getattr(endpoint, "endpoint_id", None)
+        if endpoint_id is not None:
+            meta[str(endpoint_id)] = endpoint
+
+    panel_ids: set[str] = set()
+    readers: set[str] = set()
+    devices: set[str] = set()
+    unplaced_devices: set[str] = set()
+    unplaced_circuits: set[str] = set()
+    max_depth = 0
+    unplaced_measurements_id = "group:Unplaced measurements:1"
+    unplaced_devices_id = "group:Unplaced devices:1"
+
+    stack: list[tuple[Mapping[str, Any], bool, bool]] = [
+        (node, False, False) for node in reversed(list(roots))
+    ]
+    while stack:
+        node, in_unplaced_circuits, in_unplaced_devices = stack.pop()
+        kind = str(node.get("kind") or "")
+        ident = str(node.get("id") or "")
+        in_unplaced_circuits = in_unplaced_circuits or ident == unplaced_measurements_id
+        in_unplaced_devices = in_unplaced_devices or ident == unplaced_devices_id
+        try:
+            depth = int(node.get("depth_hint") or 0)
+        except (TypeError, ValueError):
+            depth = 0
+        if depth > max_depth:
+            max_depth = depth
+        if kind == "circuit":
+            reader = node.get("reader_id")
+            if reader is not None:
+                reader_id = str(reader)
+                readers.add(reader_id)
+                endpoint = meta.get(reader_id)
+                panel_id = getattr(endpoint, "panel_id", None) if endpoint is not None else None
+                if panel_id:
+                    panel_ids.add(str(panel_id))
+                if in_unplaced_circuits:
+                    unplaced_circuits.add(reader_id)
+        elif kind == "device":
+            device_id = node.get("device_id")
+            if device_id is not None:
+                device_id = str(device_id)
+                devices.add(device_id)
+                if in_unplaced_devices:
+                    unplaced_devices.add(device_id)
+        children = node.get("children") or ()
+        for child in reversed(list(children)):
+            stack.append((child, in_unplaced_circuits, in_unplaced_devices))
+
+    def _scope(reader_id: str) -> str:
+        endpoint = meta.get(reader_id)
+        scope = getattr(endpoint, "scope", None) if endpoint is not None else None
+        return str(getattr(scope, "value", scope) or "")
+
+    feeds = {reader for reader in readers if _scope(reader) == "panel_feed"}
+    duplicate_feeds: set[frozenset[str]] = set()
+    for pair in same_conductor:
+        members = [str(member) for member in pair]
+        if len(members) != 2 or members[0] == members[1]:
+            continue
+        if members[0] in feeds and members[1] in feeds:
+            duplicate_feeds.add(frozenset(members))
+
+    return {
+        "panels": len(panel_ids),
+        "circuits": len(readers),
+        "devices": len(devices),
+        "unplaced_devices": len(unplaced_devices),
+        "unplaced_circuits": len(unplaced_circuits),
+        "max_depth": max_depth,
+        "duplicate_feeds": len(duplicate_feeds),
+        "channels": len(readers),
+        "feed_circuits": len(feeds),
+    }
+
+
+__all__ = [
+    "TREE_VERSION",
+    "build_display_tree_v3",
+    "device_node",
+    "placement_tree_stats",
+]

@@ -201,12 +201,40 @@ class _ServiceAdapter:
         self.versions.promote_topology(version_id, reason)
 
 
+def _edge_strength_ratio(evidence: Any) -> tuple[float, float]:
+    """Recent support weight and conflict share for one edge's evidence.
+
+    Shared by ``/topology/v3`` and ``/health`` so the two reads never disagree:
+    the decaying ``support_w``/``conflict_w`` weights first, and the lifetime
+    integer counters only when no weights exist (unmigrated rows).  Absent or
+    corrupt evidence is ``0.0`` / ``0.0``; absent is never invented as a count.
+    """
+    from ..contracts import EdgeEvidence
+
+    if isinstance(evidence, EdgeEvidence):
+        payload: Mapping[str, Any] = evidence.model_dump(mode="python")
+    elif isinstance(evidence, Mapping):
+        payload = evidence
+    else:
+        payload = {}
+    sw = float(payload.get("support_w") or 0.0)
+    cw = float(payload.get("conflict_w") or 0.0)
+    decisive = sw + cw
+    if decisive > 0:
+        return sw, cw / decisive
+    support = int(payload.get("support") or 0)
+    conflict = int(payload.get("conflict") or 0)
+    decisive = support + conflict
+    return float(support), (conflict / decisive if decisive else 0.0)
+
+
 def _edge_dict(
     edge: TopologyEdgeV3,
     *,
     in_version: bool = True,
     leg_unidentified: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
+    strength, conflict_ratio = _edge_strength_ratio(edge.evidence)
     return {
         "edge_id": edge.edge_id,
         "relation": _value(edge.relation),
@@ -217,6 +245,10 @@ def _edge_dict(
         "beta": edge.beta,
         "beta_basis": edge.beta_basis,
         "evidence": edge.evidence.model_dump(mode="json"),
+        # ADR-0043: the panel's edge cards read these top-level fields; they
+        # must equal the /health edge_states values for the same row.
+        "strength": strength,
+        "conflict_ratio": conflict_ratio,
         "valid_from": edge.valid_from.isoformat(),
         "valid_until": edge.valid_until.isoformat() if edge.valid_until else None,
         "pinned": edge.pinned,
@@ -1243,16 +1275,7 @@ class TopologyApiMixin:
             # it through the same sanitising decoder every other stored-row
             # read uses (legacy keys and corrupt JSON degrade to no evidence).
             evidence = edge_evidence_payload(edge.get("evidence", edge.get("evidence_json", {})))
-            sw = float(evidence.get("support_w") or 0.0)
-            cw = float(evidence.get("conflict_w") or 0.0)
-            decisive = sw + cw
-            ratio = cw / decisive if decisive > 0 else 0.0
-            if not decisive:
-                support = int(evidence.get("support") or 0)
-                conflict = int(evidence.get("conflict") or 0)
-                decisive = support + conflict
-                ratio = conflict / decisive if decisive else 0.0
-                sw = float(support)
+            sw, ratio = _edge_strength_ratio(evidence)
             is_structural = (
                 lifecycle == TopologyEdgeState.STRUCTURAL.value or bool(edge.get("pinned"))
             )
