@@ -19,7 +19,7 @@ The closing rule of the handbook governs every tie-break below: **prefer a corre
 1. Unit canon (existing `ingestion/normalize.py`). Non-finite or unsupported units are flagged and **quarantined**: counted, never passed to the reader state.
 2. Look up the endpoint revision valid at `observed_at`. Apply polarity, then the multiplier, **exactly once**, and stamp `calibration_version`. Downstream code never re-applies them (DEF-01).
 3. Run the plausibility check: |P| ≤ `reader_max_w` (declared, or 2× the observed p99.9, or 24 kW default) → else `IMPLAUSIBLE_RANGE`, quarantined.
-4. Copy the HA `context.{id,parent_id,user_id}` (top level of the state object) into `HAEvent`. Events of unlinked entities go to a bounded in-memory ring (10 000 events or 30 min) and are persisted only if grouped into evidence (DEC-17).
+4. Copy the HA `context.{id,parent_id,user_id}` (top level of the state object) into `HAEvent`. Events of unlinked entities go to a bounded in-memory ring (10 000 events or 30 min) for grouping and candidate generation; every emitted HA event is persisted eagerly in `ha_events_v3` (DEC-17 as amended by ADR-0047).
 5. Values replayed by the reconnect `_prime` get `PRIMED`. They seed state and are never steps.
 6. **Compatibility predicate** `compatible(a, b) -> (bool, reason)`: two readers may share an equation only if they have the same measurement type family (power vs energy), `active_power_w` present on both, and compatible phase (equal, either `both`, or a declared `PAIRED_LEG`). Current (A) never mixes with power unless `voltage_reference_v` is present on both.
 

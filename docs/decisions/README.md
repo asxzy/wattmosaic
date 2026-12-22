@@ -2446,3 +2446,50 @@ still computes no power (ADR-0001) and reads no HA registry (ADR-0028). A broken
 placement-history read degrades to the unmodified tree, never a 500.
 
 ---
+
+## ADR-0047 — Every emitted HA event is persisted eagerly; startup prime is state, not evidence
+
+**Status:** Accepted · 2026-12-21 · Amends DEC-17 (ADR-0038)
+
+**Context.** On the live install a light toggle changed HA, and the engine's
+`ha_events_v3` and `event_groups` had no matching row for the toggle 25 s
+later. Two causes were observed. First, every emitted HA event was 0.98 s
+behind or absent (58 of 1 775 events missing at shutdown; the ON event of the
+toggle arrived only after the window) because `on_ha_event` waited for a
+publish to persist linked events and an HA-only group that closes UNRESOLVED
+never publishes; eager persistence of *all* events is now the rule. Second,
+`_prime` replays the HA state snapshot on every connect and reconnect, and
+the engine emitted those rows as live HA events: 1 334 of 1 373 events in the
+live database were observed before the engine started, some days old. An
+HA-only group also produced no `event_inference_records` row at all, so a
+toggle could not be attributed, reviewed or learned from.
+
+**Decision.** (DEC-17 amended, HB §6.6, §12.3, §18)
+
+1. **Startup prime is state, never an HA event.** `_prime` replays seed reader
+   state only (`ha_events_primed`); live `state_changed` frames still emit even
+   when HA carries an old `last_updated`.
+2. **Every emitted HA event is persisted eagerly** in `ha_events_v3`, linked or
+   not, before grouping. The candidate ring stays a bounded in-memory window
+   for grouping and candidate generation; the publish path and P5 re-offer
+   events as an idempotent batched safety net.
+3. **HA-only groups get an interpretation record** through the same inference
+   path (`on_ha_group` once at formation and once at close), with no
+   fabricated estimates. A result with no device, group or unknown estimates
+   updates neither the matrix nor the snapshot, so a known empty set cannot
+   claim `unknown_w = 0`. The record exists for provenance; learning remains
+   gated to CONFIRMED numeric results.
+4. **Group revisions are written promptly with bounded cost.** A grown open
+   group's new revision is coalesced (`persist_coalesce_s`, doubling up to
+   `persist_max_interval_s`), flushed on a clock tick, on close and at
+   shutdown.
+
+**Consequences.** An HA-only toggle is visible in `ha_events_v3`, `event_groups`
+and `event_inference_records` within seconds, truthfully statused DETECTED then
+UNRESOLVED, with no invented wattage or zeroed residual. Startup no longer
+floods the database with historical rows. Eager persistence costs one short
+batched transaction per emitted event and removes the publish dependency that
+lost evidence before. Existing DEC-17 wording stays in earlier ADR bodies as
+the historical record; this ADR amends it.
+
+---
