@@ -43,9 +43,12 @@ from ..inference.matching import MatchStore
 from ..inference.orchestrator import infer_group, infer_steady
 from ..inference.records import EventRecordStore, RecordWriter
 from ..ingestion.queue import BoundedQueue
+from ..learning.reporting import LearningAccounting
+from ..learning.thresholds import LearningThresholds
 from ..mapping.updater import MatrixUpdater
 from ..models.registry import DatabaseModelRepository, Registry
 from ..quality.engine import (
+    QUALITY_THRESHOLDS,
     channel_config_from_endpoints,
     excluded_readers,
     reader_state_quality_inputs,
@@ -398,13 +401,18 @@ class RuntimeMixin:
         """
         backend = self.inference_backend
         worker = getattr(self, "learning_worker", None)
-        if backend is not None and worker is not None:
+        if backend is not None:
             attach = getattr(backend, "attach_learning_worker", None)
-            if callable(attach):
+            if callable(attach) and worker is not None:
                 attach(worker)
-            else:
+            elif worker is not None:
                 with contextlib.suppress(Exception):
                     backend.learning_worker = worker
+            if hasattr(backend, "learning_accounting"):
+                with contextlib.suppress(Exception):
+                    backend.learning_accounting = getattr(
+                        self, "learning_accounting", None
+                    )
         if worker is not None:
             active = bool(getattr(self, "learning_active", False))
             if not active:
@@ -530,6 +538,10 @@ class RuntimeMixin:
         self.background_executor: BackgroundExecutor | None = None
         self.inference_executor: ThreadPoolExecutor | None = None
         self.learning_worker: Any | None = None
+        #: L4 intake accounting: one counter per evaluated observation, keyed by
+        #: the gate's rejection reason.  Owned by the runtime (the only place an
+        #: observation is evaluated) and read by the backend's learning status.
+        self.learning_accounting = LearningAccounting()
         self.grouping_engine: GroupingEngine | None = None
         # Topological self-healing (T5/T7) — built in _wire_v3_services.  The
         # inference view is the durable per-pair evidence ledger; the workflow
@@ -2003,13 +2015,20 @@ class RuntimeMixin:
         ):
             try:
                 observations = self._learning_observations(result, group, bundle)
+                accepted = self._record_learning_observations(
+                    observations, group=group, result=result, bundle=bundle
+                )
+                # Group-only evidence (AT-07 learning side) is retained for
+                # reconciliation and never submitted to the per-device worker.
+                for observation in self._group_learning_observations(
+                    group=group, result=result
+                ):
+                    self.db.repos.learning.put_observation(observation)
                 # S18 is authoritative: the worker's dirty set is only a cache
                 # and ``_train_subject`` re-reads the confirmed rows through
                 # ``source.observations``.  Persisting first (idempotently by
                 # deterministic id) is what lets a confirmed event ever train.
-                for observation in observations:
-                    self.db.repos.learning.put_observation(observation)
-                self.learning_worker.submit_observations(observations)
+                self.learning_worker.submit_observations(accepted)
                 if getattr(self.learning_worker, "is_enabled", True):
                     self.learning_worker.schedule()
             except Exception:  # noqa: BLE001
@@ -2240,6 +2259,367 @@ class RuntimeMixin:
                 update["attributes"] = {**attrs, **observation.attributes}
             enriched.append(observation.model_copy(update=update))
         return enriched
+
+    # ------------------------------------------------------------------ #
+    # L4 learning gate (design §9): evaluate every device observation,
+    # keep every rejection with its reason, and hand only accepted rows to
+    # the background learner.
+    # ------------------------------------------------------------------ #
+    def _record_learning_observations(
+        self,
+        observations: Sequence[Any],
+        *,
+        group: EventGroup | None,
+        result: JointInferenceResult,
+        bundle: Mapping[str, Any] | None,
+        quality_by_reader: Mapping[str, bool] | None = None,
+        suspected_by_subject: Mapping[str, bool] | None = None,
+        independent_by_subject: Mapping[str, bool] | None = None,
+        unknown_share_by_subject: Mapping[str, float | None] | None = None,
+    ) -> list[Any]:
+        """Gate, stamp, account and persist L4 observations.
+
+        Returns only the observations the gate accepted (status ``confirmed``,
+        not group-only) for the worker's dirty set.  Every other row is still
+        persisted in S18 with its ``rejection_reason`` and ``gate_note`` so a
+        rejection is visible and reconcilable (design §9: "Rejections are kept
+        with a reason").  Group-only evidence is never a device update.
+
+        The gate inputs are derived once per publish from the same operator,
+        lifecycle and reader-quality evidence the inference used, so a factor
+        cannot disagree between two estimates of one result:
+        ``measurement_quality_ok`` from the reader's known quality score;
+        ``unknown_share`` from the solved unknown column(s) over the rows of
+        the reader whose scope column covers it (never a fabricated zero);
+        ``relationship_suspected`` from a ``SUSPECTED_CHANGE`` mapping or
+        topology edge on the subject's own reader (ADR-0043: a fresh candidate
+        edge is not suspected); ``independent_event`` from concurrent
+        unexplained HA sub-events in this group; ``model_consistency`` from the
+        active transition prior when the subject has one.
+        """
+        if not observations:
+            return []
+        from ..learning.sample_filter import GateInputs, evaluate_gate
+
+        thresholds = LearningThresholds()
+        transitions, attrs_by_subject = self._ha_observation_context(group, bundle)
+        if quality_by_reader is None:
+            quality_by_reader = self._quality_ok_by_reader(bundle)
+        if suspected_by_subject is None:
+            suspected_by_subject = self._suspected_subjects(result, bundle)
+        if independent_by_subject is None:
+            independent_by_subject = self._independent_subjects(
+                group, result, bundle, observations
+            )
+        operator = (bundle or {}).get("operator")
+        if unknown_share_by_subject is None:
+            unknown_share_by_subject = self._unknown_share_for_subject(
+                result, group, operator, observations
+            )
+        accepted: list[Any] = []
+        for observation in observations:
+            subject_id = str(observation.subject_id)
+            attrs = attrs_by_subject.get(subject_id) or {}
+            transition = transitions.get(subject_id)
+            error_w, sigma_w = self._model_consistency_inputs(
+                subject_id=subject_id,
+                observation=observation,
+                transition=transition,
+                attrs=attrs,
+            )
+            inputs = GateInputs(
+                group_status=result.status,
+                measurement_quality_ok=bool(
+                    quality_by_reader.get(str(observation.endpoint_id), True)
+                ),
+                unknown_share=unknown_share_by_subject.get(subject_id),
+                relationship_suspected=bool(suspected_by_subject.get(subject_id, False)),
+                independent_event=bool(independent_by_subject.get(subject_id, True)),
+                model_consistent=True,
+                model_abs_error_w=error_w,
+                model_sigma_w=sigma_w,
+            )
+            decision = evaluate_gate(
+                observation,
+                inputs,
+                clock=lambda: result.computed_at,
+                thresholds=thresholds,
+            )
+            stamped = decision.apply(observation)
+            written = self.db.repos.learning.put_observation(stamped)
+            if written:
+                self.learning_accounting.record(
+                    decision.accepted, decision.rejection_reason
+                )
+                if decision.accepted and not decision.group_only:
+                    accepted.append(stamped)
+                continue
+            # A replay of the same immutable evidence keeps the stored row's
+            # status (``INSERT OR IGNORE``); only a confirmed row is trainable.
+            existing = self.db.repos.learning.observation_by_id(
+                stamped.observation_id
+            )
+            if (
+                existing is not None
+                and str(existing.get("status")) == "confirmed"
+                and not bool((existing.get("attributes") or {}).get("group_only"))
+            ):
+                accepted.append(stamped)
+        return accepted
+
+    # -- L4 gate inputs (design §9) ---------------------------------------- #
+    def _quality_ok_by_reader(self, bundle: Mapping[str, Any] | None) -> dict[str, bool]:
+        """Reader -> whether its known quality score is learnable.
+
+        A reader absent from the quality report is omitted (absent is not a
+        fabricated failure; the confidence vector keeps an absent score None).
+        """
+        quality = (bundle or {}).get("reader_quality")
+        if not isinstance(quality, Mapping):
+            return {}
+        good_min = float(QUALITY_THRESHOLDS["good_min"])
+        out: dict[str, bool] = {}
+        for reader_id, raw in quality.items():
+            if raw is None or isinstance(raw, bool):
+                continue
+            try:
+                out[str(reader_id)] = float(raw) >= good_min
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    def _suspected_subjects(
+        self, result: JointInferenceResult, bundle: Mapping[str, Any] | None
+    ) -> dict[str, bool]:
+        """Subject -> whether one of its relationship edges is SUSPECTED_CHANGE.
+
+        ADR-0043 removes the topology-confirmation hook: a fresh candidate edge
+        is not suspected.  Only an explicit ``SUSPECTED_CHANGE`` on the
+        subject's own mapping edge or on a topology edge touching its reader
+        holds the sample provisional.  Derived once per publish from the same
+        views the operator used.
+        """
+        versions = getattr(result, "versions", None) or (bundle or {}).get("versions")
+        service = self.version_service
+        if service is None or versions is None:
+            return {}
+        try:
+            mapping = service.mapping_view(versions.mapping_version_id)
+        except Exception:  # noqa: BLE001 - absent view means no suspicion
+            return {}
+        out: dict[str, bool] = {}
+        mapping_edges: tuple[Any, ...] = ()
+        edges_fn = getattr(mapping, "edges", None)
+        if callable(edges_fn):
+            try:
+                mapping_edges = tuple(edges_fn())
+            except Exception:  # noqa: BLE001
+                mapping_edges = ()
+        try:
+            topology = service.topology_view(versions.topology_version_id)
+            topology_edges = tuple(topology.edges())
+        except Exception:  # noqa: BLE001
+            topology_edges = ()
+        suspected_topology = {
+            str(edge.target_endpoint_id)
+            for edge in topology_edges
+            if _lifecycle_text(edge.lifecycle) == "suspected_change"
+        } | {
+            str(edge.source_endpoint_id)
+            for edge in topology_edges
+            if _lifecycle_text(edge.lifecycle) == "suspected_change"
+        }
+        for edge in mapping_edges:
+            subject = str(edge.subject_id)
+            if _lifecycle_text(edge.lifecycle) == "suspected_change" or str(edge.endpoint_id) in suspected_topology:
+                out[subject] = True
+        return out
+
+    def _independent_subjects(
+        self,
+        group: EventGroup | None,
+        result: JointInferenceResult,
+        bundle: Mapping[str, Any] | None,
+        observations: Sequence[Any],
+    ) -> dict[str, bool]:
+        """Subject -> no other unexplained HA sub-event in this group.
+
+        Every estate subject the result explains is mutually consistent: one
+        automation that toggles a light and its plug is explained by the
+        candidates the solver already attributed, so the two are not
+        "unexplained siblings".  A sibling whose HA entity is not linked to an
+        explained subject, or an HA sub-event the result did not explain at
+        all, is unexplained and makes every subject of this publish
+        non-independent.  Defaults to independent when no HA sub-event exists.
+        """
+        subjects = {str(o.subject_id) for o in observations}
+        if not subjects:
+            return {}
+        explained: set[str] = set()
+        for candidate in getattr(result, "candidates", None) or ():
+            if _lifecycle_text(getattr(candidate, "subject_kind", "")) == "unknown_scope":
+                continue
+            explained.add(str(getattr(candidate, "subject_id", "")))
+        for estimate in getattr(result, "group_estimates", None) or ():
+            explained.update(str(member) for member in estimate.member_ids)
+        ha_subjects = (bundle or {}).get("ha_subjects")
+        if not isinstance(ha_subjects, Mapping):
+            ha_subjects = {}
+        unexplained = False
+        if group is not None:
+            seen_events: set[str] = set()
+            for sub in getattr(group, "sub_events", None) or ():
+                ref = getattr(sub, "ref", None)
+                if getattr(ref, "kind", None) != "ha_event":
+                    continue
+                event_id = str(ref.id)
+                if event_id in seen_events:
+                    continue
+                seen_events.add(event_id)
+                linked = [
+                    (str(kind), str(sid))
+                    for kind, sid in (ha_subjects.get(event_id) or ())
+                    if str(kind) in {"device", "component", "unknown_profile"}
+                ]
+                if not linked or not any(sid in explained for _kind, sid in linked):
+                    unexplained = True
+                    break
+        return {subject: not unexplained for subject in subjects}
+
+    def _unknown_share_for_subject(
+        self,
+        result: JointInferenceResult,
+        group: EventGroup | None,
+        operator: Any,
+        observations: Sequence[Any],
+    ) -> dict[str, float | None]:
+        """Subject -> its reader's unknown-alternative share (design §9 step 4).
+
+        Mirrors :func:`~wattmosaic_engine.inference.joint.unknown_share` over
+        the published ``unknown_estimates`` and the group's measured deltas: a
+        scope's solved ΔU over every row that scope's ΔU column covers.  A
+        subject whose endpoint is covered by no scope with a solved ΔU has no
+        known share (``None``) -- absent evidence is never a fabricated zero.
+        """
+        if not observations:
+            return {}
+        deltas: dict[str, float] = {}
+        for rd in getattr(group, "reader_deltas", None) or ():
+            value = getattr(rd, "delta_w", None)
+            if value is not None:
+                deltas[str(rd.reader_id)] = float(value)
+        by_scope = {
+            str(est.scope_reader_id): est.delta_w
+            for est in (getattr(result, "unknown_estimates", None) or ())
+        }
+        rows_meta = tuple(getattr(operator, "rows", ()) or ())
+        scope_rows = tuple(getattr(operator, "unknown_scopes", ()) or ())
+        row_reader = {
+            index: str(meta.reader_id) for index, meta in enumerate(rows_meta)
+        }
+        share_by_scope: dict[str, float | None] = {}
+        for scope, rows in scope_rows:
+            scope_key = str(scope)
+            solved = by_scope.get(scope_key)
+            if solved is None:
+                share_by_scope[scope_key] = None
+                continue
+            total = 0.0
+            any_row = False
+            for index in rows:
+                reader = row_reader.get(index)
+                if reader is None:
+                    continue
+                value = deltas.get(reader)
+                if value is None:
+                    continue
+                any_row = True
+                total += abs(value)
+            share_by_scope[scope_key] = (
+                abs(float(solved)) / total if any_row and total > 0.0 else None
+            )
+        # A reader's own scope is the scope named after it; its ancestors are
+        # covered by the scope of the most-specific reader of the subject.
+        scope_rows_by_reader: dict[str, tuple[str, ...]] = {}
+        for scope, rows in scope_rows:
+            readers = tuple(
+                sorted({row_reader[i] for i in rows if i in row_reader})
+            )
+            if readers:
+                scope_rows_by_reader[str(scope)] = readers
+        out: dict[str, float | None] = {}
+        for observation in observations:
+            subject = str(observation.subject_id)
+            endpoint = str(getattr(observation, "endpoint_id", "") or "")
+            candidates = [endpoint] + [
+                scope
+                for scope, readers in scope_rows_by_reader.items()
+                if endpoint in readers
+            ]
+            chosen: float | None = None
+            found = False
+            for key in candidates:
+                if key in share_by_scope:
+                    value = share_by_scope[key]
+                    if value is None:
+                        continue
+                    if chosen is None or value > chosen:
+                        chosen = value
+                    found = True
+            out[subject] = chosen if found else None
+        return out
+
+    def _group_learning_observations(
+        self,
+        *,
+        group: EventGroup | None,
+        result: JointInferenceResult,
+    ) -> list[Any]:
+        """Group-only evidence for a non-separable group (DEC-19 / AT-07)."""
+        if getattr(result, "event_group_id", None) is None:
+            return []
+        versions = getattr(result, "versions", None) or getattr(group, "versions", None)
+        if versions is None:
+            return []
+        from ..learning.observations import build_group_observations
+
+        return build_group_observations(
+            result, versions, clock=lambda: result.computed_at
+        )
+
+    def _model_consistency_inputs(
+        self,
+        *,
+        subject_id: str,
+        observation: Any,
+        transition: str | None,
+        attrs: Mapping[str, Any],
+    ) -> tuple[float | None, float | None]:
+        """Absolute error and sigma against the active transition prior, if any."""
+        registry = self.model_registry_v3
+        if registry is None:
+            return None, None
+        prior_fn = getattr(registry, "transition_prior", None)
+        if not callable(prior_fn):
+            return None, None
+        label = transition or str(getattr(observation, "transition", "") or "")
+        if not label:
+            return None, None
+        try:
+            prior = prior_fn(subject_id, label, dict(attrs))
+        except Exception:  # noqa: BLE001 - no prior means no consistency claim
+            return None, None
+        if prior is None:
+            return None, None
+        mean = getattr(prior, "mean_w", None)
+        sigma = getattr(prior, "sigma_w", None)
+        delta = getattr(observation, "delta_w", None)
+        if mean is None or sigma is None or delta is None:
+            return None, None
+        try:
+            return abs(float(delta) - float(mean)), float(sigma)
+        except (TypeError, ValueError):
+            return None, None
 
     def _ha_observation_context(
         self,
@@ -4866,6 +5246,11 @@ def _merge_window_samples(
             at, value = sample[0], sample[1]
             merged[at] = None if value is None else float(value)
     return sorted(merged.items(), key=lambda item: item[0])
+
+
+def _lifecycle_text(value: Any) -> str:
+    """A relationship edge's lifecycle as its lowercase string value."""
+    return str(getattr(value, "value", value) or "").strip().lower()
 
 
 def _inference_fingerprint(group: EventGroup) -> tuple[Any, ...]:
