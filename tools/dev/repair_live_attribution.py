@@ -29,6 +29,33 @@ version) and never delete a row.  The default is a dry run: it prints the plan
 and touches nothing.  ``--apply`` writes inside one transaction and validates
 the result before committing; a second ``--apply`` is a no-op that exits 0.
 
+The plan and the ``--report`` JSON also carry what discovery found but
+refused, without writing any of it:
+
+* ``ranked_candidates`` -- every ranked hypothesis (light and non-light) with
+  its confidence, typical watts, ``identifiable`` / ``containment_open`` /
+  ``contained_by`` / ``contained_readers`` / ``tied_with`` / ``grouped_with``
+  fields, the exact discovery ``reason`` and the repair ``status``;
+* ``groups`` -- tier-B ``aggregate_fit`` and proven ``co_toggle`` advisory
+  groups with ``total_w``, r2 stats, omitted r2 as ``null``, and every
+  member's ``estimated_w`` kept ``null`` when no individual wattage was
+  measured (absent is null, never zero);
+* ``ambiguous`` reasons -- the specific discovery sentence is preserved
+  verbatim (truncated to 300 chars), including ``refused`` / ``unresolved``
+  entries the ranked row omitted;
+* ``manual_actions`` -- for every ranked light left unmapped, a
+  ``requires_confirmation`` suggestion with complete ``POST
+  /api/v1/physical-devices``, ``POST /api/v1/entity-links`` and ``POST
+  /api/v1/mapping-edges`` bodies (no ``mapping_edge_id``) and one
+  ``endpoint_options`` entry per candidate row, covering both the ranked row
+  and any group that contains the fixture;
+* ``topology_review`` -- open-containment / tie rows with the warning and a
+  conditional ``POST /api/v1/topology/edges`` candidate (never written
+  automatically) so a person verifies the wiring before declaring it.
+
+These are suggestions only and never count as ``writes``; ``--apply`` does not
+POST them.  The operator confirms the ones they trust through the public API.
+
 Scope confirmation uses the live HTTP API and is a separate phase from the
 offline database write, because the engine must be running for the API and
 stopped for the offline transaction::
@@ -125,6 +152,13 @@ VALID_TOPOLOGY_RELATIONS = frozenset(
 #: It is well above the auto-placement floor (0.75) because a user-declared
 #: mapping edge is authoritative, not a candidate suggestion.
 MIN_LIGHT_CONFIDENCE = 0.90
+
+#: The engine's auto-place floor (``AUTO_PLACE_FLOOR``, docs/api.md §3.8).
+#: Ranked candidates at or above it are surfaced with conditional
+#: manual-confirmation action bodies; weaker ones are reported only.  This
+#: never widens the automatic repair gate, which stays at
+#: :data:`MIN_LIGHT_CONFIDENCE` and the lighting-circuit check.
+AUTO_PLACE_FLOOR = 0.75
 
 #: A reader whose name or id says "light" is a lighting circuit.  A light must
 #: never be mapped to a bidet/furnace/EV circuit merely because the ranking
@@ -366,6 +400,10 @@ class Plan:
         self.unresolved: dict[str, str] = {}
         self.ambiguous: dict[str, str] = {}
         self.unassessed_lights: list[str] = []
+        self.ranked_candidates: list[_JSON] = []
+        self.groups: list[_JSON] = []
+        self.manual_actions: list[_JSON] = []
+        self.topology_review: list[_JSON] = []
         self.notes: list[str] = []
 
     @property
@@ -397,6 +435,10 @@ class Plan:
             "unresolved": self.unresolved,
             "ambiguous": self.ambiguous,
             "unassessed_lights": self.unassessed_lights,
+            "ranked_candidates": self.ranked_candidates,
+            "groups": self.groups,
+            "manual_actions": self.manual_actions,
+            "topology_review": self.topology_review,
             "notes": self.notes,
         }
 
@@ -817,6 +859,312 @@ def plan_light(
     return True
 
 
+def _entry_reasons(raw: Any) -> dict[str, str]:
+    """Normalise discovery's entity->reason map (dict or list) to a dict."""
+    if isinstance(raw, dict):
+        return {
+            str(key): str(value)
+            for key, value in raw.items()
+            if value is not None and str(value).strip()
+        }
+    if isinstance(raw, list):
+        out: dict[str, str] = {}
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            entity_id = item.get("entity_id")
+            reason = item.get("reason")
+            if entity_id and reason:
+                out[str(entity_id)] = str(reason)
+        return out
+    return {}
+
+
+def _normalise_groups(discovery: dict[str, Any]) -> list[_JSON]:
+    """Carry discovery groups verbatim enough to audit, preserving absent values.
+
+    Tier-B aggregate-fit groups and proven co-toggle groups are advisory evidence
+    (they never become devices).  ``estimated_w`` stays ``None`` when discovery
+    did not measure the member's own draw (absent is null, never zero).
+    """
+    out: list[_JSON] = []
+    for raw in discovery.get("groups") or []:
+        if not isinstance(raw, dict):
+            continue
+        members = [
+            {
+                "entity_id": str(member.get("entity_id") or ""),
+                "name": member.get("name"),
+                "estimated_w": member.get("estimated_w"),
+            }
+            for member in (raw.get("members") or [])
+            if isinstance(member, dict)
+        ]
+        out.append(
+            {
+                "ct_id": raw.get("ct_id"),
+                "ct_label": raw.get("ct_label"),
+                "panel_name": raw.get("panel_name"),
+                "total_w": raw.get("total_w"),
+                "r2": raw.get("r2"),
+                "r2_null_p95": raw.get("r2_null_p95"),
+                "r2_margin": raw.get("r2_margin"),
+                "individually_identifiable": raw.get("individually_identifiable"),
+                "members": members,
+                "evidence": list(raw.get("evidence") or []),
+                "source": raw.get("source"),
+                "residual_of_w": raw.get("residual_of_w"),
+            }
+        )
+    return out
+
+
+def _manual_steps(
+    entity_id: str,
+    endpoint_id: str,
+    inventory: dict[str, Any],
+) -> list[_JSON]:
+    """The three documented API calls a person runs to confirm one placement.
+
+    These are suggestions only.  They are never applied by ``--apply`` because
+    the engine's own declarative routes own the append-only ids and versions.
+    """
+    entry = inventory["entities"].get(entity_id) or {}
+    ha_device_id = entry.get("device_id")
+    device = _ha_device(inventory, str(ha_device_id) if ha_device_id else None)
+    device_id = auto_device_id(entity_id)
+    device_body: _JSON = {
+        "device_id": device_id,
+        "name": _display_device_name(device, entity_id),
+    }
+    if ha_device_id:
+        device_body["ha_device_id"] = str(ha_device_id)
+    area_id = _ha_area_for_device(inventory, device)
+    if area_id:
+        device_body["area_id"] = area_id
+    return [
+        {
+            "method": "POST",
+            "path": "/api/v1/physical-devices",
+            "body": device_body,
+        },
+        {
+            "method": "POST",
+            "path": "/api/v1/entity-links",
+            "body": {
+                "entity_id": entity_id,
+                "target_kind": "device",
+                "target_id": device_id,
+                "role": "load_state",
+            },
+        },
+        {
+            "method": "POST",
+            "path": "/api/v1/mapping-edges",
+            "body": {
+                "subject_kind": "device",
+                "subject_id": device_id,
+                "endpoint_id": endpoint_id,
+                "observability": "direct",
+                "promote": True,
+            },
+        },
+    ]
+
+
+def _manual_action(
+    item: dict[str, Any],
+    reason: str | None,
+    groups: list[_JSON],
+    inventory: dict[str, Any],
+) -> _JSON:
+    """One operator-confirmation suggestion with complete API request bodies."""
+    entity_id = str(item.get("entity_id") or "")
+    ct_id = str(item.get("ct_id") or "")
+    confidence = float(item.get("confidence") or 0.0)
+    options: dict[str, _JSON] = {}
+    if ct_id:
+        options[ct_id] = {
+            "endpoint_id": ct_id,
+            "basis": ["ranked"],
+            "confidence": confidence,
+            "typical_w": item.get("typical_w"),
+            "steps": _manual_steps(entity_id, ct_id, inventory),
+        }
+    co_toggle_group: _JSON | None = None
+    for group in groups:
+        endpoint_id = str(group.get("ct_id") or "")
+        if not endpoint_id:
+            continue
+        member = next(
+            (
+                row
+                for row in group.get("members") or []
+                if str(row.get("entity_id") or "") == entity_id
+            ),
+            None,
+        )
+        if member is None:
+            continue
+        source = str(group.get("source") or "")
+        basis_key = "co_toggle_group" if source == "co_toggle" else "aggregate_fit"
+        if source == "co_toggle":
+            co_toggle_group = group
+        option = options.get(endpoint_id)
+        if option is None:
+            option = {
+                "endpoint_id": endpoint_id,
+                "basis": [basis_key],
+                "steps": _manual_steps(entity_id, endpoint_id, inventory),
+            }
+            options[endpoint_id] = option
+        elif basis_key not in option["basis"]:
+            option["basis"].append(basis_key)
+        option.update(
+            {
+                "group_source": source,
+                "group_total_w": group.get("total_w"),
+                "estimated_w": member.get("estimated_w"),
+                "individually_identifiable": group.get("individually_identifiable"),
+                "r2": group.get("r2"),
+                "r2_null_p95": group.get("r2_null_p95"),
+                "r2_margin": group.get("r2_margin"),
+                "residual_of_w": group.get("residual_of_w"),
+                "group_members": [
+                    str(row.get("entity_id") or "")
+                    for row in group.get("members") or []
+                ],
+            }
+        )
+    blockers: list[str] = []
+    if item.get("identifiable") is False:
+        blockers.append("not_identifiable")
+    if item.get("containment_open"):
+        blockers.append("open_containment")
+    if item.get("tied_with"):
+        blockers.append("tied_with_other_rows")
+    if co_toggle_group is not None:
+        blockers.append("co_toggle_group")
+        blockers.append("individual_wattage_not_identifiable")
+    below_floor = confidence < AUTO_PLACE_FLOOR or (
+        reason is not None and "below the auto-place floor" in reason
+    )
+    if below_floor:
+        blockers.append("below_auto_place_floor")
+    notes: list[str] = []
+    if co_toggle_group is not None:
+        total = co_toggle_group.get("total_w")
+        total_text = f"{float(total):.1f} W" if isinstance(total, (int, float)) else "an unknown total"
+        notes.append(
+            f"Co-toggle group on {str(co_toggle_group.get('ct_id'))!r}: fixtures measured "
+            f"together at {total_text}; individual shares are not claimed (absent is null, "
+            "not zero)."
+        )
+    if item.get("containment_open") or item.get("contained_by"):
+        notes.append(
+            "Open containment: verify the actual wiring before confirming. A declared "
+            "CONTAINS edge is only honest when one circuit is truly fed through the other, "
+            "not when sibling circuits are switched together by one automation."
+        )
+    if below_floor:
+        notes.append(
+            f"Ranked match {confidence:.2f} is below the auto-place floor "
+            f"{AUTO_PLACE_FLOOR:.2f}; map it only if you have verified the circuit by hand."
+        )
+    entry = inventory["entities"].get(entity_id) or {}
+    ha_device_id = entry.get("device_id")
+    controls = _single_control_entities(inventory, str(ha_device_id)) if ha_device_id else []
+    if len(controls) > 1:
+        blockers.append("multiple_control_entities")
+        notes.append(
+            "Its HA device publishes more than one control entity "
+            f"({', '.join(controls)}); map the device only if you accept that it covers "
+            "the listed fixture, not the other controls."
+        )
+    if reason:
+        notes.append(f"Discovery: {reason}")
+    return {
+        "entity_id": entity_id,
+        "action": "confirm_light_placement",
+        "requires_confirmation": True,
+        "device_id": auto_device_id(entity_id),
+        "blockers": blockers,
+        "endpoint_options": list(options.values()),
+        "notes": notes,
+    }
+
+
+def _topology_review_entry(item: dict[str, Any]) -> _JSON | None:
+    """Open containment or a tie that only a person can settle by declaring wiring."""
+    entity_id = str(item.get("entity_id") or "")
+    contained_by = [str(value) for value in item.get("contained_by") or []]
+    contained_readers = [str(value) for value in item.get("contained_readers") or []]
+    tied_with = [str(value) for value in item.get("tied_with") or []]
+    containment_open = bool(item.get("containment_open"))
+    # Containment only blocks placement when discovery marks it open or the
+    # match non-identifiable; a grouped fixture can list contained readers and
+    # still be refused for a different reason (the co-toggle group), which is
+    # not a topology question.
+    if not (
+        containment_open
+        or tied_with
+        or item.get("identifiable") is False
+    ):
+        return None
+    ct_id = str(item.get("ct_id") or "")
+    candidate_edges: list[_JSON] = []
+    if ct_id:
+        for parent in contained_by:
+            candidate_edges.append(
+                {
+                    "method": "POST",
+                    "path": "/api/v1/topology/edges",
+                    "requires_confirmation": True,
+                    "body": {
+                        "relation": "contains",
+                        "source": parent,
+                        "target": ct_id,
+                        "declared_by": "user",
+                    },
+                }
+            )
+    if contained_by:
+        warning = (
+            "Only declare the CONTAINS edge if the child circuit is truly fed through the "
+            "parent circuit. Independent circuits switched by one automation are not "
+            "containment even when their steps correlate."
+        )
+    elif contained_readers:
+        warning = (
+            "This row lists contained readers but has no contained_by parent: declaring its "
+            "children cannot anchor it (open containment is anchored only by a main role, a "
+            "contained_by parent, or declared ancestry). Verify the smart-socket wiring or "
+            "circuit role by hand."
+        )
+    elif tied_with:
+        warning = (
+            "Several rows moved identically (tie): declare the physical wiring or shared "
+            "load/paired-leg relation by hand rather than guessing one row."
+        )
+    else:
+        warning = (
+            "The match is not identifiable from watts alone; verify the wiring by hand."
+        )
+    return {
+        "entity_id": entity_id,
+        "ct_id": item.get("ct_id"),
+        "contained_by": contained_by,
+        "contained_readers": contained_readers,
+        "tied_with": tied_with,
+        "containment_open": containment_open,
+        "identifiable": item.get("identifiable"),
+        "route": "POST /api/v1/topology/edges",
+        "requires_confirmation": True,
+        "candidate_edges": candidate_edges,
+        "warning": warning,
+    }
+
+
 def plan_lights(
     conn: sqlite3.Connection,
     inventory: dict[str, Any],
@@ -832,6 +1180,10 @@ def plan_lights(
         return
     accepted = [item for item in (discovery.get("accepted") or []) if isinstance(item, dict)]
     ranked = [item for item in (discovery.get("ranked") or []) if isinstance(item, dict)]
+    refused_reasons = _entry_reasons(discovery.get("refused"))
+    unresolved_reasons = _entry_reasons(discovery.get("unresolved"))
+    groups = _normalise_groups(discovery)
+    plan.groups = groups
     ranked_lights = [
         item for item in ranked if str(item.get("entity_id") or "").startswith("light.")
     ]
@@ -859,7 +1211,14 @@ def plan_lights(
         entity_id = str(item.get("entity_id") or "")
         if entity_id in plan.lights or entity_id in plan.ambiguous:
             continue
-        if item.get("placed"):
+        specific = (
+            item.get("reason")
+            or refused_reasons.get(entity_id)
+            or unresolved_reasons.get(entity_id)
+        )
+        if specific:
+            plan.ambiguous[entity_id] = str(specific)[:300]
+        elif item.get("placed"):
             plan.ambiguous[entity_id] = (
                 "placement was not selected for repair "
                 f"({float(item.get('confidence') or 0.0):.2f} on {item.get('ct_id')!r})"
@@ -869,14 +1228,65 @@ def plan_lights(
                 f"best ranked placement {float(item.get('confidence') or 0.0):.2f} on "
                 f"{item.get('ct_id')!r} was not accepted by discovery; left unmapped"
             )
-    for entity_id, reason in sorted((discovery.get("unresolved") or {}).items()):
-        entity_key = str(entity_id)
+    for entity_id, reason in sorted(unresolved_reasons.items()):
         if (
-            entity_key.startswith("light.")
-            and entity_key not in plan.lights
-            and entity_key not in plan.ambiguous
+            entity_id.startswith("light.")
+            and entity_id not in plan.lights
+            and entity_id not in plan.ambiguous
         ):
-            plan.ambiguous[entity_key] = str(reason)[:300]
+            plan.ambiguous[entity_id] = reason[:300]
+    for entity_id, reason in sorted(refused_reasons.items()):
+        if (
+            entity_id.startswith("light.")
+            and entity_id not in plan.lights
+            and entity_id not in plan.ambiguous
+        ):
+            plan.ambiguous[entity_id] = reason[:300]
+    # Every ranked candidate (light and non-light) is listed with its exact
+    # discovery state; the ranked lights that were not repaired get a concrete
+    # manual-confirmation action with full API request bodies.
+    for item in ranked:
+        entity_id = str(item.get("entity_id") or "")
+        if not entity_id:
+            continue
+        reason = (
+            item.get("reason")
+            or refused_reasons.get(entity_id)
+            or unresolved_reasons.get(entity_id)
+            or plan.ambiguous.get(entity_id)
+        )
+        is_light = entity_id.startswith("light.")
+        status = (
+            "repaired"
+            if entity_id in plan.lights
+            else ("ambiguous" if is_light or not item.get("placed") else "placed")
+        )
+        plan.ranked_candidates.append(
+            {
+                "entity_id": entity_id,
+                "is_light": is_light,
+                "ct_id": item.get("ct_id"),
+                "confidence": item.get("confidence"),
+                "typical_w": item.get("typical_w"),
+                "identifiable": item.get("identifiable"),
+                "placed": item.get("placed"),
+                "grouped_with": list(item.get("grouped_with") or []),
+                "contained_by": list(item.get("contained_by") or []),
+                "contained_readers": list(item.get("contained_readers") or []),
+                "is_container": item.get("is_container"),
+                "containment_open": item.get("containment_open"),
+                "tied_with": list(item.get("tied_with") or []),
+                "reason": reason,
+                "status": status,
+            }
+        )
+        if is_light and status != "repaired":
+            plan.manual_actions.append(
+                _manual_action(item, reason, groups, inventory)
+            )
+        review = _topology_review_entry(item)
+        if review is not None:
+            plan.topology_review.append(review)
     known = set(plan.lights) | set(plan.ambiguous)
     light_entities = sorted(
         entity for entity in inventory["entities"] if entity.startswith("light.")
@@ -885,7 +1295,22 @@ def plan_lights(
     if plan.unassessed_lights:
         plan.notes.append(
             f"{len(plan.unassessed_lights)} of {len(light_entities)} light.* entities were not "
-            "ranked by discovery (no fixture-level evidence) and were left unmapped"
+            "ranked or refused by discovery (no fixture-level evidence) and were left unmapped"
+        )
+    if groups:
+        plan.notes.append(
+            f"{len(groups)} discovery group(s) reported as advisory measured loads "
+            "(never written as devices): "
+            + ", ".join(
+                f"{group.get('source')}:{group.get('ct_id')} total={group.get('total_w')}"
+                for group in groups
+            )
+        )
+    if plan.manual_actions:
+        plan.notes.append(
+            f"{len(plan.manual_actions)} ranked light candidate(s) are surfaced as "
+            "manual_actions with complete API bodies; confirm the wiring by hand before "
+            "POSTing them (this tool never auto-writes them)"
         )
     plan.notes.append(
         f"lights: {len(plan.lights)} repaired, {len(plan.ambiguous)} recorded ambiguous, "
@@ -1747,6 +2172,44 @@ def print_plan(plan: Plan, *, mode: str) -> None:
         )
     for item in plan.topology_edges:
         print(f"  topo    declare {item['relation']} {item['source']} -> {item['target']}")
+    for item in plan.groups:
+        members = ", ".join(
+            str(member.get("entity_id")) for member in item.get("members") or []
+        )
+        print(
+            f"  group   {item.get('source')} {item.get('ct_id')} total_w={item.get('total_w')} "
+            f"individually_identifiable={item.get('individually_identifiable')} "
+            f"r2={item.get('r2')} members=[{members}]"
+        )
+    for item in plan.ranked_candidates:
+        if item.get("status") == "repaired":
+            continue
+        print(
+            f"  ranked  {item['entity_id']} ({item.get('status')}) "
+            f"{item.get('confidence')} on {item.get('ct_id')!r} "
+            f"identifiable={item.get('identifiable')} "
+            f"containment_open={item.get('containment_open')}"
+        )
+        if item.get("reason"):
+            print(f"          reason: {item['reason']}")
+    for item in plan.manual_actions:
+        print(
+            f"  manual  confirm {item['entity_id']} (device {item['device_id']}) "
+            f"blockers={','.join(item.get('blockers') or []) or 'none'}"
+        )
+        for option in item.get("endpoint_options") or []:
+            steps = " -> ".join(
+                f"{step['method']} {step['path']}" for step in option.get("steps") or []
+            )
+            print(
+                f"          option {option['endpoint_id']} basis={','.join(option.get('basis') or [])} "
+                f"group_total_w={option.get('group_total_w')} steps=[{steps}]"
+            )
+    for item in plan.topology_review:
+        print(
+            f"  review  wiring {item['entity_id']} on {item.get('ct_id')!r}: "
+            f"{item.get('warning')}"
+        )
     for key, reason in sorted(plan.unresolved.items()):
         print(f"  unresolved {key}: {reason}")
     for key, reason in sorted(plan.ambiguous.items()):
