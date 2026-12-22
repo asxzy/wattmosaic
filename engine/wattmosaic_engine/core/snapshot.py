@@ -35,7 +35,11 @@ from ..contracts import (
     VersionTriple,
 )
 from ..electrical.topology_placement import apply_user_placements, exclude_readers
-from ..mapping.display_tree import build_display_tree_v3, device_node
+from ..mapping.display_tree import (
+    build_display_tree_v3,
+    device_node,
+    placement_tree_stats,
+)
 
 log = logging.getLogger("wattmosaic.main")
 
@@ -592,6 +596,20 @@ class SnapshotMixin:
             ]
             tree["structural_links"] = active
             tree["roots"] = self._placement_roots(graph, report, active, devices_by_reader)
+            # The legacy builder counted the legacy projection (panel roots and
+            # STRUCTURAL only).  Once ``roots`` is the placement tree, every
+            # stat must describe what the panel is actually sent; otherwise the
+            # summary cards show e.g. ``panels: 0, unplaced_circuits: 0`` on a
+            # live install whose tree has three panels and an unplaced group.
+            tree["stats"] = placement_tree_stats(
+                tree["roots"],
+                endpoints=endpoints,
+                same_conductor=[
+                    (str(edge.source_endpoint_id), str(edge.target_endpoint_id))
+                    for edge in graph.active_edges
+                    if str(getattr(edge.relation, "value", edge.relation)) == "same_conductor"
+                ],
+            )
         disabled = sorted(
             getattr(getattr(self, "disabled_sensors", None), "endpoint_ids", frozenset())
         )
