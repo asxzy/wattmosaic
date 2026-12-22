@@ -46,8 +46,8 @@ incompatible contract. The `/mapping` endpoint and v2 forms are gone — use
 | `WM_RAW_CAPTURE_DAYS` | `0` | Debug only. Days of full-rate canonical CT readings kept in `ct_samples`. 0 = not persisted; the Home Assistant recorder is the production history (ADR-0042). 0–90; App option `raw_capture_days`. |
 | `WM_RETENTION_DAYS_RAW` | `7` | L1 raw retention for `device_state_samples`, `inference_results`, `reconciliation_results`, `data_quality_events` and `system_events`. It no longer governs `ct_samples`. The validator accepts 1–90 days. The add-on `retention_days_raw` option has the same bounds. |
 | `WM_RETENTION_DAYS_AGGREGATES` | `730` | L3 aggregate retention (30–36500 days). |
-| `WM_RETENTION_DAYS_EVIDENCE` | unset | L2 event-evidence horizon in days. Empty disables it: evidence is long-term and only an explicit operator action bounds it. |
-| `WM_RETENTION_DAYS_VERSIONS` | unset | L4 version-history horizon in days. Empty disables it, for the same reason. |
+| `WM_RETENTION_DAYS_EVIDENCE` | unset | L2 event-evidence horizon in days. Empty disables it: evidence is long-term and only an explicit operator action bounds it. App option `retention_days_evidence` (1–3650 days; omitted from the shipped App options, so a fresh install starts disabled). |
+| `WM_RETENTION_DAYS_VERSIONS` | unset | L4 version-history horizon in days. Empty disables it, for the same reason. App option `retention_days_versions` (1–3650 days; omitted from the shipped App options, so a fresh install starts disabled). |
 | `WM_EVIDENCE_RETENTION_DAYS` | `400` | Derived-evidence horizon (DEC-30) for `event_evidence` summary rows. App option `evidence_retention_days`. |
 | `WM_EVIDENCE_RAW_RETENTION_DAYS` | `30` | Thins the high-resolution points inside `event_evidence.samples_json`; expires sooner than derived evidence. It no longer deletes `ct_samples`. App option `evidence_raw_retention_days`. |
 | `WM_RETENTION_DAYS_SNAPSHOTS` | `90` | Age horizon for `inference_snapshots` (~7.2 MB/day compressed at the heavy synthetic load). App option `retention_days_snapshots`. |
@@ -69,7 +69,10 @@ range 1–3650 days. All seven are App options (`retention_days_snapshots`,
 `evidence_raw_retention_days`) with the same bounds and the shipped defaults
 (90/90/90/90/30 and 400/30 days), so an upgrade changes nothing until an operator
 lowers them. `retention_days_evidence` / `retention_days_versions` above are
-separate opt-in L2/L4 version-history horizons, not these derived-table tiers.
+separate opt-in L2/L4 version-history horizons, not these derived-table tiers:
+both are optional (`int(1,3650)?`) App options that are left out of the shipped
+`options:` block, so they stay unset (disabled) on a fresh install and only take
+a value when the user sets one.
 
 Steady-state trade-off at the heavy synthetic load (`tools/dev/perf_runtime.py`,
 seed 20261119: 40 readers × 1 Hz, 500 HA entities, 30 events/s): the default
