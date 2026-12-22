@@ -113,6 +113,42 @@ def test_live_detector_uses_the_whole_30s_grid_not_a_short_stamp_ring() -> None:
         core.db.close()
 
 
+def test_live_detector_excludes_cosampled_balanced_pair() -> None:
+    """E6 §4/§6: co-sampled readers are the legs of a balanced 240 V pair.
+
+    Regression: ``_maybe_cache_inferred_duplicates`` passed ``timestamps=None``
+    to keep the aligned grid, which made ``inferred_duplicate_analysis`` skip
+    its ``if ts and co_sampled(...)`` check.  Two co-sampled legs whose series
+    are an affine copy were therefore emitted as a duplicate.
+    """
+    from wattmosaic_engine.electrical.sync_evidence import SampleStampRing
+
+    now = [T0 + timedelta(days=7)]
+    core = _core(now)
+    try:
+        rng = np.random.default_rng(11)
+        n = 2000
+        leg_a = 300.0 + 100.0 * np.sin(np.arange(n) / 30.0) + rng.normal(0, 2, n)
+        leg_b = leg_a + 0.5
+        stamps = [T0 + timedelta(seconds=120 * i) for i in range(n)]
+        for reader, values in (("leg_a", leg_a), ("leg_b", leg_b)):
+            ring = SampleStampRing(capacity=n + 1)
+            core._sample_stamps[reader] = ring  # noqa: SLF001
+            for stamp, value in zip(stamps, values, strict=True):
+                # One monitor publishes both legs in the same batch.
+                core._t5_record(reader, stamp, float(value))  # noqa: SLF001
+                ring.record(stamp.timestamp(), float(value))
+        aligned = core._t5_aligned_series()  # noqa: SLF001
+        assert aligned is not None
+        core._maybe_cache_inferred_duplicates(aligned)  # noqa: SLF001
+        assert core._t5_inferred_duplicates == ()  # noqa: SLF001
+        assert core._t5_inferred_duplicate_details == {}  # noqa: SLF001
+    finally:
+        if core.background_executor is not None:
+            core.background_executor.shutdown(wait=False)
+        core.db.close()
+
+
 def test_inferred_structural_alias_is_suppressed_like_a_declared_one() -> None:
     from wattmosaic_engine.contracts import EdgeEvidence, TopologyEdgeV3
 

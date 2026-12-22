@@ -3423,10 +3423,24 @@ class RuntimeMixin:
         # inference for the whole interval.
         self._last_inferred_duplicates_at = now
         declared = self._declared_topology_constraints()[0]
+        # E6 §4: the aligned grid carries no per-reader timestamps, so the
+        # detector could not apply its co-sampling check (``timestamps=None``).
+        # Co-sampled readers are the legs of a balanced 240 V pair, never
+        # duplicates; decide it here from the actual sample-stamp rings.
+        from ..electrical.sync_evidence import co_sampled_pair
+
+        def _cosampled(a: str, b: str) -> bool:
+            ring_a = self._sample_stamps.get(a)
+            ring_b = self._sample_stamps.get(b)
+            if ring_a is None or ring_b is None:
+                return False
+            return co_sampled_pair(ring_a.stamps(), ring_b.stamps())
+
         kept = tuple(
             edge
             for edge in edges
             if frozenset((edge.source_endpoint_id, edge.target_endpoint_id)) not in declared
+            and not _cosampled(edge.source_endpoint_id, edge.target_endpoint_id)
         )
         self._t5_inferred_duplicates = kept
         self._t5_inferred_duplicate_details = {
