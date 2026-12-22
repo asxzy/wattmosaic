@@ -251,6 +251,14 @@ class RuntimeMixin:
                 close_backend()
             except Exception:  # noqa: BLE001
                 log.exception("failed to flush the inference backend on shutdown")
+        engine = getattr(self, "grouping_engine", None)
+        if engine is not None:
+            try:
+                # Write any grown group whose coalescing delay has not elapsed
+                # yet, so shutdown never loses a revision the event loop saw.
+                engine.flush_dirty(self._clock(), force=True)
+            except Exception:  # noqa: BLE001 - shutdown must complete
+                log.exception("failed to flush dirty event groups on shutdown")
         if self._t5_memory.readers():
             # The structural memory is saved every 30 min; keep the tail too.
             self._persist_structure_memory()
@@ -360,6 +368,17 @@ class RuntimeMixin:
                 self.last_successful_processing_at = self._clock()
             except Exception:  # noqa: BLE001
                 log.exception("data quality evaluation failed")
+            try:
+                # P5 coalesces re-persisting a growing group so a dense group is
+                # not re-serialised on every join (quadratic).  That bounded
+                # delay needs a clock-driven flush independent of the steady
+                # loop's slower heartbeat, or a grown group can trail disk by up
+                # to ``persist_max_interval_s``.
+                engine = getattr(self, "grouping_engine", None)
+                if engine is not None:
+                    engine.flush_dirty(self._clock())
+            except Exception:  # noqa: BLE001 - group flush must not stop quality
+                log.exception("dirty event-group flush failed")
             try:
                 await asyncio.wait_for(
                     self._stop_event.wait(), max(1.0, self.config.quality_interval_s)
@@ -699,6 +718,7 @@ class RuntimeMixin:
             persist_ha_event=self._persist_ha_event,
             on_ready=self.on_group_ready,
             on_revised=self.on_group_ready,
+            on_ha_group=self.on_ha_group,
             step_matcher=self.step_matcher,
         )
         self._wire_self_healing()
@@ -914,11 +934,12 @@ class RuntimeMixin:
                 log.debug("evidence write skipped", exc_info=True)
 
     def _persist_ha_event(self, event: HAEvent) -> None:
-        """S16 sink for ring-held unlinked HA events that join a group (DEC-17).
+        """S16 sink for one emitted HA event (linked or not; DEC-17 amended).
 
-        Writes directly to ``ha_events_v3`` through the single-writer DB seam;
-        the P5 callback fires on the event loop but these are rare (only events
-        that *become* evidence), so the short transaction is acceptable.
+        Writes directly to ``ha_events_v3`` through the single-writer DB seam.
+        The fast loop calls this before grouping; P5 and the publish path
+        re-offer events as an idempotent batched safety net, so a new event
+        costs one short transaction (~0.04 ms) and a repeat costs nothing.
         """
         self._persist_ha_events((event,))
 
@@ -1536,22 +1557,46 @@ class RuntimeMixin:
     async def on_ha_event(self, event: HAEvent) -> None:
         """Fast-loop entry for a device-free HA event (P1 → P5).
 
-        A linked event is declared evidence, so it is persisted once grouping
-        accepts it: an HA-only group can close UNRESOLVED without ever reaching
-        a publish that would otherwise write its events, and the live light
-        toggle left such groups with no ``ha_events_v3`` row at all (DEC-17
-        only defers *unlinked* events to the candidate ring).  Unlinked events
-        are persisted later only if their group becomes evidence.
+        Every emitted event is persisted here, linked or not, before grouping
+        gets a chance to defer it: the live light toggle's ON row was missing
+        for >= 24 s and 58 of 1 775 emitted events never reached
+        ``ha_events_v3`` at all, because persistence waited for a publish that
+        an HA-only group (which closes UNRESOLVED) never performs.  The sink is
+        idempotent and batched, so a re-offer costs nothing and a new event
+        costs one short transaction (~0.04 ms measured); the candidate ring
+        still holds the event for grouping and candidate generation.
+
+        A storage failure is swallowed here and must not stop grouping: the
+        group is formed and, if it becomes evidence, the publish path offers
+        the events again.
         """
         self.events_ingested += 1
         try:
-            group = None
+            self._persist_ha_event(event)
+        except Exception:  # noqa: BLE001 - an evidence write must not kill ingestion
+            log.exception("fast-loop HA event persistence failed")
+        try:
             if self.grouping_engine is not None:
-                group = self.grouping_engine.on_ha_event(event, now=event.observed_at)
-            if event.linked and group is not None:
-                self._persist_ha_event(event)
+                self.grouping_engine.on_ha_event(event, now=event.observed_at)
         except Exception:  # noqa: BLE001 - fast loop must never propagate
             log.exception("fast-loop HA event handling failed")
+
+    def on_ha_group(self, group: EventGroup) -> None:
+        """P5 callback: an HA-only group needs an interpretation record.
+
+        A group with no reader delta has nothing numeric to solve, but HB §18
+        requires an explicit outcome (a null with justified bounds, or a group)
+        rather than silence.  The live install's light toggle produced no
+        ``event_inference_records`` row at all, so the toggle could never be
+        attributed, reviewed or learned from.  The group is enqueued like any
+        ready group; inference then publishes a record that carries no
+        fabricated estimate.
+
+        P5 fires this once at formation (and once more when an HA-only group
+        closes UNRESOLVED, or closes on a version change), never per joining
+        member, so a dense group cannot flood the ready queue.
+        """
+        self.on_group_ready(group)
 
     # -- event loop -------------------------------------------------------- #
 
@@ -1784,31 +1829,59 @@ class RuntimeMixin:
             head_id = self.record_store.heads.get(group.group_id)
             head = self.record_store.records.get(head_id) if head_id is not None else None
             head_result = getattr(head, "result", None)
-            if head_result is not None and head_result.result_id == result.result_id:
-                # The same interpretation again (a steady heartbeat re-solving
-                # an unchanged state): the stored head already says this.
+            if (
+                head_result is not None
+                and head_result.result_id == result.result_id
+                and str(getattr(head_result.status, "value", head_result.status))
+                == str(getattr(result.status, "value", result.status))
+            ):
+                # The same interpretation *and* lifecycle again (a steady
+                # heartbeat re-solving an unchanged state): the stored head
+                # already says this.  ``result_id`` alone is not enough -- it
+                # hashes estimates, not the group's lifecycle, so a CONFIRMED
+                # group whose estimates are unchanged still needs its
+                # window-closure revision (HB §12.2 final event status).
                 raise _UnchangedInterpretation
-            record = self.record_store.open_provisional(
-                tuple(d.reader_id for d in group.reader_deltas),
+            # Append the inferred result itself: the record's ``status`` mirrors
+            # ``result.status`` by construction.  Opening a PROVISIONAL
+            # placeholder and overwriting its ``result`` left the stored record
+            # claiming ``provisional``/``initial`` for a CONFIRMED group.
+            record = self.record_store.append_result(
+                group.group_id,
+                result,
+                _record_reason(result),
                 at=at,
-                versions=result.versions,
-                group_id=group.group_id,
+                readers=tuple(d.reader_id for d in group.reader_deltas),
+                deltas={d.reader_id: d.delta_w for d in group.reader_deltas},
             )
-            record.result = result  # publish the full inferred result, not a stub
             evidence.put_record(record)
         except _UnchangedInterpretation:
             pass
         except Exception:  # noqa: BLE001
             log.exception("failed to persist an inference record")
         self._remember_inferred(group)
+        # An HA-only group (a light toggle with no reader step) has no subject,
+        # device estimate, group estimate or unknown scope: its honest outcome
+        # is the interpretation record persisted above, not a numeric claim.
+        # Publishing it would push an empty result through the matrix and
+        # replace the prior snapshot's reconciliation with a *fabricated*
+        # ``unknown_w=0.0`` (HB §18: absent is None, and a known empty set is
+        # only 0 W when the set really is the whole story).  The live light
+        # toggle published exactly such an empty result and the HB §17 unknown
+        # energy fell from 0.00833 to 0.00687 kWh.
+        has_claim = bool(
+            getattr(result, "device_estimates", ())
+            or getattr(result, "group_estimates", ())
+            or getattr(result, "unknown_estimates", ())
+        )
         # 2. Matrix update (M2).
-        if self.matrix_updater is not None:
+        if has_claim and self.matrix_updater is not None:
             try:
                 self.matrix_updater.apply(published, bundle["operator"])
             except Exception:  # noqa: BLE001
                 log.exception("matrix update failed")
         # 3. Snapshot assembly and copy-on-write publish (D4).
-        if self.snapshot_assembler is not None:
+        if has_claim and self.snapshot_assembler is not None:
             try:
                 held = self.reader_state.held_all(at)
                 try:
@@ -2237,7 +2310,9 @@ class RuntimeMixin:
         Quiet MATCHING groups become CONFIRMED and HA-only groups with no watts
         become UNRESOLVED.  A newly CONFIRMED group is re-delivered to the event
         loop so the published result carries the confirmed status (and the L6
-        learning gate, which only accepts CONFIRMED results, can open).
+        learning gate, which only accepts CONFIRMED results, can open).  The
+        HA-only UNRESOLVED close re-delivery is P5's ``on_ha_group`` callback
+        (wired to :meth:`on_group_ready`), not a second delivery here.
         """
         tick_at = now if now is not None else self._clock()
         # P4 window close (Z8): a window whose post-window expired is FINAL, so
@@ -4558,6 +4633,22 @@ _RECONCILIATION_REASONS = frozenset(
 
 class _UnchangedInterpretation(Exception):
     """Control flow: the result equals the group's stored head; append nothing."""
+
+
+def _record_reason(result: JointInferenceResult) -> Any:
+    """The record ``reason`` for an inferred result (HB §12.3 lifecycle).
+
+    ``window_closed`` when the group's lifecycle has finished, ``late_data``
+    once a revision has superseded an earlier one, and ``initial`` for the first
+    interpretation of a still-open group.  The reason describes *why* the
+    interpretation changed; the status itself always comes from the result.
+    """
+    status = str(getattr(result.status, "value", result.status))
+    if status in (EventGroupStatus.CONFIRMED.value, EventGroupStatus.UNRESOLVED.value):
+        return "window_closed"
+    if status == EventGroupStatus.REVISED.value:
+        return "late_data"
+    return "initial"
 
 
 #: Bound on the per-group "already inferred" fingerprints (oldest evicted).

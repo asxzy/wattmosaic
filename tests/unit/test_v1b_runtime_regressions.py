@@ -85,6 +85,7 @@ def _hb17_core(devices: dict[str, str] | None = None) -> tuple[EngineCore, list[
         topology=core.version_service.topology_view(triple.topology_version_id),
         ring=core.candidate_ring, persist_ha_event=core._persist_ha_event,
         on_ready=core.on_group_ready, on_revised=core.on_group_ready,
+        on_ha_group=core.on_ha_group,
     )
     return core, now
 

@@ -99,7 +99,8 @@ type signatures and fakes are in the spec's
 
 Normalizes HA states and events into `ReaderMeasurement` and `HAEvent`, applying
 endpoint revisions exactly once. Events of unlinked entities go to a bounded ring
-and are persisted only if grouped into evidence.
+for grouping and candidate generation; every emitted HA event is persisted eagerly
+(DEC-17 as amended by ADR-0047).
 
 ### 3.2 Synchronization (`synchronization/`)
 

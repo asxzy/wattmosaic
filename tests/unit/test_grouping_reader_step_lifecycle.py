@@ -25,7 +25,12 @@ from wattmosaic_engine.contracts import (
     StepClass,
     VersionTriple,
 )
-from wattmosaic_engine.realtime.grouping import DEFAULT_QUIET_S, GroupingEngine
+from wattmosaic_engine.realtime.grouping import (
+    DEFAULT_QUIET_S,
+    GroupConfig,
+    GroupingEngine,
+    build_ha_sub_event,
+)
 from wattmosaic_engine.storage.database import Database
 from wattmosaic_engine.storage.repositories.evidence import EvidenceRepository
 
@@ -133,3 +138,211 @@ def test_a_flapping_entity_does_not_chain_one_endless_group(repo: EvidenceReposi
     end = T0 + timedelta(seconds=600 + DEFAULT_QUIET_S + 1)
     engine.tick(end)
     assert all(g.status == EventGroupStatus.UNRESOLVED for g in engine.groups())
+
+
+# --------------------------------------------------------------------------- #
+# Coalesced re-persist: prompt, bounded, and never quadratic on a burst.
+# --------------------------------------------------------------------------- #
+
+
+def _rev(engine: GroupingEngine, group_id: str) -> int:
+    return engine.current(group_id).revision  # type: ignore[union-attr]
+
+
+def test_a_burst_of_joins_is_written_once_at_the_first_due_time(
+    repo: EvidenceRepository,
+) -> None:
+    """The first dirty write is due after ``persist_coalesce_s``; joins inside
+    the window coalesce into it and never push the deadline out."""
+    engine = GroupingEngine(versions=VERSIONS, repository=repo)
+    engine.on_ha_event(_ha("switch.lamp", T0), now=T0)
+    group = engine.groups()[0]
+    assert repo.latest_group(group.group_id).revision == 1  # type: ignore[union-attr]
+    for i in range(1, 4):
+        at = T0 + timedelta(seconds=0.5 * i)
+        engine.on_ha_event(_ha("switch.lamp", at), now=at)
+    # Due at the first join + coalescing delay; later joins never push it out.
+    assert engine._dirty[group.group_id][0] == T0 + timedelta(seconds=2.5)  # noqa: SLF001
+    engine.flush_dirty(T0 + timedelta(seconds=2.4))
+    assert repo.latest_group(group.group_id).revision == 1  # type: ignore[union-attr]
+    engine.flush_dirty(T0 + timedelta(seconds=2.5))
+    stored = repo.latest_group(group.group_id)
+    assert stored is not None
+    assert stored.revision == 2
+    assert len(stored.sub_events) == 4
+    # The burst produced one new revision, not three.
+    assert len(repo.group_revisions(group.group_id)) == 2
+
+
+def test_persist_interval_doubles_up_to_the_cap_and_resets_after_quiet(
+    repo: EvidenceRepository,
+) -> None:
+    def ctx_ha(at: datetime) -> HAEvent:
+        return HAEvent.make(
+            entity_id="switch.lamp",
+            observed_at=at,
+            received_at=at,
+            from_state="off",
+            to_state="on",
+            context_id="ctx-reset",
+            linked=False,
+        )
+
+    engine = GroupingEngine(
+        versions=VERSIONS,
+        repository=repo,
+        config=GroupConfig(persist_coalesce_s=2.0, persist_max_interval_s=8.0),
+    )
+    engine.on_ha_event(ctx_ha(T0), now=T0)
+    gid = engine.groups()[0].group_id
+    at = T0
+    expected = [2.0, 4.0, 8.0, 8.0]
+    for want in expected:
+        at += timedelta(seconds=1.0)
+        engine.on_ha_event(ctx_ha(at), now=at)
+        assert gid in engine._dirty  # noqa: SLF001 - the coalescing schedule
+        due, interval = engine._dirty[gid]  # noqa: SLF001
+        assert interval == want
+        assert due == at + timedelta(seconds=want)
+        before = _rev(engine, gid)
+        engine.flush_dirty(at + timedelta(seconds=want - 0.1))
+        assert _rev(engine, gid) == before
+        engine.flush_dirty(at + timedelta(seconds=want))
+        assert _rev(engine, gid) == before + 1
+        at += timedelta(seconds=want)
+    # Quiet long enough (>= cap) resets the next interval to the base delay.
+    quiet = at + timedelta(seconds=9.0)
+    engine.on_ha_event(ctx_ha(quiet), now=quiet)
+    assert engine._dirty[gid][1] == 2.0  # noqa: SLF001
+
+
+def test_zero_coalescing_persists_on_every_join(repo: EvidenceRepository) -> None:
+    engine = GroupingEngine(
+        versions=VERSIONS,
+        repository=repo,
+        config=GroupConfig(persist_coalesce_s=0.0),
+    )
+    engine.on_ha_event(_ha("switch.lamp", T0), now=T0)
+    group = engine.groups()[0]
+    for i in range(1, 4):
+        at = T0 + timedelta(seconds=0.2 * i)
+        engine.on_ha_event(_ha("switch.lamp", at), now=at)
+    stored = repo.latest_group(group.group_id)
+    assert stored is not None and stored.revision == 4
+    assert len(stored.sub_events) == 4
+    assert not engine._dirty  # noqa: SLF001
+
+
+def test_a_close_force_flushes_pending_growth_before_finalising(
+    repo: EvidenceRepository,
+) -> None:
+    """A quiet close must not drop a growth whose coalescing delay has not elapsed."""
+    engine = GroupingEngine(
+        versions=VERSIONS,
+        repository=repo,
+        config=GroupConfig(quiet_s=0.0, persist_coalesce_s=60.0),
+    )
+    engine.on_ha_event(_ha("switch.lamp", T0), now=T0)
+    group = engine.groups()[0]
+    engine.on_ha_event(_ha("switch.lamp", T0 + timedelta(seconds=1)), now=T0 + timedelta(seconds=1))
+    assert repo.latest_group(group.group_id).revision == 1  # type: ignore[union-attr]
+
+    changed = engine.tick(T0 + timedelta(seconds=1.1))
+    assert [g.status for g in changed] == [EventGroupStatus.UNRESOLVED]
+    stored = repo.latest_group(group.group_id)
+    assert stored is not None
+    assert stored.revision == 2
+    assert stored.status == EventGroupStatus.UNRESOLVED
+    assert len(stored.sub_events) == 2
+    assert not engine._dirty  # noqa: SLF001
+
+
+def test_evicting_a_closed_group_flushes_its_pending_growth(
+    repo: EvidenceRepository,
+) -> None:
+    engine = GroupingEngine(
+        versions=VERSIONS,
+        repository=repo,
+        config=GroupConfig(
+            quiet_s=0.0, persist_coalesce_s=60.0, retain_closed_s=10.0
+        ),
+    )
+    engine.on_ha_event(_ha("switch.lamp", T0), now=T0)
+    group = engine.groups()[0]
+    engine.on_ha_event(_ha("switch.lamp", T0 + timedelta(seconds=1)), now=T0 + timedelta(seconds=1))
+    engine.tick(T0 + timedelta(seconds=1.1))  # closes and force-flushes
+    # Grow the closed entry directly with a pending (not yet due) write, as a
+    # safety net would see it, then evict past ``retain_closed_s``.
+    entry = engine._entries[group.group_id]  # noqa: SLF001
+    entry.group = entry.group.model_copy(
+        update={
+            "sub_events": [
+                *entry.group.sub_events,
+                build_ha_sub_event(_ha("switch.lamp", T0 + timedelta(seconds=2))),
+            ]
+        }
+    )
+    engine._mark_dirty(entry.group, T0 + timedelta(seconds=2))  # noqa: SLF001
+    assert repo.latest_group(group.group_id).revision == 2  # type: ignore[union-attr]
+    engine.tick(T0 + timedelta(seconds=20))
+    assert group.group_id not in {g.group_id for g in engine.groups()}
+    assert group.group_id not in engine._dirty  # noqa: SLF001
+    stored = repo.latest_group(group.group_id)
+    assert stored is not None and stored.status == EventGroupStatus.UNRESOLVED
+    assert stored.revision == 3
+    assert len(stored.sub_events) == 3
+
+
+# --------------------------------------------------------------------------- #
+# HA-only groups: one callback at formation and close, one honest record.
+# --------------------------------------------------------------------------- #
+
+
+def test_ha_only_group_callback_fires_once_at_formation_and_once_at_close(
+    repo: EvidenceRepository,
+) -> None:
+    calls: list[Any] = []
+    engine = GroupingEngine(
+        versions=VERSIONS, repository=repo, on_ha_group=calls.append
+    )
+    for i in range(50):
+        at = T0 + timedelta(milliseconds=10 * i)
+        engine.on_ha_event(_ha("light.hall", at), now=at)
+    assert [c.status for c in calls] == [EventGroupStatus.DETECTED]
+    engine.tick(T0 + timedelta(seconds=DEFAULT_QUIET_S + 1))
+    assert [c.status for c in calls] == [
+        EventGroupStatus.DETECTED,
+        EventGroupStatus.UNRESOLVED,
+    ]
+
+
+def test_unresolved_ha_only_group_is_reopened_by_a_late_reader_step(
+    repo: EvidenceRepository,
+) -> None:
+    ready: list[Any] = []
+    engine = GroupingEngine(
+        versions=VERSIONS,
+        repository=repo,
+        on_ready=ready.append,
+        config=GroupConfig(quiet_s=0.0),
+    )
+    engine.on_ha_event(_ha("light.hall", T0), now=T0)
+    group = engine.groups()[0]
+    engine.tick(T0 + timedelta(seconds=1))
+    closed = repo.latest_group(group.group_id)
+    assert closed is not None and closed.status == EventGroupStatus.UNRESOLVED
+
+    at = T0 + timedelta(seconds=1.5)
+    engine.on_reader_step(_step("ct_a", at), now=T0 + timedelta(seconds=2), evidence_id="evd-a")
+    live = engine.current(group.group_id)
+    assert live is not None
+    assert live.status == EventGroupStatus.MATCHING
+    assert live.closed_at is None
+    stored = repo.latest_group(group.group_id)
+    assert stored is not None
+    assert stored.status == EventGroupStatus.MATCHING
+    assert stored.revision == closed.revision + 1
+    assert [d.reader_id for d in stored.reader_deltas] == ["ct_a"]
+    # The closed revision is immutable.
+    assert repo.group_revision(group.group_id, closed.revision).status == EventGroupStatus.UNRESOLVED  # type: ignore[union-attr]
+    assert ready and ready[-1].group_id == group.group_id

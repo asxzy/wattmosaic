@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
@@ -346,6 +346,33 @@ class EventRecordStore:
             group_id=gid, readers=readers, at=at, versions=versions
         )
         return self._append(gid, result, "initial", at=at)
+
+    def append_result(
+        self,
+        group_id: str,
+        result: JointInferenceResult,
+        reason: Reason,
+        *,
+        at: datetime = DEFAULT_AT,
+        readers: Sequence[str] = (),
+        deltas: Mapping[str, float | None] | None = None,
+        status: EventGroupStatus | None = None,
+    ) -> VersionedEventRecord:
+        """Append an already-inferred result as the group's next revision.
+
+        This is the production path (P6 → I6): the record *is* the interpretation
+        I7 produced, so ``record.status`` mirrors ``result.status`` by
+        construction.  :meth:`open_provisional` builds a placeholder result for
+        callers that only want to open a chain; publishing the real result
+        through it would leave the record's ``status``/``reason`` describing the
+        placeholder (a CONFIRMED group stored as ``provisional``/``initial``).
+        """
+        if group_id not in self.group_evidence:
+            self.group_evidence[group_id] = self._evidence_bytes(
+                tuple(readers),
+                {reader: (None if deltas is None else deltas.get(reader)) for reader in readers},
+            )
+        return self._append(group_id, result, reason, at=at, status=status)
 
     def apply_late_sample(
         self,

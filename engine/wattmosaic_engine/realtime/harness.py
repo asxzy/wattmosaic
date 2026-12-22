@@ -235,6 +235,7 @@ class EngineHarness:
             persist_ha_event=core._persist_ha_event,
             on_ready=core.on_group_ready,
             on_revised=core.on_group_ready,
+            on_ha_group=core.on_ha_group,
             step_matcher=core.step_matcher,
         )
         if configure is not None:
@@ -328,6 +329,8 @@ class EngineHarness:
         """
         core = self.core
         published: list[Any] = []
+        if core.grouping_engine is not None:
+            core.grouping_engine.flush_dirty(self.now)
         while True:
             group = core.groups_ready.get_nowait()
             if group is None:

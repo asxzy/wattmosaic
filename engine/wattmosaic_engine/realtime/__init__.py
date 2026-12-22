@@ -2,8 +2,9 @@
 
 The normalizer turns raw HA states into canonical :class:`ReaderMeasurement`
 records (polarity and multiplier applied exactly once) and device-free
-:class:`HAEvent` records.  The candidate ring holds events of unlinked entities
-in memory only (DEC-17).
+:class:`HAEvent` records.  The candidate ring holds recent events of unlinked
+entities for grouping and candidate generation; the runtime persists every
+emitted HA event eagerly (DEC-17, amended).
 """
 
 from __future__ import annotations

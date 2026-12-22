@@ -1,9 +1,11 @@
-"""Bounded in-memory ring of HA events for unlinked entities (DEC-17).
+"""Bounded in-memory ring of HA events for unlinked entities (DEC-17, amended).
 
-Nothing here is persisted: events that join an Event Group that becomes
-evidence are persisted by P5, not by this ring.  The ring is bounded by both
-``capacity`` (10 000) and ``max_age_s`` (30 min), whichever is smaller — an
-event is retained only while it satisfies both bounds.
+Nothing here is persisted: the ring only keeps recent unlinked events available
+for grouping and candidate generation.  The runtime persists every emitted HA
+event eagerly in ``ha_events_v3`` (so an HA-only group that closes UNRESOLVED
+still has durable evidence); the ring remains bounded by both ``capacity``
+(10 000) and ``max_age_s`` (30 min), whichever is smaller — an event is
+retained only while it satisfies both bounds.
 
 Pure: all time comes from the explicit ``now`` argument to :meth:`add` /
 :meth:`prune` (defaulting to the newest event's time when the ring is non-empty),

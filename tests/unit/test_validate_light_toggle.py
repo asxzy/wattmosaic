@@ -1,0 +1,482 @@
+"""The light-toggle validator must report and exit honestly on ingestion.
+
+The live recon run reported ``ok=true`` for a toggle whose HA event reached
+``ha_events_v3`` only after the validator's window, with no ``event_groups``
+row and no ``event_inference_records`` row for the toggle at all.  These tests
+pin the corrected contract:
+
+* HA events are matched by ``received_at`` and by the observed timestamps the
+  operator saw on HA, not only by ``observed_at >= since``;
+* a group can be matched through its persisted sub-event refs or observed
+  timestamps, including a group that was already open before the toggle;
+* ``ok`` requires both the HA state change and durable engine evidence (event
+  row, referencing group, inference record), and each missing stage is a
+  warning, not a silently-true report;
+* the validator exits non-zero when ingestion did not happen or the restore
+  failed, and still restores the light after a partial failure;
+* the post-restore re-check recomputes the same verdict from the final database
+  evidence rather than reporting a stale "missing" result.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sqlite3
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _validator():
+    path = ROOT / "tools" / "dev" / "validate_light_toggle.py"
+    spec = importlib.util.spec_from_file_location("wm_validate_light_toggle", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+vlt = _validator()
+
+SINCE = "2026-12-21T22:54:00+00:00"
+TOGGLE_OBSERVED = "2026-12-21T22:54:02.727757+00:00"
+
+
+def _db(tmp_path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(tmp_path / "engine.db")
+    conn.row_factory = sqlite3.Row
+    conn.executescript(
+        """
+        CREATE TABLE ha_events_v3 (
+            event_id TEXT PRIMARY KEY, entity_id TEXT, observed_at TEXT,
+            received_at TEXT, from_state TEXT, to_state TEXT, linked INTEGER
+        );
+        CREATE TABLE event_groups (
+            group_id TEXT, revision INTEGER, status TEXT, opened_at TEXT,
+            closed_at TEXT, sub_events_json TEXT, reader_deltas_json TEXT,
+            grouping_reasons_json TEXT, versions_json TEXT
+        );
+        CREATE TABLE event_group_members (
+            group_id TEXT, revision INTEGER, subject_kind TEXT, subject_id TEXT,
+            delta_w REAL, sigma_w REAL, reader_id TEXT
+        );
+        CREATE TABLE event_inference_records (
+            record_id TEXT, event_group_id TEXT, interpretation_revision INTEGER,
+            reason TEXT, result_json TEXT, created_at TEXT
+        );
+        CREATE TABLE mapping_versions (
+            mapping_edge_ids_json TEXT, status TEXT, number INTEGER
+        );
+        CREATE TABLE mapping_edges (
+            mapping_edge_id TEXT, subject_kind TEXT, subject_id TEXT,
+            endpoint_id TEXT, valid_until TEXT, lifecycle TEXT
+        );
+        CREATE TABLE measurement_endpoints (
+            endpoint_id TEXT, display_name TEXT, kind TEXT, scope TEXT,
+            scope_status TEXT
+        );
+        CREATE TABLE ha_entity_links (
+            entity_id TEXT, target_kind TEXT, target_id TEXT, role TEXT,
+            valid_until TEXT
+        );
+        """
+    )
+    return conn
+
+
+def _event(
+    conn: sqlite3.Connection,
+    event_id: str,
+    *,
+    entity_id: str = "light.hall",
+    observed_at: str = TOGGLE_OBSERVED,
+    received_at: str = "2026-12-21T22:54:02.661328+00:00",
+    to_state: str = "on",
+) -> None:
+    conn.execute(
+        "INSERT INTO ha_events_v3 VALUES (?,?,?,?,?,?,?)",
+        (event_id, entity_id, observed_at, received_at, "off", to_state, 0),
+    )
+
+
+def _group(
+    conn: sqlite3.Connection,
+    group_id: str,
+    *,
+    opened_at: str,
+    status: str = "unresolved",
+    refs: list[str] | None = None,
+    observed_at: str = TOGGLE_OBSERVED,
+    revision: int = 1,
+) -> None:
+    subs = [
+        {
+            "sub_event_id": f"sub-{ref}",
+            "kind": "ha_attribute",
+            "ref": {"kind": "ha_event", "id": ref},
+            "observed_at": observed_at,
+        }
+        for ref in (refs or [])
+    ]
+    conn.execute(
+        "INSERT INTO event_groups VALUES (?,?,?,?,?,?,?,?,?)",
+        (
+            group_id,
+            revision,
+            status,
+            opened_at,
+            None,
+            json.dumps(subs),
+            "[]",
+            "[]",
+            "{}",
+        ),
+    )
+
+
+def _record(conn: sqlite3.Connection, group_id: str, *, result: dict[str, Any] | None = None) -> None:
+    conn.execute(
+        "INSERT INTO event_inference_records VALUES (?,?,?,?,?,?)",
+        (
+            f"rec-{group_id}",
+            group_id,
+            1,
+            "initial",
+            json.dumps(result or {"status": "detected", "device_estimates": []}),
+            "2026-12-21T22:54:03+00:00",
+        ),
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Database matching
+# --------------------------------------------------------------------------- #
+
+
+def test_ts_helpers_normalize_z_and_offsets() -> None:
+    assert vlt._ts_after("2026-12-21T22:54:02.727757Z", SINCE)
+    assert vlt._ts_before("2026-12-21T22:53:59Z", SINCE)
+    assert not vlt._ts_before(SINCE, SINCE)
+    assert vlt._ts_equal("2026-12-21T22:54:02.727757Z", "2026-12-21T22:54:02.727757+00:00")
+
+
+def test_ha_events_match_received_at_and_observed_times(tmp_path: Path) -> None:
+    conn = _db(tmp_path)
+    # An old observed_at delivered after the toggle started is still evidence.
+    _event(conn, "late-old", observed_at="2026-12-18T02:26:51.970119+00:00", received_at=SINCE)
+    # Historical prime rows received before the toggle are excluded.
+    _event(
+        conn,
+        "prime",
+        observed_at="2026-12-18T02:26:51.970119+00:00",
+        received_at="2026-12-21T22:49:46.759192+00:00",
+    )
+    _event(conn, "live", observed_at=TOGGLE_OBSERVED)
+    rows = vlt._db_ha_events(conn, "light.hall", SINCE, observed_times=[TOGGLE_OBSERVED])
+    assert [row["event_id"] for row in rows] == ["late-old", "live"]
+
+
+def test_event_evidence_matches_refs_timestamps_and_opened_before_toggle(tmp_path: Path) -> None:
+    conn = _db(tmp_path)
+    _event(conn, "hae-toggle")
+    _event(conn, "hae-other", entity_id="light.other")
+    _group(conn, "grp-toggle", opened_at=TOGGLE_OBSERVED, refs=["hae-toggle"])
+    _record(conn, "grp-toggle")
+    _group(conn, "grp-open", opened_at="2026-12-21T22:53:53+00:00", refs=["hae-toggle"])
+    _group(conn, "grp-time", opened_at=TOGGLE_OBSERVED, refs=["hae-other"], observed_at=TOGGLE_OBSERVED)
+    _group(conn, "grp-unrelated", opened_at="2026-12-21T22:53:53+00:00", refs=["hae-other"], observed_at="2026-12-21T22:53:00+00:00")
+
+    evidence = vlt._db_event_evidence(
+        conn,
+        "light.hall",
+        ["hae-toggle"],
+        SINCE,
+        observed_times=[TOGGLE_OBSERVED],
+        entity_event_times=["2026-12-21T22:54:02+00:00"],
+    )
+    by_id = {group["group_id"]: group for group in evidence["groups"]}
+    assert set(by_id) == {"grp-toggle", "grp-open", "grp-time"}
+    assert by_id["grp-open"]["opened_before_toggle"] is True
+    assert by_id["grp-toggle"]["opened_before_toggle"] is False
+    assert by_id["grp-toggle"]["matched_by"] == ["observed_at", "ref"]
+    assert by_id["grp-time"]["matched_by"] == ["observed_at"]
+    assert [record["record_id"] for record in evidence["records"]] == ["rec-grp-toggle"]
+
+
+def test_collect_evidence_combines_events_and_groups(tmp_path: Path) -> None:
+    conn = _db(tmp_path)
+    _event(conn, "hae-toggle")
+    _group(conn, "grp-toggle", opened_at=TOGGLE_OBSERVED, refs=["hae-toggle"])
+    _record(conn, "grp-toggle")
+    events, evidence = vlt.collect_evidence(conn, "light.hall", SINCE, [TOGGLE_OBSERVED])
+    assert [event["event_id"] for event in events] == ["hae-toggle"]
+    assert [group["group_id"] for group in evidence["groups"]] == ["grp-toggle"]
+    assert [record["record_id"] for record in evidence["records"]] == ["rec-grp-toggle"]
+
+
+# --------------------------------------------------------------------------- #
+# Verdict semantics
+# --------------------------------------------------------------------------- #
+
+
+def _report(ha_changed: bool, outcome: str = "no_event_inference_record_for_target") -> dict[str, Any]:
+    return {
+        "toggle": {"ha_changed": ha_changed},
+        "observed": {"attribution": {"outcome": outcome}, "snapshot": {}},
+    }
+
+
+def test_verdict_requires_change_and_every_ingestion_stage() -> None:
+    report = _report(True)
+    vlt._set_ingestion_verdict(report, [], {"groups": [], "records": []})
+    assert report["ok"] is False and report["ingestion_ok"] is False
+    assert report["ingested_ok"] == {
+        "ha_event_row": False,
+        "event_group": False,
+        "event_inference_record": False,
+    }
+    assert report["warning"] == "no HA event change was observed in ha_events_v3 or event_groups within the window"
+
+    report = _report(True)
+    vlt._set_ingestion_verdict(report, [{"event_id": "e"}], {"groups": [], "records": []})
+    assert report["ok"] is False
+    assert "no event_group referenced it" in report["warning"]
+
+    report = _report(True)
+    vlt._set_ingestion_verdict(
+        report, [{"event_id": "e"}], {"groups": [{"group_id": "g"}], "records": []}
+    )
+    assert report["ok"] is False
+    assert "no event_inference_record" in report["warning"]
+
+    report = _report(True)
+    vlt._set_ingestion_verdict(
+        report,
+        [{"event_id": "e"}],
+        {"groups": [{"group_id": "g"}], "records": [{"record_id": "r"}]},
+    )
+    assert report["ok"] is True and report["ingestion_ok"] is True
+    assert "warning" not in report and "warnings" not in report
+    assert report["observed"]["ingested"]["ha_event"] is True
+
+
+def test_verdict_accumulates_missing_ha_change_and_evidence_warnings() -> None:
+    report = _report(False)
+    vlt._set_ingestion_verdict(report, [], {"groups": [], "records": []})
+    assert report["ok"] is False
+    assert report["warnings"] == [
+        "HA light state did not change within the bounded wait",
+        "no HA event change was observed in ha_events_v3 or event_groups within the window",
+    ]
+
+
+def test_verdict_is_not_ok_when_only_group_without_event_row() -> None:
+    report = _report(True)
+    vlt._set_ingestion_verdict(report, [], {"groups": [{"group_id": "g"}], "records": []})
+    assert report["ok"] is False
+    assert "reached event_groups as a sub-event" in report["warning"]
+
+
+# --------------------------------------------------------------------------- #
+# CLI end-to-end with fakes
+# --------------------------------------------------------------------------- #
+
+
+class _FakeApi:
+    paths = (
+        "/health",
+        "/diagnostics",
+        "/endpoints",
+        "/matrix",
+        "/snapshot",
+        "/devices",
+        "/groups",
+        "/events",
+        "/configuration-events",
+    )
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    def get(self, path: str) -> Any:
+        if path in ("/endpoints", "/devices", "/groups", "/events", "/configuration-events"):
+            return [] if path != "/endpoints" else {"endpoints": []}
+        return {}
+
+
+class _FakeHa:
+    def __init__(
+        self,
+        *,
+        db: Path | None = None,
+        fail_restore: bool = False,
+        insert_group_on_restore: bool = False,
+    ) -> None:
+        self.state = "off"
+        self.db = db
+        self.fail_restore = fail_restore
+        self.insert_group_on_restore = insert_group_on_restore
+        self.calls: list[tuple[str, str, dict[str, Any]]] = []
+
+    def get_state(self, entity_id: str) -> dict[str, Any]:
+        return {
+            "entity_id": entity_id,
+            "state": self.state,
+            "last_changed": TOGGLE_OBSERVED,
+            "last_updated": TOGGLE_OBSERVED,
+            "attributes": {"brightness": 100} if self.state == "on" else {},
+        }
+
+    def call_service(self, domain: str, service: str, payload: dict[str, Any]) -> None:
+        self.calls.append((domain, service, payload))
+        if self.fail_restore and service == "turn_off":
+            raise RuntimeError("restore failed")
+        self.state = "on" if service == "turn_on" else "off"
+        if service == "turn_off" and self.insert_group_on_restore and self.db is not None:
+            conn = sqlite3.connect(self.db)
+            conn.row_factory = sqlite3.Row
+            _group(conn, "grp-late", opened_at="2026-12-21T22:54:27+00:00", refs=["hae-toggle"])
+            _record(conn, "grp-late")
+            conn.commit()
+            conn.close()
+
+
+def _patch_clients(monkeypatch: pytest.MonkeyPatch, ha: _FakeHa) -> None:
+    monkeypatch.setattr(vlt, "EngineClient", _FakeApi)
+    monkeypatch.setattr(vlt, "HaClient", lambda *a, **k: ha)
+    clock = {"t": 0.0}
+
+    def monotonic() -> float:
+        clock["t"] += 10.0
+        return clock["t"]
+
+    monkeypatch.setattr(vlt, "time", SimpleNamespace(monotonic=monotonic, sleep=lambda _s: None))
+
+
+def _run_main(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    ha: _FakeHa,
+    insert_event: bool = True,
+    insert_group: bool = True,
+) -> tuple[int, dict[str, Any]]:
+    db = tmp_path / "engine.db"
+    conn = _db(tmp_path)
+    if insert_event:
+        _event(conn, "hae-toggle")
+    if insert_group:
+        _group(conn, "grp-toggle", opened_at=TOGGLE_OBSERVED, refs=["hae-toggle"])
+        _record(conn, "grp-toggle")
+    conn.commit()
+    conn.close()
+    ha.db = db
+    _patch_clients(monkeypatch, ha)
+    report_path = tmp_path / "report.json"
+    code = vlt.main(
+        [
+            "--api-url",
+            "http://api",
+            "--api-token",
+            "tok",
+            "--ha-url",
+            "http://ha",
+            "--ha-token",
+            "tok",
+            "--db",
+            str(db),
+            "--entity-id",
+            "light.hall",
+            "--wait-seconds",
+            "15",
+            "--report",
+            str(report_path),
+        ]
+    )
+    return code, json.loads(report_path.read_text())
+
+
+def test_main_reports_ok_and_exits_zero_when_ingestion_succeeded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ha = _FakeHa()
+    code, report = _run_main(tmp_path, monkeypatch, ha=ha)
+    assert code == 0
+    assert report["ok"] is True and report["ingestion_ok"] is True
+    assert report["observed"]["ingested"] == {
+        "ha_event": True,
+        "event_group": True,
+        "event_inference_record": True,
+        "ha_change_observed": True,
+        "target_in_snapshot": False,
+        "numeric_attribution": False,
+    }
+    assert "warning" not in report
+    assert [call[1] for call in ha.calls] == ["turn_on", "turn_off"]
+    assert report["restore"]["restored"] is True
+
+
+def test_main_exits_nonzero_when_ha_changed_but_nothing_ingested(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ha = _FakeHa()
+    code, report = _run_main(
+        tmp_path, monkeypatch, ha=ha, insert_event=False, insert_group=False
+    )
+    assert code == 1
+    assert report["ok"] is False and report["ingestion_ok"] is False
+    assert report["toggle"]["ha_changed"] is True
+    assert report["ingested_ok"] == {
+        "ha_event_row": False,
+        "event_group": False,
+        "event_inference_record": False,
+    }
+    assert "no HA event change was observed" in report["warning"]
+    assert report["restore"]["restored"] is True
+
+
+def test_post_restore_recheck_recomputes_verdict_from_late_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The first check sees only the event row; the group and record land while
+    # the restore call is in flight.  The final report must judge the final DB.
+    ha = _FakeHa(insert_group_on_restore=True)
+    code, report = _run_main(
+        tmp_path, monkeypatch, ha=ha, insert_event=True, insert_group=False
+    )
+    assert code == 0
+    assert report["ok"] is True and report["ingestion_ok"] is True
+    assert "warning" not in report
+    assert report["observed"]["post_restore_db"]["event_groups"] == 1
+    assert report["observed"]["event_groups"][0]["group_id"] == "grp-late"
+
+
+def test_restore_failure_still_restores_and_exits_nonzero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ha = _FakeHa(fail_restore=True)
+    code, report = _run_main(tmp_path, monkeypatch, ha=ha)
+    assert code == 1
+    assert report["restore"]["restored"] is False
+    assert "restore failed" in report["restore"]["error"]
+    assert report["ok"] is True
+
+
+def test_only_light_entities_may_be_toggled() -> None:
+    vlt.assert_safe_light("light.hall")
+    with pytest.raises(RuntimeError):
+        vlt.assert_safe_light("switch.heater")
+    with pytest.raises(RuntimeError):
+        vlt.assert_safe_light("light.")
+
+
+def test_restore_service_restores_brightness() -> None:
+    assert vlt.restore_service_for("on", 137) == ("turn_on", {"brightness": 137})
+    assert vlt.restore_service_for("off", 137) == ("turn_off", {})
+    assert vlt.toggle_service_for("on") == ("turn_off", {})
+    assert vlt.toggle_service_for("off") == ("turn_on", {})

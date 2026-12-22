@@ -116,3 +116,30 @@ def test_default_domains_exclude_measurements_and_noise() -> None:
         assert domain not in DEFAULT_HA_EVENT_DOMAINS
     assert is_event_domain("climate.main_floor", {})
     assert not is_event_domain("sensor.outdoor_temperature", {"device_class": "temperature"})
+
+
+async def test_prime_state_snapshot_does_not_emit_historical_ha_events() -> None:
+    """Startup replay is state, not live evidence.
+
+    ``_prime`` replays every current HA state; their ``last_updated`` can be
+    days old, so emitting them as HA events flooded ``ha_events_v3`` with
+    historical rows on every reconnect.  Live events (initial=False) still
+    emit, even when HA sends an old ``last_updated``.
+    """
+    source, events = _source()
+    await source._handle_state(
+        {
+            "entity_id": "light.hall",
+            "state": "on",
+            "last_updated": (T0 - timedelta(days=3)).isoformat(),
+            "attributes": {"brightness": 120},
+        },
+        initial=True,
+    )
+    assert events == []
+    assert source.stats.get("ha_events_primed", 0) == 1
+    assert source.stats.get("ha_events_filtered", 0) == 0
+
+    # A live state change carrying an old timestamp is still a live event.
+    await source._dispatch(_change("light.hall", "off"))
+    assert [event.entity_id for event in events] == ["light.hall"]

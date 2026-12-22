@@ -409,6 +409,7 @@ def test_the_harness_wires_the_journal_and_keeps_the_group_callbacks() -> None:
         # P5's ready/revised callbacks still reach the runtime's event loop.
         assert core.grouping_engine.on_ready == core.on_group_ready
         assert core.grouping_engine.on_revised == core.on_group_ready
+        assert core.grouping_engine.on_ha_group == core.on_ha_group
     finally:
         harness.close()
 

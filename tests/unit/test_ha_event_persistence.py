@@ -1,19 +1,20 @@
-"""Wave 2 regression: group HA events are written once, and in one batch.
+"""Wave 2 regression: HA events are written promptly, once, and in one batch.
 
-DEC-17 requires that an HA event which *becomes* evidence is persisted, even if
-P1 never stored it (an unlinked entity's change is not ingested on its own; the
-``CandidateRing`` holds it until a group makes it evidence).  ``_persist_group_evidence``
-therefore offers every event a group holds, on every publish.
+The runtime persists every emitted HA event eagerly in ``on_ha_event`` (linked
+or not), so an HA-only group that closes UNRESOLVED still has durable evidence
+in ``ha_events_v3`` and the event is visible immediately rather than at a
+publish that may never happen.  ``_persist_group_evidence`` and P5 re-offer the
+events as an idempotent batched safety net.
 
-The measured peak run made that the single largest cost: 160 977
+The measured peak run made that re-offer the single largest cost: 160 977
 ``INSERT OR IGNORE`` calls / 3.675 s over 300 simulated seconds, almost all of
 them re-inserting rows already stored, each in its own implicit transaction
 (the database runs ``isolation_level=None``, so every statement commits).
 
-The fix is twofold and both halves must hold:
+The batching half must hold:
 
-* a repeated publish of the same event ids writes nothing (and no commit);
-* the first publish of a group writes its events in **one** transaction rather
+* a repeated offer of the same event ids writes nothing (and no commit);
+* the first offer of new events writes them in **one** transaction rather
   than one per event.
 
 Semantics that must not move: every referenced event is still stored with its
@@ -277,8 +278,21 @@ def test_a_large_group_is_written_in_bounded_time(tmp_path: Any) -> None:
     assert elapsed < 2.0, f"2000 events took {elapsed:.2f}s"
 
 
+def test_on_ha_event_persists_every_emitted_event_eagerly(tmp_path: Any) -> None:
+    """An emitted event is durable before grouping, even unlinked and HA-only."""
+    core = _core(tmp_path)
+    core._wire_v3_services()
+    event = _event(0)  # linked=False on an unlinked entity
+    asyncio.run(core.on_ha_event(event))
+    assert _stored(core.db) == {event.event_id}
+
+    changed = core.tick_groups(T0 + timedelta(minutes=10))
+    assert [group.status for group in changed] == [EventGroupStatus.UNRESOLVED]
+    assert _stored(core.db) == {event.event_id}
+
+
 # --------------------------------------------------------------------------- #
-# Linked events: an HA-only group that never reaches inference still persists.
+# An HA-only group that never reaches inference still persists its evidence.
 # --------------------------------------------------------------------------- #
 
 
@@ -320,14 +334,13 @@ def _group_rows(db: Database) -> list[dict[str, Any]]:
         ]
 
 
-def test_a_linked_event_is_persisted_when_a_group_forms(tmp_path: Any) -> None:
-    """A linked event is evidence from the moment it joins a group.
+def test_a_linked_event_is_persisted_when_it_is_emitted(tmp_path: Any) -> None:
+    """A linked event is durable evidence as soon as the fast loop receives it.
 
     The live light toggle produced Event Groups with reader_deltas=[] whose HA
-    events were never written to ``ha_events_v3``: linked events were assumed to
-    be persisted by the fast loop, but until grouping accepts them nothing did.
-    An HA-only group that closes UNRESOLVED is never published, so its evidence
-    vanished without this write.
+    events were missing from ``ha_events_v3``: persistence waited for a publish
+    that an HA-only group (closing UNRESOLVED) never performs.  Eager persistence
+    removes that dependency entirely.
     """
     core = _linked_core(tmp_path)
     event = _linked_event(T0)

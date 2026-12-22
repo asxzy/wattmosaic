@@ -67,6 +67,33 @@ def _canonical_ts(value: Any) -> str:
     return parsed.astimezone(UTC).isoformat()
 
 
+def _ts_after(value: Any, since: Any) -> bool:
+    """Whether ``value`` is at or after ``since`` when both parse as timestamps."""
+    left, right = _canonical_ts(value), _canonical_ts(since)
+    if not left or not right:
+        return False
+    try:
+        return datetime.fromisoformat(left) >= datetime.fromisoformat(right)
+    except ValueError:
+        return left >= right
+
+
+def _ts_before(value: Any, since: Any) -> bool:
+    """Whether ``value`` is strictly before ``since`` when both parse."""
+    left, right = _canonical_ts(value), _canonical_ts(since)
+    if not left or not right:
+        return False
+    try:
+        return datetime.fromisoformat(left) < datetime.fromisoformat(right)
+    except ValueError:
+        return left < right
+
+
+def _ts_equal(left: Any, right: Any) -> bool:
+    a, b = _canonical_ts(left), _canonical_ts(right)
+    return bool(a and b and a == b)
+
+
 def _http_json(
     url: str,
     *,
@@ -355,15 +382,35 @@ def _db_baseline(conn: sqlite3.Connection) -> _JSON:
 
 
 def _db_ha_events(
-    conn: sqlite3.Connection, entity_id: str, since_iso: str
+    conn: sqlite3.Connection,
+    entity_id: str,
+    since_iso: str,
+    *,
+    observed_times: list[str] | None = None,
 ) -> list[_JSON]:
-    return _rows(
+    """The entity's HA events around this toggle.
+
+    An HA event is matched by when the engine *received* it as well as its
+    observed timestamp: a reconnect can deliver an event whose HA
+    ``last_updated`` predates the toggle, and an event received during the
+    window is still this toggle's evidence.  The explicit observed timestamps
+    the operator saw on HA are matched too.
+    """
+    rows = _rows(
         conn,
         "SELECT event_id, entity_id, observed_at, received_at, from_state, to_state, "
-        "linked FROM ha_events_v3 WHERE entity_id=? AND observed_at >= ? "
-        "ORDER BY observed_at",
-        (entity_id, since_iso),
+        "linked FROM ha_events_v3 WHERE entity_id=? "
+        "ORDER BY COALESCE(received_at, observed_at)",
+        (entity_id,),
     )
+    wanted_observed = {item for item in observed_times or [] if item}
+    return [
+        row
+        for row in rows
+        if _ts_after(row.get("observed_at"), since_iso)
+        or _ts_after(row.get("received_at"), since_iso)
+        or any(_ts_equal(row.get("observed_at"), value) for value in wanted_observed)
+    ]
 
 
 def _db_event_evidence(
@@ -373,21 +420,24 @@ def _db_event_evidence(
     since_iso: str,
     *,
     observed_times: list[str] | None = None,
+    entity_event_times: list[str] | None = None,
 ) -> _JSON:
     """Find groups referencing any of the entity's events, plus their inference records.
 
-    Linked HA events can reach ``event_groups`` without a persisted
-    ``ha_events_v3`` row when an HA-only group never reaches inference (no
-    reader delta), so the group's sub-event references and observed timestamps
-    are checked as well as the event ids.
+    A group is matched by any of: one of its sub-event refs is one of the
+    entity's events, one of its sub-event observed timestamps equals the HA
+    event's timestamp the operator saw, or one of its sub-event refs is an
+    ``ha_events_v3`` row of this entity (so an event-window or status change
+    after the group opened still counts).  Groups opened before the toggle are
+    included when they cite a matching member: a group that was already open
+    and then grew with this toggle is still this toggle's group.
     """
     groups: list[_JSON] = []
     rows = _rows(
         conn,
         "SELECT group_id, revision, status, opened_at, closed_at, sub_events_json, "
         "reader_deltas_json, grouping_reasons_json, versions_json FROM event_groups "
-        "WHERE opened_at >= ? ORDER BY opened_at DESC, revision DESC",
-        (since_iso,),
+        "ORDER BY revision DESC, opened_at DESC",
     )
     wanted = set(event_ids)
     wanted_times = {
@@ -395,47 +445,65 @@ def _db_event_evidence(
         for value in (observed_times or [])
         if (canonical := _canonical_ts(value))
     }
-    if wanted or wanted_times:
-        seen_group_ids: set[str] = set()
-        for row in rows:
-            group_id = str(row["group_id"])
-            if group_id in seen_group_ids:
-                continue
-            try:
-                subs = json.loads(row["sub_events_json"] or "[]")
-            except json.JSONDecodeError:
-                continue
-            refs = {
-                str((sub.get("ref") or {}).get("id"))
-                for sub in subs
-                if isinstance(sub, dict) and isinstance(sub.get("ref"), dict)
-            }
-            times = {
-                str(sub.get("observed_at"))
-                for sub in subs
-                if isinstance(sub, dict) and sub.get("observed_at")
-            }
-            canonical_times = {_canonical_ts(value) for value in times if value}
-            time_matches = [
-                value for value in sorted(times) if _canonical_ts(value) in wanted_times
-            ]
-            ref_matches = sorted(refs & wanted)
-            if ref_matches or (canonical_times & wanted_times):
-                seen_group_ids.add(group_id)
-                row.pop("sub_events_json", None)
-                row["matching_sub_event_refs"] = ref_matches
-                row["matching_sub_event_times"] = time_matches
-                row["matched_by"] = sorted(
-                    {
-                        label
-                        for label, matched in (
-                            ("ref", ref_matches),
-                            ("observed_at", time_matches),
-                        )
-                        if matched
-                    }
-                )
-                groups.append(row)
+    # Every persisted event of this entity near the window is a valid ref match;
+    # this catches a group built from an event whose row arrived after the
+    # group's own opened_at timestamp.
+    entity_rows = _rows(
+        conn,
+        "SELECT event_id, observed_at, received_at FROM ha_events_v3 WHERE entity_id=?",
+        (entity_id,),
+    )
+    near_times = [
+        str(value) for value in (entity_event_times or observed_times or []) if value
+    ]
+    for row in entity_rows:
+        if (
+            _ts_after(row.get("observed_at"), since_iso)
+            or _ts_after(row.get("received_at"), since_iso)
+            or any(_ts_equal(row.get("observed_at"), value) for value in near_times)
+        ):
+            wanted.add(str(row["event_id"]))
+    seen_group_ids: set[str] = set()
+    for row in rows:
+        group_id = str(row["group_id"])
+        if group_id in seen_group_ids:
+            continue
+        try:
+            subs = json.loads(row["sub_events_json"] or "[]")
+        except json.JSONDecodeError:
+            continue
+        refs = {
+            str((sub.get("ref") or {}).get("id"))
+            for sub in subs
+            if isinstance(sub, dict) and isinstance(sub.get("ref"), dict)
+        }
+        times = {
+            str(sub.get("observed_at"))
+            for sub in subs
+            if isinstance(sub, dict) and sub.get("observed_at")
+        }
+        canonical_times = {_canonical_ts(value) for value in times if value}
+        time_matches = [
+            value for value in sorted(times) if _canonical_ts(value) in wanted_times
+        ]
+        ref_matches = sorted(refs & wanted)
+        if ref_matches or (canonical_times & wanted_times):
+            seen_group_ids.add(group_id)
+            row.pop("sub_events_json", None)
+            row["matching_sub_event_refs"] = ref_matches
+            row["matching_sub_event_times"] = time_matches
+            row["matched_by"] = sorted(
+                {
+                    label
+                    for label, matched in (
+                        ("ref", ref_matches),
+                        ("observed_at", time_matches),
+                    )
+                    if matched
+                }
+            )
+            row["opened_before_toggle"] = _ts_before(row.get("opened_at"), since_iso)
+            groups.append(row)
     group_ids = sorted({str(group["group_id"]) for group in groups})
     records: list[_JSON] = []
     members: list[_JSON] = []
@@ -469,6 +537,95 @@ def _db_event_evidence(
     # A group can reference a sub-event by HA event id; also surface records whose
     # result mentions the target entity's mapped reader, freshly created.
     return {"groups": groups, "members": members, "records": records}
+
+
+def collect_evidence(
+    conn: sqlite3.Connection,
+    entity_id: str,
+    since_iso: str,
+    observed_times: list[str] | None = None,
+) -> tuple[list[_JSON], _JSON]:
+    """The entity's persisted HA events plus the groups/records that cite them."""
+    events = _db_ha_events(conn, entity_id, since_iso, observed_times=observed_times)
+    ids = [str(item["event_id"]) for item in events]
+    evidence = _db_event_evidence(
+        conn,
+        entity_id,
+        ids,
+        since_iso,
+        observed_times=observed_times,
+        entity_event_times=[str(item["observed_at"]) for item in events],
+    )
+    return events, evidence
+
+
+def _set_ingestion_verdict(
+    report: _JSON, evidence_events: list[_JSON], evidence: _JSON
+) -> None:
+    """Record whether the toggle produced durable engine evidence.
+
+    ``ok`` means the toggle changed HA *and* the engine persisted the event,
+    a group referencing it, and an interpretation record for that group.  Each
+    missing step is a distinct warning so the report says which stage failed.
+    The verdict is recomputed from the evidence currently in ``report`` so the
+    post-restore re-check uses the same rules.
+    """
+    observed = report.get("observed") or {}
+    ha_changed = bool((report.get("toggle") or {}).get("ha_changed"))
+    groups = evidence.get("groups") or []
+    records = evidence.get("records") or []
+    warnings: list[str] = []
+    if not ha_changed:
+        warnings.append("HA light state did not change within the bounded wait")
+    if not evidence_events and not groups:
+        warnings.append(
+            "no HA event change was observed in ha_events_v3 or event_groups "
+            "within the window"
+        )
+    elif not evidence_events:
+        warnings.append(
+            "HA change reached event_groups as a sub-event, but no ha_events_v3 "
+            "row was persisted within the window"
+        )
+    elif not groups:
+        warnings.append(
+            "HA event row was persisted, but no event_group referenced it within "
+            "the window"
+        )
+    elif not records:
+        warnings.append(
+            "HA event reached event_groups, but no event_inference_record was "
+            "created within the window"
+        )
+    if warnings:
+        report["warnings"] = warnings
+        report["warning"] = "; ".join(warnings)
+    else:
+        report.pop("warnings", None)
+        report.pop("warning", None)
+    # A toggle that changed HA but produced no engine evidence did not
+    # validate ingestion: ok requires both the change and durable evidence.
+    ingestion_ok = bool(ha_changed and evidence_events and groups and records)
+    report["ok"] = ingestion_ok
+    report["ingestion_ok"] = ingestion_ok
+    report["ingested_ok"] = {
+        "ha_event_row": bool(evidence_events),
+        "event_group": bool(groups),
+        "event_inference_record": bool(records),
+    }
+    if observed:
+        observed["ingested"] = {
+            "ha_event": bool(evidence_events),
+            "event_group": bool(groups),
+            "event_inference_record": bool(records),
+            "ha_change_observed": bool(evidence_events or groups),
+            "target_in_snapshot": bool(
+                (observed.get("snapshot") or {}).get("target_device_estimates")
+            ),
+            "numeric_attribution": (
+                (observed.get("attribution") or {}).get("outcome") == "numeric_estimate"
+            ),
+        }
 
 
 def _target_attribution(
@@ -711,7 +868,6 @@ def main(argv: list[str] | None = None) -> int:
         since_iso = iso(toggle_started.replace(microsecond=0))
         evidence_events: list[_JSON] = []
         evidence = {"groups": [], "members": [], "records": []}
-        seen_event_ids: list[str] = []
         observed_times = [
             str(value)
             for value in (
@@ -720,16 +876,11 @@ def main(argv: list[str] | None = None) -> int:
             )
             if value
         ]
+
         while True:
             if conn is not None:
-                evidence_events = _db_ha_events(conn, entity_id, since_iso)
-                seen_event_ids = [str(item["event_id"]) for item in evidence_events]
-                evidence = _db_event_evidence(
-                    conn,
-                    entity_id,
-                    seen_event_ids,
-                    since_iso,
-                    observed_times=observed_times,
+                evidence_events, evidence = collect_evidence(
+                    conn, entity_id, since_iso, observed_times
                 )
                 if evidence["records"] and time.monotonic() >= deadline:
                     break
@@ -738,14 +889,8 @@ def main(argv: list[str] | None = None) -> int:
             time.sleep(min(args.poll_interval, max(0.0, deadline - time.monotonic())))
         # Final finite evidence snapshot at the end of the window.
         if conn is not None:
-            evidence_events = _db_ha_events(conn, entity_id, since_iso)
-            seen_event_ids = [str(item["event_id"]) for item in evidence_events]
-            evidence = _db_event_evidence(
-                conn,
-                entity_id,
-                seen_event_ids,
-                since_iso,
-                observed_times=observed_times,
+            evidence_events, evidence = collect_evidence(
+                conn, entity_id, since_iso, observed_times
             )
         after_health = api.get("/health")
         after_diagnostics = api.get("/diagnostics")
@@ -801,22 +946,7 @@ def main(argv: list[str] | None = None) -> int:
         }
         if conn is not None:
             report["observed"]["db"] = _db_baseline(conn)
-        report["ok"] = bool(ha_changed)
-        if not ha_changed:
-            report["warning"] = "HA light state did not change within the bounded wait"
-        if not evidence_events:
-            if evidence["groups"]:
-                report["warning"] = (
-                    (report.get("warning") + "; " if report.get("warning") else "")
-                    + "HA change reached event_groups as a sub-event, but no ha_events_v3 "
-                    "row or inference record was persisted within the window"
-                )
-            else:
-                report["warning"] = (
-                    (report.get("warning") + "; " if report.get("warning") else "")
-                    + "no HA event change was observed in ha_events_v3 or event_groups "
-                    "within the window"
-                )
+        _set_ingestion_verdict(report, evidence_events, evidence)
     except Exception as exc:  # noqa: BLE001 - report the failure honestly, still restore
         report["error"] = f"{type(exc).__name__}: {exc}"
         exit_code = 1
@@ -863,6 +993,40 @@ def main(argv: list[str] | None = None) -> int:
                 if exit_code == 0:
                     exit_code = 1
         report["restore"] = restore
+        # The restore toggle is a second emitted event; re-read the database
+        # once after it so the report reflects the final persisted evidence and
+        # does not report ingestion missing when the group/member/record landed
+        # while the restore was in flight.
+        if conn is not None and "observed" in report and "toggle" in report:
+            try:
+                again_events, again = collect_evidence(
+                    conn, entity_id, since_iso, observed_times
+                )
+                if (
+                    len(again_events) != len(evidence_events)
+                    or len(again.get("groups") or []) != len(evidence.get("groups") or [])
+                    or len(again.get("records") or []) != len(evidence.get("records") or [])
+                ):
+                    report["observed"]["post_restore_db"] = {
+                        "ha_events": len(again_events),
+                        "event_groups": len(again.get("groups") or []),
+                        "event_inference_records": len(again.get("records") or []),
+                    }
+                    # The final evidence is what the report should judge: the
+                    # restore toggle is a second emitted event and a group or
+                    # record may have landed while it was in flight.
+                    if "error" not in report:
+                        report["observed"]["ha_events"] = again_events
+                        report["observed"]["event_groups"] = again.get("groups") or []
+                        report["observed"]["event_group_count"] = len(
+                            again.get("groups") or []
+                        )
+                        report["observed"]["event_inference_records"] = (
+                            again.get("records") or []
+                        )
+                        _set_ingestion_verdict(report, again_events, again)
+            except Exception:  # noqa: BLE001 - post-restore evidence is best effort
+                pass
         report["finished_at"] = iso(now_utc())
         if conn is not None:
             conn.close()
@@ -898,7 +1062,10 @@ def main(argv: list[str] | None = None) -> int:
                 outcome=observed["attribution"]["outcome"],
             )
         )
-        for warning in [report.get("warning")] if report.get("warning") else []:
+        warnings_out = report.get("warnings") or (
+            [report.get("warning")] if report.get("warning") else []
+        )
+        for warning in warnings_out:
             print(f"warning: {warning}", file=sys.stderr)
     if "restore" in report:
         print(
