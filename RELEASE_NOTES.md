@@ -289,6 +289,39 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.10 — 2026-12-23 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- merge: group delta attribution and candidate transitions (item 23 partial)
+- merge: placement class guard and solo floor (item 25)
+- merge: repair and validator tools (item 24)
+- merge: persist and restore reader state across restart (item 22)
+- merge: integration discovery token confirmation (item 21)
+- fix(inference): carry ordered linked HA transition and attrs into candidates
+- fix(realtime): scope step ambiguity and keep numeric group deltas
+- fix(panel): reconcile P0/P1 — empty states, hidden cards, absent reasons, labels, banner
+- merge: UI P1 (status banner, absent reasons, human labels, integration unavailable_reason, docs)
+- merge: UI P0 (contract 4.2.0, display_name, Overview/Devices/Matrix/Quality)
+- docs: align user-facing guides with contract 4.1.0 and the shipped panel (P1-6)
+- feat(panel): group advanced views behind one nav disclosure (P1-5)
+- feat(panel): collapse conflicted topology edges and hide empty cards (P1-5)
+- feat(panel): cap debug trace lists and space the selected badge (P1-5, P2-2)
+- feat(panel): human labels for loads and readers in matrix, debug, discover (P1-4)
+- docs: align user-facing guides with contract 4.2.0 and the shipped panel
+- fix(panel): mount the Matrix drill host, humanise quality issues and fix footers
+- feat(panel): read ReconciliationV3 and DeviceEstimate in Overview and Devices
+- feat(contract): add optional DeviceEstimate.display_name (4.2.0) and HA device names
+- feat(integration): expose unavailable_reason and diagnostic categories (P1-2, P1-3)
+- feat(panel): show absent-value reasons in matrix cells (P1-2)
+- feat(panel): plain-language status banner and absent-value reasons (P1-1, P1-2)
+- fix(discovery): refuse class contradictions and sub-floor solo placements
+- fix(tools): repair attribution gates and report honest light validation
+- fix(runtime): resume P2/P3 from persisted reader state after a restart
+- fix(integration): accept an API token in discovery confirmation
+
 ## v0.3.0-dev.9 — 2026-12-22 (development channel)
 
 Automatic development build.
