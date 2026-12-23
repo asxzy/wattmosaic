@@ -14,7 +14,7 @@ from __future__ import annotations
 import random
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 from wattmosaic_engine.contracts import (
@@ -24,6 +24,7 @@ from wattmosaic_engine.contracts import (
     EventGroup,
     EventGroupStatus,
     EvidenceRef,
+    HAEvent,
     RelationType,
     SubEvent,
     SubEventKind,
@@ -515,3 +516,382 @@ def test_learned_profile_fit_is_evaluated_against_every_affected_reader() -> Non
         if CandidateSource.LEARNED_PROFILE in c.sources
     }
     assert learned == {"dev-near": [CandidateSource.LEARNED_PROFILE]}
+
+
+# --------------------------------------------------------------------------- #
+# Item 23 / item 3 — HA state changes supply transition and attrs.
+# --------------------------------------------------------------------------- #
+
+
+class _RecordingModelSet(FakeModelSet):
+    """A FakeModelSet that records the transition context it was asked for."""
+
+    def __init__(self, priors: dict[str, Any], resolver: Any = None) -> None:
+        super().__init__(MappingProxyType(dict(priors)), MappingProxyType({}), "mset-fake")
+        self.calls: list[tuple[str, str, dict[str, Any]]] = []
+        self._resolver = resolver
+
+    def transition_prior(
+        self, subject_id: str, transition: str, attrs: Mapping[str, Any]
+    ) -> Any:
+        self.calls.append((subject_id, transition, dict(attrs)))
+        if self._resolver is not None:
+            return self._resolver(subject_id, transition, attrs)
+        return super().transition_prior(subject_id, transition, attrs)
+
+
+def _ha_sub(sub_id: str, event: HAEvent, *, kind: SubEventKind = SubEventKind.HA_STATE) -> SubEvent:
+    return SubEvent(
+        sub_event_id=sub_id,
+        kind=kind,
+        ref=EvidenceRef(kind="ha_event", id=event.event_id),  # type: ignore[arg-type]
+        observed_at=event.observed_at,
+        timestamp_uncertainty_s=0.0,
+    )
+
+
+def test_linked_ha_change_is_ordered_and_merges_attrs_without_inventing_on() -> None:
+    lamp = ("device", "lamp")
+    mapping = FakeMapping.from_pairs({lamp: "Circuit A"})
+    operator = _operator(subjects=[lamp], mapping=mapping)
+    first = HAEvent.make(
+        entity_id="light.lamp",
+        observed_at=NOW - timedelta(seconds=1),
+        received_at=NOW - timedelta(seconds=1),
+        from_state="off",
+        to_state="on",
+        attributes_delta={"brightness": 100, "mode": "a"},
+        linked=True,
+    )
+    second = HAEvent.make(
+        entity_id="light.lamp",
+        observed_at=NOW,
+        received_at=NOW,
+        from_state="on",
+        to_state="off",
+        attributes_delta={"brightness": 0},
+        linked=True,
+    )
+    ha_subjects = {first.event_id: (lamp,), second.event_id: (lamp,)}
+    ha_events = {first.event_id: first, second.event_id: second}
+    # Deliberately reverse arrival order: chronological ordering decides the
+    # first transition and the merged attribute delta.
+    group = _group(sub_events=[_ha_sub("se-2", second), _ha_sub("se-1", first)])
+    models = _RecordingModelSet(
+        {"lamp": DeltaPrior(mean_w=120.0, sigma_w=3.0, sign="pos", model_version_id="mv")}
+    )
+
+    result = generate_candidates(
+        group, operator, models, mapping, ha_subjects=ha_subjects, ha_events=ha_events
+    )
+    cand = next(c for c in result.candidates if c.subject_id == "lamp")
+    assert cand.transition == "on"
+    assert CandidateSource.HA_STATE in cand.sources
+    assert models.calls
+    # Every prior lookup for the first transition sees merged chronological attrs.
+    on_calls = [attrs for sid, transition, attrs in models.calls if sid == "lamp" and transition == "on"]
+    assert on_calls and all(attrs == {"brightness": 0, "mode": "a"} for attrs in on_calls)
+
+
+def test_attribute_only_ha_event_never_invents_a_transition_or_prior() -> None:
+    lamp = ("device", "lamp")
+    mapping = FakeMapping.from_pairs({lamp: "Circuit A"})
+    operator = _operator(subjects=[lamp], mapping=mapping)
+    event = HAEvent.make(
+        entity_id="light.lamp",
+        observed_at=NOW,
+        received_at=NOW,
+        from_state="on",
+        to_state="on",
+        attributes_delta={"brightness": 100},
+        linked=True,
+    )
+    group = _group(sub_events=[_ha_sub("se-1", event)])
+    models = _RecordingModelSet(
+        {"lamp": DeltaPrior(mean_w=120.0, sigma_w=3.0, sign="pos", model_version_id="mv")}
+    )
+
+    result = generate_candidates(
+        group,
+        operator,
+        models,
+        mapping,
+        ha_subjects={event.event_id: (lamp,)},
+        ha_events={event.event_id: event},
+    )
+    cand = next(c for c in result.candidates if c.subject_id == "lamp")
+    assert cand.transition is None
+    assert models.calls == [], "a transition was invented for an attribute-only HA event"
+
+
+def test_missing_transition_does_not_block_a_later_genuine_change_for_the_prior() -> None:
+    lamp = ("device", "lamp")
+    mapping = FakeMapping.from_pairs({lamp: "Circuit A"})
+    operator = _operator(subjects=[lamp], mapping=mapping)
+    attr_only = HAEvent.make(
+        entity_id="light.lamp",
+        observed_at=NOW - timedelta(seconds=1),
+        received_at=NOW - timedelta(seconds=1),
+        from_state="on",
+        to_state="on",
+        attributes_delta={"brightness": 100},
+        linked=True,
+    )
+    changed = HAEvent.make(
+        entity_id="light.lamp",
+        observed_at=NOW,
+        received_at=NOW,
+        from_state="off",
+        to_state="on",
+        attributes_delta={"brightness": 255},
+        linked=True,
+    )
+    prior = DeltaPrior(mean_w=120.0, sigma_w=3.0, sign="pos", model_version_id="mv")
+
+    def resolve(subject_id: str, transition: str, attrs: Mapping[str, Any]) -> Any:
+        if subject_id == "lamp" and transition == "on" and attrs.get("brightness") == 255:
+            return prior
+        return None
+
+    models = _RecordingModelSet({}, resolver=resolve)
+    group = _group(sub_events=[_ha_sub("se-1", attr_only), _ha_sub("se-2", changed)])
+    ha_subjects = {attr_only.event_id: (lamp,), changed.event_id: (lamp,)}
+    ha_events = {attr_only.event_id: attr_only, changed.event_id: changed}
+
+    result = generate_candidates(
+        group, operator, models, mapping, ha_subjects=ha_subjects, ha_events=ha_events
+    )
+    cand = next(c for c in result.candidates if c.subject_id == "lamp")
+    assert cand.transition == "on"
+    assert CandidateSource.LEARNED_PROFILE in cand.sources
+    # The attribute-only event is never queried as if it were an "on" change.
+    assert all(
+        attrs.get("brightness") == 255 for sid, _transition, attrs in models.calls if sid == "lamp"
+    )
+
+
+def test_prior_mapping_without_ha_change_has_no_transition_or_prior_fit() -> None:
+    lamp = ("device", "lamp")
+    mapping = FakeMapping.from_pairs({lamp: "Circuit A"})
+    operator = _operator(subjects=[lamp], mapping=mapping)
+    models = _RecordingModelSet(
+        {"lamp": DeltaPrior(mean_w=120.0, sigma_w=3.0, sign="pos", model_version_id="mv")}
+    )
+    group = _group(sub_events=[])
+
+    result = generate_candidates(group, operator, models, mapping)
+    cand = next(c for c in result.candidates if c.subject_id == "lamp")
+    assert cand.transition is None
+    assert cand.evidence_terms["prior_fit"] == 0.0
+    assert models.calls == [], "prior fit invented an 'on' transition without an HA change"
+
+
+def test_ring_and_tag_sources_resolve_subjects_through_ha_subjects() -> None:
+    ring_subject = ("device", "ringdev")
+    mapping = FakeMapping.from_pairs({ring_subject: "Circuit A"})
+    operator = _operator(subjects=[ring_subject], mapping=mapping)
+    event = HAEvent.make(
+        entity_id="light.ringdev",
+        observed_at=NOW,
+        received_at=NOW,
+        from_state="off",
+        to_state="on",
+        attributes_delta={"brightness": 255},
+        linked=True,
+    )
+    ring_sub = _ha_sub("se-ring", event)
+    group = _group(sub_events=[])
+    result = generate_candidates(
+        group,
+        operator,
+        FakeModelSet.fixed({}),
+        mapping,
+        ring=[ring_sub],
+        ha_subjects={event.event_id: (ring_subject,)},
+        ha_events={event.event_id: event},
+    )
+    cand = next(c for c in result.candidates if c.subject_id == "ringdev")
+    assert CandidateSource.HA_STATE in cand.sources
+    assert cand.transition == "on"
+    assert all(c.subject_id != event.event_id for c in result.candidates)
+
+    plug_subject = ("device", "plugdev")
+    plug_mapping = FakeMapping.from_pairs({plug_subject: "Circuit A"})
+    plug_operator = _operator(subjects=[plug_subject], mapping=plug_mapping)
+    plug_sub = ring_sub.model_copy(
+        update={
+            "ref": SimpleNamespace(
+                kind="ha_event",
+                id=event.event_id,
+                source=SimpleNamespace(kind="plug_socket"),
+            )
+        }
+    )
+    plug_group = _group(sub_events=[plug_sub])
+    plug_result = generate_candidates(
+        plug_group,
+        plug_operator,
+        FakeModelSet.fixed({}),
+        plug_mapping,
+        ha_subjects={event.event_id: (plug_subject,)},
+        ha_events={event.event_id: event},
+    )
+    plug_cand = next(c for c in plug_result.candidates if c.subject_id == "plugdev")
+    assert CandidateSource.PLUG in plug_cand.sources
+    assert all(c.subject_id != event.event_id for c in plug_result.candidates)
+
+    delay_subject = ("device", "delaydev")
+    delay_mapping = FakeMapping.from_pairs({delay_subject: "Circuit A"})
+    delay_operator = _operator(subjects=[delay_subject], mapping=delay_mapping)
+    delay_sub = ring_sub.model_copy(
+        update={
+            "ref": SimpleNamespace(
+                kind="ha_event",
+                id=event.event_id,
+                source=SimpleNamespace(kind="delayed_response"),
+            )
+        }
+    )
+    delay_group = _group(sub_events=[delay_sub])
+    delay_result = generate_candidates(
+        delay_group,
+        delay_operator,
+        FakeModelSet.fixed({}),
+        delay_mapping,
+        ha_subjects={event.event_id: (delay_subject,)},
+        ha_events={event.event_id: event},
+    )
+    delay_cand = next(c for c in delay_result.candidates if c.subject_id == "delaydev")
+    assert CandidateSource.DELAYED_RESPONSE in delay_cand.sources
+    assert all(c.subject_id != event.event_id for c in delay_result.candidates)
+
+
+def test_missing_ha_event_with_ha_events_supplied_never_invents_a_transition() -> None:
+    """An HA sub-event whose event lookup misses is absent, not an "on" step."""
+    lamp = ("device", "lamp")
+    mapping = FakeMapping.from_pairs({lamp: "Circuit A"})
+    operator = _operator(subjects=[lamp], mapping=mapping)
+    sub = SubEvent(
+        sub_event_id="se-missing",
+        kind=SubEventKind.HA_STATE,
+        ref=EvidenceRef(kind="ha_event", id="hae-missing"),  # type: ignore[arg-type]
+        observed_at=NOW,
+        timestamp_uncertainty_s=0.0,
+    )
+    group = _group(sub_events=[sub])
+    models = _RecordingModelSet(
+        {"lamp": DeltaPrior(mean_w=120.0, sigma_w=3.0, sign="pos", model_version_id="mv")}
+    )
+
+    result = generate_candidates(
+        group,
+        operator,
+        models,
+        mapping,
+        ha_subjects={"hae-missing": (lamp,)},
+        ha_events={},
+    )
+    cand = next(c for c in result.candidates if c.subject_id == "lamp")
+    assert cand.transition is None
+    assert cand.evidence_terms["prior_fit"] == 0.0
+    assert models.calls == [], "a missing event was treated as an 'on' transition"
+
+
+def test_one_ha_entity_linked_to_two_devices_supplies_both_with_the_same_transition() -> None:
+    lamp = ("device", "lamp")
+    fan = ("device", "fan")
+    mapping = FakeMapping.from_pairs({lamp: "Circuit A", fan: "Circuit A"})
+    operator = _operator(subjects=[lamp, fan], mapping=mapping)
+    event = HAEvent.make(
+        entity_id="switch.dual_relay",
+        observed_at=NOW,
+        received_at=NOW,
+        from_state="off",
+        to_state="on",
+        attributes_delta={"brightness": 255},
+        linked=True,
+    )
+    group = _group(sub_events=[_ha_sub("se-1", event)])
+    models = _RecordingModelSet(
+        {
+            "lamp": DeltaPrior(mean_w=120.0, sigma_w=3.0, sign="pos", model_version_id="mv"),
+            "fan": DeltaPrior(mean_w=120.0, sigma_w=3.0, sign="pos", model_version_id="mv"),
+        }
+    )
+    result = generate_candidates(
+        group,
+        operator,
+        models,
+        mapping,
+        ha_subjects={event.event_id: (lamp, fan)},
+        ha_events={event.event_id: event},
+    )
+    lamp_cand = next(c for c in result.candidates if c.subject_id == "lamp")
+    fan_cand = next(c for c in result.candidates if c.subject_id == "fan")
+    assert lamp_cand.transition == fan_cand.transition == "on"
+    assert CandidateSource.LEARNED_PROFILE in lamp_cand.sources
+    assert CandidateSource.LEARNED_PROFILE in fan_cand.sources
+    assert {
+        sid for sid, transition, attrs in models.calls if transition == "on" and attrs.get("brightness") == 255
+    } == {"lamp", "fan"}
+
+
+def test_component_subject_linked_to_ha_entity_gets_transition_and_attrs() -> None:
+    component = ("component", "light_driver")
+    mapping = FakeMapping.from_pairs({component: "Circuit A"})
+    operator = _operator(subjects=[component], mapping=mapping)
+    event = HAEvent.make(
+        entity_id="light.driver",
+        observed_at=NOW,
+        received_at=NOW,
+        from_state="off",
+        to_state="on",
+        attributes_delta={"brightness": 90},
+        linked=True,
+    )
+    group = _group(sub_events=[_ha_sub("se-1", event)])
+    models = _RecordingModelSet(
+        {
+            "light_driver": DeltaPrior(
+                mean_w=120.0, sigma_w=3.0, sign="pos", model_version_id="mv"
+            )
+        }
+    )
+    result = generate_candidates(
+        group,
+        operator,
+        models,
+        mapping,
+        ha_subjects={event.event_id: (component,)},
+        ha_events={event.event_id: event},
+    )
+    cand = next(c for c in result.candidates if c.subject_id == "light_driver")
+    assert cand.transition == "on"
+    assert CandidateSource.LEARNED_PROFILE in cand.sources
+    assert any(sid == "light_driver" and attrs == {"brightness": 90} for sid, _t, attrs in models.calls)
+
+
+def test_pure_caller_with_device_colon_ref_keeps_legacy_transition_lookup() -> None:
+    """Without ha_subjects/ha_events, legacy ``device:<id>`` refs still work."""
+    lamp = ("device", "lamp")
+    mapping = FakeMapping.from_pairs({lamp: "Circuit A"})
+    operator = _operator(subjects=[lamp], mapping=mapping)
+    base = _device_sub("se-legacy", "lamp")
+    sub = base.model_copy(
+        update={
+            "ref": SimpleNamespace(
+                kind="ha_event",
+                id="device:lamp",
+                to_state="on",
+                attributes_delta={"brightness": 42},
+            )
+        }
+    )
+    group = _group(sub_events=[sub])
+    models = _RecordingModelSet(
+        {"lamp": DeltaPrior(mean_w=120.0, sigma_w=3.0, sign="pos", model_version_id="mv")}
+    )
+    result = generate_candidates(group, operator, models, mapping)
+    cand = next(c for c in result.candidates if c.subject_id == "lamp")
+    assert cand.transition == "on"
+    assert any(sid == "lamp" and attrs == {"brightness": 42} for sid, _t, attrs in models.calls)

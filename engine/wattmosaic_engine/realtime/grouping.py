@@ -763,12 +763,24 @@ class GroupingEngine:
 
     @staticmethod
     def _content_key(group: EventGroup) -> tuple[Any, ...]:
-        """What a stored revision freezes: its sub-events and reader deltas."""
+        """What a stored revision freezes: its sub-events and reader deltas.
+
+        Order-independent: the same membership reconstructed in a different
+        arrival order is not new content and must not bump a revision.
+        """
         return (
-            tuple(sub.sub_event_id for sub in group.sub_events),
+            tuple(sorted(sub.sub_event_id for sub in group.sub_events)),
             tuple(
-                (d.reader_id, d.delta_w, d.sigma_w, d.evidence_ref.id if d.evidence_ref else None)
-                for d in group.reader_deltas
+                sorted(
+                    (
+                        d.reader_id,
+                        d.delta_w,
+                        d.sigma_w,
+                        d.evidence_ref.id if d.evidence_ref else None,
+                        d.completeness,
+                    )
+                    for d in group.reader_deltas
+                )
             ),
         )
 
@@ -1116,14 +1128,30 @@ class GroupingEngine:
         pos = bisect_left(times, low)
         return pos < len(times) and times[pos] <= high
 
+    @staticmethod
+    def _has_watts(group: EventGroup) -> bool:
+        """Whether a group holds at least one numeric (non-missing) delta.
+
+        An ambiguity-only group carries ``delta_w=None``/``missing`` deltas for
+        its readers: that is a justified absence (HB §18), not watts, and it
+        must never drive a CONFIRMED lifecycle or a numeric solve.
+        """
+        return any(d.delta_w is not None for d in group.reader_deltas)
+
     def _update_deltas(self, entry: _Entry) -> None:
         deltas: list[ReaderDelta] = []
         for step in entry.steps:
             if step.reader_id in entry.ambiguous_readers:
                 continue
             deltas.append(self._delta_for(step))
+        ambiguous_ref = entry.ambiguous_deltas
         for reader in sorted(entry.ambiguous_readers):
-            deltas.append(entry.ambiguous_deltas[reader])
+            # An ambiguous reader contributes exactly one justified absence; if
+            # every step of that reader is in the group and the ambiguity is
+            # only one window over an earlier clean step, keep None (never a
+            # pick, never 0).
+            deltas.append(ambiguous_ref[reader])
+        deltas.sort(key=lambda d: (d.reader_id, d.evidence_ref.id if d.evidence_ref else ""))
         entry.group = entry.group.model_copy(update={"reader_deltas": deltas})
 
     @staticmethod
@@ -1215,7 +1243,11 @@ class GroupingEngine:
         prior_content = self._content_key(entry.group)
         ids = [str(eid) for eid in evidence_ids if eid]
         if self.step_matcher is not None:
-            self.step_matcher.mark_ambiguous(ids)
+            # Scope the ambiguity to this group so evicting/retiring it cannot
+            # leave an unrelated step poisoned forever.
+            self.step_matcher.mark_ambiguous(ids, entry.group.group_id)
+        if not reader:
+            return
         entry.ambiguous_readers.add(reader)
         entry.ambiguous_deltas[reader] = ReaderDelta(
             reader_id=reader,
@@ -1329,17 +1361,21 @@ class GroupingEngine:
                 continue
             evidence_ids = [c.entry.evidence_id for c in pending if c.entry.evidence_id]
             conflicts: list[_Entry] = []
+            contended = False
             for candidate in pending:
                 if candidate.entry.evidence_id is None:
                     continue
                 other_id = matcher.conflicting_owner(
                     candidate.entry.evidence_id, entry.group.group_id
                 )
-                other = None if other_id is None else self._entries.get(other_id)
-                if other is not None and other is not entry:
+                if other_id is None or other_id == entry.group.group_id:
+                    continue
+                contended = True
+                other = self._entries.get(other_id)
+                if other is not None and other is not entry and self._joinable(other):
                     conflicts.append(other)
             poisoned = any(matcher.is_ambiguous(c.entry.evidence_id or "") for c in pending)
-            if conflicts or poisoned or len(pending) > 1:
+            if contended or poisoned or len(pending) > 1:
                 # Keep every candidate visible as a sub-event (the widened
                 # envelope) before publishing the ambiguity, so the persisted
                 # and re-delivered revision carries the complete sub-event set.
@@ -1348,6 +1384,8 @@ class GroupingEngine:
                         self._append_sub(entry, sub_event_for(candidate.entry))
                 self._mark_reader_ambiguous(entry, reader, evidence_ids)
                 for other in conflicts:
+                    if not self._joinable(other):
+                        continue  # a closed group's revision is immutable
                     self._mark_reader_ambiguous(other, reader, evidence_ids)
                 continue
             self._attach_journal_step(entry, pending[0].entry)
@@ -1422,7 +1460,7 @@ class GroupingEngine:
         self._append_ha(entry, event)
         self._attach_candidates(entry, _aware(event.observed_at))
         entry.group = self._persist(entry.group)
-        if entry.group.reader_deltas:
+        if self._has_watts(entry.group):
             entry.group = self._persist(
                 entry.group.model_copy(update={"status": EventGroupStatus.MATCHING})
             )
@@ -1603,9 +1641,15 @@ class GroupingEngine:
             if len(cadence_targets) > 1:
                 # Two open groups both inside the window: the step is ambiguous.
                 for entry in cadence_targets:
-                    self._mark_reader_ambiguous(
-                        entry, step.reader_id, [wrapped.evidence_id]
-                    )
+                    self._append_sub(entry, build_reader_sub_event(step, wrapped.evidence_id))
+                    ids = [
+                        s.journal_evidence_id or s.evidence_id
+                        for s in entry.steps
+                        if s.reader_id == step.reader_id
+                    ]
+                    if wrapped.evidence_id not in ids:
+                        ids.append(wrapped.evidence_id)
+                    self._mark_reader_ambiguous(entry, step.reader_id, ids)
                 return cadence_targets[0].group
             if cadence_targets:
                 target = cadence_targets[0]
@@ -1622,10 +1666,9 @@ class GroupingEngine:
                     self._claim_journal(closed_targets[0], journal, wrapped.evidence_id)
                 return revised
             if len(closed_targets) > 1:
-                for entry in closed_targets:
-                    self._mark_reader_ambiguous(
-                        entry, step.reader_id, [wrapped.evidence_id]
-                    )
+                # One late step intersecting several closed groups cannot be
+                # attributed to any of them; their stored revisions stay
+                # immutable (never rewritten by later contention).
                 return closed_targets[0].group
         if target is None:
             group = form_groups(
@@ -1682,8 +1725,8 @@ class GroupingEngine:
             else:
                 self._append_delta(entry, wrapped)
 
-        # Transition DETECTED -> MATCHING when the group has reader evidence.
-        if entry.group.status == EventGroupStatus.DETECTED and entry.group.reader_deltas:
+        # Transition DETECTED -> MATCHING when the group has numeric evidence.
+        if entry.group.status == EventGroupStatus.DETECTED and self._has_watts(entry.group):
             entry.group = self._persist(
                 entry.group.model_copy(update={"status": EventGroupStatus.MATCHING})
             )
@@ -1700,6 +1743,7 @@ class GroupingEngine:
         # CONFIRMED (DEC-14/§12.3).  HA-only groups stay DETECTED.
         if (
             entry.group.status in (EventGroupStatus.MATCHING, EventGroupStatus.PROVISIONAL)
+            and self._has_watts(entry.group)
             and self._all_closed(entry, now)
             and (now - entry.last_activity) >= timedelta(seconds=self.config.quiet_s)
         ):
@@ -1810,11 +1854,9 @@ class GroupingEngine:
             if not closed:
                 return None
             if len(closed) > 1:
-                for other in closed:
-                    self._mark_reader_ambiguous(
-                        other, step.reader_id, [evidence_id or f"evd-{step.event_id}"]
-                    )
-                return closed[0].group
+                # Ambiguous across several closed groups: never rewrite a closed
+                # revision and never pick the nearest group.
+                return None
             entry = closed[0]
 
         revised = self._revise(
@@ -1834,49 +1876,63 @@ class GroupingEngine:
         journal: StepEntry | None = None,
     ) -> EventGroup:
         prior = entry.group
-        if prior.status == EventGroupStatus.DETECTED and not prior.closed_at:
-            # A group still gathering its first sub-events has no interpretation
-            # to revise; the late step simply joins it.
-            wrapped = _Step(
-                step,
-                evidence_id or f"evd-{step.event_id}",
-                journal_evidence_id=None if journal is None else journal.evidence_id,
-            )
-            new_sub = build_reader_sub_event(step, wrapped.evidence_id)
-            self._append_step(entry, wrapped)
-            entry.group = prior.model_copy(
-                update={
-                    "sub_events": [*prior.sub_events, new_sub],
-                    "reader_deltas": [*prior.reader_deltas, self._delta_for(wrapped)],
-                }
-            )
-            self._note_sub_event(entry, new_sub)
-            entry.group = self._persist(entry.group)
-            return entry.group
-
         wrapped = _Step(
             step,
             evidence_id or f"evd-{step.event_id}",
             journal_evidence_id=None if journal is None else journal.evidence_id,
         )
+        is_new = prior.status == EventGroupStatus.DETECTED and not prior.closed_at
         new_sub = build_reader_sub_event(step, wrapped.evidence_id)
-        revised = prior.model_copy(
-            update={
-                "revision": prior.revision + 1,
-                "status": EventGroupStatus.REVISED,
-                "sub_events": [*prior.sub_events, new_sub],
-                "closed_at": None,
-                "grouping_reasons": sorted(set(prior.grouping_reasons) | {"late_data"}),
-            }
-        )
         self._append_step(entry, wrapped)
-        self._note_sub_event(entry, new_sub)
-        entry.group = revised.model_copy(
-            update={"reader_deltas": [*revised.reader_deltas, self._delta_for(wrapped)]}
-        )
+        if is_new:
+            # A group still gathering its first sub-events has no interpretation
+            # to revise; the late step simply joins it.
+            entry.group = prior.model_copy(
+                update={"sub_events": [*prior.sub_events, new_sub]}
+            )
+            self._note_sub_event(entry, new_sub)
+        else:
+            revised = prior.model_copy(
+                update={
+                    "revision": prior.revision + 1,
+                    "status": EventGroupStatus.REVISED,
+                    "sub_events": [*prior.sub_events, new_sub],
+                    "closed_at": None,
+                    "grouping_reasons": sorted(set(prior.grouping_reasons) | {"late_data"}),
+                }
+            )
+            self._note_sub_event(entry, new_sub)
+            entry.group = revised
+        # A late step is subject to the same one-reader-one-assignment rule: a
+        # second step of the same reader inside its window makes the reader
+        # ambiguous (one justified None), never two numeric deltas.
+        if self._reader_step_ambiguous(entry, step.reader_id):
+            entry.ambiguous_readers.add(step.reader_id)
+            entry.ambiguous_deltas[step.reader_id] = ReaderDelta(
+                reader_id=step.reader_id,
+                delta_w=None,
+                sigma_w=None,
+                completeness="missing",
+                evidence_ref=None,
+            )
+            reasons = set(entry.group.grouping_reasons)
+            reasons.add(AMBIGUOUS_REASON)
+            entry.group = entry.group.model_copy(
+                update={"grouping_reasons": sorted(reasons)}
+            )
+            ids = [
+                s.journal_evidence_id or s.evidence_id
+                for s in entry.steps
+                if s.reader_id == step.reader_id
+            ]
+            if self.step_matcher is not None:
+                self.step_matcher.mark_ambiguous(ids, entry.group.group_id)
+            self._update_deltas(entry)
+        else:
+            self._update_deltas(entry)
         revised = entry.group = self._persist(entry.group)
         entry.last_activity = now
-        if self.on_revised is not None:
+        if not is_new and self.on_revised is not None:
             self.on_revised(revised)
         return revised
 
@@ -1915,7 +1971,7 @@ class GroupingEngine:
             self._flush_entry(entry, now, force=True)
             status = (
                 EventGroupStatus.CONFIRMED
-                if entry.group.reader_deltas
+                if self._has_watts(entry.group)
                 and entry.group.status in (EventGroupStatus.MATCHING, EventGroupStatus.REVISED)
                 else EventGroupStatus.UNRESOLVED
             )
@@ -1926,7 +1982,7 @@ class GroupingEngine:
             closed.append(entry.group)
             if (
                 status == EventGroupStatus.UNRESOLVED
-                and not entry.group.reader_deltas
+                and not self._has_watts(entry.group)
                 and self.on_ha_group is not None
             ):
                 self.on_ha_group(entry.group)
@@ -1941,7 +1997,7 @@ class GroupingEngine:
         for entry in list(self._entries.values()):
             group = entry.group
             quiet_enough = (now - entry.last_activity) >= timedelta(seconds=self.config.quiet_s)
-            has_watts = bool(group.reader_deltas)
+            has_watts = self._has_watts(group)
             if (
                 group.status in (EventGroupStatus.MATCHING, EventGroupStatus.PROVISIONAL)
                 and has_watts
@@ -1958,7 +2014,12 @@ class GroupingEngine:
                 )
                 changed.append(entry.group)
             elif (
-                group.status in (EventGroupStatus.DETECTED, EventGroupStatus.PROVISIONAL)
+                group.status
+                in (
+                    EventGroupStatus.DETECTED,
+                    EventGroupStatus.PROVISIONAL,
+                    EventGroupStatus.MATCHING,
+                )
                 and not has_watts
                 and quiet_enough
             ):
@@ -2000,6 +2061,8 @@ class GroupingEngine:
             self._latest_revision.pop(group_id, None)
             self._dirty.pop(group_id, None)
             self._persist_backoff.pop(group_id, None)
+            if self.step_matcher is not None:
+                self.step_matcher.release(group_id)
         if stale:
             gone = set(stale)
             for key in [k for k in self._persisted if k[0] in gone]:

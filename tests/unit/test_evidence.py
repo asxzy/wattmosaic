@@ -469,3 +469,83 @@ def test_score_candidates_matches_individual_scoring() -> None:
     individual = {c.candidate_id: score_candidate(c, inputs) for c in candidates}
     batch = score_candidates(candidates, inputs)
     assert batch == individual
+
+
+
+def test_score_candidate_prefers_subject_attrs_and_ignores_absent_transition_prior() -> None:
+    """Per-subject HA attrs win over shared attrs; a transition-less candidate
+    never asks for a transition prior (no invented ``"on"``)."""
+    seen: list[tuple[str, str, dict[str, Any]]] = []
+
+    class _Recording(FakeModelSet):
+        def transition_prior(self, subject_id, transition, attrs):
+            seen.append((subject_id, transition, dict(attrs)))
+            return super().transition_prior(subject_id, transition, attrs)
+
+    prior = DeltaPrior(mean_w=150.0, sigma_w=10.0, sign="pos", model_version_id="m")
+    models = _Recording({"dev": prior}, {})
+    group = _group(with_ha=True)
+    ha_event = HAEvent(
+        event_id="evt-1",
+        entity_id="light.living_room",
+        observed_at=T0,
+        received_at=T0,
+        from_state="off",
+        to_state="on",
+        attributes_delta={"brightness": 255},
+        linked=True,
+    )
+    inputs = EvidenceInputs(
+        group=group,
+        operator=_operator(),
+        models=models,
+        samples_by_reader={READER: _samples(0.0)},
+        ha_events={"evt-1": ha_event},
+        attrs={"brightness": 1},
+        attrs_by_subject={"dev": {"brightness": 255}},
+    )
+    state = score_candidate(_candidate(sources=[CandidateSource.HA_STATE]), inputs)
+    assert seen and all(attrs == {"brightness": 255} for _sid, _t, attrs in seen)
+    assert state.terms["B"] == 2.0
+
+    seen.clear()
+    attr_only = _candidate(
+        sources=[CandidateSource.HA_ATTRIBUTE], transition=None
+    )
+    scored = score_candidate(attr_only, inputs)
+    # A transition-less candidate has no prior lookup: only ``term_f`` may call
+    # the model set, never ``transition_prior``.
+    assert seen == []
+    assert all(np.isfinite(v) for v in scored.terms.values())
+
+
+def test_attrs_by_subject_absent_links_resolve_no_event_id_subject() -> None:
+    from wattmosaic_engine.inference.orchestrator import _attrs_by_subject
+
+    event = HAEvent(
+        event_id="evt-opaque",
+        entity_id="light.living_room",
+        observed_at=T0,
+        received_at=T0,
+        to_state="on",
+        attributes_delta={"brightness": 255},
+        linked=True,
+    )
+    group = _group(with_ha=True).model_copy(
+        update={
+            "sub_events": [
+                SubEvent(
+                    sub_event_id="sub-ha",
+                    kind=SubEventKind.HA_STATE,
+                    ref=EvidenceRef(kind="ha_event", id=event.event_id),
+                    observed_at=T0,
+                    timestamp_uncertainty_s=0.0,
+                )
+            ]
+        }
+    )
+    events = {event.event_id: event}
+    assert _attrs_by_subject(group, None, events, None) == {}
+    assert _attrs_by_subject(group, {event.event_id: (("device", "dev"),)}, events, None) == {
+        "dev": {"brightness": 255}
+    }
