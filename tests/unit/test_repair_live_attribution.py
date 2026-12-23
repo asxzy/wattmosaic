@@ -7,6 +7,7 @@ network call is involved.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import importlib.util
 import json
@@ -998,3 +999,344 @@ def test_ranked_light_with_multiple_controls_is_surfaced_not_auto_repaired(
     action = actions["light.soffit_east"]
     assert "multiple_control_entities" in action["blockers"]
     assert any("switch.soffit_music" in note for note in action["notes"])
+
+
+# --------------------------------------------------------------------------- #
+# --max-lights limit, confidence gate and deterministic light planning
+# --------------------------------------------------------------------------- #
+
+
+def _normalised_inventory(path: Path) -> dict[str, Any]:
+    args = argparse.Namespace(
+        ha_inventory=str(path), ha_url="", ha_token="", dump_ha_inventory=""
+    )
+    return tool.load_inventory(args)
+
+
+def _multi_light_db(tmp_path: Path) -> Path:
+    db = tmp_path / "multi_lights.db"
+    conn = _base_db(db)
+    conn.execute(
+        "INSERT INTO measurement_endpoints(endpoint_id, kind, entity_id, display_name, scope, "
+        "scope_status, scope_subject_id, panel_id, enabled) VALUES(?,?,?,?,?,?,?,?,?)",
+        ("lights_ct2", "ct", "sensor.lights2_power", "lights 2", "circuit",
+         "candidate", None, "panel_a", 1),
+    )
+    conn.commit()
+    conn.close()
+    return db
+
+
+def _multi_light_inventory(tmp_path: Path) -> Path:
+    inventory = _inventory()
+    inventory["entities"].extend(
+        [
+            {"entity_id": "light.alpha", "device_id": "alpha_ha"},
+            {"entity_id": "light.beta", "device_id": "beta_ha"},
+            {"entity_id": "light.delta", "device_id": "delta_ha"},
+            {"entity_id": "light.gamma", "device_id": "gamma_ha"},
+            {"entity_id": "light.below", "device_id": "below_ha"},
+            {"entity_id": "light.missing_conf", "device_id": "missing_ha"},
+            {"entity_id": "light.null_conf", "device_id": "null_ha"},
+        ]
+    )
+    inventory["devices"].extend(
+        [
+            {"id": "alpha_ha", "name": "Alpha", "area_id": "hall"},
+            {"id": "beta_ha", "name": "Beta", "area_id": "hall"},
+            {"id": "delta_ha", "name": "Delta", "area_id": "hall"},
+            {"id": "gamma_ha", "name": "Gamma", "area_id": "hall"},
+            {"id": "below_ha", "name": "Below", "area_id": "hall"},
+            {"id": "missing_ha", "name": "Missing", "area_id": "hall"},
+            {"id": "null_ha", "name": "Null", "area_id": "hall"},
+        ]
+    )
+    return _write_json(tmp_path / "multi_inventory.json", inventory)
+
+
+def _multi_light_discovery(tmp_path: Path) -> Path:
+    # Deliberately not in sorted confidence order, with duplicate ranked rows.
+    placements = [
+        ("light.alpha", "lights_ct", 0.95),
+        ("light.beta", "lights_ct2", 0.90),
+        ("light.delta", "lights_ct", 0.95),
+        ("light.gamma", "lights_ct2", 0.99),
+        ("light.below", "lights_ct", 0.889),
+        ("light.missing_conf", "lights_ct", None),
+        ("light.null_conf", "lights_ct", None),
+    ]
+    accepted = []
+    ranked = []
+    for entity_id, ct_id, confidence in placements:
+        row = {"entity_id": entity_id, "ct_id": ct_id, "placed": True}
+        if entity_id != "light.missing_conf":
+            row["confidence"] = confidence
+        accepted.append(row)
+        ranked_row = {
+            **row,
+            "typical_w": 20.0,
+            "identifiable": True,
+            "grouped_with": [],
+            "contained_by": [],
+            "contained_readers": [],
+            "is_container": False,
+            "containment_open": False,
+            "tied_with": [],
+        }
+        ranked.append(ranked_row)
+    # Duplicate ranked rows must not cause duplicate lights.
+    ranked.append(dict(ranked[-1]))
+    return _write_json(
+        tmp_path / "multi_discovery.json",
+        {"accepted": accepted, "ranked": ranked, "refused": {}, "unresolved": {}, "groups": []},
+    )
+
+
+def test_max_lights_default_unlimited_and_explicit_zero_one_two(
+    tmp_path: Path,
+) -> None:
+    db = _multi_light_db(tmp_path)
+    inventory = _multi_light_inventory(tmp_path)
+    discovery = _multi_light_discovery(tmp_path)
+    expected_order = ["light.gamma", "light.alpha", "light.delta", "light.beta"]
+
+    default_report = tmp_path / "default.json"
+    assert (
+        _run(tmp_path, db, inventory, discovery, "--dry-run", "--report", str(default_report))
+        == 0
+    )
+    plan = json.loads(default_report.read_text())["plan"]
+    # Omitted --max-lights means no cap, not one light.
+    assert plan["repaired_lights"] == expected_order
+    assert plan["ambiguous"]["light.below"] == (
+        "best placement is 0.89, below the 0.90 confidence a user-declared mapping needs"
+    )
+    assert plan["ambiguous"]["light.missing_conf"] == (
+        "best placement has no confidence recorded, below the 0.90 confidence a "
+        "user-declared mapping needs"
+    )
+    assert plan["ambiguous"]["light.null_conf"] == (
+        "best placement has no confidence recorded, below the 0.90 confidence a "
+        "user-declared mapping needs"
+    )
+    actions = {item["entity_id"]: item for item in plan["manual_actions"]}
+    for uncertain in ("light.missing_conf", "light.null_conf"):
+        action = actions[uncertain]
+        assert "below_auto_place_floor" in action["blockers"]
+        assert action["endpoint_options"][0]["confidence"] is None
+        assert any("no recorded confidence" in note for note in action["notes"])
+    # Duplicate ranked rows did not duplicate work or light entries.
+    planned_edges = [item for item in plan["mapping_edges"] if item["subject_kind"] == "device"]
+    assert len(planned_edges) == 4
+    assert len({item["subject_id"] for item in planned_edges}) == 4
+
+    for value, expected in (("0", []), ("1", expected_order[:1]), ("2", expected_order[:2])):
+        report = tmp_path / f"max_{value}.json"
+        assert (
+            _run(
+                tmp_path, db, inventory, discovery, "--dry-run",
+                "--max-lights", value, "--report", str(report),
+            )
+            == 0
+        )
+        limited = json.loads(report.read_text())["plan"]
+        assert limited["repaired_lights"] == expected
+        for skipped in expected_order[len(expected):]:
+            assert skipped in limited["ambiguous"]
+            assert "--max-lights limit reached" in limited["ambiguous"][skipped]
+            assert "another light already completes" not in limited["ambiguous"][skipped]
+        for planned in expected:
+            assert planned not in limited["ambiguous"]
+
+    # Negative limits clamp to zero rather than silently becoming negative or unlimited.
+    negative_report = tmp_path / "negative.json"
+    assert (
+        _run(
+            tmp_path, db, inventory, discovery, "--dry-run",
+            "--max-lights", "-3", "--report", str(negative_report),
+        )
+        == 0
+    )
+    negative = json.loads(negative_report.read_text())["plan"]
+    assert negative["repaired_lights"] == []
+    for skipped in expected_order:
+        assert "--max-lights limit reached (0)" in negative["ambiguous"][skipped]
+
+
+def test_confidence_gate_boundaries_exact_and_absent(tmp_path: Path) -> None:
+    db = _multi_light_db(tmp_path)
+    conn = tool.connect(str(db), readonly=False)
+    try:
+        inventory = _normalised_inventory(_multi_light_inventory(tmp_path))
+        endpoints = {
+            str(row["endpoint_id"]): row
+            for row in tool._rows(conn, "SELECT * FROM measurement_endpoints")
+        }
+        for entity_id, confidence in (
+            ("light.gamma", 0.90),
+            ("light.alpha", 0.9001),
+            ("light.below", 0.8999),
+            ("light.missing_conf", None),
+        ):
+            plan = tool.Plan()
+            placement: dict[str, Any] = {
+                "entity_id": entity_id,
+                "ct_id": "lights_ct",
+                "placed": True,
+            }
+            if confidence is not None:
+                placement["confidence"] = confidence
+            repaired = tool.plan_light(
+                conn, inventory, plan, placement, endpoints, max_lights=None
+            )
+            if confidence is None:
+                assert repaired is False
+                assert plan.ambiguous[entity_id] == (
+                    "best placement has no confidence recorded, below the 0.90 confidence "
+                    "a user-declared mapping needs"
+                )
+            elif confidence < tool.MIN_LIGHT_CONFIDENCE:
+                assert repaired is False
+                assert plan.ambiguous[entity_id] == (
+                    f"best placement is {confidence:.2f}, below the "
+                    f"{tool.MIN_LIGHT_CONFIDENCE:.2f} confidence a user-declared mapping needs"
+                )
+            else:
+                assert repaired is True, confidence
+                assert plan.lights == [entity_id]
+                assert entity_id not in plan.ambiguous
+    finally:
+        conn.close()
+
+
+def test_plan_lights_dedupes_highest_confidence_and_is_deterministic(tmp_path: Path) -> None:
+    db = _multi_light_db(tmp_path)
+    conn = tool.connect(str(db), readonly=False)
+    try:
+        inventory = _normalised_inventory(_multi_light_inventory(tmp_path))
+        discovery = {
+            "accepted": [
+                {"entity_id": "light.alpha", "ct_id": "lights_ct", "confidence": 0.91,
+                 "placed": True},
+                {"entity_id": "light.alpha", "ct_id": "lights_ct2", "confidence": 0.97,
+                 "placed": True},
+                {"entity_id": "light.beta", "ct_id": "lights_ct2", "confidence": 0.90,
+                 "placed": True},
+                {"entity_id": "light.beta", "ct_id": "lights_ct", "confidence": 0.90,
+                 "placed": True},
+            ],
+            "ranked": [
+                {"entity_id": "light.alpha", "ct_id": "lights_ct", "confidence": 0.80,
+                 "placed": True},
+                {"entity_id": "light.beta", "ct_id": "lights_ct2", "confidence": 0.99,
+                 "placed": True},
+            ],
+            "refused": {},
+            "unresolved": {},
+            "groups": [],
+        }
+        first = tool.build_plan(conn, inventory, discovery, max_lights=None)
+        second = tool.build_plan(conn, inventory, discovery, max_lights=None)
+        assert first.as_dict() == second.as_dict()
+        # Highest accepted confidence wins; ranked rows never override accepted rows.
+        assert first.lights == ["light.alpha", "light.beta"]
+        alpha_edge = next(item for item in first.mapping_edges if "alpha" in item["subject_id"])
+        beta_edge = next(item for item in first.mapping_edges if "beta" in item["subject_id"])
+        assert alpha_edge["endpoint_id"] == "lights_ct2"
+        assert beta_edge["endpoint_id"] == "lights_ct"
+        assert any("0.97" in note for note in first.notes)
+        assert any("0.90" in note for note in first.notes)
+        # The negative direct form also clamps to zero.
+        zero = tool.build_plan(conn, inventory, discovery, max_lights=-5)
+        assert zero.lights == []
+        assert all(
+            "--max-lights limit reached (0)" in reason
+            for entity_id, reason in zero.ambiguous.items()
+            if entity_id in {"light.alpha", "light.beta"}
+        )
+    finally:
+        conn.close()
+
+
+def test_max_lights_zero_still_keeps_an_existing_complete_path(tmp_path: Path) -> None:
+    db = _multi_light_db(tmp_path)
+    conn = tool.connect(str(db), readonly=False)
+    try:
+        inventory = _normalised_inventory(_multi_light_inventory(tmp_path))
+        device_id = tool.auto_device_id("light.alpha")
+        conn.execute(
+            "INSERT INTO physical_devices(device_id, name, ha_device_id, area_id, origin, "
+            "created_at) VALUES(?,?,?,?,?,?)",
+            (device_id, "Alpha", "alpha_ha", "hall", "user", "2026-01-01T00:00:00+00:00"),
+        )
+        conn.execute(
+            "INSERT INTO ha_entity_links(entity_id, target_kind, target_id, role, valid_from, "
+            "valid_until, declared_by) VALUES(?,?,?,?,?,?,?)",
+            ("light.alpha", "device", device_id, "load_state",
+             "2026-01-01T00:00:00+00:00", None, "user"),
+        )
+        conn.execute(
+            "INSERT INTO mapping_edges(mapping_edge_id, subject_kind, subject_id, endpoint_id, "
+            "observability, lifecycle, declared_by, evidence_json, valid_from, valid_until) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (f"me::{device_id}->lights_ct", "device", device_id, "lights_ct", "direct",
+             "confirmed", "user", "{}", "2026-01-01T00:00:00+00:00", None),
+        )
+        conn.commit()
+        discovery = {
+            "accepted": [
+                {"entity_id": "light.alpha", "ct_id": "lights_ct", "confidence": 0.99,
+                 "placed": True},
+                {"entity_id": "light.beta", "ct_id": "lights_ct", "confidence": 0.90,
+                 "placed": True},
+            ],
+            "ranked": [],
+            "refused": {},
+            "unresolved": {},
+            "groups": [],
+        }
+        plan = tool.build_plan(conn, inventory, discovery, max_lights=0)
+        assert plan.lights == ["light.alpha"]
+        assert "--max-lights limit reached (0)" in plan.ambiguous["light.beta"]
+        assert not any(item["subject_id"] == device_id for item in plan.mapping_edges)
+    finally:
+        conn.close()
+
+
+def test_light_path_state_reports_existing_path_and_conflict(tmp_path: Path) -> None:
+    db = _multi_light_db(tmp_path)
+    conn = tool.connect(str(db), readonly=False)
+    try:
+        entity_id = "light.alpha"
+        device_id = tool.auto_device_id(entity_id)
+        assert tool._light_path_state(conn, entity_id, device_id, "lights_ct") == (
+            False,
+            None,
+        )
+        conn.execute(
+            "INSERT INTO physical_devices(device_id, name, ha_device_id, area_id, origin, "
+            "created_at) VALUES(?,?,?,?,?,?)",
+            (device_id, "Alpha", "alpha_ha", "hall", "user", "2026-01-01T00:00:00+00:00"),
+        )
+        conn.execute(
+            "INSERT INTO ha_entity_links(entity_id, target_kind, target_id, role, valid_from, "
+            "valid_until, declared_by) VALUES(?,?,?,?,?,?,?)",
+            (entity_id, "device", device_id, "load_state",
+             "2026-01-01T00:00:00+00:00", None, "user"),
+        )
+        conn.execute(
+            "INSERT INTO mapping_edges(mapping_edge_id, subject_kind, subject_id, endpoint_id, "
+            "observability, lifecycle, declared_by, evidence_json, valid_from, valid_until) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (f"me::{device_id}->lights_ct", "device", device_id, "lights_ct", "direct",
+             "confirmed", "user", "{}", "2026-01-01T00:00:00+00:00", None),
+        )
+        conn.commit()
+        assert tool._light_path_state(conn, entity_id, device_id, "lights_ct") == (True, None)
+        conflict = tool._light_path_state(conn, entity_id, device_id, "lights_ct2")
+        assert conflict == (
+            False,
+            "already mapped to 'lights_ct'; not overriding that mapping",
+        )
+    finally:
+        conn.close()

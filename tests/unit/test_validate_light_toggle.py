@@ -75,11 +75,12 @@ def _db(tmp_path: Path) -> sqlite3.Connection:
         );
         CREATE TABLE mapping_edges (
             mapping_edge_id TEXT, subject_kind TEXT, subject_id TEXT,
-            endpoint_id TEXT, valid_until TEXT, lifecycle TEXT
+            endpoint_id TEXT, valid_until TEXT, lifecycle TEXT,
+            observability TEXT, declared_by TEXT
         );
         CREATE TABLE measurement_endpoints (
             endpoint_id TEXT, display_name TEXT, kind TEXT, scope TEXT,
-            scope_status TEXT
+            scope_status TEXT, scope_subject_id TEXT
         );
         CREATE TABLE ha_entity_links (
             entity_id TEXT, target_kind TEXT, target_id TEXT, role TEXT,
@@ -359,6 +360,58 @@ def _patch_clients(monkeypatch: pytest.MonkeyPatch, ha: _FakeHa) -> None:
     monkeypatch.setattr(vlt, "time", SimpleNamespace(monotonic=monotonic, sleep=lambda _s: None))
 
 
+def _seed_light_path(
+    conn: sqlite3.Connection,
+    *,
+    entity_id: str = "light.hall",
+    device_id: str = "dev_hall",
+    endpoint_id: str = "lights_ct",
+    lifecycle: str = "confirmed",
+    declared_by: str = "user",
+    observability: str = "direct",
+    endpoint_kind: str = "ct",
+    display_name: str = "Lights",
+    scope_status: str = "candidate",
+    edge_id: str = "me-hall",
+    include_link: bool = True,
+) -> None:
+    scope = "single_subject" if endpoint_kind == "smart_plug" else "circuit"
+    scope_subject = device_id if endpoint_kind == "smart_plug" else None
+    conn.execute(
+        "INSERT OR REPLACE INTO measurement_endpoints"
+        "(endpoint_id, display_name, kind, scope, scope_status, scope_subject_id) "
+        "VALUES (?,?,?,?,?,?)",
+        (endpoint_id, display_name, endpoint_kind, scope, scope_status, scope_subject),
+    )
+    active = conn.execute(
+        "SELECT mapping_edge_ids_json FROM mapping_versions WHERE status='active' AND number=8"
+    ).fetchone()
+    edge_ids = list(json.loads(active[0] or "[]")) if active is not None else []
+    if edge_id not in edge_ids:
+        edge_ids.append(edge_id)
+    if active is None:
+        conn.execute(
+            "INSERT INTO mapping_versions(mapping_edge_ids_json, status, number) VALUES (?, 'active', 8)",
+            (json.dumps(edge_ids),),
+        )
+    else:
+        conn.execute(
+            "UPDATE mapping_versions SET mapping_edge_ids_json=? WHERE status='active' AND number=8",
+            (json.dumps(edge_ids),),
+        )
+    conn.execute(
+        "INSERT INTO mapping_edges(mapping_edge_id, subject_kind, subject_id, endpoint_id, "
+        "valid_until, lifecycle, observability, declared_by) VALUES (?,?,?,?,?,?,?,?)",
+        (edge_id, "device", device_id, endpoint_id, None, lifecycle, observability, declared_by),
+    )
+    if include_link:
+        conn.execute(
+            "INSERT INTO ha_entity_links(entity_id, target_kind, target_id, role, valid_until) "
+            "VALUES (?,?,?,?,?)",
+            (entity_id, "device", device_id, "load_state", None),
+        )
+
+
 def _run_main(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -366,11 +419,21 @@ def _run_main(
     ha: _FakeHa,
     insert_event: bool = True,
     insert_group: bool = True,
+    entity_id: str = "light.hall",
+    seed_lifecycle: str | None = "confirmed",
+    seed_kwargs: dict[str, Any] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     db = tmp_path / "engine.db"
     conn = _db(tmp_path)
+    if seed_lifecycle is not None:
+        _seed_light_path(
+            conn,
+            entity_id=entity_id,
+            lifecycle=seed_lifecycle,
+            **(seed_kwargs or {}),
+        )
     if insert_event:
-        _event(conn, "hae-toggle")
+        _event(conn, "hae-toggle", entity_id=entity_id)
     if insert_group:
         _group(conn, "grp-toggle", opened_at=TOGGLE_OBSERVED, refs=["hae-toggle"])
         _record(conn, "grp-toggle")
@@ -392,7 +455,7 @@ def _run_main(
             "--db",
             str(db),
             "--entity-id",
-            "light.hall",
+            entity_id,
             "--wait-seconds",
             "15",
             "--report",
@@ -481,6 +544,258 @@ def test_restore_service_restores_brightness() -> None:
     assert vlt.restore_service_for("off", 137) == ("turn_off", {})
     assert vlt.toggle_service_for("on") == ("turn_off", {})
     assert vlt.toggle_service_for("off") == ("turn_on", {})
+
+
+# --------------------------------------------------------------------------- #
+# Eligibility and honest attribution reporting
+# --------------------------------------------------------------------------- #
+
+
+def test_discover_safe_lights_requires_confirmed_lighting_path(tmp_path: Path) -> None:
+    conn = _db(tmp_path)
+    _seed_light_path(conn, entity_id="light.hall", device_id="dev_hall", edge_id="me-hall")
+    # A duplicate confirmed edge for the same entity must not duplicate the result.
+    _seed_light_path(
+        conn,
+        entity_id="light.hall",
+        device_id="dev_hall",
+        endpoint_id="lights_ct2",
+        display_name="Lights 2",
+        edge_id="me-hall-2",
+    )
+    # A confirmed smart plug with a confirmed single-subject scope is eligible.
+    _seed_light_path(
+        conn,
+        entity_id="light.plug_lamp",
+        device_id="dev_plug",
+        endpoint_id="plug_lamp",
+        endpoint_kind="smart_plug",
+        display_name="Lamp Plug",
+        scope_status="confirmed",
+        edge_id="me-plug",
+    )
+    # Candidate, inferred, retired and rejected edges are not eligible.
+    for edge_id, lifecycle, entity, device, declared_by, observability in (
+        ("me-candidate", "candidate", "light.candidate", "dev_candidate", "auto_placement", "inferred"),
+        ("me-inferred", "inferred", "light.inferred", "dev_inferred", "inference", "inferred"),
+        ("me-retired", "retired", "light.retired", "dev_retired", "user", "direct"),
+        ("me-rejected", "rejected", "light.rejected", "dev_rejected", "user", "direct"),
+    ):
+        _seed_light_path(
+            conn,
+            entity_id=entity,
+            device_id=device,
+            endpoint_id="lights_ct",
+            display_name="Lights",
+            lifecycle=lifecycle,
+            declared_by=declared_by,
+            observability=observability,
+            edge_id=edge_id,
+        )
+    # A confirmed edge on a non-lighting CT is not eligible.
+    _seed_light_path(
+        conn,
+        entity_id="light.bidet",
+        device_id="dev_bidet",
+        endpoint_id="phantom_screen",
+        display_name="Phantom Screen",
+        edge_id="me-bidet",
+    )
+    # A confirmed edge on an unconfirmed smart plug scope is not eligible.
+    _seed_light_path(
+        conn,
+        entity_id="light.unconfirmed_plug",
+        device_id="dev_unconfirmed_plug",
+        endpoint_id="plug_unconfirmed",
+        endpoint_kind="smart_plug",
+        display_name="Unconfirmed Plug",
+        scope_status="candidate",
+        edge_id="me-unconfirmed-plug",
+    )
+    # A confirmed edge with no active load_state link is not eligible.
+    _seed_light_path(
+        conn,
+        entity_id="light.unlinked",
+        device_id="dev_unlinked",
+        edge_id="me-unlinked",
+        include_link=False,
+    )
+    conn.commit()
+    found = vlt.discover_safe_lights(conn)
+    assert [item["entity_id"] for item in found] == ["light.hall", "light.plug_lamp"]
+    assert all(item["eligible"] is True for item in found)
+    assert found[0]["device_id"] == "dev_hall" and found[0]["endpoint_id"] == "lights_ct"
+    conn.close()
+
+
+def test_assess_explicit_candidate_edge_reports_blocker(tmp_path: Path) -> None:
+    conn = _db(tmp_path)
+    _seed_light_path(
+        conn,
+        entity_id="light.candidate",
+        device_id="dev_candidate",
+        lifecycle="candidate",
+        declared_by="auto_placement",
+        observability="inferred",
+        edge_id="me-candidate",
+    )
+    conn.commit()
+    assessment = vlt.assess_light_eligibility(conn, "light.candidate")
+    assert assessment["eligible"] is False
+    assert "mapping_edge_not_confirmed" in assessment["blockers"]
+    assert assessment["lifecycle"] == "candidate"
+    assert assessment["endpoint_id"] == "lights_ct"
+    unmapped = vlt.assess_light_eligibility(conn, "light.unknown")
+    assert unmapped["eligible"] is False
+    assert "no_load_state_link" in unmapped["blockers"]
+    conn.close()
+
+
+def test_main_explicit_ineligible_light_records_blocker_and_honest_null(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ha = _FakeHa()
+    code, report = _run_main(
+        tmp_path,
+        monkeypatch,
+        ha=ha,
+        entity_id="light.candidate",
+        seed_lifecycle="candidate",
+        seed_kwargs={
+            "device_id": "dev_candidate",
+            "declared_by": "auto_placement",
+            "observability": "inferred",
+            "edge_id": "me-candidate",
+        },
+    )
+    assert code == 0
+    assert report["ok"] is True  # ingestion succeeded
+    assert report["entity"]["eligible"] is False
+    assert "mapping_edge_not_confirmed" in report["entity"]["blockers"]
+    assert report["entity"]["lifecycle"] == "candidate"
+    assert report["entity"]["endpoint_id"] == "lights_ct"
+    assert any(
+        "not eligible" in text and "mapping_edge_not_confirmed" in text
+        for text in report["warnings"]
+    )
+    assert "not eligible" in report["warning"]
+    attribution = report["observed"]["attribution"]
+    assert attribution["eligible"] is False
+    assert attribution["validates_attribution"] is False
+    assert "mapping_edge_not_confirmed" in attribution["blockers"]
+    assert attribution["point_w"] is None
+    assert attribution["confidence"] is None
+    assert "mapping_edge_not_confirmed" in attribution["reason"]
+    assert report["observed"]["ingested"]["numeric_attribution"] is False
+    # Toggle still ran and the light was restored.
+    assert [call[1] for call in ha.calls] == ["turn_on", "turn_off"]
+    assert report["restore"]["restored"] is True
+
+
+def test_ingestion_verdict_preserves_selection_warnings_and_clears_stale_ingestion_warning() -> None:
+    report = _report(True)
+    selection_warning = (
+        "selected light 'light.candidate' is not eligible for attribution validation: "
+        "mapping_edge_not_confirmed (lifecycle='candidate')"
+    )
+    report["warnings"] = [selection_warning]
+    vlt._set_ingestion_verdict(report, [], {"groups": [], "records": []})
+    assert report["warnings"][0] == selection_warning
+    assert any("no HA event change was observed" in text for text in report["warnings"])
+    # A successful re-check removes the stale ingestion warning but keeps the selection one.
+    vlt._set_ingestion_verdict(
+        report,
+        [{"event_id": "e"}],
+        {"groups": [{"group_id": "g"}], "records": [{"record_id": "r"}]},
+    )
+    assert report["warnings"] == [selection_warning]
+    assert report["warning"] == selection_warning
+
+
+def test_target_attribution_reports_numeric_watts_and_confidence() -> None:
+    confidence = {
+        "measurement_quality": 0.82,
+        "event_association": 0.91,
+        "model_fit": None,
+        "topology_consistency": 0.77,
+        "identifiability": 0.88,
+        "sample_coverage": None,
+        "freshness": 0.99,
+    }
+    attribution = vlt._target_attribution(
+        [
+            {
+                "record_id": "rec-1",
+                "event_group_id": "grp-1",
+                "status": "inferred",
+                "device_estimates": [
+                    {
+                        "subject_id": "dev_hall",
+                        "point_w": 42.5,
+                        "confidence": confidence,
+                        "bounds": {"lower_w": 42.5, "upper_w": 42.5, "basis": "posterior"},
+                    }
+                ],
+            }
+        ],
+        {"target_device_estimates": []},
+        "dev_hall",
+    )
+    assert attribution["outcome"] == "numeric_estimate"
+    assert attribution["point_w"] == 42.5
+    assert attribution["confidence"] == confidence
+    assert attribution["reason"] is None
+    assert attribution["estimate_source"] == "event"
+
+
+def test_target_attribution_reports_null_and_reason_when_no_estimate() -> None:
+    attribution = vlt._target_attribution([], {"target_device_estimates": []}, "dev_hall")
+    assert attribution["outcome"] == "no_event_inference_record_for_target"
+    assert attribution["point_w"] is None
+    assert attribution["confidence"] is None
+    assert "no event inference record" in attribution["reason"]
+
+    bounded = vlt._target_attribution(
+        [
+            {
+                "record_id": "rec-bounded",
+                "event_group_id": "grp-bounded",
+                "status": "inferred",
+                "device_estimates": [
+                    {
+                        "subject_id": "dev_hall",
+                        "point_w": None,
+                        "confidence": {"identifiability": 0.2},
+                        "bounds": {"lower_w": 0.0, "upper_w": 12.0, "basis": "posterior"},
+                        "group_id": "grp-1",
+                    }
+                ],
+            }
+        ],
+        {"target_device_estimates": []},
+        "dev_hall",
+    )
+    assert bounded["outcome"] == "absent_with_bounds_or_group"
+    assert bounded["point_w"] is None
+    assert bounded["confidence"] is None
+    assert "point_w is null" in bounded["reason"] or "bounds" in bounded["reason"]
+
+    snapshot_numeric = vlt._target_attribution(
+        [],
+        {
+            "target_device_estimates": [
+                {
+                    "subject_id": "dev_hall",
+                    "point_w": 12.0,
+                    "confidence": {"measurement_quality": 0.7},
+                }
+            ]
+        },
+        "dev_hall",
+    )
+    assert snapshot_numeric["point_w"] == 12.0
+    assert snapshot_numeric["confidence"] == {"measurement_quality": 0.7}
+    assert snapshot_numeric["estimate_source"] == "snapshot"
 
 
 # --------------------------------------------------------------------------- #

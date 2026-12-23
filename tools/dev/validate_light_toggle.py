@@ -6,9 +6,19 @@ original state and brightness, and reports what the engine actually observed.
 
 The tool never toggles locks, covers, switches, fans or any non-light domain.
 A light is only eligible when it is linked as a ``load_state`` entity of a
-device that the active mapping version maps onto a lighting circuit CT (or a
-confirmed smart plug).  That guard keeps an unattributed or appliance light out
-of the test.
+device that the active mapping version maps onto a lighting circuit CT, or
+onto a smart plug whose single-subject scope is confirmed.  The mapping edge
+itself must also be ``confirmed``: candidate/inferred/auto-placement edges are
+reported as blockers, never treated as a validated attribution path.  That
+guard keeps an unattributed or appliance light out of the test.
+
+An explicit ``--entity-id`` still runs the toggle and restore for a light that
+is not eligible, but the report records the eligibility blockers and warnings
+and reports ``point_w: null`` / ``confidence: null`` with an explicit reason
+instead of presenting ingestion as attribution.  A numeric event estimate is
+reported with ``point_w`` (watts) and its named confidence vector when one is
+present; a non-identifiable estimate stays null with its bounds/group reason
+(HB §18).
 
 Evidence is collected from both the public API (``/health``, ``/diagnostics``,
 ``/endpoints``, ``/matrix``, ``/snapshot``, ``/devices``, ``/groups``,
@@ -17,6 +27,10 @@ Evidence is collected from both the public API (``/health``, ``/diagnostics``,
 ``event_inference_records``).  A direct numeric attribution is not required:
 an explicit ``None`` with bounds or a group is the expected HB §18 outcome when
 identifiability is limited, and is reported as such rather than as a failure.
+``ok`` / ``ingestion_ok`` only judge whether the toggle reached durable engine
+evidence; the attribution block separately reports ``point_w``, ``confidence``,
+``reason`` and ``validates_attribution`` so ingestion is never presented as
+numeric attribution.
 
 Example (tokens come from the environment, never the command line)::
 
@@ -214,67 +228,170 @@ def _rows(conn: sqlite3.Connection, sql: str, params: tuple[Any, ...] = ()) -> l
     return [dict(row) for row in conn.execute(sql, params).fetchall()]
 
 
-def discover_safe_lights(conn: sqlite3.Connection) -> list[_JSON]:
-    """Mapped, load-state-linked lights whose reader looks like a lighting path."""
+def _active_mapping_edges(conn: sqlite3.Connection) -> list[_JSON]:
+    """The active mapping version's in-force edges (all lifecycles included)."""
     active = conn.execute(
         "SELECT mapping_edge_ids_json FROM mapping_versions WHERE status='active' "
         "ORDER BY number DESC LIMIT 1"
     ).fetchone()
     if active is None:
         return []
-    edge_ids = list(json.loads(active[0] or "[]"))
+    try:
+        edge_ids = list(json.loads(active[0] or "[]"))
+    except json.JSONDecodeError:
+        return []
     if not edge_ids:
         return []
     placeholders = ",".join("?" for _ in edge_ids)
-    edges = _rows(
+    return _rows(
         conn,
         f"SELECT * FROM mapping_edges WHERE mapping_edge_id IN ({placeholders}) "
-        "AND valid_until IS NULL AND lifecycle NOT IN ('rejected','retired')",
+        "AND valid_until IS NULL",
         tuple(edge_ids),
     )
+
+
+def _lighting_marker(endpoint: _JSON) -> bool:
+    label = (
+        f"{endpoint.get('display_name') or ''} {endpoint.get('endpoint_id') or ''}"
+    ).lower()
+    return any(marker in label for marker in ("light", "lamp", "lighting"))
+
+
+def _assess_mapping_edge(
+    edge: _JSON,
+    endpoint: _JSON,
+    device_id: str,
+) -> list[str]:
+    """Blockers that keep one mapping edge from validating light attribution."""
+    blockers: list[str] = []
+    if str(edge.get("lifecycle") or "") != "confirmed":
+        blockers.append("mapping_edge_not_confirmed")
+    if not endpoint:
+        blockers.append("no_measurement_endpoint")
+        return blockers
+    kind = str(endpoint.get("kind") or "")
+    if kind == "ct":
+        if not _lighting_marker(endpoint):
+            blockers.append("reader_not_lighting")
+    elif kind == "smart_plug":
+        if str(endpoint.get("scope") or "") != "single_subject":
+            blockers.append("smart_plug_scope_not_single_subject")
+        if str(endpoint.get("scope_status") or "") != "confirmed":
+            blockers.append("smart_plug_scope_not_confirmed")
+        subject = endpoint.get("scope_subject_id")
+        if subject is None or str(subject) != device_id:
+            blockers.append("smart_plug_scope_subject_mismatch")
+    else:
+        blockers.append("reader_kind_not_eligible")
+    return blockers
+
+
+def assess_light_eligibility(
+    conn: sqlite3.Connection, entity_id: str
+) -> _JSON:
+    """Assess whether a ``light.*`` entity has a confirmed attribution path.
+
+    The active mapping version must contain an in-force ``confirmed`` edge
+    from the light's ``load_state`` device to a lighting circuit CT or to a
+    smart plug with a confirmed single-subject scope.  Non-confirmed edges and
+    ineligible readers are returned as named blockers for the report.
+    """
+    result: _JSON = {
+        "entity_id": entity_id,
+        "eligible": False,
+        "blockers": [],
+        "device_id": None,
+        "endpoint_id": None,
+        "mapping_edge_id": None,
+        "lifecycle": None,
+        "declared_by": None,
+        "observability": None,
+        "reader_kind": None,
+        "reader_scope": None,
+        "reader_scope_status": None,
+    }
+    links = _rows(
+        conn,
+        "SELECT target_id FROM ha_entity_links WHERE entity_id=? AND target_kind='device' "
+        "AND role='load_state' AND valid_until IS NULL ORDER BY target_id",
+        (entity_id,),
+    )
+    if not links:
+        result["blockers"] = ["no_load_state_link"]
+        return result
+    edges = _active_mapping_edges(conn)
     endpoints = {
         str(row["endpoint_id"]): row
-        for row in _rows(
-            conn,
-            "SELECT endpoint_id, display_name, kind, scope, scope_status "
-            "FROM measurement_endpoints",
-        )
+        for row in _rows(conn, "SELECT * FROM measurement_endpoints")
     }
-    candidates: list[_JSON] = []
-    for edge in edges:
-        if edge["subject_kind"] != "device":
-            continue
-        endpoint = endpoints.get(str(edge["endpoint_id"])) or {}
-        label = f"{endpoint.get('display_name') or ''} {endpoint.get('endpoint_id') or ''}".lower()
-        if endpoint.get("kind") == "ct" and not any(
-            marker in label for marker in ("light", "lamp")
-        ):
-            continue
-        links = _rows(
-            conn,
-            "SELECT entity_id FROM ha_entity_links WHERE target_kind='device' AND target_id=? "
-            "AND role='load_state' AND valid_until IS NULL AND entity_id LIKE 'light.%' "
-            "ORDER BY entity_id",
-            (str(edge["subject_id"]),),
-        )
-        for link in links:
-            candidates.append(
+    options: list[_JSON] = []
+    for link in links:
+        device_id = str(link["target_id"])
+        device_edges = [
+            edge
+            for edge in edges
+            if edge.get("subject_kind") == "device"
+            and str(edge.get("subject_id")) == device_id
+        ]
+        if not device_edges:
+            options.append(
                 {
-                    "entity_id": str(link["entity_id"]),
-                    "device_id": str(edge["subject_id"]),
-                    "endpoint_id": str(edge["endpoint_id"]),
-                    "reader_kind": endpoint.get("kind"),
-                    "reader_scope": endpoint.get("scope"),
+                    **result,
+                    "device_id": device_id,
+                    "blockers": ["no_mapping_edge"],
                 }
             )
-    seen: set[str] = set()
-    unique: list[_JSON] = []
-    for item in sorted(candidates, key=lambda entry: entry["entity_id"]):
-        if item["entity_id"] in seen:
             continue
-        seen.add(item["entity_id"])
-        unique.append(item)
-    return unique
+        for edge in device_edges:
+            endpoint = endpoints.get(str(edge.get("endpoint_id") or "")) or {}
+            blockers = _assess_mapping_edge(edge, endpoint, device_id)
+            options.append(
+                {
+                    "entity_id": entity_id,
+                    "eligible": not blockers,
+                    "blockers": blockers,
+                    "device_id": device_id,
+                    "endpoint_id": str(edge.get("endpoint_id") or "") or None,
+                    "mapping_edge_id": str(edge.get("mapping_edge_id") or "") or None,
+                    "lifecycle": edge.get("lifecycle"),
+                    "declared_by": edge.get("declared_by"),
+                    "observability": edge.get("observability"),
+                    "reader_kind": endpoint.get("kind"),
+                    "reader_scope": endpoint.get("scope"),
+                    "reader_scope_status": endpoint.get("scope_status"),
+                }
+            )
+    if not options:
+        result["blockers"] = ["no_mapping_edge"]
+        return result
+    # Eligible edges win; otherwise the most specific deterministic blocker
+    # record (fewest blockers, then endpoint/edge id) is reported.
+    options.sort(
+        key=lambda item: (
+            len(item.get("blockers") or []),
+            str(item.get("endpoint_id") or ""),
+            str(item.get("mapping_edge_id") or ""),
+            str(item.get("device_id") or ""),
+        )
+    )
+    return options[0]
+
+
+def discover_safe_lights(conn: sqlite3.Connection) -> list[_JSON]:
+    """Eligible load-state-linked lights with a confirmed lighting path."""
+    links = _rows(
+        conn,
+        "SELECT DISTINCT entity_id FROM ha_entity_links "
+        "WHERE target_kind='device' AND role='load_state' AND valid_until IS NULL "
+        "AND entity_id LIKE 'light.%' ORDER BY entity_id",
+    )
+    found: list[_JSON] = []
+    for link in links:
+        assessment = assess_light_eligibility(conn, str(link["entity_id"]))
+        if assessment.get("eligible") is True:
+            found.append(assessment)
+    return sorted(found, key=lambda item: str(item["entity_id"]))
 
 
 def assert_safe_light(entity_id: str) -> None:
@@ -602,6 +719,27 @@ def collect_evidence(
     return events, evidence
 
 
+_INGESTION_WARNING_PREFIXES = (
+    "HA light state did not change within the bounded wait",
+    "no HA event change was observed in ha_events_v3 or event_groups",
+    "HA change reached event_groups as a sub-event, but no ha_events_v3",
+    "HA event row was persisted, but no event_group",
+    "HA event reached event_groups, but no event_inference_record",
+)
+
+
+def _is_ingestion_warning(text: str) -> bool:
+    return text.startswith(_INGESTION_WARNING_PREFIXES)
+
+
+def _numeric_attribution(attribution: _JSON) -> bool:
+    return bool(
+        attribution.get("outcome") == "numeric_estimate"
+        and attribution.get("point_w") is not None
+        and attribution.get("validates_attribution") is not False
+    )
+
+
 def _set_ingestion_verdict(
     report: _JSON, evidence_events: list[_JSON], evidence: _JSON
 ) -> None:
@@ -640,9 +778,25 @@ def _set_ingestion_verdict(
             "HA event reached event_groups, but no event_inference_record was "
             "created within the window"
         )
-    if warnings:
-        report["warnings"] = warnings
-        report["warning"] = "; ".join(warnings)
+    # Keep warnings that came from selection (an ineligible explicit light)
+    # while replacing only the ingestion warnings this function owns.  The
+    # post-restore re-check must not erase a selection blocker and must clear a
+    # stale ingestion warning once the final evidence is complete.
+    existing = report.get("warnings")
+    if existing is None and report.get("warning"):
+        existing = [report["warning"]]
+    preserved = [
+        text
+        for text in (existing or [])
+        if isinstance(text, str) and not _is_ingestion_warning(text)
+    ]
+    combined: list[str] = []
+    for text in [*preserved, *warnings]:
+        if text not in combined:
+            combined.append(text)
+    if combined:
+        report["warnings"] = combined
+        report["warning"] = "; ".join(combined)
     else:
         report.pop("warnings", None)
         report.pop("warning", None)
@@ -665,8 +819,8 @@ def _set_ingestion_verdict(
             "target_in_snapshot": bool(
                 (observed.get("snapshot") or {}).get("target_device_estimates")
             ),
-            "numeric_attribution": (
-                (observed.get("attribution") or {}).get("outcome") == "numeric_estimate"
+            "numeric_attribution": _numeric_attribution(
+                observed.get("attribution") or {}
             ),
         }
 def _evidence_verdict(
@@ -763,10 +917,74 @@ def _evidence_verdict(
     }
 
 
+def _confidence_record(raw: Any) -> Any:
+    """Return the named confidence components as JSON, without inventing a scalar."""
+    if raw is None:
+        return None
+    if hasattr(raw, "model_dump"):
+        raw = raw.model_dump()
+    if isinstance(raw, dict):
+        return dict(raw)
+    return None
+
+
+def _attribution_estimate(
+    estimates: list[_JSON], *, source: str, snapshot: bool = False
+) -> tuple[_JSON, Any, Any, str | None, str | None]:
+    """Choose a comparable estimate row and whether it carries a numeric point."""
+    candidates = estimates if snapshot else [
+        item.get("estimate") for item in estimates if isinstance(item.get("estimate"), dict)
+    ]
+    numeric = [
+        estimate
+        for estimate in candidates
+        if isinstance(estimate, dict) and estimate.get("point_w") is not None
+    ]
+    if numeric:
+        estimate = numeric[0]
+        return (
+            {"estimate": estimate, "source": source},
+            estimate["point_w"],
+            _confidence_record(estimate.get("confidence")),
+            None,
+            source,
+        )
+    bounded = [
+        estimate
+        for estimate in candidates
+        if isinstance(estimate, dict)
+        and estimate.get("point_w") is None
+        and (estimate.get("bounds") or estimate.get("group_id"))
+    ]
+    if bounded:
+        return (
+            {"estimate": bounded[0], "source": source},
+            None,
+            None,
+            "point_w is null; the estimate has justified bounds or a group_id (HB §18)",
+            source,
+        )
+    if candidates:
+        return (
+            {"estimate": candidates[0], "source": source},
+            None,
+            None,
+            "point_w is null and no bounds or group_id were recorded",
+            source,
+        )
+    return {}, None, None, None, None
+
+
 def _target_attribution(
     records: list[_JSON], snapshot: _JSON, device_id: str, groups: list[_JSON] | None = None
 ) -> _JSON:
-    """Classify the honest attribution outcome for the target device."""
+    """Classify the honest attribution outcome for the target device.
+
+    A numeric estimate reports its ``point_w`` and named confidence components;
+    a non-identifiable estimate keeps ``point_w``/``confidence`` null with the
+    bounds/group reason (HB §18).  Missing evidence is an explicit null plus a
+    reason, never a silently omitted outcome.
+    """
     groups = groups or []
     event_estimates: list[_JSON] = []
     for record in records:
@@ -781,40 +999,74 @@ def _target_attribution(
                     }
                 )
     snapshot_estimates = snapshot.get("target_device_estimates") or []
-    numeric = [
-        item
-        for item in event_estimates
-        if isinstance(item.get("estimate"), dict)
-        and item["estimate"].get("point_w") is not None
-    ]
-    bounded = [
-        item
-        for item in event_estimates
-        if isinstance(item.get("estimate"), dict)
+    point_w: Any = None
+    confidence: Any = None
+    reason: str | None = None
+    estimate_source: str | None = None
+    chosen: _JSON = {}
+    for estimates, source, is_snapshot in (
+        (event_estimates, "event", False),
+        (snapshot_estimates, "snapshot", True),
+    ):
+        chosen, point_w, confidence, reason, estimate_source = _attribution_estimate(
+            estimates, source=source, snapshot=is_snapshot
+        )
+        if point_w is not None:
+            break
+        if chosen and source == "event":
+            # A bounded event estimate is the better explanation than a
+            # snapshot; only fall through to the snapshot when there is none.
+            break
+    if point_w is not None:
+        outcome = "numeric_estimate"
+    elif chosen and estimate_source == "event" and any(
+        isinstance(item.get("estimate"), dict)
         and item["estimate"].get("point_w") is None
         and (item["estimate"].get("bounds") or item["estimate"].get("group_id"))
-    ]
-    if numeric:
-        outcome = "numeric_estimate"
-    elif bounded:
+        for item in event_estimates
+    ):
         outcome = "absent_with_bounds_or_group"
-    elif event_estimates or snapshot_estimates:
+    elif chosen:
         outcome = "estimate_present"
+        if reason is None:
+            reason = "the estimate has a null point_w"
     elif records:
         outcome = "event_inferred_without_target_estimate"
+        reason = f"event inference records exist without a device estimate for {device_id}"
     elif groups:
         outcome = "event_group_without_inference_record"
+        reason = f"event group exists without an inference record for {device_id}"
     else:
         outcome = "no_event_inference_record_for_target"
+        reason = f"no event inference record for target device {device_id}"
     return {
         "outcome": outcome,
+        "point_w": point_w,
+        "confidence": confidence if point_w is not None else None,
+        "reason": reason,
+        "estimate_source": estimate_source if chosen else None,
         "event_estimates": event_estimates,
         "snapshot_estimates": snapshot_estimates,
+        "eligible": None,
+        "validates_attribution": bool(
+            outcome == "numeric_estimate" and point_w is not None
+        ),
+        "blockers": [],
         "expected_hb18_note": (
             "A null point_w with justified bounds or a group is the expected HB §18 "
             "outcome when a load is not identifiable; it is not a validation failure."
         ),
     }
+
+
+def _eligibility_warning(entity_id: str, assessment: _JSON) -> str:
+    blockers = ", ".join(str(item) for item in assessment.get("blockers") or []) or "unknown"
+    lifecycle = assessment.get("lifecycle")
+    detail = f" (lifecycle={lifecycle!r})" if lifecycle else ""
+    return (
+        f"selected light {entity_id!r} is not eligible for attribution validation: "
+        f"{blockers}{detail}"
+    )
 
 
 def _resolve_entity(
@@ -828,13 +1080,22 @@ def _resolve_entity(
             "selection": "explicit --entity-id",
             "device_id": None,
             "endpoint_id": None,
+            "eligible": None,
+            "blockers": [],
         }
         if conn is not None:
-            for candidate in discover_safe_lights(conn):
-                if candidate["entity_id"] == args.entity_id:
-                    details.update(candidate)
-                    details["selection"] = "explicit --entity-id (mapped safe light)"
-                    break
+            assessment = assess_light_eligibility(conn, args.entity_id)
+            details.update(assessment)
+            details["entity_id"] = args.entity_id
+            if assessment.get("eligible") is True:
+                details["selection"] = "explicit --entity-id (mapped safe light)"
+            else:
+                details["selection"] = (
+                    "explicit --entity-id (not eligible for attribution validation)"
+                )
+                details["selection_warnings"] = [
+                    _eligibility_warning(args.entity_id, assessment)
+                ]
         return args.entity_id, details
     if conn is None:
         raise RuntimeError(
@@ -935,7 +1196,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--entity-id",
         default="",
-        help="safe light.* entity to toggle; default auto-discovers the one mapped light",
+        help=(
+            "safe light.* entity to toggle; default auto-discovers the one light "
+            "with a confirmed lighting mapping path (an explicit ineligible light is "
+            "reported with blockers and null attribution)"
+        ),
     )
     parser.add_argument("--wait-seconds", type=float, default=25.0, help="bounded 15-30 s")
     parser.add_argument(
@@ -981,7 +1246,11 @@ def main(argv: list[str] | None = None) -> int:
     exit_code = 0
     try:
         entity_id, selection = _resolve_entity(args, conn)
+        selection_warnings = list(selection.pop("selection_warnings", []))
         report["entity"] = selection
+        if selection_warnings:
+            report["warnings"] = selection_warnings
+            report["warning"] = "; ".join(selection_warnings)
 
         # -- baseline -------------------------------------------------------- #
         baseline_health = api.get("/health")
@@ -1177,6 +1446,30 @@ def main(argv: list[str] | None = None) -> int:
             str(selection.get("device_id") or ""),
             evidence["groups"],
         )
+        eligible = selection.get("eligible")
+        attribution["eligible"] = eligible
+        if eligible is False:
+            blockers = [str(item) for item in selection.get("blockers") or []]
+            blocker_text = ", ".join(blockers) or "unknown eligibility blocker"
+            attribution.update(
+                {
+                    "outcome": "ineligible_light",
+                    "validates_attribution": False,
+                    "blockers": blockers,
+                    "point_w": None,
+                    "confidence": None,
+                    "reason": (
+                        "selected light is not eligible for attribution validation: "
+                        f"{blocker_text}"
+                    ),
+                }
+            )
+        else:
+            attribution["validates_attribution"] = bool(
+                eligible is True
+                and attribution.get("outcome") == "numeric_estimate"
+                and attribution.get("point_w") is not None
+            )
         verdict = _evidence_verdict(
             ha_changed=ha_changed,
             evidence_events=window_evidence["events"],
@@ -1222,7 +1515,7 @@ def main(argv: list[str] | None = None) -> int:
                 "event_inference_record": bool(evidence["records"]),
                 "ha_change_observed": bool(evidence_events or evidence["groups"]),
                 "target_in_snapshot": bool(snapshot_summary.get("target_device_estimates")),
-                "numeric_attribution": attribution["outcome"] == "numeric_estimate",
+                "numeric_attribution": _numeric_attribution(attribution),
             },
         }
         if conn is not None:
