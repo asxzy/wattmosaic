@@ -14,9 +14,9 @@ together across a major version. Legacy contract models, the `/mapping`
 endpoint, v2 forms and the legacy HA confirm endpoint were removed at that
 cutover. Legacy tables were archived by migration v025 and are read-only for one
 release; no down-migration exists. The current contract is **4.2.0**; 4.1.0
-added optional companion-quantity entity ids and 4.2.0 adds the optional
-`DeviceEstimate.display_name` (additive, default `None`) carrying the human
-label of the estimate's physical device.
+added optional companion-quantity entity ids to endpoint config revisions
+(ADR-0044) and 4.2.0 adds the optional `DeviceEstimate.display_name` (additive,
+default `None`) carrying the human label of the estimate's physical device.
 
 ## 1. Ownership map
 

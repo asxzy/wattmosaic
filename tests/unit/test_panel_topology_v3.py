@@ -571,3 +571,281 @@ def test_edges_card_offers_pin_and_reject_only_on_click() -> None:
     assert "ct_feed → ct_sub" in text
     assert "Review topology edges" in text  # head action: navigation, not a write
     _assert_only_3_0_reads(result["requests"])
+
+
+# --------------------------------------------------------------------------- #
+# P1-5: conflicted edges collapsed, empty cards hidden, honest footer
+# --------------------------------------------------------------------------- #
+
+
+def _conflicted(i: int) -> dict:
+    return _edge(
+        f"te-inf::ct_panel::ct_load_{i:03d}",
+        "ct_feed",
+        f"ct_load_{i:03d}",
+        "conflicted",
+    )
+
+
+_TOPOLOGY_SCRIPT = r"""
+const { chromium } = require('playwright');
+const [exe, htmlB64, apiB64, modulesB64, ingress, width, height] = process.argv.slice(1);
+const html = Buffer.from(htmlB64, 'base64').toString('utf8');
+const api = JSON.parse(Buffer.from(apiB64, 'base64').toString('utf8'));
+const modules = JSON.parse(Buffer.from(modulesB64, 'base64').toString('utf8'));
+(async () => {
+  const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: Number(width), height: Number(height) } });
+  const pageErrors = [];
+  page.on('pageerror', e => pageErrors.push(e.message));
+  await page.route('**/api/v1/**', route => {
+    const pathname = new URL(route.request().url()).pathname;
+    const key = pathname.slice(pathname.lastIndexOf('/api/v1') + '/api/v1'.length);
+    if (!(key in api)) return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(api[key]) });
+  });
+  for (const [name, source] of Object.entries(modules)) {
+    await page.route('http://panel.test' + ingress + 'ui/' + name, route =>
+      route.fulfill({ status: 200, contentType: 'text/javascript', body: source }));
+  }
+  await page.route('http://panel.test' + ingress, route =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: html }));
+  await page.goto('http://panel.test' + ingress, { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(200);
+  await page.evaluate(() => { location.hash = '#/topology'; });
+  await page.waitForTimeout(700);
+  const details = page.locator('details.v3-conflicts');
+  const summary = details.locator('summary');
+  const summaryText = await summary.innerText().catch(() => '');
+  const openAttr = await details.getAttribute('open');
+  const visibleRows = await page.locator('#topology-edges .topo-v3-edge').evaluateAll(
+    (els) => els.filter((e) => e.checkVisibility()).map((e) => e.dataset.lifecycle)
+  );
+  const totalRows = await page.locator('#topology-edges .topo-v3-edge').count();
+  const navBox = await page.locator('nav.nav').boundingBox();
+  const result = {
+    summaryText,
+    openAttr,
+    visibleLifecycles: [...new Set(visibleRows)].sort(),
+    visibleCount: visibleRows.length,
+    totalRows,
+    detailsCount: await details.count(),
+    docHeight: await page.evaluate(() => Math.max(document.documentElement.scrollHeight, document.body.scrollHeight)),
+    scrollWidth: await page.evaluate(() => document.documentElement.scrollWidth),
+    viewportWidth: Number(width),
+    navBox,
+    hasVersionHistory: (await page.locator('.card h2', { hasText: 'Version history' }).count()) > 0,
+    pageErrors,
+  };
+  console.log('__RESULT__' + JSON.stringify(result));
+  await browser.close();
+})().catch(e => { console.error('SCRIPT_FAIL', e); process.exit(2); });
+"""
+
+
+def _playwright_topology():
+    from tests.unit import test_panel_matrix_e2e as matrix_e2e
+
+    return matrix_e2e._PW
+
+
+def _run_topology_browser(api: dict, *, width: int = 390, height: int = 844) -> dict:
+    import base64
+    import json
+    import subprocess
+
+    from tests.unit.panel_harness import UI_DIR
+
+    pw = _playwright_topology()
+    node, playwright_dir, exe = pw
+    index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+    css = (UI_DIR / "app.css").read_text(encoding="utf-8")
+    matrix_css = (UI_DIR / "matrix.css").read_text(encoding="utf-8")
+    ingress = "/api/hassio_ingress/fake-token/"
+    html = (
+        index_html.replace('<link rel="stylesheet" href="ui/app.css">', f"<style>{css}</style>")
+        .replace('<link rel="stylesheet" href="ui/matrix.css">', f"<style>{matrix_css}</style>")
+        .replace('<script type="module" src="ui/main.js"></script>',
+                 f'<script type="module" src="{ingress}ui/main.js"></script>')
+    )
+    modules = {p.name: p.read_text(encoding="utf-8") for p in UI_DIR.glob("*.js")}
+    completed = subprocess.run(
+        [node, "-e", _TOPOLOGY_SCRIPT, exe,
+         base64.b64encode(html.encode()).decode(),
+         base64.b64encode(json.dumps(api).encode()).decode(),
+         base64.b64encode(json.dumps(modules).encode()).decode(),
+         ingress, str(width), str(height)],
+        capture_output=True,
+        text=True,
+        env={"NODE_PATH": playwright_dir, "PATH": "/usr/bin:/bin:/usr/local/bin"},
+        timeout=60,
+    )
+    assert completed.returncode == 0, f"browser script failed: {completed.stderr}"
+    result = json.loads(completed.stdout.split("__RESULT__", 1)[1].strip().splitlines()[0])
+    return result
+
+
+def _dom_render(api: dict) -> dict:
+    """Render the topology view and return the DOM nodes the checks inspect."""
+    _require_node()
+    program = (
+        "import { renderTopology } from './view-topology.js';\n"
+        "import { slots } from './slots.js';\n"
+        "import { topologyLearningBanner, topologyDiscoverSlot, discoverWindowSelect } from './view-discover.js';\n"
+        "Object.assign(slots, { topologyLearningBanner, topologyDiscoverSlot, discoverWindowSelect,\n"
+        "  runDiscovery: () => {}, reviewTopologyEdges: () => {} });\n"
+        f"globalThis.__api = {lit(api)};\n"
+        "const root = document.createElement('div');\n"
+        "document.body.append(root);\n"
+        "const ctl = new AbortController();\n"
+        "await renderTopology(root, ctl.signal);\n"
+        "const walk = (n, pred, out = []) => { if (n instanceof Node && pred(n)) out.push(n); for (const c of n.children || []) walk(c, pred, out); return out; };\n"
+        "const details = walk(root, (n) => n.tagName === 'details');\n"
+        "const edgesCard = walk(root, (n) => n.id === 'topology-edges')[0] || null;\n"
+        "const hasClass = (n, cls) => String(n.className || '').split(/\\s+/).includes(cls);\n"
+        "const allEdges = edgesCard ? walk(edgesCard, (n) => hasClass(n, 'topo-v3-edge')) : [];\n"
+        "const conflictDetails = details.filter((d) => hasClass(d, 'v3-conflicts'));\n"
+        "const insideConflicts = conflictDetails.flatMap((d) => walk(d, (n) => hasClass(n, 'topo-v3-edge')));\n"
+        "const directEdges = allEdges.filter((edge) => !conflictDetails.some((d) => walk(d, (n) => n === edge).length > 0));\n"
+        "const headings = walk(root, (n) => n.tagName === 'h2').map((n) => n.textContent);\n"
+        "console.log(JSON.stringify({\n"
+        "  text: root.textContent,\n"
+        "  headings,\n"
+        "  edgeCount: directEdges.length,\n"
+        "  insideConflicts: insideConflicts.length,\n"
+        "  conflictOpen: conflictDetails.map((d) => d.getAttribute('open')),\n"
+        "  conflictSummaries: conflictDetails.map((d) => (d.children.find((c) => c.tagName === 'summary') || {textContent: ''}).textContent),\n"
+        "  conflictBadgeTones: conflictDetails.flatMap((d) => walk(d, (n) => String(n.className || '').split(/\\s+/).includes('badge')).map((n) => n.dataset.tone)),\n"
+        "  footerText: (() => { const h = walk(root, (n) => n.id === 'topology-hierarchy')[0]; if (!h) return ''; const f = walk(h, (n) => String(n.className || '').split(/\\s+/).includes('card-foot'))[0]; return f ? f.textContent : ''; })(),\n"
+        "}));\n"
+    )
+    return run_esm(program, shim=EVENT_DOM_SHIM + _FETCH_STUB)
+
+
+def test_conflicted_edges_collapse_under_a_neutral_show_summary() -> None:
+    edges = [
+        _edge("e-sub", "ct_feed", "ct_sub", "structural"),
+        _edge("e-oven", "ct_sub", "ct_oven", "provisional"),
+    ] + [_conflicted(i) for i in range(3)]
+    out = _dom_render(_api(edges=edges))
+    # The two actionable edges are rendered directly in the card.
+    assert out["edgeCount"] == 2, out["edgeCount"]
+    # Conflicted edges live inside one closed details block.
+    assert out["insideConflicts"] == 3
+    assert out["conflictSummaries"] == ["Show 3 conflicts"], out["conflictSummaries"]
+    assert out["conflictOpen"] == [] or out["conflictOpen"] == [None], out["conflictOpen"]
+    # Neutral styling: conflicted rows use the mute tone, never warn/bad.
+    assert set(out["conflictBadgeTones"]) <= {"mute", "info"}, out["conflictBadgeTones"]
+    text = out["text"]
+    assert "ct_feed → ct_sub" in text and "ct_sub → ct_oven" in text
+
+
+def test_no_conflict_block_when_no_conflicted_edges() -> None:
+    out = _dom_render(_api(edges=[_edge("e-sub", "ct_feed", "ct_sub", "structural")]))
+    assert out["edgeCount"] == 1
+    assert out["insideConflicts"] == 0
+    assert out["conflictSummaries"] == []
+
+
+def test_topology_hides_version_history_and_suspected_changes_when_empty() -> None:
+    api = _api(edges=[], tree=EMPTY_TREE)
+    api["/topology/v3"] = {
+        "version_id": None,
+        "version": None,
+        "status": None,
+        "edges": [],
+        "primary_display_tree": [],
+        "discovery": {"counts": {"candidate": 0, "provisional": 0, "structural": 0, "conflicted": 0}},
+    }
+    api["/health"] = _health(True)
+    api["/health"]["details"]["topology"].pop("version", None)
+    api["/status"] = {"learning": {}, "audit": {"last_pass": {"configuration_changes": []}}}
+    out = _dom_render(api)
+    assert "Version history" not in out["headings"], out["headings"]
+    assert "Suspected configuration changes" not in out["headings"], out["headings"]
+
+
+def test_topology_shows_version_history_and_suspected_changes_when_they_have_data() -> None:
+    api = _api(edges=[])
+    api["/status"] = {
+        "learning": {},
+        "audit": {
+            "last_pass": {
+                "configuration_changes": [
+                    {
+                        "kind": "reader_reassign",
+                        "status": "suspected",
+                        "confidence": 0.5,
+                        "evidence_event_ids": ["e1"],
+                        "occurred_at": T0,
+                        "device_id": "light.hall",
+                        "reader_id": "ct_sub",
+                    }
+                ]
+            }
+        },
+    }
+    out = _dom_render(api)
+    assert "Version history" in out["headings"], out["headings"]
+    assert "Suspected configuration changes" in out["headings"], out["headings"]
+    assert "Reader Reassign" in out["text"]
+    assert "SUSPECTED" in out["text"]
+
+
+def test_topology_hierarchy_footer_does_not_misstate_contract_version() -> None:
+    out = _dom_render(_api())
+    import re as _re
+
+    footer = out["footerText"]
+    assert not _re.search(r"contract v\d", footer, _re.I), footer
+    assert "Computed by the engine" in footer
+    assert "Contract version is shown in the panel footer." in footer
+    assert "Each device appears under the circuit it is mapped to." in footer
+    assert "Drag a circuit onto another circuit (or the top-level zone) to correct its parent; your choice overrides inference." in footer
+
+
+def test_topology_mobile_collapses_conflicts_to_a_reasonable_height() -> None:
+    """Playwright 390x844: structural view fits in ~6 screens with conflicts collapsed."""
+    if _playwright_topology() is None:
+        pytest.skip("Playwright / Chromium not available; browser e2e is optional")
+    edges = [
+        _edge("e-sub", "ct_feed", "ct_sub", "structural"),
+        _edge("e-oven", "ct_sub", "ct_oven", "provisional"),
+    ] + [_conflicted(i) for i in range(80)]
+    tree = {
+        "version": 2,
+        "status": "confirmed",
+        "generated_at": T0,
+        "topology_version": "topo-1",
+        "stats": {"panels": 1, "circuits": 3, "devices": 2, "unplaced_devices": 0, "unplaced_circuits": 0},
+        "roots": [
+            {
+                "id": "reader:ct_feed", "kind": "circuit", "label": "Main feed",
+                "reader_id": "ct_feed", "children": [
+                    {
+                        "id": "reader:ct_sub", "kind": "circuit", "label": "Sub panel",
+                        "reader_id": "ct_sub", "children": [
+                            {"id": "device:dev_oven@ct_sub", "kind": "device",
+                             "label": "Oven fixture", "device_id": "dev_oven",
+                             "reader_id": "ct_sub", "children": []},
+                        ],
+                    },
+                ],
+            },
+        ],
+        "flat": {"panels": [], "circuits": [], "devices": []},
+        "notes": [],
+    }
+    result = _run_topology_browser(_api(edges=edges, tree=tree))
+    assert not result["pageErrors"], result["pageErrors"]
+    # The conflict block is present, closed, and names the count.
+    assert result["detailsCount"] == 1, result
+    assert result["openAttr"] is None, result
+    assert result["summaryText"] == "Show 80 conflicts", result["summaryText"]
+    # Only the structural/provisional rows are visible; the 80 conflicts are not.
+    assert result["visibleCount"] == 2, result
+    assert result["visibleLifecycles"] == ["provisional", "structural"], result["visibleLifecycles"]
+    assert result["totalRows"] == 82, result
+    # About six 390x844 screens at most, and no horizontal overflow.
+    assert result["docHeight"] < 6 * 844, result["docHeight"]
+    assert result["scrollWidth"] <= result["viewportWidth"], (result["scrollWidth"], result["viewportWidth"])

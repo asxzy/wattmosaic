@@ -106,10 +106,14 @@ anything honest to say. Expect this progression — **it is normal, not a fault*
   the engine is healthy). The engine offers at most one estimate per device once
   available, so a healthy engine with no estimate shows `unavailable`, not an
   error. (b) **Engine unreachable or stale data** — the last successful poll is
-  older than the unavailable threshold (`unavailable_after`, default 3× the
-  stale threshold). Check `GET /api/v1/health` to tell them apart: with
+  older than the unavailable threshold (`unavailable_after`, default 120 s, the
+  same as `stale_after`; the integration requires `unavailable_after ≥
+  stale_after`). Check `GET /api/v1/health` to tell them apart: with
   `"status": "ok"` and fresh snapshots you are in case (a) and just need to
   wait for events or add a scope; with an unreachable engine you are in (b).
+  Each unavailable device entity carries an `unavailable_reason` attribute with
+  the short reason (for example `not learned yet`, `engine unreachable` or
+  `reason not reported`), so a dashboard card does not have to guess.
 
 Open **Open Web UI** on the WattMosaic App (App ingress) to see the same values
 with the evidence behind each one: status, identifiability, bounds, version ids
@@ -118,8 +122,10 @@ no Home Assistant sidebar panel. The gateway injects `X-API-Token` for ingress
 peers, so the browser never sends the token. Measurements are read-only toward
 Home Assistant; explicit panel actions (Discover apply, edge Pin/Reject,
 drag-to-reparent, endpoint scope confirm/reject, Reset database) write to the
-engine's topology, mapping or database (ADR-0043). The panel never switches or
-actuates a device.
+engine's topology, mapping or database (ADR-0043), and the integration declares
+same-device monitor companion entities (voltage, current, power factor) for a
+reader, which the engine reads without touching the HA registries (ADR-0028,
+ADR-0044). The panel never switches or actuates a device.
 
 ### 0.6 The two things to configure first: endpoints and topology
 
@@ -197,8 +203,17 @@ measurement entities move to your real HA device when a link resolves):
 Bounds do not have their own sensors: justified bounds (`lower_w`, `upper_w`,
 `bounds_basis`), the `group_id`, the provisional flag and the three version ids
 (`topology_version_id`, `mapping_version_id`, `model_version_id`) travel as
-attributes on the device's **Power** sensor. The seven-component confidence
-vector is carried on the estimate as attributes (each `[0,1]` or `None`).
+attributes on the device's **Power** sensor. The group sensor additionally
+carries `bounds_basis` (the `bounds.basis` field of the engine estimate). The
+seven-component confidence vector is carried on the estimate as attributes (each
+`[0,1]` or `None`).
+
+The provenance and diagnostic sensors (measurement source, confidence, evidence
+tier, sample count, model validity, operating stage, last inference, data
+quality, estimate status and identifiability) are registered under Home
+Assistant's **diagnostic** entity category, so auto-generated dashboards stay
+focused on power, energy and running. They remain ordinary entities with the
+same ids and can still be placed on any dashboard.
 
 ### Estimate status — *what kind of value is it*
 

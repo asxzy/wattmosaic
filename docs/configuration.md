@@ -158,7 +158,7 @@ SQLite pages, so the database file stops growing but does not shrink; a manual
 | `WM_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`. |
 | `WM_LOG_JSON` | `true` | Structured JSON logs for the App; `false` for human-readable local logs. |
 
-## Three-loop runtime (3.0)
+## Three-loop runtime
 
 | Variable | Default | Description |
 | --- | --- | --- |

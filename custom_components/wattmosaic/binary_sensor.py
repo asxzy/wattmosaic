@@ -13,6 +13,7 @@ from homeassistant.components.binary_sensor import (
     BinarySensorEntity,
 )
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -30,6 +31,11 @@ _LOGGER = logging.getLogger(__name__)
 _DEVICE_CLASS_MAP = {
     "running": BinarySensorDeviceClass.RUNNING,
     "connectivity": BinarySensorDeviceClass.CONNECTIVITY,
+}
+
+#: Plain-data entity category -> Home Assistant registry category.
+_ENTITY_CATEGORY_MAP = {
+    "diagnostic": EntityCategory.DIAGNOSTIC,
 }
 
 
@@ -178,6 +184,7 @@ class WattMosaicDeviceBinarySensor(_Base):
         self._attr_translation_key = key
         self._attr_unique_id = f"{entry.entry_id}_{device_id}_{key}"
         self._attr_device_class = _DEVICE_CLASS_MAP.get(definition.get("device_class") or "")
+        self._attr_entity_category = _ENTITY_CATEGORY_MAP.get(definition.get("entity_category") or "")
         self._attr_icon = definition.get("icon")
         name = coordinator.device_names.get(device_id) or device_id
         self._attr_device_info = DeviceInfo(
@@ -209,9 +216,13 @@ class WattMosaicDeviceBinarySensor(_Base):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         result = self.coordinator.device_result(self._device_id) or {}
-        return {
+        attributes: dict[str, Any] = {
             "engine_device_id": self._device_id,
             "power_w": result.get("power_w"),
             "source": result.get("source"),
             "quality_status": result.get("quality_status"),
         }
+        if not self.available:
+            values = self._values()
+            attributes["unavailable_reason"] = values.get("unavailable_reason") or "reason not reported"
+        return attributes

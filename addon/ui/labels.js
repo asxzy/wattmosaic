@@ -106,16 +106,31 @@ function readerLabelMap(matrix, endpoints, extra = null) {
 // Resolve one label from ``{ devices, readers }`` maps (Map or plain object).
 // ``kind`` is 'device' or 'reader' (or 'endpoint').  Falls back to the id so a
 // caller never renders "undefined".
-function displayLabel(kind, id, maps) {
+//
+// P1 options (additive, the three-argument form stays exactly the P0 contract):
+//   * ``options.raw`` — the Raw IDs toggle: return the raw id.
+//   * ``options.duplicates`` — ``true`` or the result of ``labelCounts(maps)``.
+//     When the label is shared by more than one id of the same kind, append a
+//     short id suffix in parentheses: "Plug (2b1a…)" / "Plug (plug_2b1a…)".
+function displayLabel(kind, id, maps, options) {
   if (_absent(id)) return '';
   const key = String(id);
+  const opts = options && typeof options === 'object' ? options : {};
+  if (opts.raw) return key;
   const m = maps || {};
   const isReader = kind === 'reader' || kind === 'reader_id' || kind === 'endpoint' || kind === 'reader_residual';
   let map = null;
   if (m instanceof Map) map = m;
   else if (isReader) map = m.readers || m.reader || m.readerLabels || null;
   else map = m.devices || m.device || m.deviceLabels || null;
-  return _lookup(map, key) || key;
+  const base = _lookup(map, key) || key;
+  if (opts.duplicates && base !== key) {
+    const counts = opts.duplicates === true ? labelCounts(m) : opts.duplicates;
+    const bag = counts && (isReader ? counts.readers : counts.devices);
+    const count = bag && typeof bag.get === 'function' ? (bag.get(base) || 0) : 0;
+    if (count > 1) return `${base} (${shortId(key)})`;
+  }
+  return base;
 }
 
 // Map a v3 EstimateStatus (+ InferenceMethod) onto the legacy source
@@ -321,3 +336,43 @@ export {
   deviceEstimate,
   deviceEntries,
 };
+
+
+// --- P1 additions (kept below the P0 exports so the P0 code above stays as shipped) ---
+
+function _countValues(map) {
+  const counts = new Map();
+  const values = map instanceof Map ? map.values() : Object.values(map || {});
+  for (const label of values) {
+    if (!label) continue;
+    const key = String(label);
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  return counts;
+}
+
+// Count how many ids of each kind share a display label, so a caller can
+// disambiguate duplicates ("Plug" ×3) per kind with a short id suffix.
+function labelCounts(maps) {
+  const m = maps || {};
+  return { devices: _countValues(m.devices), readers: _countValues(m.readers) };
+}
+
+// "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf" -> "plug_2b1a…"
+// "pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf" -> "2b1a…"
+function shortId(id) {
+  const raw = String(id || '');
+  if (!raw) return '';
+  if (raw.startsWith('plug_')) return `${raw.slice(0, raw.indexOf('_') + 5)}…`;
+  const tail = raw.includes('_') ? raw.slice(raw.lastIndexOf('_') + 1) : raw;
+  return `${tail.slice(0, 4)}…`;
+}
+
+// Both maps plus their per-kind duplicate counts in one call.
+function buildLabelMaps(matrix, endpoints) {
+  const devices = deviceLabelMap(matrix, endpoints);
+  const readers = readerLabelMap(matrix, endpoints);
+  return { devices, readers, counts: labelCounts({ devices, readers }) };
+}
+
+export { labelCounts, shortId, buildLabelMaps };

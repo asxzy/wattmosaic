@@ -5,6 +5,7 @@
    under /api/hassio_ingress/<token>/.  No build step, no network beyond origin.
    ========================================================================== */
 
+import { renderStatusBanner, statusBanner } from './reasons.js';
 import { TIER_ORDER, ago, badge, card, clear, clock, describeError, duration, el, emptyState, fetchDevice, get, kWh, kv, label, notify, num, percent, post, sourceTone, statCard, state, statusBadge, tierBadge, tierInfo, titleCase, toneFor, watts } from './core.js';
 import { deviceEntries, deviceEstimate, deviceLabelMap, displayLabel, readerLabelMap } from './labels.js';
 
@@ -32,6 +33,9 @@ async function renderDevices(root, signal) {
       ]),
     ])
   );
+
+  const banner = renderStatusBanner(statusBanner(null, null, null, null, null));
+  if (banner) root.append(banner);
 
   if (!entries.length) {
     root.append(

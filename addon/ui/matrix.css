@@ -192,6 +192,7 @@ table.data.matrix-grid tbody th.matrix-row-total-label { color: var(--text-dim);
 .matrix-cell-line { display: flex; align-items: baseline; gap: 5px; white-space: nowrap; }
 .matrix-cell-value-none { color: var(--text-mute); font-weight: 400; }
 .matrix-cell-meta { font-size: 10.5px; color: var(--text-dim); white-space: nowrap; }
+.matrix-cell-reason { font-size: 10.5px; color: var(--text-mute); white-space: normal; line-height: 1.25; }
 .matrix-cell-compact .matrix-cell-age { margin-left: 0; }
 .matrix-notice {
   margin: 8px 0; padding: 8px 10px; border: 1px dashed var(--line);

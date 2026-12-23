@@ -182,9 +182,11 @@ existing App options keep validating, with a startup warning.
 
 ## Current limitations
 
-- **Topology and endpoint scope must be confirmed by you.** Auto-derived topology
+- **Topology edges and endpoint scope are your call.** Auto-derived topology
   edges and `SINGLE_SUBJECT` scopes start as candidates (`CANDIDATE`); a single
   event never promotes an edge past `CANDIDATE`, and PROVISIONAL edges are soft.
+  Edges follow the evidence while it supports them (ADR-0043): pin or reject
+  them in the panel, and confirm a single-subject scope to allow `MEASURED`.
 - **No per-device ground truth in a real home.** Accuracy figures in
   `docs/acceptance_report.md` come from synthetic ground truth, clearly labelled
   as such.

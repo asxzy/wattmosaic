@@ -11,7 +11,8 @@
    rendered as an em dash when the engine reports it as absent (null).
    ========================================================================== */
 
-import { badge, card, clock, el, emptyState, get, kv, label, notice, num, rawCaptureText, render, statusBadge, watts } from './core.js';
+import { badge, card, clear, clock, describeError, el, emptyState, get, kv, label, notice, notify, num, rawCaptureText, render, state, statusBadge, watts } from './core.js';
+import { buildLabelMaps, displayLabel, labelCounts } from './labels.js';
 
 //: Selected event group id.  Module-level so a manual refresh (render()) keeps
 //: the group the operator is tracing; it is cleared only when that group is
@@ -19,6 +20,29 @@ import { badge, card, clock, el, emptyState, get, kv, label, notice, num, rawCap
 let debugSelection = null;
 
 const _list = (value) => (Array.isArray(value) ? value : []);
+
+// Human labels for the trace: devices and readers resolve through the shared
+// maps (/matrix rows + /endpoints display names) so the trace names the load
+// and circuit the owner recognises.  Without maps the raw id is kept, and the
+// Matrix Raw IDs switch drops the label again for an operator grepping logs.
+let _debugLabelCounts = null;
+const _debugRawIds = () => Boolean(state.matrix && state.matrix.debug && state.matrix.showRawIds);
+function _debugLabel(kind, id, model) {
+  const raw = id === null || id === undefined || id === '' ? '—' : String(id);
+  const labels = model && model.labels;
+  if (!labels || raw === '—' || _debugRawIds()) return raw;
+  if (!_debugLabelCounts || _debugLabelCounts._maps !== labels) {
+    _debugLabelCounts = { _maps: labels, counts: labels.counts || labelCounts(labels) };
+  }
+  const text = displayLabel(kind, raw, labels, { duplicates: _debugLabelCounts.counts });
+  return text || raw;
+}
+const _debugDevice = (id, model) => _debugLabel('device', id, model);
+const _debugReader = (id, model) => _debugLabel('reader', id, model);
+function _debugLabelList(ids, kind, model) {
+  const items = _list(ids).map((id) => _debugLabel(kind, id, model));
+  return items.length ? items.join(', ') : '—';
+}
 const _obj = (value) => (value && typeof value === 'object' ? value : {});
 const _text = (value, fallback = '—') =>
   value === null || value === undefined || value === '' ? fallback : String(value);
@@ -124,7 +148,7 @@ function debugChosenGroup(events, selected) {
   return ids[0] || null;
 }
 
-function debugTraceModel({ events, detail, samples, runtime, health } = {}) {
+function debugTraceModel({ events, detail, samples, runtime, health, labels } = {}) {
   const d = _obj(detail);
   const latest = _obj(d.latest_group);
   const samplePayload = _obj(samples);
@@ -157,10 +181,45 @@ function debugTraceModel({ events, detail, samples, runtime, health } = {}) {
     capture,
     runtime: _obj(runtime),
     health: _obj(health),
+    labels: labels || null,
   };
 }
 
-/* Table builders. */
+/* Paged builders.
+ *
+ * Dense traces (a busy HA automation fanning one group out, a long reader
+ * history) used to render every row at once and bury the section headings.
+ * Each list now starts with ten rows and offers "Show 10 more"; the rows are
+ * built once and only moved into the table body, so revealing more never
+ * refetches or recomputes anything.
+ */
+
+const DEBUG_PAGE_SIZE = 10;
+
+function _pagedRegion(key, items, renderItem) {
+  const all = items.map(renderItem);
+  let shown = Math.min(DEBUG_PAGE_SIZE, all.length);
+  const body = el('div', { class: 'debug-paged-body' });
+  const more = el('div', { class: 'debug-paged-more' });
+  const region = el('div', { class: 'debug-paged', dataset: { debugPage: key } }, [body, more]);
+  const paint = () => {
+    clear(body);
+    for (const item of all.slice(0, shown)) body.append(item);
+    clear(more);
+    if (all.length > shown) {
+      more.append(el('button', {
+        class: 'btn btn-sm',
+        type: 'button',
+        onclick: () => {
+          shown = Math.min(all.length, shown + DEBUG_PAGE_SIZE);
+          paint();
+        },
+      }, `Show ${DEBUG_PAGE_SIZE} more`));
+    }
+  };
+  paint();
+  return region;
+}
 
 function _dataTable(headers, rows) {
   return el('div', { class: 'table-wrap' }, [
@@ -170,6 +229,37 @@ function _dataTable(headers, rows) {
       el('tbody', {}, rows),
     ]),
   ]);
+}
+
+function _pagedTable(key, headers, rows) {
+  let shown = Math.min(DEBUG_PAGE_SIZE, rows.length);
+  const tbody = el('tbody');
+  const table = el('div', { class: 'table-wrap' }, [
+    el('table', { class: 'data' }, [
+      el('thead', {}, el('tr', {}, headers.map((header) =>
+        el('th', { class: header.num ? 'num' : null }, header.label)))),
+      tbody,
+    ]),
+  ]);
+  const more = el('div', { class: 'debug-paged-more' });
+  const region = el('div', { class: 'debug-paged', dataset: { debugPage: key } }, [table, more]);
+  const paint = () => {
+    clear(tbody);
+    for (const row of rows.slice(0, shown)) tbody.append(row);
+    clear(more);
+    if (rows.length > shown) {
+      more.append(el('button', {
+        class: 'btn btn-sm',
+        type: 'button',
+        onclick: () => {
+          shown = Math.min(rows.length, shown + DEBUG_PAGE_SIZE);
+          paint();
+        },
+      }, `Show ${DEBUG_PAGE_SIZE} more`));
+    }
+  };
+  paint();
+  return region;
 }
 
 function _heading(text) {
@@ -192,7 +282,7 @@ function debugEventGroupsCard(model) {
     const id = _text(group.group_id, '');
     const selected = id !== '' && id === model.groupId;
     return el('tr', {}, [
-      el('td', {}, [
+      el('td', { class: selected ? 'debug-group-cell' : null }, [
         el('button', {
           class: 'btn btn-sm btn-ghost',
           type: 'button',
@@ -201,6 +291,9 @@ function debugEventGroupsCard(model) {
             render();
           },
         }, _text(group.group_id)),
+        // A real space node keeps the row's text from reading
+        // "grp-…Selected"; the CSS rule adds the visual gap.
+        selected ? ' ' : null,
         selected ? badge('Selected', 'accent') : null,
       ]),
       el('td', { class: 'num' }, _text(group.revision)),
@@ -214,7 +307,8 @@ function debugEventGroupsCard(model) {
   return card(
     'Event groups',
     [
-      _dataTable(
+      _pagedTable(
+        'event-groups',
         [
           { label: 'Group' },
           { label: 'Rev', num: true },
@@ -257,7 +351,8 @@ function debugSelectedEventCard(model) {
   if (!model.revisions.length) {
     body.push(el('p', { class: 'stat-hint' }, 'No stored revision rows were returned for this group.'));
   } else {
-    body.push(_dataTable(
+    body.push(_pagedTable(
+      'revisions',
       [
         { label: 'Revision' },
         { label: 'Status' },
@@ -288,7 +383,8 @@ function debugSelectedEventCard(model) {
   if (!model.subEvents.length) {
     body.push(el('p', { class: 'stat-hint' }, 'This group has no recorded sub-events yet.'));
   } else {
-    body.push(_dataTable(
+    body.push(_pagedTable(
+      'sub-events',
       [
         { label: 'Kind' },
         { label: 'Reference' },
@@ -313,7 +409,8 @@ function debugSelectedEventCard(model) {
   if (!model.readerDeltas.length) {
     body.push(el('p', { class: 'stat-hint' }, 'No reader delta was recorded for this group.'));
   } else {
-    body.push(_dataTable(
+    body.push(_pagedTable(
+      'reader-deltas',
       [
         { label: 'Reader' },
         { label: 'Delta', num: true },
@@ -326,7 +423,7 @@ function debugSelectedEventCard(model) {
         const completeness = String(delta.completeness || 'unknown');
         const tone = completeness === 'complete' ? 'ok' : completeness === 'missing' ? 'bad' : 'warn';
         return el('tr', {}, [
-          el('td', {}, _text(delta.reader_id)),
+          el('td', {}, _debugReader(delta.reader_id, model)),
           el('td', { class: 'num' }, _watts(delta.delta_w)),
           el('td', { class: 'num' }, _watts(delta.sigma_w)),
           el('td', {}, badge(label(completeness), tone)),
@@ -340,7 +437,8 @@ function debugSelectedEventCard(model) {
   if (!model.members.length) {
     body.push(el('p', { class: 'stat-hint' }, 'No group member rows were recorded for the latest revision.'));
   } else {
-    body.push(_dataTable(
+    body.push(_pagedTable(
+      'members',
       [
         { label: 'Kind' },
         { label: 'Subject' },
@@ -352,8 +450,8 @@ function debugSelectedEventCard(model) {
         const member = _obj(row);
         return el('tr', {}, [
           el('td', {}, label(member.subject_kind || 'unknown')),
-          el('td', {}, _text(member.subject_id)),
-          el('td', {}, _text(member.reader_id)),
+          el('td', {}, _debugDevice(member.subject_id, model)),
+          el('td', {}, _debugReader(member.reader_id, model)),
           el('td', { class: 'num' }, _watts(member.delta_w)),
           el('td', { class: 'num' }, _watts(member.sigma_w)),
         ]);
@@ -362,8 +460,40 @@ function debugSelectedEventCard(model) {
   }
 
   return card('Selected event', body, {
+    actions: [
+      el('button', {
+        class: 'btn btn-sm',
+        type: 'button',
+        title: 'Copy the traced group id to the clipboard',
+        onclick: () => { copyDebugGroupId(model.groupId); },
+      }, 'Copy group id'),
+    ],
     foot: 'Revisions are immutable; the latest stored revision is the live group state.',
   });
+}
+
+async function copyDebugGroupId(groupId) {
+  const text = _text(groupId, '');
+  if (!text) return;
+  const clipboard = typeof navigator !== 'undefined' && navigator ? navigator.clipboard : null;
+  if (!clipboard || typeof clipboard.writeText !== 'function') {
+    _debugNotify('Could not copy group id', 'Clipboard access is not available in this browser.', 'warn');
+    return;
+  }
+  try {
+    await clipboard.writeText(text);
+    _debugNotify('Copied group id', text, 'ok');
+  } catch (err) {
+    _debugNotify('Could not copy group id', describeError(err), 'bad');
+  }
+}
+
+function _debugNotify(title, sub, tone) {
+  try {
+    notify(title, sub, tone);
+  } catch {
+    // A reduced DOM (or a page without the toast host) has nothing to show.
+  }
 }
 
 function debugHaEventsCard(model) {
@@ -392,7 +522,8 @@ function debugHaEventsCard(model) {
   return card(
     'Home Assistant events',
     [
-      _dataTable(
+      _pagedTable(
+        'ha-events',
         [
           { label: 'Entity' },
           { label: 'Transition' },
@@ -441,14 +572,14 @@ function debugEvidenceCard(model) {
     body.push(el('p', { class: 'stat-hint' },
       'No reader evidence window is stored for this group yet.'));
   } else {
-    model.evidence.forEach((row, index) => {
+    body.push(_pagedRegion('evidence', model.evidence, (row, index) => {
       const evidence = _obj(row);
-      body.push(el('div', {
+      return el('div', {
         style: index ? 'margin-top:16px;padding-top:16px;border-top:1px solid var(--line)' : '',
       }, [
         el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px' }, [
           el('strong', { style: 'font-family:var(--mono)' }, _text(evidence.evidence_id)),
-          el('span', { class: 'stat-hint' }, `Reader ${_text(evidence.reader_id)}`),
+          el('span', { class: 'stat-hint' }, `Reader ${_debugReader(evidence.reader_id, model)}`),
           evidence.finalized
             ? badge('Final', 'ok', { dot: true })
             : badge('Provisional', 'warn', { dot: true }),
@@ -468,15 +599,15 @@ function debugEvidenceCard(model) {
           ['Samples', `${_list(evidence.samples).length} retained`],
         ]),
         _evidenceSamples(evidence),
-      ]));
-    });
+      ]);
+    }));
   }
   return card('Reader evidence windows', body, {
     foot: 'Immutable evidence rows from event_evidence; window bounds, baseline, sigma and delta are shown as stored.',
   });
 }
 
-function _deviceEstimatesTable(estimates) {
+function _deviceEstimatesTable(estimates, model = null) {
   return _dataTable(
     [
       { label: 'Device' },
@@ -495,14 +626,14 @@ function _deviceEstimatesTable(estimates) {
       const readers = _list(est.source_reader_ids);
       const refs = _list(est.evidence_refs).map(_refText);
       return el('tr', {}, [
-        el('td', {}, `${_text(est.subject_kind)}:${_text(est.subject_id)}`),
+        el('td', { title: _text(est.subject_id) }, `${_text(est.subject_kind)}:${_debugDevice(est.subject_id, model)}`),
         el('td', { class: 'num' }, _watts(est.point_w)),
         el('td', {}, _boundsText(est.bounds)),
         el('td', {}, statusBadge(est.status || 'unknown')),
         el('td', {}, statusBadge(est.identifiability || 'unknown')),
         el('td', {}, _text(est.group_id)),
         el('td', {}, label(est.method || 'unknown')),
-        el('td', {}, readers.length ? readers.join(', ') : '—'),
+        el('td', {}, _debugLabelList(readers, 'reader', model)),
         el('td', {}, refs.length ? refs.join(', ') : '—'),
         el('td', {}, est.provisional ? badge('Provisional', 'warn') : 'No'),
       ]);
@@ -510,7 +641,7 @@ function _deviceEstimatesTable(estimates) {
   );
 }
 
-function _groupEstimatesTable(estimates) {
+function _groupEstimatesTable(estimates, model = null) {
   return _dataTable(
     [
       { label: 'Group' },
@@ -528,18 +659,18 @@ function _groupEstimatesTable(estimates) {
       const refs = _list(est.evidence_refs).map(_refText);
       return el('tr', {}, [
         el('td', {}, _text(est.group_id)),
-        el('td', {}, members.length ? members.join(', ') : '—'),
+        el('td', {}, _debugLabelList(members, 'device', model)),
         el('td', { class: 'num' }, _watts(est.point_w)),
         el('td', {}, _boundsText(est.bounds)),
         el('td', {}, statusBadge(est.identifiability || 'unknown')),
-        el('td', {}, readers.length ? readers.join(', ') : '—'),
+        el('td', {}, _debugLabelList(readers, 'reader', model)),
         el('td', {}, refs.length ? refs.join(', ') : '—'),
       ]);
     })
   );
 }
 
-function _unknownEstimatesTable(estimates) {
+function _unknownEstimatesTable(estimates, model = null) {
   return _dataTable(
     [
       { label: 'Scope reader' },
@@ -551,7 +682,7 @@ function _unknownEstimatesTable(estimates) {
     estimates.map((row) => {
       const est = _obj(row);
       return el('tr', {}, [
-        el('td', {}, _text(est.scope_reader_id)),
+        el('td', {}, _debugReader(est.scope_reader_id, model)),
         el('td', { class: 'num' }, _watts(est.delta_w)),
         el('td', { class: 'num' }, _watts(est.point_w)),
         el('td', { class: 'num' }, _watts(est.sigma_w)),
@@ -561,7 +692,7 @@ function _unknownEstimatesTable(estimates) {
   );
 }
 
-function _recordBlock(record, index) {
+function _recordBlock(record, index, model = null) {
   const rec = _obj(record);
   const result = _obj(rec.result);
   const devices = _list(result.device_estimates);
@@ -570,7 +701,7 @@ function _recordBlock(record, index) {
   const versions = _obj(result.versions);
   const residualEntries = Object.entries(_obj(result.residual_w_by_reader));
   const residualText = residualEntries.length
-    ? residualEntries.map(([reader, value]) => `${reader}: ${_watts(value)}`).join(', ')
+    ? residualEntries.map(([reader, value]) => `${_debugReader(reader, model)}: ${_watts(value)}`).join(', ')
     : '—';
   const body = [
     el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px' }, [
@@ -596,19 +727,19 @@ function _recordBlock(record, index) {
   if (!devices.length) {
     body.push(el('p', { class: 'stat-hint' }, 'No device estimate was produced in this revision.'));
   } else {
-    body.push(_deviceEstimatesTable(devices));
+    body.push(_deviceEstimatesTable(devices, model));
   }
 
   body.push(_heading('Group estimates'));
   if (!groups.length) {
     body.push(el('p', { class: 'stat-hint' }, 'No group estimate was produced in this revision.'));
   } else {
-    body.push(_groupEstimatesTable(groups));
+    body.push(_groupEstimatesTable(groups, model));
   }
 
   if (unknowns.length) {
     body.push(_heading('Unknown estimates'));
-    body.push(_unknownEstimatesTable(unknowns));
+    body.push(_unknownEstimatesTable(unknowns, model));
   }
 
   return el('div', {
@@ -627,15 +758,18 @@ function debugRecordsCard(model) {
   }
   return card(
     'Interpretation records',
-    model.records.map((record, index) => _recordBlock(record, index)),
+    [
+      _pagedRegion('records', model.records, (record, index) => _recordBlock(record, index, model)),
+    ],
     {
       foot: 'Oldest interpretation revision first. Each record carries the estimates produced for that revision.',
     }
   );
 }
 
-function _rawSamplesTable(samples) {
-  return _dataTable(
+function _rawSamplesTable(samples, model = null) {
+  return _pagedTable(
+    'raw-samples',
     [
       { label: 'Observed' },
       { label: 'Reader' },
@@ -652,7 +786,7 @@ function _rawSamplesTable(samples) {
       const flags = _list(sample.quality_flags);
       return el('tr', {}, [
         el('td', {}, _instant(sample.observed_at)),
-        el('td', {}, _text(sample.reader_id)),
+        el('td', {}, _debugReader(sample.reader_id, model)),
         el('td', { class: 'num' }, _watts(sample.active_power_w)),
         el('td', { class: 'num' }, _numOrDash(sample.current_rms_a, 2)),
         el('td', { class: 'num' }, _numOrDash(sample.voltage_rms_v, 1)),
@@ -672,7 +806,7 @@ function debugRawSamplesCard(model) {
     kv([
       ['Raw CT capture', debugRawCaptureText(capture)],
       ['Capture days', capture.known ? _text(capture.days) : '—'],
-      ['Reader', _text(meta.reader_id, 'All readers')],
+      ['Reader', meta.reader_id ? _debugReader(meta.reader_id, model) : 'All readers'],
       ['Window', meta.since || meta.until
         ? el('span', {}, [
             meta.since ? _instant(meta.since) : '—',
@@ -702,7 +836,7 @@ function debugRawSamplesCard(model) {
         'No raw reader samples are stored in this window.'));
     }
   } else {
-    body.push(el('div', { style: 'margin-top:12px' }, [_rawSamplesTable(model.samples)]));
+    body.push(el('div', { style: 'margin-top:12px' }, [_rawSamplesTable(model.samples, model)]));
   }
 
   return card('Raw reader samples', body, {
@@ -758,45 +892,28 @@ function debugChainCard(model) {
     (total, record) => total + _list(_obj(_obj(record).result).group_estimates).length,
     0
   );
-  return card('Trace chain', [
-    el('ul', { class: 'explain' }, [
-      stage(
-        'Home Assistant events',
-        String(model.haEvents.length),
-        'State changes the group holds, from ha_events_v3.'
-      ),
-      stage(
-        'Sub-events',
-        String(model.subEvents.length),
-        'Atomic changes with their own timestamp and uncertainty.'
-      ),
-      stage(
-        'Reader evidence windows',
-        String(model.evidence.length),
-        'Immutable event_evidence rows: window bounds, baseline, sigma, delta.'
-      ),
-      stage(
-        'Interpretation records',
-        String(model.records.length),
-        'Append-only EventInferenceRecord revisions, oldest first.'
-      ),
-      stage(
-        'Device estimates',
-        String(deviceEstimates),
-        'Per-device point value, bounds and identifiability in those records.'
-      ),
-      stage(
-        'Group estimates',
-        String(groupEstimates),
-        'Group sums for members that cannot be told apart.'
-      ),
-      stage(
-        'Raw reader samples',
-        String(model.samples.length),
-        'Stored ct_samples rows for the traced window.'
-      ),
-    ]),
-  ], {
+  const stages = [
+    ['Home Assistant events', model.haEvents.length,
+      'State changes the group holds, from ha_events_v3.'],
+    ['Sub-events', model.subEvents.length,
+      'Atomic changes with their own timestamp and uncertainty.'],
+    ['Reader evidence windows', model.evidence.length,
+      'Immutable event_evidence rows: window bounds, baseline, sigma, delta.'],
+    ['Interpretation records', model.records.length,
+      'Append-only EventInferenceRecord revisions, oldest first.'],
+    ['Device estimates', deviceEstimates,
+      'Per-device point value, bounds and identifiability in those records.'],
+    ['Group estimates', groupEstimates,
+      'Group sums for members that cannot be told apart.'],
+    ['Raw reader samples', model.samples.length,
+      'Stored ct_samples rows for the traced window.'],
+  ].filter(([, count]) => count > 0);
+  const chainBody = stages.length
+    ? el('ul', { class: 'explain' }, stages.map(([name, count, detail]) =>
+        stage(name, String(count), detail)))
+    : [el('p', { class: 'stat-hint' },
+        'No stored rows along the trace chain yet. Select an event group or enable raw CT capture to populate it.')];
+  return card('Trace chain', chainBody, {
     foot: model.hasDetail
       ? `Traced group ${model.groupId}, revision ${_text(model.groupRevision)}. Every count is a stored row; nothing is computed here.`
       : 'Select an event group below to trace it through the chain.',
@@ -814,10 +931,12 @@ function debugPageHead() {
 }
 
 async function renderDebug(root, signal) {
-  const [eventsRaw, runtime, health] = await Promise.all([
+  const [eventsRaw, runtime, health, matrix, endpoints] = await Promise.all([
     get('/events', signal),
     get('/runtime-metrics', signal).catch(() => null),
     get('/health', signal).catch(() => null),
+    get('/matrix', signal).catch(() => null),
+    get('/endpoints', signal).catch(() => null),
   ]);
   if (signal.aborted) return;
 
@@ -857,7 +976,8 @@ async function renderDebug(root, signal) {
   }
   if (signal.aborted) return;
 
-  const model = debugTraceModel({ events, detail, samples, runtime, health });
+  const labels = (matrix || endpoints) ? buildLabelMaps(matrix, endpoints) : null;
+  const model = debugTraceModel({ events, detail, samples, runtime, health, labels });
   root.append(debugPageHead());
   root.append(debugChainCard(model));
   root.append(debugEventGroupsCard(model));

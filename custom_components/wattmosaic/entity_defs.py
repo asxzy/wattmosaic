@@ -34,6 +34,7 @@ DEVICE_SENSORS: dict[str, dict[str, Any]] = {
     },
     "source": {
         "name": "Measurement source",
+        "entity_category": "diagnostic",
         "device_class": "enum",
         "state_class": None,
         "unit": None,
@@ -51,6 +52,7 @@ DEVICE_SENSORS: dict[str, dict[str, Any]] = {
     },
     "confidence": {
         "name": "Confidence",
+        "entity_category": "diagnostic",
         "device_class": None,
         "state_class": "measurement",
         "unit": "%",
@@ -59,6 +61,7 @@ DEVICE_SENSORS: dict[str, dict[str, Any]] = {
     },
     "confidence_tier": {
         "name": "Evidence tier",
+        "entity_category": "diagnostic",
         "device_class": "enum",
         "state_class": None,
         "unit": None,
@@ -73,6 +76,7 @@ DEVICE_SENSORS: dict[str, dict[str, Any]] = {
     },
     "sample_count": {
         "name": "Sample count",
+        "entity_category": "diagnostic",
         "device_class": None,
         "state_class": "total",
         "unit": None,
@@ -80,6 +84,7 @@ DEVICE_SENSORS: dict[str, dict[str, Any]] = {
     },
     "model_validity": {
         "name": "Model validity",
+        "entity_category": "diagnostic",
         "device_class": "enum",
         "state_class": None,
         "unit": None,
@@ -88,6 +93,7 @@ DEVICE_SENSORS: dict[str, dict[str, Any]] = {
     },
     "operating_stage": {
         "name": "Operating stage",
+        "entity_category": "diagnostic",
         "device_class": None,
         "state_class": None,
         "unit": None,
@@ -95,6 +101,7 @@ DEVICE_SENSORS: dict[str, dict[str, Any]] = {
     },
     "last_inference": {
         "name": "Last inference",
+        "entity_category": "diagnostic",
         "device_class": "timestamp",
         "state_class": None,
         "unit": None,
@@ -102,6 +109,7 @@ DEVICE_SENSORS: dict[str, dict[str, Any]] = {
     },
     "data_quality": {
         "name": "Data quality",
+        "entity_category": "diagnostic",
         "device_class": "enum",
         "state_class": None,
         "unit": None,
@@ -113,6 +121,7 @@ DEVICE_SENSORS: dict[str, dict[str, Any]] = {
     # describe how WattMosaic reached a number, never hardware telemetry.
     "estimate_status": {
         "name": "Estimate status",
+        "entity_category": "diagnostic",
         "device_class": "enum",
         "state_class": None,
         "unit": None,
@@ -121,6 +130,7 @@ DEVICE_SENSORS: dict[str, dict[str, Any]] = {
     },
     "identifiability": {
         "name": "Identifiability",
+        "entity_category": "diagnostic",
         "device_class": "enum",
         "state_class": None,
         "unit": None,

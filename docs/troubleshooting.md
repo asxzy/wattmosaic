@@ -80,7 +80,7 @@ statistics. That is intentional.
 | Engine health `details.learning_status` | Meaning | Action |
 | --- | --- | --- |
 | `samples_seen: 0`, `samples_rejected: 0` | dead intake — no state change reached the engine | Check `state_links` and `devices_without_state_entity` in diagnostics; links must resolve to runtime entities, never power sensors |
-| `samples_seen: N > 0`, most rejected as `ambiguous_topology` | alive but blocked | Confirm the relevant topology edges / endpoint scopes |
+| `samples_seen: N > 0`, most rejected as `ambiguous_topology` | alive but blocked | Pin the relevant topology edges / confirm the endpoint scopes |
 | many `concurrent_events` | fixtures co-toggle | expected for scene-driven lights; use group estimates |
 | `samples_accepted > 0` | learning works | nothing |
 

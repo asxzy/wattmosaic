@@ -534,3 +534,266 @@ def test_debug_is_wired_into_the_shell_and_router() -> None:
     main = (UI_DIR / "main.js").read_text(encoding="utf-8")
     assert "import { renderDebug } from './view-debug.js';" in main
     assert "renderDebug," in main[main.index("Object.assign(slots,"):]
+
+
+# --------------------------------------------------------------------------- #
+# P1-5 / P2-2: debug readability — spacing, copy id, caps, zero-count chain
+# --------------------------------------------------------------------------- #
+
+
+def _render_dom(api: dict, *, clipboard: bool = False) -> dict:
+    """Render the debug view and return DOM probes plus a click helper."""
+    _require_node()
+    clip_setup = (
+        "const copied = [];\n"
+        "Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {\n"
+        "  clipboard: { writeText: async (text) => { copied.push(String(text)); } },\n"
+        "} });\n"
+        if clipboard
+        else ""
+    )
+    program = (
+        "import { renderDebug } from './view-debug.js';\n"
+        f"globalThis.__api = {lit(api)};\n"
+        f"{clip_setup}"
+        "const root = document.createElement('div');\n"
+        "document.body.append(root);\n"
+        "const ctl = new AbortController();\n"
+        "await renderDebug(root, ctl.signal);\n"
+        "const walk = (n, pred, out = []) => {\n"
+        "  if (n instanceof Node && pred(n)) out.push(n);\n"
+        "  for (const c of n.children || []) walk(c, pred, out);\n"
+        "  return out;\n"
+        "};\n"
+        "const byClass = (cls) => walk(root, (n) => String(n.className || '').split(/\\s+/).includes(cls));\n"
+        "const byPage = (name) => walk(root, (n) => n.dataset && n.dataset.debugPage === name);\n"
+        "const pager = (name) => byPage(name)[0] || null;\n"
+        "const pageRows = (name) => {\n"
+        "  const p = pager(name);\n"
+        "  if (!p) return [];\n"
+        "  return walk(p, (n) => n.tagName === 'tr' && (n.children || []).some((c) => c.tagName === 'td')).map((n) => n.textContent);\n"
+        "};\n"
+        "const moreButtons = () => walk(root, (n) => n.tagName === 'button' && /^Show \\d+ more$/.test(n.textContent));\n"
+        "const buttonByText = (text) => walk(root, (n) => n.tagName === 'button' && n.textContent === text)[0] || null;\n"
+        "const clickMore = (name) => {\n"
+        "  const p = pager(name);\n"
+        "  if (!p) return null;\n"
+        "  const b = walk(p, (n) => n.tagName === 'button' && /^Show \\d+ more$/.test(n.textContent))[0];\n"
+        "  if (!b) return null;\n"
+        "  const label = b.textContent;\n"
+        "  b.fire('click');\n"
+        "  return label;\n"
+        "};\n"
+        "const cards = {};\n"
+        "for (const c of byClass('card')) {\n"
+        "  const h = walk(c, (n) => n.tagName === 'h2')[0];\n"
+        "  if (h) cards[h.textContent] = c.textContent;\n"
+        "}\n"
+        "const dataRows = (p) => walk(p, (n) => n.tagName === 'tr' && (n.children || []).some((c) => c.tagName === 'td'));\n"
+        "const groupCell = (() => {\n"
+        "  const groups = byPage('event-groups');\n"
+        "  if (!groups.length) return null;\n"
+        "  const tr = dataRows(groups[0])[0];\n"
+        "  return tr ? tr.children[0].textContent : null;\n"
+        "})();\n"
+        "const selectedOperators = byPage('event-groups')\n"
+        "  .flatMap((p) => dataRows(p))\n"
+        "  .map((tr) => tr.children[0].children.map((c) => c.textContent));\n"
+        "const before = {\n"
+        "  groupRows: pageRows('event-groups'),\n"
+        "  revisionRows: pageRows('revisions'),\n"
+        "  subEventRows: pageRows('sub-events'),\n"
+        "  readerDeltaRows: pageRows('reader-deltas'),\n"
+        "  memberRows: pageRows('members'),\n"
+        "  haRows: pageRows('ha-events'),\n"
+        "  rawRows: pageRows('raw-samples'),\n"
+        "  recordText: pager('records') ? pager('records').textContent : '',\n"
+        "  evidenceText: pager('evidence') ? pager('evidence').textContent : '',\n"
+        "  moreCount: moreButtons().length,\n"
+        "  moreLabels: moreButtons().map((b) => b.textContent),\n"
+        "};\n"
+        "const clicked = { eventGroups: clickMore('event-groups'), revisions: clickMore('revisions'), raw: clickMore('raw-samples'), records: clickMore('records'), evidence: clickMore('evidence') };\n"
+        "const after = {\n"
+        "  groupRows: pageRows('event-groups'),\n"
+        "  revisionRows: pageRows('revisions'),\n"
+        "  rawRows: pageRows('raw-samples'),\n"
+        "  recordText: pager('records') ? pager('records').textContent : '',\n"
+        "  evidenceText: pager('evidence') ? pager('evidence').textContent : '',\n"
+        "  moreCount: moreButtons().length,\n"
+        "};\n"
+        "const copy = buttonByText('Copy group id');\n"
+        "if (copy) { copy.fire('click'); await new Promise((r) => setTimeout(r, 0)); }\n"
+        "console.log(JSON.stringify({\n"
+        "  text: root.textContent,\n"
+        "  groupCell,\n"
+        "  selectedOperators,\n"
+        "  hasCopy: Boolean(copy),\n"
+        "  copied: typeof copied === 'undefined' ? [] : copied,\n"
+        "  before, after, clicked, cards,\n"
+        "  requests: __requests,\n"
+        "}));\n"
+    )
+    return run_esm(program, shim=EVENT_DOM_SHIM + _FETCH_STUB)
+
+
+def _large_debug_api(*, groups: int = 15, revisions: int = 12, sub_events: int = 12,
+                     deltas: int = 12, members: int = 12, ha_events: int = 12,
+                     evidence: int = 12, records: int = 12, samples: int = 25) -> dict:
+    event_rows = [
+        _group(f"grp-row-{i:02d}", revision=i + 1)
+        for i in range(groups)
+    ]
+    chosen = event_rows[0]["group_id"]
+    revs = [_group(chosen, revision=i + 1) for i in range(revisions)]
+    detail = {
+        "group_id": chosen,
+        "group_revision": revisions,
+        "status": "confirmed",
+        "versions": VT,
+        "latest_group": revs[-1],
+        "revisions": revs,
+        "records": [
+            _record(i + 1, devices=[], groups=[])
+            for i in range(records)
+        ],
+        "event_evidence": [
+            _evidence(f"evd-{i:02d}") for i in range(evidence)
+        ],
+        "ha_events": [
+            _ha_event(f"ha-{i:02d}") for i in range(ha_events)
+        ],
+        "members": [
+            {
+                "subject_kind": "device",
+                "subject_id": f"lamp-{i:02d}",
+                "reader_id": "ct_a",
+                "delta_w": 10.0 + i,
+                "sigma_w": 1.0,
+                "member_id": f"member-{i:02d}",
+            }
+            for i in range(members)
+        ],
+    }
+    detail["latest_group"] = {
+        **revs[-1],
+        "sub_events": [
+            {**_sub_event(f"ha-{i:02d}"), "sub_event_id": f"sub-{i:02d}"}
+            for i in range(sub_events)
+        ],
+        "reader_deltas": [
+            {**_reader_delta(f"evd-{i:02d}"), "delta_w": 10.0 + i, "delta_id": f"delta-{i:02d}"}
+            for i in range(deltas)
+        ],
+    }
+    return {
+        "/events": event_rows,
+        f"/events/{chosen}": detail,
+        "/runtime-metrics": {},
+        "/health": _health(days=0),
+        "/samples": {
+            "samples": [
+                {**_reading("ct_a", 100.0 + i), "sequence": i + 1, "observed_at": f"2026-01-01T12:00:{i:02d}+00:00"}
+                for i in range(samples)
+            ],
+            "count": samples,
+            "reader_id": "ct_a",
+            "since": T_WIN_START,
+            "until": T_WIN_END,
+            "limit": 200,
+            "raw_capture": {"days": 1, "enabled": True},
+        },
+    }
+
+
+def test_debug_selected_badge_is_spaced_and_group_id_can_be_copied() -> None:
+    api = _large_debug_api()
+    result = _render_dom(api, clipboard=True)
+    # The Selected badge is a separate element with a space between it and the
+    # group id, so the row does not read "grp-row-00Selected".
+    assert result["groupCell"] is not None
+    assert "grp-row-00 Selected" in result["groupCell"], result["groupCell"]
+    assert "grp-row-00Selected" not in result["groupCell"]
+    ops = result["selectedOperators"][0]
+    assert ops == ["grp-row-00", " ", "Selected"], ops
+    # Copy group id writes the traced group id through the clipboard API.
+    assert result["hasCopy"] is True
+    assert result["copied"] == ["grp-row-00"], result["copied"]
+
+
+def test_debug_copy_group_id_does_not_throw_without_clipboard() -> None:
+    api = _large_debug_api()
+    # No clipboard shim is installed: node's navigator has no clipboard.
+    result = _render_dom(api)
+    assert result["hasCopy"] is True
+    assert result["copied"] == []
+    # Still only GET reads.
+    assert all(method == "GET" for method, _ in result["requests"]), result["requests"]
+
+
+def test_debug_chain_lists_are_capped_at_ten_with_show_more() -> None:
+    api = _large_debug_api()
+    result = _render_dom(api)
+    before = result["before"]
+    # Every long list starts with ten rows.
+    assert len(before["groupRows"]) == 10, before["groupRows"]
+    assert len(before["revisionRows"]) == 10
+    assert len(before["subEventRows"]) == 10
+    assert len(before["readerDeltaRows"]) == 10
+    assert len(before["memberRows"]) == 10
+    assert len(before["haRows"]) == 10
+    assert len(before["rawRows"]) == 10
+    # Records and evidence blocks are also capped at ten.
+    assert "Revision 10" in before["recordText"]
+    assert "Revision 11" not in before["recordText"]
+    assert "evd-09" in before["evidenceText"]
+    assert "evd-10" not in before["evidenceText"]
+    # The eleventh group is not rendered until asked for.
+    assert "grp-row-10" not in " ".join(before["groupRows"])
+    assert "Show 10 more" in before["moreLabels"], before["moreLabels"]
+    assert before["moreCount"] >= 7
+    after = result["after"]
+    assert len(after["groupRows"]) == 15
+    assert any("grp-row-14" in row for row in after["groupRows"])
+    assert len(after["revisionRows"]) == 12
+    assert len(after["rawRows"]) == 20
+    assert "Revision 11" in after["recordText"] and "Revision 12" in after["recordText"]
+    assert "evd-11" in after["evidenceText"]
+    # Clicking "Show 10 more" never triggers a write or a new fetch.
+    assert all(method == "GET" for method, _ in result["requests"]), result["requests"]
+
+
+def test_debug_trace_chain_hides_zero_count_stages() -> None:
+    # Empty debug page: no chain stages at all, just the honest hint.
+    empty = _render_dom({"/events": [], "/runtime-metrics": {}, "/health": _health(days=0)})
+    chain = empty["cards"].get("Trace chain", "")
+    assert "Trace chain" in empty["text"]
+    assert "Home Assistant events" not in chain, chain
+    assert "Reader evidence windows" not in chain, chain
+    assert "Raw reader samples" not in chain, chain
+    # Full trace: the nonzero stages remain, the zero raw-sample stage is gone.
+    api = _large_debug_api()
+    full = _render_dom(api)
+    chain_full = full["cards"].get("Trace chain", "")
+    assert "Home Assistant events" in chain_full
+    assert "Reader evidence windows" in chain_full
+    assert "Interpretation records" in chain_full
+    # The raw-samples card title still exists, but the chain stage with count 0
+    # is omitted when the samples list is empty.
+    api_zero = _large_debug_api(samples=0)
+    api_zero["/samples"]["raw_capture"] = {"days": 0, "enabled": False}
+    no_samples = _render_dom(api_zero)
+    chain_no_samples = no_samples["cards"].get("Trace chain", "")
+    assert "Home Assistant events" in chain_no_samples
+    assert "Raw reader samples" not in chain_no_samples, chain_no_samples
+
+
+def test_debug_page_labels_its_list_sections() -> None:
+    api = _large_debug_api()
+    result = _render_dom(api)
+    # Every capped list carries a visible section label.
+    for heading in ("Stored revisions", "Sub-events", "Reader deltas", "Recorded group members"):
+        assert heading in result["text"], heading
+    assert "Home Assistant events" in result["text"]
+    assert "Reader evidence windows" in result["text"]
+    assert "Interpretation records" in result["text"]
+    assert "Raw reader samples" in result["text"]

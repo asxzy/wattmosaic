@@ -7,6 +7,7 @@
 
 import { ago, api, badge, card, clear, describeError, duration, el, get, kv, label, notice, notify, num, percent, post, rawCaptureText, render, state, statusBadge, titleCase } from './core.js';
 import { eventEvidenceCard, suspectedChangesCard } from './view-devices.js';
+import { renderStatusBanner, statusBanner } from './reasons.js';
 
 /* --- Diagnostics ------------------------------------------------------ */
 
@@ -38,6 +39,9 @@ async function renderDiagnostics(root, signal) {
       ]),
     ])
   );
+
+  const banner = renderStatusBanner(statusBanner(null, status, null, null, report));
+  if (banner) root.append(banner);
 
   const health = report.engine_health || {};
   const db = report.database || {};

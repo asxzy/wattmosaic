@@ -8,6 +8,7 @@
 import { slots } from './slots.js';
 import { STRINGS, ago, badge, card, clear, describeError, el, emptyState, frag, get, label, notice, notify, percent, post, render, sourceTone, statCard, state, statusBadge, toneFor, watts } from './core.js';
 import { suspectedChangesCard, versionHistoryCard } from './view-devices.js';
+import { renderStatusBanner, statusBanner } from './reasons.js';
 
 /* --- Topology --------------------------------------------------------- */
 
@@ -129,6 +130,8 @@ async function renderTopology(root, signal) {
 
   clear(root);
   root.append(topologyHead(topology.configured === false ? null : topology));
+  const banner = renderStatusBanner(statusBanner(health, status, null, null, null));
+  if (banner) root.append(banner);
 
   // "No topology configured" means the engine has no measurement endpoint at
   // all — exactly ``health.details.topology.configured === false``.  An
@@ -171,9 +174,11 @@ async function renderTopology(root, signal) {
 
   // Additive B4-UIb cards: the topology's version and any suspected
   // configuration changes the audit pass detected.  Both read only payloads
-  // already fetched for this view (/topology/v3 and /status).
-  root.append(versionHistoryCard(topology, null, null));
-  root.append(suspectedChangesCard(status, null));
+  // already fetched for this view (/topology/v3 and /status).  They are shown
+  // only when they actually carry data (P1-5): an empty version table or a
+  // stack of "No suspected changes" cards just buries the hierarchy.
+  if (topologyHasVersionData(topology)) root.append(versionHistoryCard(topology, null, null));
+  if (topologyHasSuspectedChanges(status)) root.append(suspectedChangesCard(status, null));
 
   // Placement discovery renders into its own slot; it is only populated when
   // the user asks for it (or when a previous answer is cached in state).
@@ -205,6 +210,20 @@ async function renderTopology(root, signal) {
       )
     );
   }
+}
+
+// P1-5: show the version-history card only when the engine has published
+// version data (a v3 version number or a version id from /health).
+function topologyHasVersionData(topology) {
+  if (!topology) return false;
+  return (topology.version !== null && topology.version !== undefined) || Boolean(topology.version_id);
+}
+
+// P1-5: show the suspected-changes card only when the audit pass reported at
+// least one configuration change; "No suspected changes" adds no information.
+function topologyHasSuspectedChanges(status) {
+  const last = status && status.audit && status.audit.last_pass;
+  return Boolean(last && Array.isArray(last.configuration_changes) && last.configuration_changes.length);
 }
 
 function topologyFallbackNotice(err) {
@@ -1438,45 +1457,63 @@ const edgeAction = (text, cls, action, ok, fail) =>
 
 // Render the typed-edge card.  The buttons are wired to the user actions
 // above; PROVISIONAL edges are soft and always show a lifecycle badge.
+function _v3EdgeRow(edge, { neutral = false } = {}) {
+  // P1-5: conflicted edges are hypotheses the engine could not resolve; they
+  // are collapsed by default and styled neutrally (mute, never warn/bad) so
+  // the actionable structural/provisional rows stay on top.
+  const conflicted = edge.lifecycle === 'conflicted';
+  const stateTone = neutral || conflicted ? 'mute' : (edge.provisional ? 'warn' : 'mute');
+  const actionable = !conflicted && (edge.provisional || edge.pinnable);
+  return el('div', {
+    class: 'topo-v3-edge',
+    dataset: {
+      lifecycle: edge.lifecycle,
+      type: edge.edge_type,
+      version: edge.in_version === false ? 'suggestion' : 'active',
+    },
+  }, [
+    badge(label(edge.edge_type), neutral || conflicted ? 'mute' : 'info'),
+    badge(label(edge.state || edge.lifecycle), stateTone),
+    edge.in_version === false ? badge('suggestion', 'info') : null,
+    edge.pinned ? badge('Pinned', 'ok') : null,
+    el('span', {}, `${edge.parent_id || '—'} → ${edge.child_id || '—'}`),
+    el('span', { class: 'stat-hint' }, `state ${edge.state || edge.lifecycle} · strength ${edge.strength.toFixed(1)} · conflict ${Math.round((edge.conflict_ratio || 0) * 100)}%`),
+    el('a', { class: 'v3-provenance', href: `#${edge.matrix_drill}` }, 'Matrix columns'),
+    actionable
+      ? el('span', { class: 'topo-v3-actions' }, [
+          edgeAction(
+            'Pin',
+            'btn btn-sm',
+            () => acceptProvisionalEdge(edge.edge_id),
+            ['Edge pinned', 'The edge is now frozen under your authority.'],
+            'Could not pin edge'
+          ),
+          edgeAction(
+            'Reject',
+            'btn btn-sm btn-ghost',
+            () => rejectProvisionalEdge(edge.edge_id),
+            ['Edge rejected', 'The edge was rejected.'],
+            'Could not reject edge'
+          ),
+        ])
+      : null,
+  ]);
+}
+
 function v3EdgesCard(model) {
   const m = model || v3TopologyModel(null);
-  const rows = m.edges.map((edge) =>
-    el('div', {
-      class: 'topo-v3-edge',
-      dataset: {
-        lifecycle: edge.lifecycle,
-        type: edge.edge_type,
-        version: edge.in_version === false ? 'suggestion' : 'active',
-      },
-    }, [
-      badge(label(edge.edge_type), 'info'),
-      badge(label(edge.state || edge.lifecycle), edge.provisional ? 'warn' : 'mute'),
-      edge.in_version === false ? badge('suggestion', 'info') : null,
-      edge.pinned ? badge('Pinned', 'ok') : null,
-      el('span', {}, `${edge.parent_id || '—'} → ${edge.child_id || '—'}`),
-      el('span', { class: 'stat-hint' }, `state ${edge.state || edge.lifecycle} · strength ${edge.strength.toFixed(1)} · conflict ${Math.round((edge.conflict_ratio || 0) * 100)}%`),
-      el('a', { class: 'v3-provenance', href: `#${edge.matrix_drill}` }, 'Matrix columns'),
-      edge.provisional || edge.pinnable
-        ? el('span', { class: 'topo-v3-actions' }, [
-            edgeAction(
-              'Pin',
-              'btn btn-sm',
-              () => acceptProvisionalEdge(edge.edge_id),
-              ['Edge pinned', 'The edge is now frozen under your authority.'],
-              'Could not pin edge'
-            ),
-            edgeAction(
-              'Reject',
-              'btn btn-sm btn-ghost',
-              () => rejectProvisionalEdge(edge.edge_id),
-              ['Edge rejected', 'The edge was rejected.'],
-              'Could not reject edge'
-            ),
-          ])
-        : null,
-    ])
-  );
-  const body = rows.length ? rows.slice() : [
+  const conflicted = m.edges.filter((edge) => edge.lifecycle === 'conflicted');
+  const actionable = m.edges.filter((edge) => edge.lifecycle !== 'conflicted');
+  const rows = actionable.map((edge) => _v3EdgeRow(edge));
+  if (conflicted.length) {
+    // Closed by default; the count stays visible so the owner knows the
+    // hypotheses exist without scrolling past them.
+    rows.push(el('details', { class: 'v3-conflicts' }, [
+      el('summary', {}, `Show ${conflicted.length} conflict${conflicted.length === 1 ? '' : 's'}`),
+      el('div', { class: 'v3-conflict-list' }, conflicted.map((edge) => _v3EdgeRow(edge, { neutral: true }))),
+    ]));
+  }
+  const body = rows.length ? rows : [
     el('p', { class: 'stat-hint' }, 'No typed edges published by the topology service yet.'),
   ];
   if (m.discovery) body.unshift(m.discovery);

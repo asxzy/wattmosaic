@@ -140,8 +140,11 @@ The panel never changes device state and the engine is read-only toward Home
 Assistant. Explicit user actions do write to the engine database: Discover
 preview/apply, edge Pin / Reject and drag-to-reparent (topology, ADR-0043),
 endpoint scope confirm/reject (mapping) and Reset database. Unknown values are
-shown as unknown rather than as zero. The gateway injects `X-API-Token` for
-ingress peers, so the browser never sees the token.
+shown as unknown rather than as zero. The integration declares same-device
+monitor companion entities (voltage, current, power factor) for a reader; the
+engine reads those declared entity ids and never the Home Assistant registries
+(ADR-0028, ADR-0044). The gateway injects `X-API-Token` for ingress peers, so
+the browser never sees the token.
 
 ### 4. Connect the integration
 

@@ -7,6 +7,8 @@
 
 import { badge, card, clock, el, emptyState, get, kv, label, num, state, statusBadge, watts } from './core.js';
 import { CATEGORIES, cellView, headerRows, mappingSummary, matrixConfidence, matrixContext } from './matrix-model.js';
+import { absentReason } from './reasons.js';
+import { displayLabel, labelCounts } from './labels.js';
 
 function matrixTraceCard(trace, mapping) {
   const dbg = state.matrix;
@@ -84,12 +86,43 @@ function matrixApplyFilter() {
   }
 }
 
+// Per-kind duplicate counts for the shared label maps, cached per map object
+// so a re-render does not recount 28 device and 45 reader labels per cell.
+const _LABEL_COUNTS = new WeakMap();
+function _labelCountsFor(labels) {
+  if (!labels || typeof labels !== 'object') return null;
+  if (labels.counts) return labels.counts;
+  let counts = _LABEL_COUNTS.get(labels);
+  if (!counts) {
+    counts = labelCounts({ devices: labels.devices, readers: labels.readers });
+    _LABEL_COUNTS.set(labels, counts);
+  }
+  return counts;
+}
+
+// Resolve one id through the shared label maps carried on the context.  Returns
+// null when no map is present, or when the map has no label for the id, so the
+// caller keeps its own fallback (raw id or topology name).
+function _labelFromMaps(kind, id, ctx, showRaw) {
+  const labels = ctx && ctx.labels;
+  if (!labels) return null;
+  if (showRaw) return String(id);
+  const counts = _labelCountsFor(labels);
+  const text = displayLabel(kind, id, labels, { duplicates: counts });
+  if (!text || text === String(id)) return null;
+  return text;
+}
+
 // Human label for a device id: prefer the HA name from the projection, then a
-// topology device node name, then the raw id (never an invented placeholder).
+// topology device node name, then the shared label map, then the raw id (never
+// an invented placeholder).  Duplicate labels ("Plug" x3) carry a short-id
+// suffix so two loads never read the same; the Raw IDs switch drops the label.
 function matrixDeviceLabel(id, ctx, showRaw) {
-  const name = ctx.deviceLabel[String(id)];
+  const name = ctx && ctx.deviceLabel ? ctx.deviceLabel[String(id)] : null;
   if (name && !showRaw) return name;
   if (name && showRaw) return `${name} · ${id}`;
+  const mapped = _labelFromMaps('device', id, ctx, showRaw);
+  if (mapped) return mapped;
   return String(id);
 }
 
@@ -103,7 +136,11 @@ function matrixDeviceLabel(id, ctx, showRaw) {
 // both axes fall back to the flat cell list.
 function matrixPivotCard(mapping, ctx) {
   const data = mapping || {};
-  const context = ctx || matrixContext(mapping, null);
+  const base = ctx || matrixContext(mapping, null);
+  // Callers may hand over only ``{labels}`` (the shared label maps); the
+  // topology lookups still come from the mapping payload itself so a partial
+  // context never throws on ``readerPath``.
+  const context = base && base.readerPath && base.deviceLabel ? base : { ...matrixContext(mapping, null), ...base };
   const showRaw = Boolean(state.matrix.debug && state.matrix.showRawIds);
   const devices = Array.isArray(data.devices) ? data.devices : [];
   const readers = Array.isArray(data.readers) ? data.readers : [];
@@ -154,11 +191,14 @@ function matrixPivotCard(mapping, ctx) {
     ]);
   };
 
-  // Reader label: prefer the electrical circuit name from /topology/tree;
-  // fall back to the raw reader id when the engine publishes no hierarchy.
+  // Reader label: prefer the electrical circuit name from /topology/tree, then
+  // the shared label map (/endpoints display name or /matrix column label, with
+  // a short-id suffix for duplicate names), then the raw reader id.
   const readerLabel = (reader) => {
+    if (showRaw) return String(reader);
     const path = context.readerPath[String(reader)];
-    return path && path.circuit ? String(path.circuit) : String(reader);
+    if (path && path.circuit) return String(path.circuit);
+    return _labelFromMaps('reader', reader, context, false) || String(reader);
   };
   // The header is a STACK: one row for the panel/group level, one for the
   // circuit/reader level, instead of a single flat line of opaque ids.  Each
@@ -225,37 +265,83 @@ function matrixPivotCard(mapping, ctx) {
   });
 }
 
+// The short reason beside a blank Estimate in the cell-detail table: the
+// same facts ``absentReason`` uses (non-identifiable, stale, unknown model),
+// falling back to the documented "reason not reported".
+function _absentReasonForCellsRow(cell) {
+  const c = cell || {};
+  const status = String(c.status || '').toLowerCase();
+  return absentReason('card', {
+    identifiability: status === 'non_identifiable' ? 'non_identifiable' : c.identifiability,
+    stale: c.stale === true || Boolean(c.stale_reason),
+    stale_reason: c.stale_reason || null,
+    model_validity: c.model_validity,
+    confidence_tier: c.confidence_tier,
+  });
+}
+
 // GET /api/v1/mapping -> {cells:[...], coverage:{counts, ...}, ...}.  Richer
 // than the overview's compact card: it exposes every field the cell publishes
 // so a person can audit the mapping cell by cell.  A non-identifiable cell has
 // bounds but no point estimate, rendered "—" and never a fabricated watt.
+function _cellsMappingField(c, key, fallback = null) {
+  const direct = c[key];
+  if (direct !== undefined && direct !== null) return direct;
+  const mapping = c.mapping && typeof c.mapping === 'object' ? c.mapping : {};
+  return mapping[key] !== undefined && mapping[key] !== null ? mapping[key] : fallback;
+}
+
+// Accept both the legacy /mapping cell shape and a v3 MatrixPayload cell
+// (``row_id``/``reader_id``/``mapping``/``power``/``provenance``), so the same
+// readout table names a live payload through the shared label maps.
 function matrixCellsCard(mapping, ctx) {
   const data = mapping || {};
-  const context = ctx || matrixContext(mapping, null);
+  const base = ctx || matrixContext(mapping, null);
+  const context = base && base.readerPath && base.deviceLabel
+    ? base : { ...matrixContext(mapping, null), ...base };
   const showRaw = Boolean(state.matrix.debug && state.matrix.showRawIds);
   const cells = Array.isArray(data.cells) ? data.cells : [];
   const rows = cells.map((cell) => {
     const c = cell || {};
-    const status = String(c.status || 'unknown');
-    const nonIdentifiable = status.toLowerCase() === 'non_identifiable';
-    const estimate = c.estimated_contribution_w;
+    const power = c.power && typeof c.power === 'object' ? c.power : {};
+    const powerBounds = power.bounds && typeof power.bounds === 'object' ? power.bounds : {};
+    const prov = c.provenance && typeof c.provenance === 'object' ? c.provenance : {};
+    const identifiability = String(c.identifiability || '').toLowerCase();
+    const status = String(_cellsMappingField(c, 'status', power.measurement_status || 'unknown'));
+    const nonIdentifiable = status.toLowerCase() === 'non_identifiable'
+      || identifiability === 'non_identifiable';
+    const legacyEstimate = c.estimated_contribution_w;
+    const estimate = legacyEstimate !== undefined && legacyEstimate !== null
+      ? legacyEstimate : power.estimated_power_w;
     const contribution = nonIdentifiable || estimate === null || estimate === undefined
       ? '—'
       : watts(estimate);
-    const low = c.min_contribution_w;
-    const high = c.max_contribution_w;
+    const low = c.min_contribution_w !== undefined && c.min_contribution_w !== null
+      ? c.min_contribution_w : powerBounds.lower_w;
+    const high = c.max_contribution_w !== undefined && c.max_contribution_w !== null
+      ? c.max_contribution_w : powerBounds.upper_w;
     const bounds = (low === null || low === undefined) && (high === null || high === undefined)
       ? '—'
       : `${watts(low)} – ${watts(high)}`;
-    const sources = (Array.isArray(c.sources_used) ? c.sources_used : [])
+    const sourcesRaw = Array.isArray(c.sources_used) ? c.sources_used
+      : (Array.isArray(prov.sources_used) ? prov.sources_used : []);
+    const sources = sourcesRaw
       .map((s) => String((s && s.source) || 'unknown'));
+    const deviceId = c.device_id || c.row_id || null;
+    const readerId = c.reader_id || null;
     return el('tr', {}, [
-      el('td', {}, c.device_id
-        ? matrixDeviceLabel(c.device_id, context, showRaw) : '—'),
-      el('td', {}, String(c.reader_id || '—')),
+      el('td', {}, deviceId
+        ? matrixDeviceLabel(deviceId, context, showRaw) : '—'),
+      el('td', {}, readerId
+        ? (showRaw ? String(readerId) : (_labelFromMaps('reader', readerId, context, false) || String(readerId)))
+        : '—'),
       el('td', {}, statusBadge(status)),
-      el('td', {}, label(c.observability || 'unknown')),
-      el('td', {}, c.relation_type ? label(c.relation_type) : '—'),
+      el('td', {}, contribution === '—'
+        ? el('span', { class: 'matrix-cells-reason' }, _absentReasonForCellsRow(c))
+        : '—'),
+      el('td', {}, label(_cellsMappingField(c, 'observability', c.observability || 'unknown'))),
+      el('td', {}, _cellsMappingField(c, 'relation_type', c.relation_type)
+        ? label(_cellsMappingField(c, 'relation_type', c.relation_type)) : '—'),
       el('td', { class: 'num' }, contribution),
       el('td', { class: 'num' }, bounds),
       el('td', {}, matrixConfidence(c.confidence)),
@@ -263,9 +349,11 @@ function matrixCellsCard(mapping, ctx) {
         c.evidence_count === undefined || c.evidence_count === null
           ? '—' : String(c.evidence_count)),
       el('td', {}, sources.length ? sources.join(', ') : '—'),
-      el('td', {}, c.model_version === undefined || c.model_version === null
-        ? '—' : `v${c.model_version}`),
-      el('td', {}, c.topology_version ? String(c.topology_version) : '—'),
+      el('td', {}, (c.model_version === undefined || c.model_version === null)
+        ? (prov.model_version_id ? String(prov.model_version_id) : '—')
+        : `v${c.model_version}`),
+      el('td', {}, (c.topology_version || prov.topology_version_id)
+        ? String(c.topology_version || prov.topology_version_id) : '—'),
       el('td', {}, c.is_unknown_load ? badge('unknown load', 'warn') : '—'),
     ]);
   });
@@ -290,6 +378,7 @@ function matrixCellsCard(mapping, ctx) {
               el('th', {}, 'Device'),
               el('th', {}, 'Reader'),
               el('th', {}, 'Status'),
+              el('th', {}, 'Why no estimate'),
               el('th', {}, 'Observability'),
               el('th', {}, 'Relation'),
               el('th', { class: 'num' }, 'Estimate'),
@@ -395,9 +484,54 @@ function matrixLegend() {
   ));
 }
 
+// The engine facts behind a cell with no number, so ``absentReason`` can say
+// why in one short line beside the em dash.  Absent facts stay absent rather
+// than guessed; the reason falls back to the documented "reason not reported".
+function _cellAbsentContext(cell, view) {
+  const c = cell || {};
+  const v = view || {};
+  const power = c.power || {};
+  const mapping = c.mapping || {};
+  const bounds = power.bounds || {};
+  return {
+    identifiability: c.identifiability,
+    group_id: c.group_id,
+    stale: c.stale === true || Boolean(c.stale_reason) || Boolean(c.stale_sample),
+    stale_reason: c.stale_reason || c.stale_sample || null,
+    model_validity: c.model_validity,
+    confidence_tier: c.confidence_tier,
+    evidence_tier: c.evidence_tier,
+    has_model: c.has_model,
+    mapping_status: v.mappingStatus || mapping.mapping_status,
+    observability: v.observability || mapping.observability,
+    has_bounds: bounds.lower_w !== undefined || bounds.lower_w !== null
+      || bounds.upper_w !== undefined || bounds.upper_w !== null,
+  };
+}
+
+// A short human reason beside a missing value.  Mapping status fills the
+// engine-silent case only where it is an obvious fact (conflicted, retired);
+// everything else falls through to "reason not reported".
+function _absentReasonForCell(cell, view) {
+  const ctx = _cellAbsentContext(cell, view);
+  const direct = absentReason('matrix', ctx);
+  if (direct !== 'reason not reported') return direct;
+  if (String(ctx.mapping_status || '').toLowerCase() === 'conflicted') {
+    return 'mapping is conflicted';
+  }
+  if (String(ctx.mapping_status || '').toLowerCase() === 'retired') {
+    return 'mapping is retired';
+  }
+  if (String(ctx.observability || '').toLowerCase() === 'not_observable') {
+    return 'not observable on this reader';
+  }
+  return direct;
+}
+
 // A compact cell (DEC-29): glyph + value (or the interval when there is no
 // point), the category text, then mapping status · observability · matched
 // events and the evidence age (HB §19.3).  The rest lives in the drill-down.
+// When no number is available the cell also carries its short absent reason.
 function matrixCompactCell(cell) {
   const view = cellView(cell);
   const hasValue = view.value !== '—';
@@ -405,9 +539,11 @@ function matrixCompactCell(cell) {
   const events = view.matchedEvents
     ? `${view.matchedEvents} event${view.matchedEvents === 1 ? '' : 's'}` : '';
   const meta = [mappingSummary(view), events].filter(Boolean).join(' · ');
+  const reason = hasValue ? '' : _absentReasonForCell(cell, view);
   const tip = [
     view.text,
     meta,
+    reason ? `No estimate: ${reason}` : '',
     view.relation ? `Relation: ${label(view.relation)}` : '',
     view.interval ? `Interval: ${view.interval}` : '',
     view.confidence !== '—' ? `Confidence ${view.confidence} (dimensions assessed; not a probability)` : '',
@@ -425,6 +561,7 @@ function matrixCompactCell(cell) {
       el('span', { class: 'matrix-cell-confidence' }, view.confidence),
     ]),
     el('span', { class: 'matrix-cell-text' }, view.text),
+    reason ? el('span', { class: 'matrix-cell-reason' }, reason) : null,
     meta ? el('span', { class: 'matrix-cell-meta' }, meta) : null,
     el('span', { class: 'matrix-cell-age' }, view.age),
   ]);

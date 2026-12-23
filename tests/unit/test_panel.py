@@ -129,6 +129,44 @@ async def test_panel_nav_includes_matrix_link(trusted: TestClient) -> None:
         )
 
 
+async def test_panel_nav_groups_advanced_views_behind_a_disclosure(
+    trusted: TestClient,
+) -> None:
+    """P1-5: primary tabs stay direct; Diagnostics/Matrix/Debug sit in Advanced.
+
+    The routes are unchanged (deep links keep working); only the nav grouping is
+    different.  All seven links remain inside <nav> and the advanced group is
+    open by default so no existing tab becomes a two-click journey.
+    """
+    response = await trusted.get("/", headers=INGRESS_USER)
+    assert response.status == 200
+    body = await response.text()
+    nav = re.search(r"<nav\b[^>]*>(.*?)</nav>", body, re.DOTALL)
+    assert nav is not None, "shell has no <nav> block"
+    nav_html = nav.group(1)
+    details = re.search(
+        r'<details\s+class="nav-advanced"\s+open>(.*?)</details>',
+        nav_html,
+        re.DOTALL,
+    )
+    assert details is not None, "nav has no open <details class=\"nav-advanced\">"
+    before, after = nav_html.split(details.group(0), 1)
+    # Primary tabs are direct links before the Advanced group.
+    for name in ("overview", "devices", "topology", "quality"):
+        assert f'data-nav="{name}"' in before, f"{name} must be a primary tab"
+    # Advanced views are inside the disclosure, in order, and not duplicated.
+    advanced = details.group(1)
+    for name in ("diagnostics", "matrix", "debug"):
+        assert advanced.count(f'data-nav="{name}"') == 1, f"{name} not in Advanced"
+        assert f'data-nav="{name}"' not in before + after
+    assert advanced.index('data-nav="diagnostics"') < advanced.index('data-nav="matrix"')
+    assert advanced.index('data-nav="matrix"') < advanced.index('data-nav="debug"')
+    assert "<summary>Advanced</summary>" in advanced
+    # The group label is styled in the one stylesheet (no inline style).
+    css = (REPO_ROOT / "addon" / "ui" / "app.css").read_text(encoding="utf-8")
+    assert ".nav-advanced" in css and ".nav-advanced-links" in css
+
+
 async def test_panel_shell_carries_the_strict_csp(trusted: TestClient) -> None:
     response = await trusted.get("/", headers=INGRESS_USER)
     csp = response.headers["Content-Security-Policy"]

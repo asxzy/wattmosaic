@@ -5,6 +5,7 @@
    under /api/hassio_ingress/<token>/.  No build step, no network beyond origin.
    ========================================================================== */
 
+import { renderStatusBanner, statusBanner } from './reasons.js';
 import { ago, badge, card, el, emptyState, get, kWh, label, percent, render, state, statusBadge, titleCase, watts } from './core.js';
 
 /* --- Quality ---------------------------------------------------------- */
@@ -158,6 +159,9 @@ async function renderQuality(root, signal) {
       ]),
     ])
   );
+
+  const banner = renderStatusBanner(statusBanner(null, null, null, report, null));
+  if (banner) root.append(banner);
 
   const channels = Object.entries(report.channels || {});
   const issues = report.issues || [];

@@ -15,7 +15,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import PERCENTAGE, UnitOfEnergy, UnitOfPower
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfEnergy, UnitOfPower
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -55,6 +55,13 @@ _UNIT_MAP = {
     "W": UnitOfPower.WATT,
     "kWh": UnitOfEnergy.KILO_WATT_HOUR,
     "%": PERCENTAGE,
+}
+
+#: Maps the plain-data ``entity_category`` strings in ``entity_defs`` onto the
+#: Home Assistant registry category.  Kept as a string map so ``entity_defs``
+#: stays free of ``homeassistant`` imports (and unit-testable).
+_ENTITY_CATEGORY_MAP = {
+    "diagnostic": EntityCategory.DIAGNOSTIC,
 }
 
 _DEVICE_CLASS_MAP = {
@@ -175,6 +182,7 @@ class WattMosaicGlobalSensor(_WattMosaicBase):
         self._attr_native_unit_of_measurement = _UNIT_MAP.get(definition.get("unit") or "")
         self._attr_device_class = _DEVICE_CLASS_MAP.get(definition.get("device_class") or "")
         self._attr_state_class = _STATE_CLASS_MAP.get(definition.get("state_class") or "")
+        self._attr_entity_category = _ENTITY_CATEGORY_MAP.get(definition.get("entity_category") or "")
         if definition.get("options"):
             self._attr_options = list(definition["options"])
         if definition.get("suggested_display_precision") is not None:
@@ -306,6 +314,7 @@ class WattMosaicDeviceSensor(_WattMosaicBase, RestoreEntity):
         self._attr_native_unit_of_measurement = _UNIT_MAP.get(definition.get("unit") or "")
         self._attr_device_class = _DEVICE_CLASS_MAP.get(definition.get("device_class") or "")
         self._attr_state_class = _STATE_CLASS_MAP.get(definition.get("state_class") or "")
+        self._attr_entity_category = _ENTITY_CATEGORY_MAP.get(definition.get("entity_category") or "")
         if definition.get("options"):
             self._attr_options = list(definition["options"])
         if definition.get("suggested_display_precision") is not None:
@@ -610,6 +619,12 @@ class WattMosaicDeviceSensor(_WattMosaicBase, RestoreEntity):
             "measurement_age_seconds": result.get("measurement_age_seconds"),
             "stage_status": result.get("stage_status"),
         }
+        if not self.available:
+            # P1-2: when the numeric entity is unavailable, say why in one
+            # short phrase instead of leaving the dashboard to guess.
+            values = self._values()
+            attributes["unavailable_reason"] = values.get("unavailable_reason") or "reason not reported"
+
         if self._key == "power":
             attributes["explanation"] = result.get("explanation", [])
             attributes["provenance"] = result.get("provenance", {})
