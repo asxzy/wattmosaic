@@ -565,6 +565,30 @@ table.data td.num, table.data th.num { text-align: right; font-variant-numeric: 
 /* --- 6. topology --------------------------------------------------------- */
 
 .topo-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+/* Typed edges: one wrapped row per edge.  P1-5 collapses conflicted
+   hypotheses into a neutral disclosure so the actionable rows stay on top. */
+.topo-v3-edge {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px;
+  padding: 8px 0; border-bottom: 1px solid var(--line);
+  font-size: 13px; min-width: 0;
+}
+.topo-v3-edge:last-child { border-bottom: none; }
+.topo-v3-edge .stat-hint { flex: 1 1 100%; }
+.topo-v3-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+.v3-conflicts {
+  margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line);
+}
+.v3-conflicts > summary {
+  display: inline-flex; align-items: center; gap: 6px;
+  color: var(--text-dim); cursor: pointer; list-style: none;
+  font-size: 13px; padding: 4px 0;
+}
+.v3-conflicts > summary::-webkit-details-marker { display: none; }
+.v3-conflicts > summary::before { content: "▸"; font-size: 10px; color: var(--text-mute); }
+.v3-conflicts[open] > summary::before { content: "▾"; }
+.v3-conflicts > summary:hover { color: var(--text); }
+.v3-conflict-list { margin-top: 6px; }
+.v3-conflict-list .topo-v3-edge { color: var(--text-dim); }
 /* One row per channel: swatch, name, tags.  Flex (not grid) on purpose: the
    tags must be able to shrink to zero before the name loses a single pixel.
    A grid `auto`/`max-content` tag track takes its full max-content width first
