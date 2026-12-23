@@ -25,6 +25,60 @@ from .util import (
 )
 
 
+def unavailable_reason(
+    result: Mapping[str, Any] | None,
+    *,
+    engine_available: bool,
+    now: datetime | None = None,
+    stale_after: float = 0.0,
+    available: bool = True,
+) -> str:
+    """Short reason a per-device entity is unavailable (P1-2).
+
+    Derived only from facts the engine already reports (identifiability, the
+    confidence/evidence grade, model validity, freshness and the engine
+    link).  Never invents a cause: when nothing explains it the documented
+    fallback ``"reason not reported"`` is returned.  The string is short
+    enough for a dashboard card and never echoes a raw device id.
+    """
+    if not engine_available:
+        return "engine unreachable"
+    if not isinstance(result, Mapping):
+        return "not learned yet"
+    identifiability = str(result.get("identifiability") or "").strip().lower()
+    if identifiability == "non_identifiable":
+        if result.get("group_id"):
+            return "not yet an estimate (positions unidentifiable — group)"
+        return "not yet an estimate (positions unidentifiable — shared circuit)"
+    if identifiability == "group_identifiable":
+        return "not yet an estimate (positions unidentifiable — group)"
+    if identifiability == "partially_identifiable":
+        return "not yet an estimate (positions partially identifiable)"
+    if identifiability == "insufficient_evidence":
+        return "not yet an estimate (insufficient evidence)"
+    timestamp = result.get("timestamp")
+    if (
+        now is not None
+        and stale_after
+        and timestamp is not None
+        and is_stale(timestamp, now=now, stale_after=stale_after)
+    ):
+        return "reader stale (no recent sample)"
+    if not available:
+        quality = str(result.get("quality_status") or "").strip().lower()
+        if quality in ("stale", "bad", "missing"):
+            return f"data quality is {quality}"
+    validity = str(model_validity(result) or "").strip().lower()
+    if validity in ("invalid", "not_learned"):
+        return "not learned yet"
+    tier = str(
+        result.get("confidence_tier") or result.get("evidence_tier") or ""
+    ).strip().lower()
+    if tier == "tier_0_unknown":
+        return "not learned yet"
+    return "reason not reported"
+
+
 def device_values(
     result: Mapping[str, Any] | None,
     *,
@@ -48,7 +102,11 @@ def device_values(
         stale_after=stale_after,
     )
     if result is None:
-        return {"available": False, "running_available": False}
+        return {
+            "available": False,
+            "running_available": False,
+            "unavailable_reason": unavailable_reason(None, engine_available=engine_available),
+        }
 
     quality = str(result.get("quality_status") or "missing")
     # `running` is a binary state, so it is allowed to be published even when
@@ -85,6 +143,13 @@ def device_values(
         "topology_version_id": result.get("topology_version_id"),
         "mapping_version_id": result.get("mapping_version_id"),
         "model_version_id": result.get("model_version_id"),
+        "unavailable_reason": unavailable_reason(
+            result,
+            engine_available=engine_available,
+            now=now,
+            stale_after=stale_after,
+            available=available,
+        ),
     }
 
 
@@ -466,6 +531,7 @@ __all__ = [
     "binding_device_entity_ids",
     "binding_update",
     "device_values",
+    "unavailable_reason",
     "energy_enabled",
     "engine_device_available",
     "explicit_device_link",

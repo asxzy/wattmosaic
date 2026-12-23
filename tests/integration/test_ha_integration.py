@@ -3374,6 +3374,224 @@ class TestV3EnergyNoneNeverResets:
         assert estimate["energy_kwh"] is None
 
 
+class TestP1UnavailableReason:
+    """P1-2: an unavailable per-device entity carries a short reason."""
+
+    LIVE = (
+        Path(__file__).resolve().parents[2]
+        / "tests" / "fixtures" / "v3_live_2026-12-22" / "devices.json"
+    )
+
+    def _live_estimate(self) -> dict[str, Any]:
+        import json
+
+        raw = json.loads(self.LIVE.read_text(encoding="utf-8"))[0]
+        estimate = util.coerce_v3_estimate(raw)
+        assert estimate is not None
+        return estimate
+
+    def test_none_result_is_not_learned_yet(self) -> None:
+        values = entity_values.device_values(
+            None, engine_available=True, now=NOW, stale_after=120
+        )
+        assert values["available"] is False
+        assert values["unavailable_reason"] == "not learned yet"
+
+    def test_none_result_with_engine_down_is_unreachable(self) -> None:
+        values = entity_values.device_values(
+            None, engine_available=False, now=NOW, stale_after=120
+        )
+        assert values["unavailable_reason"] == "engine unreachable"
+
+    def test_non_identifiable_group_member(self) -> None:
+        estimate = util.coerce_v3_estimate(
+            _v3_estimate(status="unknown", identifiability="non_identifiable", group_id="group-1")
+        )
+        values = entity_values.device_values(
+            estimate, engine_available=True, now=NOW, stale_after=120
+        )
+        # The entity stays readable (state ``unknown``), but its power value is
+        # absent and the reason explains why.
+        assert values["power"] is None
+        assert values["unavailable_reason"] == (
+            "not yet an estimate (positions unidentifiable — group)"
+        )
+
+    def test_non_identifiable_shared_circuit(self) -> None:
+        estimate = util.coerce_v3_estimate(
+            _v3_estimate(status="unknown", identifiability="non_identifiable", group_id=None)
+        )
+        values = entity_values.device_values(
+            estimate, engine_available=True, now=NOW, stale_after=120
+        )
+        assert values["unavailable_reason"] == (
+            "not yet an estimate (positions unidentifiable — shared circuit)"
+        )
+
+    @pytest.mark.parametrize(
+        "identifiability",
+        ["group_identifiable", "partially_identifiable", "insufficient_evidence"],
+    )
+    def test_other_unidentifiable_positions(self, identifiability: str) -> None:
+        estimate = util.coerce_v3_estimate(
+            _v3_estimate(
+                status="unknown",
+                identifiability=identifiability,
+                group_id="group-1" if identifiability == "group_identifiable" else None,
+            )
+        )
+        values = entity_values.device_values(
+            estimate, engine_available=True, now=NOW, stale_after=120
+        )
+        reason = values["unavailable_reason"]
+        assert reason.startswith("not yet an estimate")
+        assert reason != "reason not reported"
+
+    def test_stale_reader(self) -> None:
+        estimate = util.coerce_v3_estimate(
+            _v3_estimate(
+                status="measured",
+                identifiability="identifiable",
+                updated_at=(NOW - timedelta(minutes=8)).isoformat(),
+            )
+        )
+        values = entity_values.device_values(
+            estimate, engine_available=True, now=NOW, stale_after=120
+        )
+        assert values["available"] is False
+        assert "stale" in values["unavailable_reason"]
+
+    @pytest.mark.parametrize("quality", ["stale", "bad", "missing"])
+    def test_unpublishable_quality_explained(self, quality: str) -> None:
+        result = util.coerce_device_result(_inference_result(quality_status=quality))
+        values = entity_values.device_values(
+            result, engine_available=True, now=NOW, stale_after=120
+        )
+        assert values["available"] is False
+        assert values["unavailable_reason"] == f"data quality is {quality}"
+
+    def test_model_invalid_and_tier_unknown_mean_not_learned(self) -> None:
+        invalid = util.coerce_device_result(
+            _inference_result(model_id=None, model_version=None)
+        )
+        values = entity_values.device_values(
+            invalid, engine_available=True, now=NOW, stale_after=120
+        )
+        assert values["model_validity"] == "invalid"
+        assert values["unavailable_reason"] == "not learned yet"
+
+        tier0 = util.coerce_device_result(
+            _inference_result(confidence_tier="tier_0_unknown")
+        )
+        values0 = entity_values.device_values(
+            tier0, engine_available=True, now=NOW, stale_after=120
+        )
+        assert values0["unavailable_reason"] == "not learned yet"
+
+    def test_silent_engine_falls_back_to_reason_not_reported(self) -> None:
+        # An unavailable entity with no explaining fact keeps the documented
+        # fallback rather than inventing a cause.
+        result = util.coerce_device_result(
+            _inference_result(confidence_tier="tier_2_inferred", model_id="m", model_version=1)
+        )
+        reason = entity_values.unavailable_reason(
+            result, engine_available=True, now=NOW, stale_after=120, available=False
+        )
+        assert reason == "reason not reported"
+        # A healthy, fully explained reading carries the same quiet fallback.
+        ok = entity_values.device_values(
+            result, engine_available=True, now=NOW, stale_after=120
+        )
+        assert ok["available"] is True
+        assert ok["unavailable_reason"] == "reason not reported"
+
+    def test_live_shape_is_non_empty_and_never_the_raw_id(self) -> None:
+        estimate = self._live_estimate()
+        # Live capture timestamp; evaluated 8 minutes later the reader is stale.
+        live_now = estimate["timestamp"] + timedelta(minutes=8)
+        values = entity_values.device_values(
+            estimate, engine_available=True, now=live_now, stale_after=120
+        )
+        assert values["available"] is False
+        reason = values["unavailable_reason"]
+        assert isinstance(reason, str) and reason
+        assert reason != "reason not reported"
+        assert estimate["device_id"] not in reason
+        assert "pd_from_ha_" not in reason
+
+    def test_helper_is_exported_and_never_raises(self) -> None:
+        assert "unavailable_reason" in entity_values.__all__
+        for garbage in (None, {}, {"identifiability": "non_identifiable"},
+                        {"timestamp": "garbage", "confidence_tier": None}):
+            reason = entity_values.unavailable_reason(
+                garbage, engine_available=True, now=NOW, stale_after=120
+            )
+            assert isinstance(reason, str) and reason
+
+
+class TestP1DiagnosticCategories:
+    """P1-3: provenance entities are diagnostic; power/energy/running stay primary."""
+
+    DIAGNOSTIC = (
+        "source",
+        "confidence",
+        "confidence_tier",
+        "sample_count",
+        "model_validity",
+        "operating_stage",
+        "last_inference",
+        "data_quality",
+        "estimate_status",
+        "identifiability",
+    )
+
+    def test_provenance_sensors_are_diagnostic(self) -> None:
+        for key in self.DIAGNOSTIC:
+            assert entity_defs.DEVICE_SENSORS[key].get("entity_category") == "diagnostic", key
+
+    def test_primary_entities_stay_non_diagnostic(self) -> None:
+        for key in ("power", "energy"):
+            assert "entity_category" not in entity_defs.DEVICE_SENSORS[key], key
+        assert "entity_category" not in entity_defs.DEVICE_BINARY_SENSORS["running"]
+        assert "entity_category" not in entity_defs.GROUP_SENSORS["power"]
+        assert frozenset({"power", "energy"}) == entity_values.BINDABLE_KEYS
+
+    def test_no_separate_evidence_tier_sensor(self) -> None:
+        assert "evidence_tier" not in entity_defs.DEVICE_SENSORS
+        assert entity_defs.DEVICE_SENSORS["confidence_tier"]["name"] == "Evidence tier"
+
+    def test_platforms_map_plain_category_to_ha_diagnostic(self) -> None:
+        import ast
+
+        for name in ("sensor", "binary_sensor"):
+            source = (PACKAGE_DIR / f"{name}.py").read_text(encoding="utf-8")
+            tree = ast.parse(source)
+            assert "EntityCategory" in source
+            assert '"diagnostic": EntityCategory.DIAGNOSTIC' in source
+            # The constructor assigns the category from the entity definition.
+            assert '_ENTITY_CATEGORY_MAP.get(definition.get("entity_category") or "")' in source
+            assert "self._attr_entity_category" in source
+            _ = tree  # parsed cleanly
+
+    def test_unavailable_reason_attribute_only_when_unavailable(self) -> None:
+        for name in ("sensor", "binary_sensor"):
+            source = (PACKAGE_DIR / f"{name}.py").read_text(encoding="utf-8")
+            marker = 'attributes["unavailable_reason"]'
+            assert marker in source, name
+            index = source.index(marker)
+            window = source[max(0, index - 260):index]
+            assert "if not self.available:" in window, name
+
+    def test_golden_unique_ids_are_unchanged(self) -> None:
+        sensor = (PACKAGE_DIR / "sensor.py").read_text(encoding="utf-8")
+        binary = (PACKAGE_DIR / "binary_sensor.py").read_text(encoding="utf-8")
+        assert 'self._attr_unique_id = f"{entry.entry_id}_global_{key}"' in sensor
+        assert 'self._attr_unique_id = f"{entry.entry_id}_{device_id}_{key}"' in sensor
+        assert 'self._attr_unique_id = f"{entry.entry_id}_group_{group_id}_power"' in sensor
+        assert 'self._attr_unique_id = f"{entry.entry_id}_global_{key}"' in binary
+        assert 'self._attr_unique_id = f"{entry.entry_id}_{device_id}_{key}"' in binary
+
+
 class TestAt17HASide:
     """AT-17 HA half: a missing/silent reader yields an unknown state, not 0 W."""
 
