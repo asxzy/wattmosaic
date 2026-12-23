@@ -963,6 +963,13 @@ pre.code {
 .toast strong { display: block; margin-bottom: 2px; }
 .toast .sub { color: var(--text-dim); font-size: 12.5px; }
 
+/* Debug trace (P1-5/P2-2): keep the "Selected" badge clear of the group id and
+   place the "Show 10 more" control at the right edge of each capped list. */
+.debug-group-cell { white-space: nowrap; }
+.debug-group-cell .badge { margin-left: 6px; }
+.debug-paged-more { display: flex; justify-content: flex-end; margin-top: 8px; }
+.debug-paged-more:empty { display: none; }
+
 .noscript { padding: 24px; color: var(--bad); }
 
 /* --- 10. responsive / motion / print ------------------------------------- */
