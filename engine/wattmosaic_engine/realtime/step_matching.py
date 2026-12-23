@@ -129,7 +129,11 @@ class StepMatcher:
         self._claims: dict[str, str] = {}
         self._aliases: dict[str, str] = {}
         self._journal_keys: set[str] = set()
-        self._ambiguous: set[str] = set()
+        #: evidence id -> group ids that marked it ambiguous.  Ambiguity is
+        #: scoped to the groups that actually contended for the step, so a
+        #: group that is evicted releases its own ambiguity instead of
+        #: poisoning unrelated future groups forever.
+        self._ambiguous: dict[str, set[str]] = {}
 
     # -- window ------------------------------------------------------------ #
     def cadence_for(self, reader: str) -> ResolvedCadence:
@@ -238,15 +242,24 @@ class StepMatcher:
         return None if previous in (None, group_id) else previous
 
     def is_ambiguous(self, evidence_id: str) -> bool:
-        return self._canonical(evidence_id) in self._ambiguous
+        return bool(self._ambiguous.get(self._canonical(evidence_id)))
 
-    def mark_ambiguous(self, evidence_ids: Iterable[str]) -> None:
-        """Poison these steps: they are never attributed to a single group."""
+    def mark_ambiguous(
+        self, evidence_ids: Iterable[str], group_id: str | None = None
+    ) -> None:
+        """Mark these steps ambiguous for ``group_id`` (or globally if omitted).
+
+        A step contended by one group is ambiguous for that group and for any
+        later group that offers it while it is still marked; once every owner
+        releases it (eviction), the step is no longer poisoned.
+        """
+        owner = "*" if group_id is None else str(group_id)
         for evidence_id in evidence_ids:
-            self._ambiguous.add(self._canonical(str(evidence_id)))
+            key = self._canonical(str(evidence_id))
+            self._ambiguous.setdefault(key, set()).add(owner)
 
     def release(self, group_id: str) -> None:
-        """Forget every claim of ``group_id`` (a group that went away)."""
+        """Forget every claim and ambiguity of ``group_id`` (group went away)."""
         for evidence_id, owner in list(self._claims.items()):
             if owner == group_id:
                 del self._claims[evidence_id]
@@ -254,6 +267,10 @@ class StepMatcher:
         for alias, canonical in list(self._aliases.items()):
             if canonical not in self._claims:
                 del self._aliases[alias]
+        for evidence_id, owners in list(self._ambiguous.items()):
+            owners.discard(str(group_id))
+            if not owners:
+                del self._ambiguous[evidence_id]
 
     def claims(self) -> Mapping[str, str]:
         """A read-only view of ``evidence_id -> group_id`` (diagnostics/tests)."""
