@@ -40,6 +40,7 @@ from .entity_values import (
     global_values,
     resolve_binding_target,
 )
+from .flow_logic import readable_device_name
 from .hub_device import via_device_for_entry
 from .util import as_float, energy_entity_available, published_energy, utcnow
 
@@ -310,7 +311,7 @@ class WattMosaicDeviceSensor(_WattMosaicBase, RestoreEntity):
         if definition.get("suggested_display_precision") is not None:
             self._attr_suggested_display_precision = definition["suggested_display_precision"]
 
-        name = coordinator.device_names.get(device_id) or device_id
+        name = coordinator.device_names.get(device_id) or readable_device_name(device_id)
         self._device_identifier = (DOMAIN, f"{entry.entry_id}_{device_id}")
         # Always register on the WattMosaic-owned device first.  The entity ID is
         # derived from the device an entity is created on, so it must come from a

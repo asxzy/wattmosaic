@@ -1370,6 +1370,65 @@ class TestDeviceListConfiguration:
         )
         assert "configuration" not in devices[0]
 
+    def test_accepts_v3_estimate_with_display_name(self) -> None:
+        """``GET /devices`` is ``DeviceEstimate[]``; ``display_name`` names it."""
+        devices = flow.normalise_device_list(
+            [
+                {
+                    "subject_kind": "physical_device",
+                    "subject_id": "pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf",
+                    "point_w": 0.0,
+                    "status": "measured",
+                    "display_name": "Plug",
+                }
+            ]
+        )
+        assert len(devices) == 1
+        assert devices[0]["device_id"] == "pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf"
+        assert devices[0]["name"] == "Plug"
+        # 0.0 W is a real estimate, not absent: has_power must be True.
+        assert devices[0]["has_power"] is True
+
+    def test_accepts_v3_estimate_without_label(self) -> None:
+        devices = flow.normalise_device_list(
+            [
+                {
+                    "subject_kind": "device",
+                    "subject_id": "pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf",
+                    "point_w": None,
+                    "status": "unknown",
+                }
+            ]
+        )
+        assert len(devices) == 1
+        assert devices[0]["device_id"] == "pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf"
+        assert devices[0]["name"]
+        assert devices[0]["name"] != devices[0]["device_id"]
+        assert devices[0]["has_power"] is False
+        assert "configuration" not in devices[0]
+
+    def test_accepts_v3_estimate_with_label(self) -> None:
+        devices = flow.normalise_device_list(
+            [
+                {
+                    "subject_kind": "device",
+                    "subject_id": "pd_main_toilet",
+                    "point_w": 12.5,
+                    "label": "Master Ensuite Bathroom Toilet Pot Lights",
+                }
+            ]
+        )
+        assert devices[0]["name"] == "Master Ensuite Bathroom Toilet Pot Lights"
+        assert devices[0]["has_power"] is True
+
+    def test_readable_fallback_never_returns_the_raw_id(self) -> None:
+        assert flow.readable_device_name("plug_2b1a8126a74b6d8e4baab1d4ac93c8bf") == "Plug 2b1a"
+        assert flow.readable_device_name("pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf") == "Load 2b1a"
+        assert flow.readable_device_name("dev_auto_9c1f00aa") == "Load 9c1f"
+        assert flow.readable_device_name("living_room_lamp") == "Living Room Lamp"
+        raw = "pd_from_ha_ffffffffffffffffffffffffffffffff"
+        assert raw not in flow.readable_device_name(raw)
+
 
 class TestEnergyEntityChoice:
     """The wizard's per-device energy choice is local, never an engine field."""
