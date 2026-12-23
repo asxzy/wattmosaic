@@ -9,7 +9,7 @@ import { slots } from './slots.js';
 import { SOURCE_SWATCH, ago, badge, card, duration, el, emptyState, get, kv, label, notice, num, percent, render, setConnection, setFooter, sourceTone, statCard, state, statusBadge, tierBadge, titleCase, toneFor, watts } from './core.js';
 import { cellView } from './matrix-model.js';
 import { deviceEntries, deviceEstimate, deviceLabelMap, readerLabelMap } from './labels.js';
-import { renderStatusBanner, statusBanner } from './reasons.js';
+import { absentReason, renderStatusBanner, statusBanner } from './reasons.js';
 
 /* ====================================================================== *
  *  U2 — v3 overview model (pure, node-testable).
@@ -187,8 +187,14 @@ function _numberRow(item) {
     class: 'v3-number-row',
     dataset: { status: String(item.status_text).toLowerCase().replace(/\s+/g, '_') },
   };
+  const idNode = item.raw_id && String(item.raw_id) !== String(item.id)
+    ? el('span', { class: 'v3-number-id' }, [
+        item.id,
+        el('span', { class: 'raw-id' }, String(item.raw_id)),
+      ])
+    : el('span', { class: 'v3-number-id' }, item.id);
   return el('div', attrs, [
-    el('span', { class: 'v3-number-id' }, item.id),
+    idNode,
     el('strong', { class: 'v3-number-value' }, item.value === '—' ? '—' : item.value),
     badge(item.status_text, item.status_text === 'Unknown' ? 'mute' : 'info'),
     badge(label(item.identifiability), 'warn'),
@@ -223,10 +229,10 @@ function matrixSummaryCard(model, { fromMatrix = true } = {}) {
   ], { foot });
 }
 
-function _numberCard(title, items, foot) {
+function _numberCard(title, items, foot, emptyText = 'No values published for this cycle.') {
   const list = Array.isArray(items) ? items : [];
   return card(title, list.length ? list.map(_numberRow) : [
-    el('p', { class: 'stat-hint' }, 'None published for this cycle.'),
+    el('p', { class: 'stat-hint' }, emptyText),
   ], { foot });
 }
 
@@ -408,24 +414,28 @@ async function renderOverview(root, signal) {
     root.append(_numberCard(
       'Group estimates',
       model.groups,
-      'A group is observable only as its SUM. Members show "—", never a per-device watt.'
+      'A group is observable only as its SUM. Members show "—", never a per-device watt.',
+      'No groups yet — groups appear when loads share a circuit'
     ));
     root.append(_numberCard(
       'Residual by reader',
       model.readers.map((r) => ({
         id: displayReader(r.reader_id, maps),
+        raw_id: _absent(r.reader_id) ? null : String(r.reader_id),
         value: _absent(r.residual_w) ? '—' : watts(r.residual_w),
         status_text: 'Reader residual',
         identifiability: 'identifiable',
         bounds: null,
         provenance_drill: r.drill,
       })),
-      'Residual is a signed measurement of what a reader could not attribute — never a device.'
+      'Residual is a signed measurement of what a reader could not attribute — never a device.',
+      'No reader residuals published for this cycle.'
     ));
     root.append(_numberCard(
       'Unknown loads',
       model.unknown,
-      'An unknown load carries a provisional status and bounds; it is never shown as a confirmed measured device.'
+      'An unknown load carries a provisional status and bounds; it is never shown as a confirmed measured device.',
+      'No unknown loads published for this cycle.'
     ));
   }
 }
@@ -716,7 +726,7 @@ function reconciliationBreakdown(recon, snapshot = null) {
         ? el('span', { class: 'legend-item' }, [
             el('span', { class: 'legend-swatch', style: 'background:var(--mute)' }),
             el('span', {}, 'Unknown'),
-            el('span', { class: 'val' }, UNKNOWN_NOT_KNOWN),
+            el('span', { class: 'val', dataset: { reason: absentReason('matrix', { unknown_model: true }) } }, UNKNOWN_NOT_KNOWN),
           ])
         : null,
     ].filter(Boolean)
@@ -858,12 +868,15 @@ function deviceMiniRow(device, result, maps = null) {
   const source = adapted.source;
   const id = adapted.id;
   const name = displayName(adapted, maps);
+  const rawId = _absent(id) ? '' : String(id);
+  const showRaw = Boolean(rawId) && name !== rawId;
   return el('a', { class: 'device-mini', href: `#/device/${encodeURIComponent(id)}` }, [
     el('div', { class: 'who' }, [
       el('div', { class: 'nm' }, name),
       el('div', { class: 'sub' }, [
         badge(label(source), sourceTone(source)),
         tierBadge(adapted.confidence_tier),
+        showRaw ? el('span', { class: 'raw-id' }, rawId) : null,
       ]),
     ]),
     el('div', { class: 'bar' }, [

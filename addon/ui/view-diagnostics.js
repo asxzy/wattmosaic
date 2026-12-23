@@ -92,8 +92,10 @@ async function renderDiagnostics(root, signal) {
   // Additive B4-UIb: suspected changes (from the status audit bundle and the
   // diagnostics event log) and the event evidence list (the event log).
   // All fields come from the payloads above.
-  root.append(suspectedChangesCard(status, report));
-  root.append(eventEvidenceCard(report, null));
+  const suspected = suspectedChangesCard(status, report);
+  if (suspected) root.append(suspected);
+  const evidence = eventEvidenceCard(report, null);
+  if (evidence) root.append(evidence);
 
   root.append(
     detailsPanel('Configuration (redacted)', [

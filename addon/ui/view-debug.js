@@ -13,6 +13,7 @@
 
 import { badge, card, clear, clock, describeError, el, emptyState, get, kv, label, notice, notify, num, rawCaptureText, render, state, statusBadge, watts } from './core.js';
 import { buildLabelMaps, displayLabel, labelCounts } from './labels.js';
+import { renderStatusBanner, statusBanner } from './reasons.js';
 
 //: Selected event group id.  Module-level so a manual refresh (render()) keeps
 //: the group the operator is tracing; it is cleared only when that group is
@@ -979,6 +980,8 @@ async function renderDebug(root, signal) {
   const labels = (matrix || endpoints) ? buildLabelMaps(matrix, endpoints) : null;
   const model = debugTraceModel({ events, detail, samples, runtime, health, labels });
   root.append(debugPageHead());
+  const banner = renderStatusBanner(statusBanner(health, null, null, null, null));
+  if (banner) root.append(banner);
   root.append(debugChainCard(model));
   root.append(debugEventGroupsCard(model));
   if (model.hasDetail) {

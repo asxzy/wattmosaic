@@ -177,8 +177,14 @@ async function renderTopology(root, signal) {
   // already fetched for this view (/topology/v3 and /status).  They are shown
   // only when they actually carry data (P1-5): an empty version table or a
   // stack of "No suspected changes" cards just buries the hierarchy.
-  if (topologyHasVersionData(topology)) root.append(versionHistoryCard(topology, null, null));
-  if (topologyHasSuspectedChanges(status)) root.append(suspectedChangesCard(status, null));
+  if (topologyHasVersionData(topology)) {
+    const versionCard = versionHistoryCard(topology, null, null);
+    if (versionCard) root.append(versionCard);
+  }
+  if (topologyHasSuspectedChanges(status)) {
+    const suspected = suspectedChangesCard(status, null);
+    if (suspected) root.append(suspected);
+  }
 
   // Placement discovery renders into its own slot; it is only populated when
   // the user asks for it (or when a previous answer is cached in state).
