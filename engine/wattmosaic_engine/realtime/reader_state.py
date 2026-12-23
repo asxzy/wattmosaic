@@ -26,6 +26,18 @@ Persistence is a caller concern via :meth:`ReaderStateStore.snapshot_state` and
 :meth:`ReaderStateStore.restore_state` (and the repository methods added to
 ``storage/repositories/samples.py`` by this task).
 
+The runtime is that caller: it writes the blob every ``persist_interval_s`` (and
+on clean shutdown) and restores it at start, so a restart resumes the baseline,
+σ and the ring instead of relearning them.  With ``raw_capture_days: 0`` (the
+production default, ADR-0042) there is no ``ct_samples`` history to seed from, so
+this blob is the *only* restart evidence; the blind window it removes is
+recorded in ADR-0048.
+
+``samples_seen`` counts forward observations (samples that advanced the reader's
+newest observation), never the bounded ring length and never a re-offered
+backfill: it is what the detector's σ warm-up gate is primed with, and it must
+not grow when the same history is offered twice.
+
 Production code here never imports ``runtime.fakes``.
 """
 
@@ -79,7 +91,14 @@ _NOISE_RECOMPUTE_EVERY = 64
 # ones use a deterministic strided subsample (MAD error < 0.5 % in practice).
 _NOISE_MAD_MAX_SAMPLES = 256
 _SNAPSHOT_MAGIC = b"RSTM"
-_SNAPSHOT_VERSION = 1
+#: Bumped when the payload changes shape in a way an older reader would
+#: misread.  Version 2 adds the per-reader ``samples_seen`` counter (the σ
+#: warm-up evidence) and stops persisting config: the restoring store's own
+#: policy always wins, so a blob written by a differently configured engine
+#: cannot silently change it.  An older blob is rejected by
+#: :meth:`ReaderStateStore.restore_state` and the engine simply warms up
+#: normally, exactly like a missing blob.
+_SNAPSHOT_VERSION = 2
 
 _NON_EVIDENCE_FLAGS = frozenset(
     {
@@ -188,6 +207,7 @@ class _ReaderRing:
         "_intervals",
         "_interval_median",
         "_cadence_default",
+        "_samples_seen",
     )
 
     def __init__(
@@ -232,6 +252,11 @@ class _ReaderRing:
         self._intervals: list[float] = []  # sorted positive received-time gaps
         self._interval_median: float | None = None
         self._cadence_default: float = clamp_cadence(DEFAULT_CADENCE_S)
+        # Forward observations that advanced the newest observed time.  This is
+        # what P3's σ warm-up gate is primed with: it must reflect how much real
+        # history a reader has, not the bounded ring length, and a re-offered
+        # backfill (a restart replaying stored readings) must not inflate it.
+        self._samples_seen: int = 0
 
     # -- insertion --------------------------------------------------------- #
     def add(self, reading: ReaderMeasurement, *, now: datetime | None) -> AddResult:
@@ -290,6 +315,7 @@ class _ReaderRing:
             self._times.pop(0)
         self._refresh_interval_median()
         self.last_sequence = max(self.last_sequence, reading.sequence)
+        self._samples_seen += 1
         self._advance(at, reading, now)
         return AddResult(False, self.reader_id, at, accepted)
 
@@ -736,6 +762,18 @@ class ReaderStateStore:
             ring = self._rings.get(reader)
             return None if ring is None else ring.cadence()
 
+    def samples_seen(self, reader: str) -> int:
+        """Forward observations this reader has produced (its σ warm-up count).
+
+        Distinct from ``len(window(...))``: the ring is bounded by age and count,
+        so a reader with hours of history holds only a few dozen samples.  A
+        re-offered backfill (a restart replaying the same stored readings) does
+        not advance the newest observed time and therefore does not count twice.
+        """
+        with self._lock:
+            ring = self._rings.get(reader)
+            return 0 if ring is None else ring._samples_seen
+
     # -- baseline control (P3) --------------------------------------------- #
     def freeze_baseline(self, reader: str, until: datetime) -> None:
         """Freeze ``reader``'s baseline until ``until`` (SUSPECT / settling).
@@ -769,21 +807,22 @@ class ReaderStateStore:
 
     # -- persistence ------------------------------------------------------- #
     def snapshot_state(self) -> bytes:
-        """Serialize all hidden state into a deterministic blob (HB §15)."""
+        """Serialize all hidden state into a deterministic blob (HB §15).
+
+        Bounded by construction: the ring is capped by age and count and there
+        is no history-proportional field, so the blob is a few KB per reader no
+        matter how long the engine has been running.  Configuration is not
+        written: the restoring store's own policy always wins (see
+        :meth:`restore_state`).
+        """
         with self._lock:
             payload: dict[str, Any] = {
                 "version": _SNAPSHOT_VERSION,
-                "config": {
-                    "stale_after_s": self.stale_after_s,
-                    "missing_after_s": self.missing_after_s,
-                    "sigma_min_w": self.sigma_min_w,
-                    "baseline_tau_s": self.baseline_tau_s,
-                    "ring_min_s": self.ring_min_s,
-                    "ring_min_samples": self.ring_min_samples,
-                    "persist_interval_s": self.persist_interval_s,
-                },
                 "last_persist_at": _iso(self._last_persist_at),
-                "readers": [_encode_state(ring.state()) for ring in self._rings.values()],
+                "readers": [
+                    _encode_state(ring.state(), samples_seen=ring._samples_seen)
+                    for ring in self._rings.values()
+                ],
             }
         raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
         header = struct.pack(">4sBB", _SNAPSHOT_MAGIC, _SNAPSHOT_VERSION, 0)
@@ -793,8 +832,62 @@ class ReaderStateStore:
         """Restore hidden state from a :meth:`snapshot_state` blob.
 
         Unknown/corrupt blobs are rejected with ``ValueError`` rather than
-        silently producing a store full of zeros.
+        silently producing a store full of zeros.  The store's own *live*
+        configuration (hold policy, σ floor, τ, ring size) always wins: a blob
+        written by an engine configured differently must not quietly change the
+        policy of the engine restoring it.
         """
+        payload = self._decode_payload(blob)
+        with self._lock:
+            for encoded in payload.get("readers", ()):
+                reader_id = str(encoded.get("reader_id"))
+                self._rings[reader_id] = _decode_state(encoded, template=self._make_ring(reader_id))
+            self._last_persist_at = _parse_dt(payload.get("last_persist_at"))
+
+    def restore_readers(
+        self,
+        blob: bytes,
+        readers: Iterable[str],
+        *,
+        now: datetime,
+        max_age_s: float,
+    ) -> tuple[str, ...]:
+        """Restore only ``readers`` from ``blob``, when their state is current.
+
+        Returns the ids actually restored.  A reader whose newest observation is
+        older than ``max_age_s`` at ``now`` is *not* restored: handing P3 a level
+        from an outage that long would make the first live sample look like a
+        step, which is exactly what the warm start's ``_WARM_START_WINDOW_S``
+        refuses for stored readings.  Readers the blob does not name, and
+        readers named in ``readers`` but absent from the blob, are left alone.
+        Raises ``ValueError`` for a corrupt or unsupported blob; the runtime logs
+        that and lets every reader warm up normally.
+
+        The blob is decoded once, so restoring N readers costs one parse.
+        """
+        payload = self._decode_payload(blob)
+        instant = _aware(now)
+        window = float(max_age_s)
+        wanted = set(readers)
+        restored: list[str] = []
+        with self._lock:
+            for encoded in payload.get("readers", ()):
+                reader_id = str(encoded.get("reader_id"))
+                if reader_id not in wanted:
+                    continue
+                ring = _decode_state(encoded, template=self._make_ring(reader_id))
+                newest = ring.observed_at or ring.last_confirmed_at
+                if newest is None:
+                    continue
+                if (instant - _aware(newest)).total_seconds() > window:
+                    continue
+                self._rings[reader_id] = ring
+                restored.append(reader_id)
+        return tuple(restored)
+
+    @staticmethod
+    def _decode_payload(blob: bytes) -> dict[str, Any]:
+        """Validate the header/checksum and return the JSON payload."""
         if len(blob) < 10:
             raise ValueError("reader-state blob is truncated")
         magic, version, flags = struct.unpack(">4sBB", blob[:6])
@@ -805,33 +898,9 @@ class ReaderStateStore:
         if zlib.crc32(raw) & 0xFFFFFFFF != crc:
             raise ValueError("reader-state blob failed its checksum")
         payload = json.loads(raw.decode("utf-8"))
-        config = payload.get("config", {})
-        restored = ReaderStateStore(
-            stale_after_s=config.get("stale_after_s", self.stale_after_s),
-            missing_after_s=config.get("missing_after_s", self.missing_after_s),
-            sigma_min_w=config.get("sigma_min_w", self.sigma_min_w),
-            baseline_tau_s=config.get("baseline_tau_s", self.baseline_tau_s),
-            ring_min_s=config.get("ring_min_s", self.ring_min_s),
-            ring_min_samples=config.get("ring_min_samples", self.ring_min_samples),
-            persist_interval_s=config.get("persist_interval_s", self.persist_interval_s),
-            resolution_w_by_reader=self._resolution_w_by_reader,
-        )
-        for encoded in payload.get("readers", ()):
-            ring = _decode_state(encoded)
-            restored._rings[ring.reader_id] = ring
-        restored._last_persist_at = _parse_dt(payload.get("last_persist_at"))
-        # Swap all state atomically; callbacks are wiring, not hidden state, so
-        # they intentionally survive a restore.
-        with self._lock:
-            self.stale_after_s = restored.stale_after_s
-            self.missing_after_s = restored.missing_after_s
-            self.sigma_min_w = restored.sigma_min_w
-            self.baseline_tau_s = restored.baseline_tau_s
-            self.ring_min_s = restored.ring_min_s
-            self.ring_min_samples = restored.ring_min_samples
-            self.persist_interval_s = restored.persist_interval_s
-            self._rings = restored._rings
-            self._last_persist_at = restored._last_persist_at
+        if not isinstance(payload, dict):
+            raise ValueError("reader-state payload is not an object")
+        return payload
 
     def should_persist(self, at: datetime) -> bool:
         """Whether the 10-minute persistence deadline has elapsed at ``at``."""
@@ -862,7 +931,7 @@ class ReaderStateStore:
             return sum(ring.prune(instant) for ring in self._rings.values())
 
 
-def _encode_state(state: ReaderState) -> dict[str, Any]:
+def _encode_state(state: ReaderState, *, samples_seen: int) -> dict[str, Any]:
     return {
         "reader_id": state.reader_id,
         "samples": [
@@ -886,14 +955,19 @@ def _encode_state(state: ReaderState) -> dict[str, Any]:
         "frozen": state.frozen,
         "last_sequence": state.last_sequence,
         "last_baseline_at": _iso(state.last_baseline_at),
+        "samples_seen": int(samples_seen),
     }
 
 
-def _decode_state(data: dict[str, Any]) -> _ReaderRing:
-    ring = _ReaderRing(
-        data["reader_id"],
-        max_samples=DEFAULT_RING_MIN_SAMPLES,
-        max_age_s=DEFAULT_RING_MIN_S,
+def _decode_state(data: dict[str, Any], *, template: _ReaderRing | None = None) -> _ReaderRing:
+    ring = (
+        template
+        if template is not None
+        else _ReaderRing(
+            data["reader_id"],
+            max_samples=DEFAULT_RING_MIN_SAMPLES,
+            max_age_s=DEFAULT_RING_MIN_S,
+        )
     )
     for item in data.get("samples", ()):
         ring.samples.append(
@@ -912,11 +986,22 @@ def _decode_state(data: dict[str, Any]) -> _ReaderRing:
     ring.held_since = _parse_dt(data.get("held_since"))
     ring.last_confirmed_at = _parse_dt(data.get("last_confirmed_at"))
     ring.baseline_w = data.get("baseline_w")
-    ring.sigma_w = data.get("sigma_w")
     ring.resolution_w = data.get("resolution_w")
     ring.frozen_until = _parse_dt(data.get("frozen_until"))
     ring.frozen = bool(data.get("frozen", False))
     ring.last_sequence = int(data.get("last_sequence", -1))
     ring._last_baseline_at = _parse_dt(data.get("last_baseline_at"))
+    # The ring is bounded, so its length is a floor on the history, never the
+    # count itself.  Falling back to it keeps an older blob honest rather than
+    # claiming zero history.
+    ring._samples_seen = max(int(data.get("samples_seen", 0)), len(ring.samples))
+    # Rebuild the innovation sketch from the restored ring so the next sample
+    # differences against the right predecessor, then put the persisted σ back:
+    # it was measured over the live noise window and re-deriving it from a
+    # possibly trimmed ring could *under*-estimate it, which is what opens a
+    # false SUSPECT at the first live sample.
     ring._reindex_noise()
+    stored_sigma = data.get("sigma_w")
+    if stored_sigma is not None:
+        ring.sigma_w = max(float(stored_sigma), ring._sigma_min_w)
     return ring

@@ -2493,3 +2493,64 @@ lost evidence before. Existing DEC-17 wording stays in earlier ADR bodies as
 the historical record; this ADR amends it.
 
 ---
+
+## ADR-0048 — P2 reader state survives a restart; it is the only restart evidence when raw capture is off
+
+**Status:** Accepted · 2026-12-22 · Related ADR-0042 (raw capture off by default), ADR-0033/DEC-37 (long work off the loop), HB §15
+
+**Context.** ADR-0042 made `raw_capture_days: 0` the production default: the
+engine no longer keeps a `ct_samples` copy of what HA's recorder already holds.
+The restart path still assumed that copy existed. `_warm_start_readers()` seeded
+P2 from `samples_repo.recent_readings()` and primed P3 with the number of rows it
+found, so with raw capture off it found **zero** rows, primed nothing, and P3 sat
+in its `sigma_warmup_samples` (64) gate. At HA's observed ~18 s CT cadence that is
+~19 minutes in which no step can be detected, on every restart.
+
+P2 already owned a checksummed snapshot (`ReaderStateStore.snapshot_state()` /
+`restore_state()`) and `SamplesRepository.put_reader_state()` /
+`get_reader_state()` had a home for it (`engine_state.reader_state_v1`), but the
+runtime called neither. On the live install this was not theoretical: a
+basement-light toggle at 14:00:28Z landed inside the blind window that followed a
+restart.
+
+**Decision.** P2's state is persisted and restored by the runtime (HB §15).
+
+1. **Persist periodically, off the fast path.** The maintenance tick submits
+   `_persist_reader_state` to the single background executor (ADR-0033/DEC-37);
+   P2's own `should_persist()`/`mark_persisted()` 10-minute deadline gates the
+   write, so a 60 s tick costs one attribute read when it is not due. The O(1)
+   fast loop (`on_reading`) never writes.
+2. **Persist on clean shutdown**, forced past the deadline and after every sample
+   is ingested, so a restart resumes from the newest state rather than from up to
+   10 minutes before it. It is one bounded write, like the structural memory on
+   the line above it.
+3. **Restore at start, per reader, after the disabled-sensor reconcile** and
+   *before* the `ct_samples` warm start. Only readers that are still configured,
+   enabled and not configured off are restored, and only when their newest
+   observation is younger than `_RESTORE_WINDOW_S` (1 800 s — the same horizon
+   the `ct_samples` warm start uses, for the same reason: a level from a longer
+   outage would make the first live sample look like a step). A missing, corrupt,
+   truncated or wrong-version blob is ignored and the reader warms up normally —
+   never an error at startup.
+4. **The σ warm-up count travels with the state.** `samples_seen` counts forward
+   observations that advanced the reader's newest observation, never the bounded
+   ring length and never a re-offered backfill, so restoring state and then
+   re-offering the same `ct_samples` rows does not double count. It is what
+   `ChangeDetector.prime()` is given.
+5. **The blob stays tiny and bounded.** The ring is capped by age and count and
+   no field is proportional to history, so the write is a few KB per reader no
+   matter how long the engine has run (a 5 000-sample run adds < 1 KB).
+6. **The restoring engine's own policy wins.** The snapshot no longer carries
+   `config` (`_SNAPSHOT_VERSION` 2): a blob written by a differently configured
+   engine cannot silently change the hold policy, σ floor, τ or ring bounds of
+   the engine restoring it. An older blob is rejected cleanly.
+
+**Consequences.** A restart resumes detection in seconds instead of ~19 minutes,
+without turning raw capture on and without making `ct_samples` required
+(ADR-0042 stands). One short transaction every 10 minutes plus one at shutdown
+buys it. A blob older than 30 minutes — an outage long enough that the house may
+have changed — is deliberately ignored, so the detector warms up honestly rather
+than mis-measuring the first live sample against a stale level. No schema change:
+the blob lives in the existing `engine_state` key/value table.
+
+---

@@ -20,6 +20,7 @@ from __future__ import annotations
 import math
 import random
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from wattmosaic_engine.contracts import (
@@ -341,6 +342,156 @@ def test_restore_rejects_corrupt_blob() -> None:
     blob[-1] ^= 0xFF
     with pytest.raises(ValueError):
         ReaderStateStore().restore_state(bytes(blob))
+
+
+def test_snapshot_version_is_rejected_when_it_differs() -> None:
+    """A blob from a future/older engine is refused, never half-applied."""
+    store = ReaderStateStore()
+    feed(store, "ct_a", [100.0, 101.0, 102.0])
+    blob = bytearray(store.snapshot_state())
+    blob[4] = 99  # header: magic(4) + version(1) + flags(1) + crc(4) + payload
+    target = ReaderStateStore()
+    with pytest.raises(ValueError):
+        target.restore_state(bytes(blob))
+    assert target.readers() == ()
+
+
+# --------------------------------------------------------------------------- #
+# samples_seen — the σ warm-up count
+# --------------------------------------------------------------------------- #
+
+
+def test_samples_seen_counts_forward_samples_not_the_bounded_ring() -> None:
+    store = ReaderStateStore()
+    feed(store, "ct_a", [100.0] * 200)
+    assert store.samples_seen("ct_a") == 200
+    assert len(store.window("ct_a", T0, T0 + timedelta(days=1))) < 200
+
+
+def test_a_replayed_backfill_does_not_double_count() -> None:
+    """The same history offered twice (a restart replay) is one history."""
+    store = ReaderStateStore()
+    feed(store, "ct_a", [100.0, 101.0, 102.0, 103.0])
+    assert store.samples_seen("ct_a") == 4
+    feed(store, "ct_a", [100.0, 101.0, 102.0, 103.0])
+    assert store.samples_seen("ct_a") == 4
+
+
+def test_samples_seen_survives_a_snapshot_restore() -> None:
+    store = ReaderStateStore()
+    feed(store, "ct_a", [100.0] * 120)
+    restored = ReaderStateStore()
+    restored.restore_state(store.snapshot_state())
+    assert restored.samples_seen("ct_a") == 120
+
+
+def test_forget_drops_only_the_named_readers() -> None:
+    """Restoring a subset leaves every other reader exactly as it was."""
+    store = ReaderStateStore()
+    feed(store, "ct_a", [100.0, 101.0])
+    feed(store, "ct_b", [200.0, 201.0])
+    target = ReaderStateStore()
+    restored = target.restore_readers(
+        store.snapshot_state(), ["ct_a", "ct_missing"], now=T0, max_age_s=1800.0
+    )
+    assert restored == ("ct_a",)
+    assert target.readers() == ("ct_a",)
+    assert target.baseline("ct_b") is None
+
+
+# --------------------------------------------------------------------------- #
+# restore_readers — per-reader, staleness-bounded restore
+# --------------------------------------------------------------------------- #
+
+
+def test_restore_readers_restores_one_reader_and_leaves_the_others() -> None:
+    store = ReaderStateStore()
+    feed(store, "ct_a", [100.0] * 20)
+    feed(store, "ct_b", [200.0] * 20)
+    blob = store.snapshot_state()
+
+    target = ReaderStateStore()
+    restored = target.restore_readers(
+        blob, ["ct_a"], now=T0 + timedelta(seconds=20 * CADENCE_S), max_age_s=600.0
+    )
+    assert restored == ("ct_a",)
+    assert target.readers() == ("ct_a",)
+    assert target.samples_seen("ct_a") == 20
+    assert target.baseline("ct_b") is None
+
+
+def test_restore_readers_refuses_a_stale_level() -> None:
+    """A level older than the window would make the first live sample a step."""
+    store = ReaderStateStore()
+    feed(store, "ct_a", [100.0] * 20)
+    blob = store.snapshot_state()
+    newest = T0 + timedelta(seconds=19 * CADENCE_S)
+
+    target = ReaderStateStore()
+    assert (
+        target.restore_readers(blob, ["ct_a"], now=newest + timedelta(hours=3), max_age_s=1800.0) == ()
+    )
+    assert target.readers() == ()
+
+
+def test_restore_readers_ignores_a_reader_the_blob_does_not_name() -> None:
+    store = ReaderStateStore()
+    feed(store, "ct_a", [100.0] * 20)
+    target = ReaderStateStore()
+    assert target.restore_readers(store.snapshot_state(), ["ct_zz"], now=T0, max_age_s=1800.0) == ()
+    assert target.readers() == ()
+
+
+def test_restore_keeps_the_live_configuration_not_the_writer_s() -> None:
+    """A blob written with another policy must not change this store's policy."""
+    writer = ReaderStateStore(stale_after_s=5.0, sigma_min_w=9.0, baseline_tau_s=1.0)
+    feed(writer, "ct_a", [100.0] * 20)
+
+    reader = ReaderStateStore(stale_after_s=120.0, sigma_min_w=1.0, baseline_tau_s=1800.0)
+    reader.restore_state(writer.snapshot_state())
+    assert reader.stale_after_s == 120.0
+    assert reader.sigma_min_w == 1.0
+    assert reader.baseline_tau_s == 1800.0
+    ring = reader.reader_state("ct_a")
+    assert ring is not None
+    assert ring.sigma_w >= 1.0
+
+
+def _retamper(blob: bytes, **fields: Any) -> bytes:
+    """Rewrite one reader's stored fields and re-seal the checksum."""
+    import json
+    import struct
+    import zlib
+
+    payload = json.loads(blob[10:].decode("utf-8"))
+    payload["readers"][0].update(fields)
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    header = struct.pack(">4sBB", b"RSTM", payload["version"], 0)
+    return header + struct.pack(">I", zlib.crc32(raw) & 0xFFFFFFFF) + raw
+
+
+def test_a_restored_sigma_is_never_below_the_floor() -> None:
+    """A stored σ under the floor would make every sample look like a step."""
+    store = ReaderStateStore(sigma_min_w=1.0)
+    feed(store, "ct_a", [100.0] * 20)
+    blob = _retamper(store.snapshot_state(), sigma_w=0.0)
+
+    restored = ReaderStateStore(sigma_min_w=1.0)
+    restored.restore_state(blob)
+    assert restored.sigma("ct_a") == pytest.approx(1.0)
+
+
+def test_a_restored_sigma_is_trusted_over_the_trimmed_ring() -> None:
+    """σ was measured over the live window; re-deriving it from the ring can
+    under-estimate it and open a false SUSPECT at the first live sample."""
+    store = ReaderStateStore()
+    feed(store, "ct_a", [100.0 + (0.5 if i % 2 else -0.5) for i in range(200)])
+    live_sigma = store.sigma("ct_a")
+    assert live_sigma is not None
+
+    restored = ReaderStateStore()
+    restored.restore_state(store.snapshot_state())
+    assert restored.sigma("ct_a") == pytest.approx(live_sigma)
 
 
 # --------------------------------------------------------------------------- #

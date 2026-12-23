@@ -1,5 +1,42 @@
 # Release Notes
 
+## Unreleased — a restart resumes step detection instead of relearning noise
+
+With the production default `raw_capture_days: 0` (ADR-0042) there is no
+`ct_samples` history, and the restart path only ever seeded P2 from that history.
+So after every restart it seeded nothing, primed nothing, and P3 sat in its
+`sigma_warmup_samples` (64) gate — ~19 minutes at HA's observed ~18 s CT cadence
+in which no step could be detected. A basement-light toggle on the live install
+landed inside exactly that blind window.
+
+P2 already had a checksummed snapshot and a place to keep it
+(`engine_state.reader_state_v1`); the runtime now uses both (ADR-0048):
+
+- **Periodic, off the fast path.** The maintenance tick hands
+  `_persist_reader_state` to the single background executor and P2's own
+  10-minute `should_persist()` deadline gates the write, so a 60 s tick costs one
+  attribute read when it is not due and `on_reading` never writes. The blob is a
+  few KB per reader and does not grow with history.
+- **On clean shutdown**, forced past the deadline and after the last samples are
+  ingested, so a restart resumes from the newest state rather than from up to ten
+  minutes before it.
+- **Restored at start, per reader**, after the disabled-sensor reconcile and
+  before the `ct_samples` warm start. Only configured, enabled, not-configured-off
+  readers are restored, and only when their newest sample is younger than 30
+  minutes (the same horizon the warm start uses: a level from a longer outage
+  would make the first live sample look like a step). A missing, corrupt or
+  older-format blob is ignored and every reader warms up normally.
+- **`samples_seen`** counts forward observations that advanced the reader's
+  newest observation — never the bounded ring length, never a re-offered
+  backfill — so restoring state and then replaying the same `ct_samples` rows
+  does not double count the detector's warm-up.
+
+The snapshot no longer carries its writer's `config` (`_SNAPSHOT_VERSION` 2), so
+a blob written by a differently configured engine cannot silently change the
+restoring engine's hold policy, σ floor, τ or ring bounds; an older blob is
+rejected cleanly and the reader warms up. No schema change and no new option:
+`raw_capture_days` stays off by default and `ct_samples` stays optional.
+
 ## Unreleased — the replay surface now replays real HA evidence
 
 Two defects in the audit replay path (`tools/audit/replay_capture.py`,
