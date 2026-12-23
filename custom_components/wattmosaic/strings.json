@@ -16,7 +16,13 @@
       },
       "hassio_confirm": {
         "title": "WattMosaic App found",
-        "description": "{app_name} announced itself to Home Assistant, so the connection details are already filled in.\n\nEngine URL: {url}\nCT channels reported: {channel_count}\n\nNothing is written to the engine until you confirm the connection. If the engine is not reachable, the usual connection error is shown and you can retry."
+        "description": "{app_name} announced itself to Home Assistant, so the connection details are already filled in.\n\nEngine URL: {url}\nCT channels reported: {channel_count}\n\nNothing is written to the engine until you confirm the connection. If the engine is not reachable, the usual connection error is shown and you can retry.\n\nIf the App has an API token configured, enter its token below (it is never shown again). Leave it empty if the engine has no token configured.",
+        "data": {
+          "api_token": "API token (optional)"
+        },
+        "data_description": {
+          "api_token": "Sent as the X-API-Token header. Required when the App has an API token configured; leave empty if the engine has no token configured."
+        }
       },
       "settings": {
         "title": "Polling and freshness",

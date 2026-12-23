@@ -138,6 +138,23 @@ def _connection_schema(defaults: dict[str, Any]) -> vol.Schema:
     )
 
 
+def _discovery_token_schema() -> vol.Schema:
+    """Optional token field for the discovery confirmation step.
+
+    Discovered Apps announce only host and port (ADR-0022), so the first probe
+    has no token.  An unprotected engine confirms with this field left empty;
+    a token-protected App accepts the token from its options here.  The field
+    is never pre-filled, so a rejected token is never echoed back.
+    """
+    return vol.Schema(
+        {
+            vol.Optional(CONF_API_TOKEN, default=""): TextSelector(
+                TextSelectorConfig(type=TextSelectorType.PASSWORD)
+            ),
+        }
+    )
+
+
 async def _probe_engine(
     hass: Any,
     base_url: str,
@@ -512,21 +529,45 @@ class WattMosaicConfigFlow(_EndpointWizard, ConfigFlow, domain=DOMAIN):
     async def async_step_hassio_confirm(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """One-click confirmation of a discovered engine."""
-        errors = getattr(self, "_probe_errors", {})
+        """Confirm a discovered engine, optionally supplying its API token.
+
+        A token-protected App answers the initial probe with 401; the token
+        field then lets the user finish the discovery flow instead of
+        abandoning it for the manual ``user`` step.  Empty input keeps a token
+        already accepted on this flow and means "no token" otherwise, matching
+        the manual connection step.  The token is never echoed back.
+        """
+        errors = dict(getattr(self, "_probe_errors", {}))
         if user_input is not None:
-            if not errors:
-                return await self.async_step_settings()
-            # Let the user retry the probe without leaving the discovery flow.
-            topology, errors = await _probe_engine(self.hass, self._base_url, None)
-            self._probe_errors = errors
-            self._probe_channels = int((topology or {}).get("endpoint_count") or 0)
-            if not errors:
-                return await self.async_step_hassio_confirm()
+            raw_token = user_input.get(CONF_API_TOKEN)
+            token_errors = validate_connection(self._base_url, raw_token)
+            if "api_token" in token_errors:
+                errors = token_errors
+            else:
+                token = (raw_token.strip() if isinstance(raw_token, str) else "") or (
+                    self._api_token
+                )
+                if not errors and token == self._api_token:
+                    # The initial probe already succeeded without a token.
+                    return await self.async_step_settings()
+                # Let the user retry the probe (with a token) without leaving
+                # the discovery flow.
+                topology, probe_errors = await _probe_engine(
+                    self.hass, self._base_url, token
+                )
+                self._probe_errors = probe_errors
+                self._probe_channels = int(
+                    (topology or {}).get("endpoint_count") or 0
+                )
+                if not probe_errors:
+                    self._api_token = token
+                    self._init_wizard()
+                    return await self.async_step_settings()
+                errors = probe_errors
 
         return self.async_show_form(
             step_id="hassio_confirm",
-            data_schema=vol.Schema({}),
+            data_schema=_discovery_token_schema(),
             errors=errors,
             description_placeholders={
                 "url": self._base_url,
