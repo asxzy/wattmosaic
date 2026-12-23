@@ -8,7 +8,7 @@ circuit CTs, single-subject endpoints (smart plugs and appliance energy monitors
 and Home Assistant device states — into per-device power estimates, with an
 explicit, honest treatment of what it cannot know.
 
-> **Status:** contract **3.0.0** — a real-time, topology-aware engine driven by
+> **Status:** contract **4.2.0** — a real-time, topology-aware engine driven by
 > measurement events rather than a fixed timer. It does **not** claim real-world
 > per-device accuracy; see [`docs/real_ha_validation.md`](docs/real_ha_validation.md).
 > The algorithm design and the breaking-change policy are specified in the
