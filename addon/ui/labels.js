@@ -1,0 +1,323 @@
+/* ==========================================================================
+   WattMosaic Engine panel — labels.js
+   --------------------------------------------------------------------------
+   Native ES module; relative imports only so the same file works at "/" and
+   under /api/hassio_ingress/<token>/.  No build step, no network beyond origin.
+
+   Human labels and one device-estimate adapter shared by the Overview, the
+   Devices list and the device detail.  The engine publishes ids, the Matrix
+   payload carries the readable row/column labels and the endpoint list carries
+   display names; this module is the single place that resolves one to the
+   other.  It imports no view module, so it cannot create an import cycle.
+   ========================================================================== */
+
+const _absent = (value) => value === null || value === undefined;
+
+function _treeNodes(nodes, out = []) {
+  if (!Array.isArray(nodes)) return out;
+  for (const node of nodes) {
+    if (!node || typeof node !== 'object') continue;
+    out.push(node);
+    if (Array.isArray(node.children)) _treeNodes(node.children, out);
+  }
+  return out;
+}
+
+function _endpointList(endpoints) {
+  if (Array.isArray(endpoints)) return endpoints;
+  if (endpoints && Array.isArray(endpoints.endpoints)) return endpoints.endpoints;
+  return [];
+}
+
+function _lookup(map, id) {
+  if (_absent(id)) return null;
+  const key = String(id);
+  if (map instanceof Map) return map.get(key) || null;
+  if (map && typeof map === 'object' && map[key] !== undefined && map[key] !== null) {
+    return String(map[key]);
+  }
+  return null;
+}
+
+// device_id -> human label from the Matrix row tree (already human: "Plug",
+// "Boiler Zone 1 heating", ...).  Endpoint display names fill in any subject
+// the matrix has not labelled yet, and estimates/pseudo rows supplied in
+// ``extra`` never override a published label.
+function _map() { const m = new Map(); m.get = m.get.bind(m); return m; }
+
+function deviceLabelMap(matrix, endpoints, extra = null) {
+  const map = _map();
+  if (matrix && Array.isArray(matrix.rows)) {
+    for (const node of _treeNodes(matrix.rows)) {
+      const kind = String(node.kind || '');
+      if ((kind === 'device' || kind === 'component') && node.row_id && node.label) {
+        const id = String(node.row_id);
+        if (!map.has(id)) map.set(id, String(node.label));
+      }
+    }
+  }
+  for (const endpoint of _endpointList(endpoints)) {
+    const subject = endpoint && (endpoint.scope_subject_id || endpoint.subject_id);
+    if (subject && endpoint.display_name && !map.has(String(subject))) {
+      map.set(String(subject), String(endpoint.display_name));
+    }
+  }
+  if (extra && typeof extra === 'object' && !(extra instanceof Map)) {
+    for (const [id, label] of Object.entries(extra)) {
+      if (label && !map.has(String(id))) map.set(String(id), String(label));
+    }
+  }
+  return map;
+}
+
+// reader_id -> human label.  A smart-plug endpoint's own display_name is the
+// owner's chosen name and wins; otherwise the Matrix column tree leaf label
+// (already human, e.g. "Refoss main panel L1"); then a circuit endpoint's
+// display_name; then the raw reader id.
+function readerLabelMap(matrix, endpoints, extra = null) {
+  const map = _map();
+  const endpointNames = new Map();
+  for (const endpoint of _endpointList(endpoints)) {
+    const id = endpoint && (endpoint.endpoint_id || endpoint.reader_id || endpoint.id);
+    if (!id || !endpoint.display_name) continue;
+    const kind = String(endpoint.kind || endpoint.endpoint_type || '');
+    if (kind === 'smart_plug' || kind === 'plug') map.set(String(id), String(endpoint.display_name));
+    else endpointNames.set(String(id), String(endpoint.display_name));
+  }
+  if (matrix && Array.isArray(matrix.columns)) {
+    for (const node of _treeNodes(matrix.columns)) {
+      if (String(node.kind || '') === 'reader' && node.reader_id && node.label) {
+        const id = String(node.reader_id);
+        if (!map.has(id)) map.set(id, String(node.label));
+      }
+    }
+  }
+  for (const [id, name] of endpointNames) {
+    if (!map.has(id)) map.set(id, name);
+  }
+  if (extra && typeof extra === 'object' && !(extra instanceof Map)) {
+    for (const [id, label] of Object.entries(extra)) {
+      if (label && !map.has(String(id))) map.set(String(id), String(label));
+    }
+  }
+  return map;
+}
+
+// Resolve one label from ``{ devices, readers }`` maps (Map or plain object).
+// ``kind`` is 'device' or 'reader' (or 'endpoint').  Falls back to the id so a
+// caller never renders "undefined".
+function displayLabel(kind, id, maps) {
+  if (_absent(id)) return '';
+  const key = String(id);
+  const m = maps || {};
+  const isReader = kind === 'reader' || kind === 'reader_id' || kind === 'endpoint' || kind === 'reader_residual';
+  let map = null;
+  if (m instanceof Map) map = m;
+  else if (isReader) map = m.readers || m.reader || m.readerLabels || null;
+  else map = m.devices || m.device || m.deviceLabels || null;
+  return _lookup(map, key) || key;
+}
+
+// Map a v3 EstimateStatus (+ InferenceMethod) onto the legacy source
+// vocabulary the panel's badges and summary counters already speak.
+function _sourceForStatus(status, method) {
+  const value = String(status || '').toLowerCase();
+  if (value === 'measured') return 'direct_measured';
+  if (value === 'estimated' || value === 'allocated') {
+    const m = String(method || '').toLowerCase();
+    if (m === 'model_prior') return 'model_estimated';
+    if (m === 'declared') return 'configured_prior';
+    return 'inferred';
+  }
+  return null;
+}
+
+// One adapter for both shapes the engine may answer with:
+//   * v3 ``DeviceEstimate`` (subject_kind, subject_id, point_w, status, ...)
+//   * legacy ``{device_id, name, latest_result: {...}, model}``
+// Returns a stable shape every view reads, with the v3 fields verbatim and the
+// legacy fields carried alongside under their old names.
+function deviceEstimate(d, maps = null) {
+  const raw = d || {};
+  if (raw.adapted === true && raw.id !== undefined) return raw;
+
+  const m = maps || {};
+  const isLegacy = raw.latest_result !== undefined || raw.device_id !== undefined && raw.subject_id === undefined;
+  const id = String(isLegacy
+    ? (raw.device_id || raw.id || '')
+    : (raw.subject_id || raw.id || raw.device_id || ''));
+  const lookupName = displayLabel('device', id, m);
+  const explicitName = raw.display_name || raw.label || raw.name || null;
+  const name = String(explicitName || (lookupName && lookupName !== id ? lookupName : id) || '');
+
+  if (!isLegacy) {
+    const point = _absent(raw.point_w) ? null : raw.point_w;
+    const numericPoint = point !== null && Number.isFinite(Number(point)) ? Number(point) : null;
+    const identifiability = raw.identifiability || (numericPoint !== null ? 'identifiable' : 'unknown');
+    const status = raw.status || (numericPoint !== null ? 'estimated' : 'unknown');
+    const bounds = raw.bounds && typeof raw.bounds === 'object'
+      ? {
+          lower_w: _absent(raw.bounds.lower_w) ? null : raw.bounds.lower_w,
+          upper_w: _absent(raw.bounds.upper_w) ? null : raw.bounds.upper_w,
+          basis: raw.bounds.basis ?? null,
+        }
+      : null;
+    const hasPower = numericPoint !== null
+      && identifiability !== 'non_identifiable'
+      && identifiability !== 'insufficient_evidence';
+    return {
+      adapted: true,
+      is_v3: true,
+      has_estimate: raw.has_estimate !== false,
+      id,
+      name,
+      display_name: raw.display_name ?? null,
+      point_w: hasPower ? numericPoint : null,
+      has_power: hasPower,
+      status,
+      identifiability,
+      bounds,
+      source_reader_ids: Array.isArray(raw.source_reader_ids) ? raw.source_reader_ids.slice() : [],
+      updated_at: raw.updated_at || null,
+      method: raw.method || null,
+      group_id: raw.group_id ?? null,
+      provisional: raw.provisional === true,
+      confidence: raw.confidence || null,
+      versions: raw.versions || null,
+      // legacy-compatible vocabulary
+      source: _sourceForStatus(status, raw.method),
+      confidence_tier: null,
+      operating_stage: null,
+      quality_status: null,
+      power_w_is_placeholder: false,
+      group_members: [],
+      min_w: bounds ? bounds.lower_w : null,
+      max_w: bounds ? bounds.upper_w : null,
+      timestamp: raw.updated_at || null,
+      double_pole: raw.double_pole === true,
+      model: raw.model || null,
+      kind: raw.kind || null,
+    };
+  }
+
+  const result = raw.latest_result || null;
+  const resultPower = result && result.power_w !== null && result.power_w !== undefined
+    && Number.isFinite(Number(result.power_w)) ? Number(result.power_w) : null;
+  const placeholder = Boolean(result) && (
+    result.power_w_is_placeholder === true
+    || (Array.isArray(result.group_members) && result.group_members.length > 0)
+    || result.identifiable === false
+  );
+  const identifiability = (result && result.identifiability)
+    || (placeholder ? 'non_identifiable' : (result ? 'identifiable' : 'unknown'));
+  const point = placeholder ? null : resultPower;
+  const hasPower = point !== null
+    && identifiability !== 'non_identifiable'
+    && identifiability !== 'insufficient_evidence'
+    && !placeholder;
+  const bounds = result && (result.min_w !== null && result.min_w !== undefined
+    || result.max_w !== null && result.max_w !== undefined)
+    ? { lower_w: result.min_w ?? null, upper_w: result.max_w ?? null, basis: null }
+    : null;
+  return {
+    adapted: true,
+    is_v3: false,
+    has_estimate: Boolean(result),
+    id,
+    name,
+    display_name: raw.name ?? null,
+    point_w: hasPower ? point : null,
+    has_power: hasPower,
+    status: result ? (result.status || result.measurement_status || result.source || 'unknown') : 'unknown',
+    identifiability,
+    bounds,
+    source_reader_ids: Array.isArray(result && result.supporting_ct_channels)
+      ? result.supporting_ct_channels.slice() : [],
+    updated_at: (result && result.timestamp) || raw.updated_at || null,
+    method: (result && result.method) || null,
+    group_id: (result && result.group_id) || null,
+    provisional: Boolean(result && result.provisional),
+    confidence: (result && result.confidence) ?? null,
+    versions: null,
+    source: (result && result.source) || null,
+    confidence_tier: (result && result.confidence_tier) || raw.confidence_tier || null,
+    operating_stage: (result && result.operating_stage) || null,
+    quality_status: (result && result.quality_status) || null,
+    power_w_is_placeholder: placeholder,
+    group_members: Array.isArray(result && result.group_members) ? result.group_members.slice() : [],
+    min_w: result ? result.min_w ?? null : null,
+    max_w: result ? result.max_w ?? null : null,
+    timestamp: (result && result.timestamp) || raw.updated_at || null,
+    double_pole: raw.double_pole === true,
+    model: raw.model || null,
+    kind: null,
+  };
+}
+
+// Build one entry per load in the active topology: every device row of the
+// Matrix payload, plus any estimate whose subject has no matrix row yet.  A
+// matrix row with no published estimate is an honest unknown entry (no point
+// value), not a missing device.  Without a matrix payload the devices list is
+// the topology as far as the panel knows.
+function deviceEntries(devices, matrix, endpoints) {
+  const list = Array.isArray(devices) ? devices : [];
+  const maps = {
+    devices: deviceLabelMap(matrix, endpoints),
+    readers: readerLabelMap(matrix, endpoints),
+  };
+  const estimatesById = new Map();
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const adapted = deviceEstimate(item, maps);
+    if (adapted.id && !estimatesById.has(adapted.id)) estimatesById.set(adapted.id, adapted);
+  }
+  const matrixRows = new Map();
+  if (matrix && Array.isArray(matrix.rows)) {
+    for (const node of _treeNodes(matrix.rows)) {
+      if (String(node.kind || '') === 'device' && node.row_id) {
+        const id = String(node.row_id);
+        if (!matrixRows.has(id)) matrixRows.set(id, node);
+      }
+    }
+  }
+  if (!matrixRows.size) {
+    return [...estimatesById.values()];
+  }
+  const entries = [];
+  const seen = new Set();
+  for (const [id, row] of matrixRows) {
+    const estimate = estimatesById.get(id);
+    if (estimate) {
+      const label = estimate.name && estimate.name !== id ? estimate.name : String(row.label || id);
+      entries.push({ ...estimate, name: String(label) });
+    } else {
+      const adapted = deviceEstimate({
+        subject_id: id,
+        label: row.label || id,
+        status: 'unknown',
+        identifiability: 'unknown',
+        point_w: null,
+        bounds: null,
+        source_reader_ids: [],
+        updated_at: null,
+        method: 'none',
+        has_estimate: false,
+        kind: String(row.kind || 'device'),
+      }, maps);
+      entries.push({ ...adapted, has_estimate: false });
+    }
+    seen.add(id);
+  }
+  for (const [id, estimate] of estimatesById) {
+    if (!seen.has(id)) entries.push(estimate);
+  }
+  return entries;
+}
+
+export {
+  deviceLabelMap,
+  readerLabelMap,
+  displayLabel,
+  deviceEstimate,
+  deviceEntries,
+};

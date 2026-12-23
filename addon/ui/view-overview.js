@@ -6,8 +6,9 @@
    ========================================================================== */
 
 import { slots } from './slots.js';
-import { SOURCE_SWATCH, ago, badge, card, duration, el, emptyState, fetchOverview, get, kv, label, notice, num, percent, render, setConnection, setFooter, sourceTone, statCard, state, statusBadge, tierBadge, titleCase, toneFor, watts } from './core.js';
+import { SOURCE_SWATCH, ago, badge, card, duration, el, emptyState, get, kv, label, notice, num, percent, render, setConnection, setFooter, sourceTone, statCard, state, statusBadge, tierBadge, titleCase, toneFor, watts } from './core.js';
 import { cellView } from './matrix-model.js';
+import { deviceEntries, deviceEstimate, deviceLabelMap, readerLabelMap } from './labels.js';
 
 /* ====================================================================== *
  *  U2 — v3 overview model (pure, node-testable).
@@ -198,8 +199,15 @@ function _numberRow(item) {
   ]);
 }
 
-function matrixSummaryCard(model) {
+// The summary card always says where its numbers came from.  The live /matrix
+// payload carries physical_total and reader_totals; when that request was
+// unavailable the overview derives a payload from the snapshot and must not
+// claim it came from GET /api/v1/matrix (P0-6).
+function matrixSummaryCard(model, { fromMatrix = true } = {}) {
   const s = model.summary || {};
+  const foot = fromMatrix
+    ? 'From GET /api/v1/matrix. Columns are never summed across readers.'
+    : 'Derived from the snapshot; GET /api/v1/matrix was not available. Columns are never summed across readers.';
   return card('Matrix summary', [
     kv([
       ['Measured', watts(s.measured_w)],
@@ -211,7 +219,7 @@ function matrixSummaryCard(model) {
     ]),
     el('div', { class: 'stat-hint', style: 'margin-top:10px' },
       'Each number carries its own status and provenance in the cell drill-down.'),
-  ], { foot: 'From GET /api/v1/matrix. Columns are never summed across readers.' });
+  ], { foot });
 }
 
 function _numberCard(title, items, foot) {
@@ -226,7 +234,14 @@ function _numberCard(title, items, foot) {
 // render (the Matrix tab owns that request) and never calls the legacy
 // /mapping.  v3 fields are read verbatim; a legacy result is rendered with its
 // published status/identifiability and honest bounds, never an invented number.
-function overviewMatrixPayload(snapshot, devices, residuals) {
+function overviewMatrixPayload(snapshot, devices, residuals, matrix = null) {
+  // The live GET /matrix payload is the authoritative matrix: it carries the
+  // engine's own physical_total and reader_totals and the human row/column
+  // labels.  Use it verbatim when the overview fetched it (P0-1/P0-2/P0-6);
+  // only derive a smaller payload from the snapshot when /matrix was absent.
+  if (matrix && typeof matrix === 'object' && Array.isArray(matrix.cells)) {
+    return matrix;
+  }
   const snap = snapshot || {};
   const list = Array.isArray(devices) ? devices : [];
   const cells = [];
@@ -276,18 +291,24 @@ function overviewMatrixPayload(snapshot, devices, residuals) {
     });
   });
   const recon = snap.reconciliation || {};
+  const total = {
+    measured_w: recon.main_w ?? recon.main_power_w ?? null,
+    identified_w: recon.identified_w ?? null,
+    group_w: recon.group_w ?? null,
+    unknown_w: recon.unknown_w ?? null,
+    residual_w: recon.residual_w ?? recon.unknown_residual_w ?? null,
+  };
+  // ``reader_totals`` come from the fetched /matrix payload when present; a
+  // derived payload has none, and the reader card simply stays empty.
+  const readerTotals = matrix && typeof matrix === 'object' && matrix.reader_totals
+    ? matrix.reader_totals
+    : {};
   return {
     mapping_version_id: (snap.versions && snap.versions.mapping_version_id) || null,
     versions: snap.versions || {},
     cells,
-    reader_totals: {},
-    physical_total: {
-      measured_w: recon.main_w ?? recon.main_power_w ?? null,
-      identified_w: recon.identified_w ?? null,
-      group_w: recon.group_w ?? null,
-      unknown_w: recon.unknown_w ?? null,
-      residual_w: recon.residual_w ?? recon.unknown_residual_w ?? null,
-    },
+    reader_totals: readerTotals,
+    physical_total: total,
   };
 }
 
@@ -295,27 +316,36 @@ function overviewMatrixPayload(snapshot, devices, residuals) {
 // requested the flat /mapping payload on first render; that card is gone, so
 // this local fetch deliberately omits /mapping (core.js is not owned by U2).
 async function fetchOverviewV3(signal) {
-  const [health, status, snapshot, devices, residuals] = await Promise.all([
+  const [health, status, snapshot, devices, residuals, matrix] = await Promise.all([
     get('/health', signal),
     get('/status', signal).catch(() => null),
     get('/snapshot', signal).catch(() => null),
     get('/devices', signal).catch(() => []),
     get('/residuals', signal).catch(() => null),
+    // The live matrix (physical_total, reader_totals, row labels).  Tolerated
+    // as null so an engine without the route still renders the overview.
+    get('/matrix', signal).catch(() => null),
   ]);
-  return { health, status, snapshot, devices, residuals };
+  return { health, status, snapshot, devices, residuals, matrix };
 }
 
 async function renderOverview(root, signal) {
-  const { health, status, snapshot, devices, residuals } = await fetchOverviewV3(signal);
+  const { health, status, snapshot, devices, residuals, matrix } = await fetchOverviewV3(signal);
   if (signal.aborted) return;
   // U2: the flat /mapping card is gone, and the first render never calls
-  // /mapping (nor a second /matrix).  The v3 cards read the snapshot/devices
-  // data the overview already fetched; a v3 matrix payload, when present there,
-  // supplies the per-number status, identifiability and provenance.
+  // /mapping.  The live /matrix payload (fetched above, tolerated as null)
+  // supplies the physical total, reader totals and human labels; without it
+  // the v3 cards read the snapshot/devices data the overview already fetched.
 
   state.lastHealth = health;
   state.lastSnapshot = snapshot;
   state.lastDevices = devices;
+  state.lastMatrix = matrix;
+  state.lastEndpoints = null;
+  const maps = {
+    devices: deviceLabelMap(matrix, null),
+    readers: readerLabelMap(matrix, null),
+  };
   setConnection(health);
   setFooter(health);
   root.append(overviewHeader());
@@ -345,30 +375,32 @@ async function renderOverview(root, signal) {
     );
   }
 
-  root.append(overviewStats(health, status, recon));
+  root.append(overviewStats(health, status, recon, snapshot));
   root.append(overviewHero(recon, health, snapshot));
 
   const cols = el('div', { class: 'grid cols-2' }, [
-    reconciliationCard(recon),
-    systemCard(health, status),
+    reconciliationCard(recon, snapshot),
+    systemCard(health, status, snapshot),
   ]);
   root.append(cols);
 
-  root.append(overviewDevices(devices, snapshot));
+  root.append(overviewDevices(devices, snapshot, matrix, maps));
 
   const groupRanges = slots.groupRangesCard(devices);
   if (groupRanges) root.append(groupRanges);
-  if (residuals) root.append(slots.residualDecompositionCard(residuals));
+  if (residuals) root.append(slots.residualDecompositionCard(residuals, maps));
 
   // U2 v3 cards, built from the data this view already fetched.
-  const model = v3ViewModel(overviewMatrixPayload(snapshot, devices, residuals));
+  const derived = overviewMatrixPayload(snapshot, devices, residuals, matrix);
+  const model = v3ViewModel(derived);
   if (!model.rendered_numbers.length && !residuals) {
     root.append(emptyState(
       'Matrix v3 unavailable',
       'No v3 estimate or matrix payload was published yet. The summary, group, residual and unknown cards need one; no value is guessed in the meantime.'
     ));
   } else {
-    root.append(matrixSummaryCard(model));
+    const fromMatrix = Boolean(matrix && Array.isArray(matrix.cells));
+    root.append(matrixSummaryCard(model, { fromMatrix }));
     root.append(_numberCard(
       'Group estimates',
       model.groups,
@@ -377,7 +409,7 @@ async function renderOverview(root, signal) {
     root.append(_numberCard(
       'Residual by reader',
       model.readers.map((r) => ({
-        id: r.reader_id,
+        id: displayReader(r.reader_id, maps),
         value: _absent(r.residual_w) ? '—' : watts(r.residual_w),
         status_text: 'Reader residual',
         identifiability: 'identifiable',
@@ -394,6 +426,14 @@ async function renderOverview(root, signal) {
   }
 }
 
+// Resolve a reader id through the labels map for display; the raw id stays
+// available in the link target and title.
+function displayReader(id, maps) {
+  if (_absent(id)) return '—';
+  const labelText = maps && maps.readers ? maps.readers.get(String(id)) : null;
+  return labelText || String(id);
+}
+
 function overviewHeader() {
   return el('div', { class: 'page-head' }, [
     el('div', {}, [
@@ -407,59 +447,187 @@ function overviewHeader() {
   ]);
 }
 
-function overviewStats(health, status, recon) {
-  const accounted = recon.accounted_fraction;
-  const qualityScore =
-    (status && status.quality && status.quality.overall_score) ??
-    (state.lastSnapshot && state.lastSnapshot.quality && state.lastSnapshot.quality.overall_score);
+// The reconciliation shapes the panel can meet.  Contract 4.x publishes
+// ReconciliationV3 (main_w, identified_w, group_w, unknown_w, residual_w,
+// export_w, meter_spread_w); an engine that predates 4.x may still answer the
+// legacy flat fields below.  Every card reads through this one normaliser so
+// no number is read twice under two different names (P0-1).
+function _reconciliation(recon, snapshot) {
+  const r = recon || {};
+  const snap = snapshot || {};
+  const legacy = r.main_power_w !== undefined || r.unknown_residual_w !== undefined
+    || r.accounted_fraction !== undefined;
+  if (!legacy) {
+    const main = _absent(r.main_w) ? null : Number(r.main_w);
+    const identified = _absent(r.identified_w) ? null : Number(r.identified_w);
+    const group = _absent(r.group_w) ? null : Number(r.group_w);
+    const unknown = _absent(r.unknown_w) ? null : Number(r.unknown_w);
+    const residual = _absent(r.residual_w) ? null : Number(r.residual_w);
+    // "Accounted for" is derived, never copied: (identified + group) / main.
+    let accounted = null;
+    if (main !== null && Number.isFinite(main) && main > 0) {
+      const parts = [identified, group].filter((v) => v !== null && Number.isFinite(v));
+      if (parts.length) {
+        accounted = parts.reduce((acc, v) => acc + v, 0) / main;
+      }
+    }
+    return {
+      legacy: false,
+      main,
+      identified,
+      group,
+      unknown,
+      residual,
+      export_w: _absent(r.export_w) ? null : Number(r.export_w),
+      meter_spread_w: _absent(r.meter_spread_w) ? null : Number(r.meter_spread_w),
+      accounted,
+      direct_measured_w: identified,
+      inferred_w: identified,
+      model_estimated_w: group,
+      configured_prior_w: null,
+      unknown_residual_w: residual,
+      reconciliation_error_w: _absent(r.reconciliation_error_w) ? null : Number(r.reconciliation_error_w),
+      l1_power_w: _absent(r.l1_power_w) ? null : r.l1_power_w,
+      l2_power_w: _absent(r.l2_power_w) ? null : r.l2_power_w,
+      explanation: Array.isArray(r.explanation) ? r.explanation : [],
+      reasons: Array.isArray(r.reasons) ? r.reasons : [],
+      quality_status: (snap.system_quality && snap.system_quality.overall_score) !== undefined
+        ? null : null,
+    };
+  }
+  // Legacy flat shape (pre-4.x engine).
+  const main = _absent(r.main_power_w) ? null : Number(r.main_power_w);
+  return {
+    legacy: true,
+    main,
+    identified: _absent(r.inferred_w) ? null : r.inferred_w,
+    group: _absent(r.model_estimated_w) ? null : r.model_estimated_w,
+    unknown: null,
+    residual: _absent(r.unknown_residual_w) ? null : r.unknown_residual_w,
+    export_w: null,
+    meter_spread_w: null,
+    accounted: _absent(r.accounted_fraction) ? null : r.accounted_fraction,
+    direct_measured_w: r.direct_measured_w,
+    inferred_w: r.inferred_w,
+    model_estimated_w: r.model_estimated_w,
+    configured_prior_w: r.configured_prior_w,
+    unknown_residual_w: r.unknown_residual_w,
+    reconciliation_error_w: r.reconciliation_error_w,
+    l1_power_w: r.l1_power_w,
+    l2_power_w: r.l2_power_w,
+    explanation: Array.isArray(r.explanation) ? r.explanation : [],
+    reasons: [],
+    quality_status: r.quality_status,
+  };
+}
+
+// The one sentence for a null unknown residual.  Absent is not zero: the
+// engine is saying it has no unknown-load model, not that the unknown part of
+// the mains is 0 W (P0-1, HB §18).
+const UNKNOWN_NOT_KNOWN = 'not yet known — no unknown-load model';
+
+// Which time the snapshot was observed; fall back to when it was computed.
+const _snapshotTime = (snapshot) => {
+  const snap = snapshot || {};
+  return snap.observed_at || snap.computed_at || snap.timestamp || null;
+};
+
+// Quality for the overview is the snapshot's own system_quality score; the
+// /quality channel audit can differ (it counts readers with no sample).
+const _snapshotQuality = (snapshot) => {
+  const snap = snapshot || {};
+  const q = snap.system_quality || snap.quality || null;
+  if (!q) return { score: null, timestamp: null };
+  return {
+    score: _absent(q.overall_score) ? null : Number(q.overall_score),
+    timestamp: q.timestamp || null,
+  };
+};
+
+// The value text for the unknown residual stat / row.
+const _unknownText = (value) => (value === null || value === undefined
+  ? UNKNOWN_NOT_KNOWN
+  : watts(value));
+
+function overviewStats(health, status, recon, snapshot = null) {
+  const r = _reconciliation(recon, snapshot);
+  const snap = snapshot || state.lastSnapshot || null;
+  const quality = _snapshotQuality(snap);
+  // Legacy engines that predate system_quality still report a channel score.
+  // Commented as the pre-4.x fallback only.
+  let qualityScore = quality.score;
+  if (qualityScore === null && !snap) {
+    qualityScore =
+      (status && status.quality && status.quality.overall_score) ??
+      (state.lastSnapshot && state.lastSnapshot.quality && state.lastSnapshot.quality.overall_score);
+  }
   return el('div', { class: 'grid cols-5', style: 'margin-bottom:16px' }, [
-    statCard('Main power', num(recon.main_power_w, 0), {
-      unit: 'W',
+    statCard('Main power', r.main === null ? '—' : num(r.main, 0), {
+      unit: r.main === null ? null : 'W',
       hint: 'Sum of confirmed main CTs',
       tone: 'accent',
     }),
-    statCard('Accounted', accounted === undefined ? '—' : percent(accounted, 0), {
+    statCard('Accounted for', r.accounted === null ? '—' : percent(r.accounted, 0), {
       hint: 'Attributed to a device',
-      tone: accounted >= 0.8 ? 'ok' : accounted >= 0.4 ? 'warn' : null,
+      tone: r.accounted === null ? null : r.accounted >= 0.8 ? 'ok' : r.accounted >= 0.4 ? 'warn' : null,
     }),
-    statCard('Unknown residual', num(recon.unknown_residual_w, 0), {
-      unit: 'W',
-      hint: 'Never redistributed',
+    statCard('Unknown residual', r.unknown === null && !r.legacy
+      ? UNKNOWN_NOT_KNOWN : _unknownText(r.unknown !== null ? r.unknown : r.residual), {
+      unit: (r.unknown !== null || r.residual !== null) ? 'W' : null,
+      hint: r.unknown === null && !r.legacy
+        ? 'No unknown-load model yet'
+        : 'Never redistributed',
       tone: 'warn',
     }),
     statCard('Engine', label(health.status), {
       hint: health.engine_version ? `v${health.engine_version}` : '',
       tone: toneFor(health.status),
     }),
-    statCard('Data quality', qualityScore === undefined ? '—' : percent(qualityScore, 0), {
-      hint: 'Aggregate channel health',
-      tone: qualityScore >= 0.85 ? 'ok' : qualityScore >= 0.6 ? 'warn' : 'bad',
+    statCard('Data quality', qualityScore === null || qualityScore === undefined ? '—' : percent(qualityScore, 0), {
+      hint: quality.timestamp ? `Snapshot ${ago(quality.timestamp)}` : 'Aggregate channel health',
+      tone: qualityScore === null || qualityScore === undefined ? null
+        : qualityScore >= 0.85 ? 'ok' : qualityScore >= 0.6 ? 'warn' : 'bad',
     }),
   ]);
 }
 
 function overviewHero(recon, health, snapshot) {
+  const r = _reconciliation(recon, snapshot);
+  const snap = snapshot || null;
+  const topology = (health && health.details && health.details.topology) || {};
+  const versions = (snap && snap.versions) || {};
+  const topologyVersion = topology.version || versions.topology_version_id || null;
+  // The topology state is the engine-published edge state (ADR-0043:
+  // structural, not a terminal "confirmed").  A legacy engine may only report
+  // status, which is kept as the fallback.
+  const topologyState = topology.state || topology.status || null;
+  const quality = _snapshotQuality(snap);
+  const updatedAt = _snapshotTime(snap) || recon.timestamp || null;
+
   const total = el('div', { class: 'hero-total' }, [
-    el('span', { class: 'watts' }, num(recon.main_power_w, 0)),
+    el('span', { class: 'watts' }, r.main === null ? '—' : num(r.main, 0)),
     el('span', { class: 'unit' }, 'W'),
   ]);
 
   // Phase values are optional: a single-phase install reports neither, and
   // two "—" pills would imply a measurement that does not exist.
   const hasPhases =
-    (recon.l1_power_w !== null && recon.l1_power_w !== undefined) ||
-    (recon.l2_power_w !== null && recon.l2_power_w !== undefined);
+    (r.l1_power_w !== null && r.l1_power_w !== undefined) ||
+    (r.l2_power_w !== null && r.l2_power_w !== undefined);
   const phases = hasPhases
     ? el('div', { class: 'hero-phases' }, [
-        phasePill('L1', recon.l1_power_w),
-        phasePill('L2', recon.l2_power_w),
+        phasePill('L1', r.l1_power_w),
+        phasePill('L2', r.l2_power_w),
       ])
     : null;
 
+  const qualityText = quality.score !== null && quality.score !== undefined
+    ? `${percent(quality.score, 0)}${quality.timestamp ? ` · ${ago(quality.timestamp)}` : ''}`
+    : label(r.quality_status);
   const meta = el('div', { class: 'hero-meta' }, [
-    el('span', {}, `Topology v${recon.topology_version ?? '—'} · ${label(health.details?.topology?.status)}`),
-    el('span', {}, `Updated ${ago((snapshot && snapshot.timestamp) || recon.timestamp)}`),
-    el('span', {}, `Quality ${label(recon.quality_status)}`),
+    el('span', {}, `Topology ${topologyVersion ? topologyVersion : '—'} · ${label(topologyState)}`),
+    el('span', {}, `Updated ${updatedAt ? ago(updatedAt) : '—'}`),
+    el('span', {}, `Quality ${qualityText}`),
   ]);
 
   const main = el('section', { class: 'card hero-main' }, [
@@ -469,7 +637,7 @@ function overviewHero(recon, health, snapshot) {
     meta,
   ]);
 
-  const breakdown = reconciliationBreakdown(recon);
+  const breakdown = reconciliationBreakdown(recon, snapshot);
   const side = card('Where the watts went', [breakdown], {
     foot: 'The residual stays unknown. It is a measurement of what the engine cannot attribute, not a device.',
   });
@@ -484,17 +652,26 @@ function phasePill(name, value) {
   ]);
 }
 
-function reconciliationBreakdown(recon) {
-  const rows = [
-    ['direct_measured', 'Direct measured', recon.direct_measured_w, 'var(--ok)'],
-    ['inferred', 'Inferred', recon.inferred_w, 'var(--info)'],
-    ['model_estimated', 'Model estimated', recon.model_estimated_w, 'var(--accent)'],
-    ['configured_prior', 'Configured prior', recon.configured_prior_w, 'var(--warn)'],
-    ['unknown', 'Unknown residual', recon.unknown_residual_w, 'var(--mute)'],
-  ].filter(([, , value]) => value !== undefined);
+function reconciliationBreakdown(recon, snapshot = null) {
+  const r = _reconciliation(recon, snapshot);
+  // Contract 4.x split: direct measured == identified, model estimated ==
+  // group; the legacy flat vocabulary is kept below for an old engine.
+  const rows = r.legacy
+    ? [
+        ['direct_measured', 'Direct measured', r.direct_measured_w, 'var(--ok)'],
+        ['inferred', 'Inferred', r.inferred_w, 'var(--info)'],
+        ['model_estimated', 'Model estimated', r.model_estimated_w, 'var(--accent)'],
+        ['configured_prior', 'Configured prior', r.configured_prior_w, 'var(--warn)'],
+        ['unknown', 'Unknown residual', r.residual, 'var(--mute)'],
+      ].filter(([, , value]) => value !== undefined)
+    : [
+        ['direct_measured', 'Identified', r.identified, 'var(--ok)'],
+        ['model_estimated', 'Group', r.group, 'var(--accent)'],
+        ['unknown', 'Unknown residual', r.residual, 'var(--mute)'],
+      ].filter(([, , value]) => value !== null && value !== undefined);
 
   const total = Math.max(
-    Number(recon.main_power_w) || 0,
+    Number(r.main) || 0,
     rows.reduce((acc, [, , value]) => acc + (Number(value) || 0), 0)
   );
 
@@ -523,46 +700,76 @@ function reconciliationBreakdown(recon) {
   const legend = el(
     'div',
     { class: 'legend' },
-    rows.map(([, name, value, colour]) =>
-      el('span', { class: 'legend-item' }, [
-        el('span', { class: 'legend-swatch', style: `background:${colour}` }),
-        el('span', {}, name),
-        el('span', { class: 'val' }, watts(value)),
-      ])
-    )
+    [
+      ...rows.map(([, name, value, colour]) =>
+        el('span', { class: 'legend-item' }, [
+          el('span', { class: 'legend-swatch', style: `background:${colour}` }),
+          el('span', {}, name),
+          el('span', { class: 'val' }, watts(value)),
+        ])
+      ),
+      r.unknown === null && !r.legacy
+        ? el('span', { class: 'legend-item' }, [
+            el('span', { class: 'legend-swatch', style: 'background:var(--mute)' }),
+            el('span', {}, 'Unknown'),
+            el('span', { class: 'val' }, UNKNOWN_NOT_KNOWN),
+          ])
+        : null,
+    ].filter(Boolean)
   );
 
   return el('div', {}, [meter, legend]);
 }
 
-function reconciliationCard(recon) {
-  const main = Number(recon.main_power_w) || 0;
-  const residual = Number(recon.unknown_residual_w) || 0;
+function reconciliationCard(recon, snapshot = null) {
+  const r = _reconciliation(recon, snapshot);
+  const main = r.main;
+  const residual = r.residual;
   // The residual share is the unknown part of the measured mains.  It is not
   // ``reconciliation_error_ratio``: that is the least-squares fit error of the
   // device estimates against the CT rows, a different diagnostic.
-  const residualShare = main > 0 ? residual / main : undefined;
+  const residualShare = main !== null && main > 0 && residual !== null
+    ? residual / main
+    : undefined;
+  const rows = r.legacy
+    ? [
+        ['Main (L1 + L2)', watts(r.main)],
+        ['Direct measured', watts(r.direct_measured_w)],
+        ['Inferred', watts(r.inferred_w)],
+        ['Model estimated', watts(r.model_estimated_w)],
+        ['Configured prior', watts(r.configured_prior_w)],
+        ['Unknown residual', watts(r.unknown_residual_w)],
+        ['Residual share', residualShare === undefined ? '—' : percent(residualShare, 1)],
+        ['Measurement fit error', watts(r.reconciliation_error_w)],
+      ]
+    : [
+        ['Main (L1 + L2)', main === null ? '—' : watts(main)],
+        ['Identified', r.identified === null ? '—' : watts(r.identified)],
+        ['Group', r.group === null ? '—' : watts(r.group)],
+        ['Unknown', r.unknown === null ? UNKNOWN_NOT_KNOWN : watts(r.unknown)],
+        ['Residual', residual === null ? '—' : watts(residual)],
+        ['Residual share', residualShare === undefined ? '—' : percent(residualShare, 1)],
+        ['Export', r.export_w === null ? '—' : watts(r.export_w)],
+        ['Meter spread', r.meter_spread_w === null ? '—' : watts(r.meter_spread_w)],
+        ['Measurement fit error', r.reconciliation_error_w === null ? '—' : watts(r.reconciliation_error_w)],
+      ];
+  const explanations = (r.explanation || []).length
+    ? r.explanation
+    : (r.unknown === null && !r.legacy ? ['no_unknown_load_model'] : []);
   return card(
     'Reconciliation',
     [
-      kv([
-        ['Main (L1 + L2)', watts(recon.main_power_w)],
-        ['Direct measured', watts(recon.direct_measured_w)],
-        ['Inferred', watts(recon.inferred_w)],
-        ['Model estimated', watts(recon.model_estimated_w)],
-        ['Configured prior', watts(recon.configured_prior_w)],
-        ['Unknown residual', watts(recon.unknown_residual_w)],
-        ['Residual share', residualShare === undefined ? '—' : percent(residualShare, 1)],
-        ['Measurement fit error', watts(recon.reconciliation_error_w)],
-      ]),
-      (recon.explanation || []).length
+      kv(rows),
+      explanations.length
         ? el(
             'ul',
             { class: 'explain', style: 'margin-top:14px' },
-            (recon.explanation || []).map((item) =>
+            explanations.map((item) =>
               el('li', {}, [
                 el('span', { class: 'marker', 'aria-hidden': 'true' }, '·'),
-                el('span', {}, titleCase(item)),
+                el('span', {}, item === 'no_unknown_load_model'
+                  ? 'Unknown loads: no unknown-load model is configured, so the unknown part of the mains is not yet known.'
+                  : titleCase(item)),
               ])
             )
           )
@@ -572,10 +779,14 @@ function reconciliationCard(recon) {
   );
 }
 
-function systemCard(health, status) {
+function systemCard(health, status, snapshot = null) {
   const inference = (status && status.inference) || {};
   const learning = (status && status.learning) || {};
   const details = health.details || {};
+  const topology = details.topology || {};
+  const versions = (snapshot && snapshot.versions) || {};
+  const topologyVersion = topology.version || versions.topology_version_id || null;
+  const topologyState = topology.state || topology.status || null;
   const rows = [
     ['Home Assistant', health.ha_connected ? badge('Connected', 'ok', { dot: true }) : badge('Disconnected', 'warn', { dot: true })],
     ['Database', statusBadge(health.database)],
@@ -584,6 +795,8 @@ function systemCard(health, status) {
     ['Inference cycles', inference.cycles === undefined ? '—' : String(inference.cycles)],
     ['Last inference', ago(health.inference_last_run_at)],
     ['Learning', learning.active ? badge('Active', 'ok', { dot: true }) : badge('Idle', 'mute', { dot: true })],
+    ['Topology', topologyState ? label(topologyState) : '—'],
+    ['Topology version', topologyVersion || '—'],
     ['Uptime', duration(health.uptime_seconds)],
     ['Contract', health.contract_version || '—'],
   ];
@@ -592,19 +805,23 @@ function systemCard(health, status) {
   });
 }
 
-function overviewDevices(devices, snapshot) {
+function overviewDevices(devices, snapshot, matrix = null, maps = null) {
   const list = Array.isArray(devices) ? devices : [];
-  const withPower = list
-    .map((d) => ({ d, result: d.latest_result || null }))
-    .filter(({ result }) => result && Number(result.power_w) > 0)
-    .sort((a, b) => Number(b.result.power_w) - Number(a.result.power_w))
+  const labelMaps = maps || {
+    devices: deviceLabelMap(matrix, null),
+    readers: readerLabelMap(matrix, null),
+  };
+  const entries = deviceEntries(list, matrix, null).map((e) => ({ ...e, name: e.name || displayName(e, labelMaps) }));
+  const withPower = entries
+    .filter((e) => e.has_estimate && e.has_power)
+    .sort((a, b) => Number(b.point_w) - Number(a.point_w))
     .slice(0, 8);
 
   const body = withPower.length
-    ? withPower.map(({ d, result }) => deviceMiniRow(d, result))
+    ? withPower.map((e) => deviceMiniRow(e, null, labelMaps))
     : emptyState(
         'No device values yet',
-        list.length
+        entries.length
           ? 'Devices exist but none has a power value yet. Direct CTs appear first; inferred and learned values follow as the engine observes the home.'
           : 'No topology devices. Configure the WattMosaic integration to map your CTs and devices.'
       );
@@ -613,28 +830,42 @@ function overviewDevices(devices, snapshot) {
     el('div', { class: 'card-head' }, [
       el('h2', {}, 'Top consumers'),
       el('span', { class: 'spacer' }),
-      el('a', { class: 'btn btn-sm btn-ghost', href: '#/devices' }, `All devices (${list.length})`),
+      el('a', { class: 'btn btn-sm btn-ghost', href: '#/devices' }, `All devices (${entries.length})`),
     ]),
     el('div', {}, body),
   ]);
 }
 
-function deviceMiniRow(device, result) {
-  const p = Number(result.power_w) || 0;
+function displayName(entry, maps) {
+  if (!entry) return '';
+  if (entry.name && entry.name !== entry.id) return entry.name;
+  const map = maps && maps.devices ? maps.devices.get(String(entry.id)) : null;
+  return map || entry.name || entry.id;
+}
+
+// One top-consumer row.  Accepts either an adapted entry (from labels.js) or
+// a legacy ``(device, latest_result)`` pair so existing callers keep working.
+function deviceMiniRow(device, result, maps = null) {
+  const adapted = device && device.adapted ? device
+    : deviceEstimate({ ...(device || {}), latest_result: result || (device && device.latest_result) }, maps);
+  const p = adapted.has_power && adapted.point_w !== null ? Number(adapted.point_w) : 0;
   const max = 5000;
-  const width = Math.min(100, (p / max) * 100);
-  return el('a', { class: 'device-mini', href: `#/device/${encodeURIComponent(device.device_id)}` }, [
+  const width = Math.min(100, (Math.max(0, p) / max) * 100);
+  const source = adapted.source;
+  const id = adapted.id;
+  const name = displayName(adapted, maps);
+  return el('a', { class: 'device-mini', href: `#/device/${encodeURIComponent(id)}` }, [
     el('div', { class: 'who' }, [
-      el('div', { class: 'nm' }, device.name || device.device_id),
+      el('div', { class: 'nm' }, name),
       el('div', { class: 'sub' }, [
-        badge(label(result.source), sourceTone(result.source)),
-        tierBadge(result.confidence_tier || device.confidence_tier),
+        badge(label(source), sourceTone(source)),
+        tierBadge(adapted.confidence_tier),
       ]),
     ]),
     el('div', { class: 'bar' }, [
-      el('div', { class: 'meter', role: 'img', 'aria-label': `${label(result.source)} ${watts(p)}` }, [
+      el('div', { class: 'meter', role: 'img', 'aria-label': `${label(source)} ${watts(p)}` }, [
         el('span', {
-          style: `width:${width}%;background:${SOURCE_SWATCH[result.source] || 'var(--mute)'}`,
+          style: `width:${width}%;background:${SOURCE_SWATCH[source] || 'var(--mute)'}`,
         }),
       ]),
     ]),
