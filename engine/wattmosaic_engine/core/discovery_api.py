@@ -813,6 +813,12 @@ class DiscoveryApiMixin:
                 user_entities=user_entities,
                 owned_readers=owned_readers,
                 labels=labels,
+                # Declared endpoint metadata for the class guard: the row's
+                # display label, absent when the endpoint has none.
+                reader_labels={
+                    endpoint.endpoint_id: endpoint.display_name
+                    for endpoint in endpoints
+                },
                 # The same transitions the report was built from: the ranked
                 # match carries the score, not the per-level dimming curve.
                 observations=observations,
