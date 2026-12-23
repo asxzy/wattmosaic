@@ -515,3 +515,81 @@ def test_learned_profile_fit_is_evaluated_against_every_affected_reader() -> Non
         if CandidateSource.LEARNED_PROFILE in c.sources
     }
     assert learned == {"dev-near": [CandidateSource.LEARNED_PROFILE]}
+
+
+# --------------------------------------------------------------------------- #
+# Single shared reader: a linked device whose entity did not change is no
+# candidate, so a step is not split evenly across every mapped device.
+# --------------------------------------------------------------------------- #
+
+
+def _shared_reader_group() -> tuple[Any, Any, Any]:
+    east = ("device", "east")
+    west = ("device", "west")
+    mapping = FakeMapping.from_pairs({east: "Main", west: "Main"})
+    operator = _operator(subjects=[east, west], mapping=mapping)
+    ha = SubEvent(
+        sub_event_id="se-east",
+        kind=SubEventKind.HA_STATE,
+        ref=_ref("ha_event", "hae-east-on"),
+        observed_at=NOW,
+        timestamp_uncertainty_s=0.0,
+    )
+    return _group(readers=("Main",), sub_events=[ha]), operator, mapping
+
+
+def test_runtime_linked_device_with_unchanged_entity_is_filtered() -> None:
+    group, operator, mapping = _shared_reader_group()
+    result = generate_candidates(
+        group,
+        operator,
+        FakeModelSet.fixed({}),
+        mapping,
+        ha_subjects={"hae-east-on": (("device", "east"),)},
+        runtime_linked=[("device", "east"), ("device", "west")],
+    )
+    devices = [c.subject_id for c in result.candidates if c.subject_kind == "device"]
+    assert devices == ["east"]
+    rejected = {c.subject_id: c.filter_reason for c in result.rejected}
+    assert rejected["west"] == "runtime_entity_unchanged"
+
+
+def test_mode_linked_device_needs_direct_evidence_when_another_entity_changed() -> None:
+    group, operator, mapping = _shared_reader_group()
+    result = generate_candidates(
+        group,
+        operator,
+        FakeModelSet.fixed({}),
+        mapping,
+        ha_subjects={"hae-east-on": (("device", "east"),)},
+        runtime_linked=[("device", "east")],
+        entity_linked=[("device", "west")],
+    )
+    devices = [c.subject_id for c in result.candidates if c.subject_kind == "device"]
+    assert devices == ["east"]
+    rejected = {c.subject_id: c.filter_reason for c in result.rejected}
+    assert rejected["west"] == "no_direct_evidence"
+
+
+def test_unlinked_device_still_competes_for_a_step() -> None:
+    group, operator, mapping = _shared_reader_group()
+    result = generate_candidates(
+        group,
+        operator,
+        FakeModelSet.fixed({}),
+        mapping,
+        ha_subjects={"hae-east-on": (("device", "east"),)},
+        runtime_linked=[("device", "east")],
+    )
+    devices = sorted(c.subject_id for c in result.candidates if c.subject_kind == "device")
+    assert devices == ["east", "west"]
+
+
+def test_normalize_transition_maps_runtime_states() -> None:
+    from wattmosaic_engine.inference.candidates import normalize_transition
+
+    assert normalize_transition("ON") == "on"
+    assert normalize_transition("cooling") == "on"
+    assert normalize_transition("idle") == "off"
+    assert normalize_transition("heat_cool") == "heat_cool"
+    assert normalize_transition(None) is None

@@ -135,6 +135,17 @@ class DetectorConfig:
     # floor, which a genuinely noisy reader would turn into false alarms).
     sigma_warmup_samples: int = 64
 
+    #: A reader whose cadence is at least this is *slow* (a cloud-polled
+    #: whole-home meter reporting one averaged value a minute).  For a slow
+    #: reader the detector references the median of the last few samples
+    #: instead of the 30-minute EWMA, measures a step between the last
+    #: fully-pre and a fully-post sample (the sample straddling the change is a
+    #: mix of both levels), and settles for one cadence instead of
+    #: ``settle_s``.  A busy whole-home level moves far faster than the EWMA can
+    #: follow, and a fixed 120 s settle plus 2-sample confirm is four samples of
+    #: dead time at a 60 s cadence.
+    slow_reader_cadence_s: float = 30.0
+
     # Quality flags / data gaps.
     gap_cooldown_s: float = 300.0
     timestamp_penalty: float = 0.7
@@ -424,6 +435,21 @@ class ChangeDetector:
         if baseline is None or sigma is None:
             sm.last_deviation = value - baseline if baseline is not None else None
             return
+        if self._is_slow(reader):
+            # Slow reader: the reference is the median of the last three
+            # samples before this one (robust to a single noise spike), not the
+            # 30-minute EWMA a busy whole-home level never settles into.
+            cadence = self._cadence_s(reader)
+            recent = [
+                float(w.active_power_w)
+                for w in self.store.window(
+                    reader, sample_at - timedelta(seconds=3.5 * cadence), sample_at
+                )
+                if _usable(w) and w.active_power_w is not None and w.observed_at < sample_at
+            ][-3:]
+            if recent:
+                baseline = median(recent)
+                sm.post_step_baseline = None
         # After a confirmed step, P2's EWMA baseline lags the new level for a
         # while (τ = 30 min).  Use the last settled level as the effective
         # baseline until P2's baseline converges, so the next genuine step is
@@ -699,7 +725,7 @@ class ChangeDetector:
             return
 
         last_at = sm.last_level_at or sample_at
-        if (sample_at - last_at).total_seconds() >= self.config.settle_s:
+        if (sample_at - last_at).total_seconds() >= self._settle_s(reader):
             self._end_settling(reader, sm, sample_at)
 
     def _detect_settling_reversal(
@@ -865,6 +891,12 @@ class ChangeDetector:
             resolution_w=self._resolution(reader),
         )
         delta_w = step.delta_w if step is not None else value - baseline
+        if self._is_slow(reader) and sm.post_count >= 2:
+            # The first post sample straddles the change (an average of both
+            # levels); the step is the latest fully-post sample minus the
+            # last fully-pre level.
+            delta_w = value - baseline
+            step = None
         if abs(delta_w) < self.config.min_delta_w:
             self._finish_event(reader, sm, StepClass.TRANSIENT, value, sample_at, at, staleness)
             return
@@ -958,7 +990,11 @@ class ChangeDetector:
         # produced a couple of samples; after that the detector's own baseline
         # (post_step_baseline) keeps the reference correct until P2 catches up.
         sm.suppress_until = sample_at + timedelta(
-            seconds=max(2.0 * self._cadence_s(reader), self.config.settle_s / 2.0)
+            seconds=(
+                self._cadence_s(reader) / 2.0
+                if self._is_slow(reader)
+                else max(2.0 * self._cadence_s(reader), self.config.settle_s / 2.0)
+            )
         )
         # Release the pre-step freeze immediately: the baseline must adopt the
         # new level during settling, otherwise the EWMA stays pinned to the old
@@ -1133,6 +1169,15 @@ class ChangeDetector:
     def _cadence_s(self, reader: str) -> float:
         cadence = self.store.cadence(reader)
         return max(1.0, cadence.seconds) if cadence is not None else 15.7
+
+    def _is_slow(self, reader: str) -> bool:
+        cadence = self.store.cadence(reader)
+        return cadence is not None and cadence.seconds >= self.config.slow_reader_cadence_s
+
+    def _settle_s(self, reader: str) -> float:
+        if self._is_slow(reader):
+            return min(self.config.settle_s, self._cadence_s(reader))
+        return self.config.settle_s
 
     def _flags_at(self, reader: str, at: datetime) -> set[QualityFlag]:
         sample = self.store.sample_at(reader, at)

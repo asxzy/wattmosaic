@@ -15,7 +15,7 @@ import statistics
 import threading
 import time
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -39,11 +39,14 @@ from ..devices.disabled import DisabledSensors, reconcile_disabled_endpoints
 from ..electrical.operator import build_observation_operator
 from ..electrical.topology_change import ENDPOINT_SUBJECT_PREFIX
 from ..electrical.topology_graph import topology_root_readers
+from ..entity_evidence import is_mode_domain
+from ..inference.candidates import normalize_transition
 from ..inference.matching import MatchStore
 from ..inference.orchestrator import infer_group, infer_steady
 from ..inference.records import EventRecordStore, RecordWriter
 from ..ingestion.queue import BoundedQueue
 from ..learning.reporting import LearningAccounting
+from ..learning.runtime_regression import RuntimeLevelRegression
 from ..learning.thresholds import LearningThresholds
 from ..mapping.updater import MatrixUpdater
 from ..models.registry import DatabaseModelRepository, Registry
@@ -67,6 +70,15 @@ from .executors import BackgroundExecutor
 from .snapshot import AssembleInputs, SnapshotAssembler
 
 log = logging.getLogger("wattmosaic.main")
+
+#: Entity-link roles that declare a device's runtime (load) state.
+_RUNTIME_ROLES = frozenset({"state", "load_state"})
+#: Roles through which a mode-domain entity feeds the "average while active" level.
+_MODE_LEVEL_ROLES = frozenset({"state", "load_state", "mode_only"})
+#: Mode states during which a mode-linked device is not running at all.
+_MODE_INACTIVE = frozenset({"off", "unavailable", "unknown", "none", ""})
+#: Credited steps a device needs before its step median is published.
+_MIN_LEVEL_STEPS = 3
 
 #: Persist-queue drain chunk and the writer loop's flush cadence.
 SAMPLE_BATCH_SIZE = 100
@@ -1186,6 +1198,7 @@ class RuntimeMixin:
                 at if last_seen is None else max(last_seen, at)
             )
             self.reader_state.add(reading)
+            self._feed_level_regression(reading)
             self._t5_record(reading.reader_id, at, reading.active_power_w, reading.received_at)
             # E6 §6: O(1) fast-path bookkeeping for co-sampling and pulses.  Both
             # rings are bounded and never raise; the fold consumes them later.
@@ -1605,6 +1618,7 @@ class RuntimeMixin:
         the events again.
         """
         self.events_ingested += 1
+        self._track_runtime_state(event)
         try:
             self._persist_ha_event(event)
         except Exception:  # noqa: BLE001 - an evidence write must not kill ingestion
@@ -1674,6 +1688,11 @@ class RuntimeMixin:
         subjects = tuple(sorted(subject_set))
         ha_events = self._bundle_ha_events(group)
         ha_subjects = self._ha_subjects(group)
+        runtime_linked = self._runtime_linked_subjects(subject_set, at)
+        entity_linked = (
+            frozenset(("device", d) for d in self._mode_entities(at) if ("device", d) in subject_set)
+            | runtime_linked
+        )
         operator = build_observation_operator(
             topo_view, map_view, None, reader_ids, subjects, at
         )
@@ -1681,6 +1700,8 @@ class RuntimeMixin:
             "group": group,
             "ha_subjects": ha_subjects,
             "ha_events": ha_events,
+            "runtime_linked": runtime_linked,
+            "entity_linked": entity_linked,
             "samples_by_reader": self._bundle_samples_by_reader(group),
             "reader_quality": self._bundle_reader_quality(),
             "declared_single_subject": self._declared_single_subject_pairs(),
@@ -1871,6 +1892,8 @@ class RuntimeMixin:
             attrs_by_subject=bundle.get("attrs_by_subject"),
             profiles=bundle.get("profiles"),
             reader_quality=bundle.get("reader_quality"),
+            runtime_linked=bundle.get("runtime_linked", ()),
+            entity_linked=bundle.get("entity_linked", ()),
         )
 
     async def _event_loop(self) -> None:
@@ -1958,6 +1981,314 @@ class RuntimeMixin:
             return result
         return result.model_copy(update={"device_estimates": estimates})
 
+    # -- runtime-state levels (single whole-home reader) -------------------- #
+    #: Credited steps kept per subject for its step-median running level.
+    _RUNTIME_STEP_WINDOW = 50
+
+    def _runtime_states(self) -> dict[str, str]:
+        """Latest normalised ``on``/``off`` state per HA entity (fast loop)."""
+        states = getattr(self, "_runtime_state_cache", None)
+        if states is None:
+            states = {}
+            self._runtime_state_cache = states
+        return states
+
+    def _runtime_steps(self) -> dict[str, dict[str, float]]:
+        steps = getattr(self, "_runtime_step_cache", None)
+        if steps is None:
+            steps = {}
+            self._runtime_step_cache = steps
+        return steps
+
+    def _level_regression(self) -> RuntimeLevelRegression:
+        learner = getattr(self, "_level_regression_cache", None)
+        if learner is None:
+            learner = RuntimeLevelRegression()
+            self._level_regression_cache = learner
+        return learner
+
+    def _track_runtime_state(self, event: HAEvent) -> None:
+        """Remember runtime / mode entity states and feed the level regression.
+
+        A runtime entity (``binary_sensor``, ``switch``, ...) is on or off.  A
+        mode entity (a ``climate`` such as a Sensibo) never proves load, but its
+        active mode bounds when the device can draw, so it feeds only the
+        regression's "average while active" level, never inference candidates.
+        """
+        with contextlib.suppress(Exception):  # bookkeeping never breaks ingestion
+            to_state = getattr(event, "to_state", None)
+            if to_state is None:
+                return
+            if is_mode_domain(event.entity_id):
+                active = str(to_state).strip().lower() not in _MODE_INACTIVE
+                self._runtime_states()[event.entity_id] = "on" if active else "off"
+                for subject_id in self._mode_subjects_of(event.entity_id, event.observed_at):
+                    self._level_regression().set_state(subject_id, event.observed_at, active)
+                return
+            transition = normalize_transition(to_state)
+            if transition not in ("on", "off"):
+                return
+            self._runtime_states()[event.entity_id] = transition
+            for subject_id in self._runtime_subjects_of(event.entity_id, event.observed_at):
+                self._level_regression().set_state(
+                    subject_id, event.observed_at, transition == "on"
+                )
+
+    def _valid_links(self, at: Any) -> list[dict[str, Any]]:
+        """Every entity link valid at ``at`` (empty on any read failure)."""
+        entities = getattr(getattr(self.db, "repos", None), "entities", None)
+        if entities is None:
+            return []
+        stamp = at.isoformat() if hasattr(at, "isoformat") else str(at)
+        try:
+            links = entities.links()
+        except Exception:  # noqa: BLE001 - a link read must not kill inference
+            log.debug("entity link listing failed", exc_info=True)
+            return []
+        out = []
+        for link in links:
+            if str(link.get("valid_from") or "") > stamp:
+                continue
+            until = link.get("valid_until")
+            if until is not None and str(until) <= stamp:
+                continue
+            out.append(link)
+        return out
+
+    def _runtime_entities(self, at: Any) -> dict[str, tuple[str, ...]]:
+        """``device -> runtime entity ids``: load-state links outside mode domains."""
+        out: dict[str, list[str]] = {}
+        for link in self._valid_links(at):
+            entity_id = link.get("entity_id")
+            if str(link.get("role") or "").lower() not in _RUNTIME_ROLES:
+                continue
+            if is_mode_domain(entity_id) or str(link.get("target_kind") or "device") != "device":
+                continue
+            out.setdefault(str(link["target_id"]), []).append(str(entity_id))
+        return {k: tuple(v) for k, v in out.items()}
+
+    def _mode_entities(self, at: Any) -> dict[str, tuple[str, ...]]:
+        """``device -> mode entity ids`` (a Sensibo ``climate``) valid at ``at``."""
+        out: dict[str, list[str]] = {}
+        for link in self._valid_links(at):
+            entity_id = link.get("entity_id")
+            if not is_mode_domain(entity_id):
+                continue
+            if str(link.get("role") or "").lower() not in _MODE_LEVEL_ROLES:
+                continue
+            if str(link.get("target_kind") or "device") != "device":
+                continue
+            out.setdefault(str(link["target_id"]), []).append(str(entity_id))
+        return {k: tuple(v) for k, v in out.items()}
+
+    def _runtime_linked_subjects(
+        self, subjects: Iterable[tuple[str, str]], at: Any
+    ) -> frozenset[tuple[str, str]]:
+        """The subjects with a declared runtime entity valid at ``at``.
+
+        A runtime entity is a ``state``/``load_state`` link on an entity outside
+        the mode-only domains (ADR-0012): a ``climate`` mode never proves load,
+        so a subject linked only through one keeps the old behaviour.
+        """
+        wanted = {(str(k), str(s)) for k, s in subjects}
+        return frozenset(
+            ("device", d) for d in self._runtime_entities(at) if ("device", d) in wanted
+        )
+
+    def _runtime_subjects_of(self, entity_id: str, at: Any) -> tuple[str, ...]:
+        """Devices this entity declares the runtime of (non-mode domains)."""
+        if is_mode_domain(entity_id):
+            return ()
+        entities = getattr(getattr(self.db, "repos", None), "entities", None)
+        if entities is None:
+            return ()
+        return tuple(
+            str(link["target_id"])
+            for link in entities.links_for_entity(entity_id, at)
+            if str(link.get("role") or "").lower() in _RUNTIME_ROLES
+            and str(link.get("target_kind") or "device") == "device"
+            and link.get("target_id")
+        )
+
+    def _mode_subjects_of(self, entity_id: str, at: Any) -> tuple[str, ...]:
+        """Devices linked to this mode-domain entity."""
+        if not is_mode_domain(entity_id):
+            return ()
+        entities = getattr(getattr(self.db, "repos", None), "entities", None)
+        if entities is None:
+            return ()
+        return tuple(
+            str(link["target_id"])
+            for link in entities.links_for_entity(entity_id, at)
+            if str(link.get("role") or "").lower() in _MODE_LEVEL_ROLES
+            and str(link.get("target_kind") or "device") == "device"
+            and link.get("target_id")
+        )
+
+    def _reader_level_role(self, reader_id: str) -> str | None:
+        """``"main"`` for an incoming reader, ``"measured"`` for a nested plug.
+
+        Cached per topology version.  A reader nested under another that is not
+        a single-subject endpoint (a branch CT) plays no part: its load is
+        already inside the incoming reader.
+        """
+        views = self._steady_views()
+        if views is None:
+            return None
+        versions, topo_view, _map_view, _parents = views
+        key = str(versions.topology_version_id)
+        cache = getattr(self, "_level_role_cache", None)
+        if cache is None or cache[0] != key:
+            children = {
+                str(e.target_endpoint_id)
+                for e in topo_view.edges()
+                if str(getattr(e.relation, "value", e.relation)) == "contains"
+            }
+            plugs = {pair[0] for pair in self._declared_single_subject_pairs()}
+            cache = (key, children, plugs)
+            self._level_role_cache = cache
+        _key, children, plugs = cache
+        if reader_id in plugs:
+            return "measured" if reader_id in children else None
+        return None if reader_id in children else "main"
+
+    def _feed_level_regression(self, reading: Any) -> None:
+        with contextlib.suppress(Exception):  # bookkeeping never breaks ingestion
+            role = self._reader_level_role(str(reading.reader_id))
+            if role is not None:
+                self._level_regression().add_reading(
+                    str(reading.reader_id),
+                    reading.observed_at,
+                    reading.active_power_w,
+                    measured=role == "measured",
+                )
+
+    def _learn_runtime_steps(
+        self, group: EventGroup, result: JointInferenceResult, bundle: Mapping[str, Any]
+    ) -> None:
+        """Keep each runtime-linked device's credited step sizes.
+
+        Only a step whose sign agrees with the device's own HA transition in
+        the same group is kept: an ON event credited a positive ΔP, an OFF
+        event a negative one.  One value per group (its latest revision).
+        """
+        ha_subjects = bundle.get("ha_subjects") or {}
+        ha_events = bundle.get("ha_events") or {}
+        runtime = set(bundle.get("runtime_linked") or ())
+        if result.event_group_id is None or not ha_subjects or not runtime:
+            return
+        direction: dict[str, set[str]] = {}
+        for event_id, subjects in ha_subjects.items():
+            event = ha_events.get(event_id)
+            sense = normalize_transition(getattr(event, "to_state", None))
+            if sense not in ("on", "off"):
+                continue
+            for kind, subject_id in subjects:
+                if (kind, subject_id) in runtime:
+                    direction.setdefault(subject_id, set()).add(sense)
+        steps = self._runtime_steps()
+        for estimate in result.device_estimates:
+            point = estimate.point_w
+            seen = direction.get(estimate.subject_id)
+            if point is None or not seen or len(seen) != 1:
+                continue
+            (sense,) = tuple(seen)
+            if (sense == "on" and point > 0.0) or (sense == "off" and point < 0.0):
+                bucket = steps.setdefault(estimate.subject_id, {})
+                bucket[str(group.group_id)] = abs(float(point))
+                while len(bucket) > self._RUNTIME_STEP_WINDOW:
+                    bucket.pop(next(iter(bucket)))
+
+    def _with_runtime_levels(self, result: JointInferenceResult) -> JointInferenceResult:
+        """Publish runtime-linked devices from their runtime state.
+
+        A device whose declared runtime entity is ``off`` is published at 0 W;
+        one that is ``on`` at its learned running level -- the regression fit
+        when there is one, else the median of its own credited steps (robust to
+        a step another load contaminated).  Before this, the snapshot kept the
+        last event's step as the device's power, so a device that had switched
+        off still showed its ON step.  A mode-linked device (a Sensibo) is
+        published only from the regression's "average while active" level.
+
+        No claim is made until a level is learned, and a subject better known
+        some other way is never overridden: one a single-subject endpoint
+        measures, or a member of a non-separable group (DEC-19 / HB §8.4).
+        """
+        from ..contracts import (
+            Bounds,
+            ConfidenceVectorV3,
+            DeviceEstimate,
+            EstimateStatus,
+            IdentifiabilityStatus,
+            InferenceMethod,
+        )
+
+        at = result.computed_at
+        states = self._runtime_states()
+        steps = self._runtime_steps()
+        by_subject = {e.subject_id: e for e in result.device_estimates}
+        base = self.snapshot_assembler.current if self.snapshot_assembler else None
+        protected = {subject for _reader, subject in self._declared_single_subject_pairs()}
+        for source in (result, base):
+            if source is None:
+                continue
+            for group_estimate in getattr(source, "group_estimates", None) or ():
+                protected.update(str(m) for m in group_estimate.member_ids)
+            for estimate in getattr(source, "device_estimates", None) or ():
+                status = str(getattr(estimate.status, "value", estimate.status))
+                ident = str(getattr(estimate.identifiability, "value", estimate.identifiability))
+                if status == "measured" or estimate.group_id is not None or ident in {
+                    "non_identifiable",
+                    "group_identifiable",
+                    "partially_identifiable",
+                }:
+                    protected.add(estimate.subject_id)
+        targets = {k: (v, False) for k, v in self._mode_entities(at).items()}
+        targets.update({k: (v, True) for k, v in self._runtime_entities(at).items()})
+        changed = False
+        for subject_id, (entity_ids, is_runtime) in targets.items():
+            if subject_id in protected:
+                continue
+            observed = [states[e] for e in entity_ids if e in states]
+            if not observed:
+                continue
+            running = "on" in observed
+            samples = sorted(steps.get(subject_id, {}).values()) if is_runtime else []
+            fitted = self._level_regression().level(subject_id)
+            if fitted is None and (not is_runtime or len(samples) < _MIN_LEVEL_STEPS):
+                continue
+            if not running:
+                level = 0.0
+            elif fitted is not None:
+                # The regression uses every bin, so it outranks the step median.
+                level = float(fitted.watts)
+            elif len(samples) % 2:
+                level = float(samples[len(samples) // 2])
+            else:
+                level = float(samples[len(samples) // 2 - 1] + samples[len(samples) // 2]) / 2.0
+            previous = by_subject.get(subject_id)
+            by_subject[subject_id] = DeviceEstimate(
+                subject_kind="device",
+                subject_id=subject_id,
+                point_w=level,
+                bounds=Bounds(lower_w=0.0, upper_w=None, basis="non_negativity"),
+                status=EstimateStatus.ESTIMATED,
+                identifiability=IdentifiabilityStatus.IDENTIFIABLE,
+                method=InferenceMethod.MODEL_PRIOR,
+                confidence=ConfidenceVectorV3(),
+                source_reader_ids=list(previous.source_reader_ids) if previous else [],
+                evidence_refs=list(previous.evidence_refs) if previous else [],
+                versions=result.versions,
+                updated_at=at,
+                provisional=fitted is None,
+            )
+            changed = True
+        if not changed:
+            return result
+        return result.model_copy(
+            update={"device_estimates": [by_subject[k] for k in sorted(by_subject)]}
+        )
+
     def _may_generate(self, subject_id: str, at: datetime) -> bool:
         """True when the subject's active power model predicts negative power."""
         registry = self.model_registry_v3
@@ -1983,7 +2314,8 @@ class RuntimeMixin:
         evidence = self.db.repos.evidence
         # The record and the learner keep the signed event deltas; the matrix,
         # the snapshot and the residual publish *power* (HB sign rules).
-        published = self._publishable(result)
+        self._learn_runtime_steps(group, result, bundle)
+        published = self._with_runtime_levels(self._publishable(result))
         # 1. Persist the versioned record (I6/S16).
         try:
             self._adopt_record_head(group.group_id)
