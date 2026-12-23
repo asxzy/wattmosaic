@@ -6,6 +6,7 @@
    ========================================================================== */
 
 import { slots } from './slots.js';
+import { buildLabelMaps, displayLabel, labelCounts } from './labels.js';
 import { DISCOVER_WINDOWS, STRINGS, api, badge, card, clock, describeError, discoverLongRun, discoverWindow, discoverWindowLabel, discoverWindowName, duration, el, emptyState, get, label, notice, notify, num, percent, post, render, state, titleCase, watts } from './core.js';
 
 /* --- Discover devices (contract §5.4 item 6) -------------------------- *
@@ -20,6 +21,32 @@ const DISCOVER_PATH = '/discover/placements';
 //: fixture transitions, and topology (which circuit feeds which) from the same
 //: window of recorded power history.
 const DISCOVER_TITLE = 'Discover devices & topology';
+
+let _discoverLabelCounts = null;
+// Resolve one endpoint/device id to a label.  Without maps the id is returned
+// unchanged, so the pure builders keep their existing raw-id behaviour.
+function _discoverLabel(kind, id, maps) {
+  if (!id || !maps) return id ? String(id) : '';
+  if (!_discoverLabelCounts || _discoverLabelCounts._maps !== maps) {
+    _discoverLabelCounts = { _maps: maps, counts: maps.counts || labelCounts(maps) };
+  }
+  return displayLabel(kind, id, maps, { duplicates: _discoverLabelCounts.counts });
+}
+
+// The shared label maps for discovery rows (reader/device ids).  Read-only and
+// best-effort: a missing route leaves the raw ids, never a broken card.
+async function loadDiscoverLabels() {
+  try {
+    const [matrix, endpoints] = await Promise.all([
+      get('/matrix').catch(() => null),
+      get('/endpoints').catch(() => null),
+    ]);
+    if (!matrix && !endpoints) return null;
+    return buildLabelMaps(matrix, endpoints);
+  } catch {
+    return null;
+  }
+}
 
 //: When the run in flight started, so a repaint mid-run (a poll, a route
 //: change) re-shows the true elapsed time instead of restarting at zero.
@@ -414,7 +441,9 @@ async function runDiscovery() {
       }
       return;
     }
-    const data = outcome.result;
+    const labels = await loadDiscoverLabels();
+    if (outcome.cancelled) return;
+    const data = { ...(outcome.result || {}), labels };
     state.discover = {
       data, running: false, error: null, window: hours, ranWindow: hours,
     };
@@ -439,7 +468,7 @@ async function runDiscovery() {
  * What the history replay taught the topology.  ``topology`` is absent from an
  * apply run (it does not replay again) and from an older engine: no section.
  */
-function discoverTopologySection(topology) {
+function discoverTopologySection(topology, maps = null) {
   if (!topology || typeof topology !== 'object') return null;
   const head = el('div', { class: 'discover-section-head' }, [
     el('h3', {}, 'Topology'),
@@ -458,12 +487,15 @@ function discoverTopologySection(topology) {
   const summary = `Replayed ${num(replay.steps || 0)} power steps from ${num(replay.readers || 0)} circuits: `
     + `${num(counts.confirmed || 0)} confirmed, ${num(counts.provisional || 0)} provisional, `
     + `${num(counts.candidate || 0)} candidate, ${num(counts.conflicted || 0)} contradicted pairs.`;
-  const rows = confirmed.map((edge) =>
-    el('div', { class: 'discover-row' }, [
+  const rows = confirmed.map((edge) => {
+    const parent = _discoverLabel('reader', edge.parent, maps);
+    const child = _discoverLabel('reader', edge.child, maps);
+    return el('div', { class: 'discover-row' }, [
       el('div', { class: 'discover-main' }, [
-        el('span', { class: 'hier-label' }, `${String(edge.parent)} → ${String(edge.child)}`),
+        el('span', { class: 'hier-label' }, `${parent} → ${child}`),
       ]),
-    ]));
+    ]);
+  });
   return el('section', { class: 'discover-section' }, [
     head,
     el('p', { class: 'stat-hint' }, summary),
@@ -474,9 +506,10 @@ function discoverTopologySection(topology) {
   ]);
 }
 
-function discoverCard(data) {
+function discoverCard(data, maps = null) {
   const accepted = Array.isArray(data.accepted) ? data.accepted : [];
   const groups = Array.isArray(data.groups) ? data.groups : [];
+  const labels = maps || (data && data.labels) || null;
   const withheld = data.withheld && typeof data.withheld === 'object' ? Object.entries(data.withheld) : [];
   const refused = data.refused && typeof data.refused === 'object' ? Object.entries(data.refused) : [];
   //: Candidate-level refusals and placement-level refusals are both shown
@@ -501,7 +534,7 @@ function discoverCard(data) {
   if (data.ok === false && data.detail) {
     body.push(notice('Discovery reported a problem', String(data.detail), 'bad'));
   }
-  const topologySection = discoverTopologySection(data.topology);
+  const topologySection = discoverTopologySection(data.topology, labels);
   if (topologySection) body.push(topologySection);
 
   if (nothing) {
@@ -547,7 +580,7 @@ function discoverCard(data) {
   const everythingWritten = alreadyWritten > 0 && alreadyWritten === withheldRows.length;
   const placed = accepted.length
     ? el('div', { class: 'discover-list' },
-        accepted.map((row) => discoverPlacedRow(row)))
+        accepted.map((row) => discoverPlacedRow(row, labels)))
     : alreadyWritten
       ? emptyState(
           'Nothing new to place',
@@ -584,7 +617,7 @@ function discoverCard(data) {
     ]),
     discoverGroupsNote(groups),
     groups.length
-      ? el('div', { class: 'discover-list' }, groups.map((group) => discoverGroupRow(group)))
+      ? el('div', { class: 'discover-list' }, groups.map((group) => discoverGroupRow(group, labels)))
       : el('p', { class: 'stat-hint' }, 'No co-toggling groups were found on a shared row.'),
   ]);
   body.push(groupSection);
@@ -719,7 +752,7 @@ function discoveryFoot(data, stats) {
   return parts.join(' · ');
 }
 
-function discoverPlacedRow(row) {
+function discoverPlacedRow(row, maps = null) {
   const facts = [];
   if (row.confidence !== undefined && row.confidence !== null) facts.push(`${percent(row.confidence, 0)} confidence`);
   if (row.agreement !== undefined && row.agreement !== null) facts.push(`${percent(row.agreement, 0)} agreement`);
@@ -733,7 +766,9 @@ function discoverPlacedRow(row) {
       el('div', { class: 'discover-title' }, [
         el('span', { class: 'hier-label' }, String(row.name || row.entity_id || row.device_id || 'Fixture')),
         el('span', { class: 'arrow', 'aria-hidden': 'true' }, '→'),
-        el('span', { class: 'chip chip-ct' }, String(row.ct_label || row.ct_id || 'unknown CT')),
+        el('span', { class: 'chip chip-ct' }, String(
+          row.ct_label || (row.ct_id ? _discoverLabel('reader', row.ct_id, maps) : '') || 'unknown CT'
+        )),
         row.applied ? badge('applied', 'ok') : null,
       ]),
       el('div', { class: 'discover-meta' }, [
@@ -1003,7 +1038,7 @@ const groupedTitle = (members, source = 'aggregate_fit') => {
 const groupSource = (group) =>
   group && group.source === 'co_toggle' ? 'co_toggle' : 'aggregate_fit';
 
-function discoverGroupRow(group) {
+function discoverGroupRow(group, maps = null) {
   const members = Array.isArray(group.members) ? group.members : [];
   const identified = groupIdentifiable(group);
   const source = groupSource(group);
@@ -1027,7 +1062,9 @@ function discoverGroupRow(group) {
   return el('div', { class: identified ? 'discover-row group identified' : 'discover-row group' }, [
     el('div', { class: 'discover-main' }, [
       el('div', { class: 'discover-title' }, [
-        el('span', { class: 'chip chip-ct' }, String(group.ct_label || group.ct_id || 'unknown CT')),
+        el('span', { class: 'chip chip-ct' }, String(
+          group.ct_label || (group.ct_id ? _discoverLabel('reader', group.ct_id, maps) : '') || 'unknown CT'
+        )),
         el('span', { class: 'hier-power' }, watts(group.total_w)),
         // A singleton shows a second wattage on its member chip, so the total
         // is captioned here; without it two equal numbers would look like a
@@ -1154,6 +1191,8 @@ export {
   startDiscoveryJob,
   runDiscovery,
   discoverCard,
+  discoverTopologySection,
+  loadDiscoverLabels,
   NOTE_DETAIL_LIMIT,
   splitEntityNote,
   discoveryNoteText,
