@@ -104,7 +104,7 @@ which survives App updates and is included in HA backups.
 Start the App, then open its **Log** tab. You should see:
 
 ```text
-engine_starting  contract_version=1.4.0
+engine_starting  contract_version=4.1.0
 database_ready   schema_version=<latest>
 ha_connected
 api_listening    host=0.0.0.0 port=8787
@@ -117,12 +117,25 @@ From the App's ingress panel (or `http://<ha>:8787/api/v1/health`) you should ge
 ```
 
 Click **Open Web UI** (ingress) to see the WattMosaic panel. It opens on an
-overview of engine health and the live power split, with tabs for **Devices**
-(latest estimate, evidence grade and measurement age per device), **Topology**
-(candidate parents, aliases and what could not be inferred), **Data quality**
-(per-channel cadence, gaps and ages) and **Diagnostics** (aligner state, event log,
-JSON export). It is read-only apart from confirming the topology the engine has
-already inferred.
+overview of engine health and the live power split, with seven views:
+**Overview**, **Devices** (latest estimate, evidence grade and measurement age
+per device), **Topology** (candidate parents, edge strength and what could not
+be inferred), **Data quality** (per-channel cadence, gaps and ages),
+**Diagnostics** (aligner state, event log, JSON export) and two advanced views
+grouped under **Advanced**: **Matrix** (the device-by-reader mapping grid) and
+**Debug** (raw event chains and reader samples).
+
+Measurements are read-only toward Home Assistant: the engine never switches a
+device and makes no service calls, and the gateway injects `X-API-Token` for
+ingress peers so the browser never sends the token. Explicit user actions in
+the panel do write to the engine database: **Discover** preview/apply, edge
+**Pin** / **Reject** and drag-to-reparent (topology, ADR-0043), endpoint scope
+confirm/reject (mapping) and **Reset database** (Diagnostics). There is no
+topology confirmation step: edges follow the evidence and stay structural only
+while the evidence supports them (ADR-0043). The integration also declares
+same-device monitor companion entities (voltage, current, power factor) for a
+reader; the engine reads those declared entity ids and never the Home
+Assistant registries itself (ADR-0028, ADR-0044).
 
 ### 4. Install the integration
 
@@ -183,7 +196,7 @@ Both paths produce the same config entry: the discovery step normalises the
 announced URL through the same rule as the manual field, so the two cannot
 differ by a trailing slash.
 
-### 5. Confirm topology
+### 5. Review topology and endpoint scopes
 
 The engine discovers a candidate topology for you the first time it starts with
 an empty database, and again on the first inference cycle if Home Assistant was
@@ -197,25 +210,28 @@ not reachable at startup. It writes:
 - polarity from the **observed sign**: a channel reading negative is recorded as
   `inverted` with the evidence in `metadata.polarity_evidence`. Without this a
   reversed CT is clipped to zero and published as a good 0 W measurement.
-  Because this is a single snapshot, treat it as a candidate and confirm it.
+  Because this is a single snapshot, treat it as candidate evidence until later
+  events move it.
 
 Discovery is **structural**, not brand-based: a hardware device that exposes
 several power entities is treated as the monitor. Roles come from position within
 the monitor (the shortest paired `ct1`/`ct2` stem is the panel feed), never from
 the word "main" in a name — a load called `main_area_ac` stays a load.
 
-The result is always a **candidate**, never a confirmed topology. Review it in
-the integration options:
+The result is always **candidate** evidence, never a confirmed topology: edges
+move into and out of `structural` as their evidence supports them (ADR-0043),
+and a single event never promotes an edge past `candidate`. Review it in the
+integration options and the App's panel:
 
 1. Assign each CT a role (`main` / `branch` / `unknown`).
 2. Set the phase (`l1` / `l2` / `both`) and polarity.
 3. Pair double-pole legs if they were not detected.
-4. Confirm or reject each device→CT candidate.
+4. Confirm or reject each endpoint's single-subject scope (mapping).
 5. Link each device to the Home Assistant entity that reports whether it is on
    (`switch.*`, `climate.*`, `binary_switch`). Discovery never guesses this link.
 
-Only after confirmation should you treat `direct_measured` values as
-measurements rather than candidates.
+Only a confirmed single-subject scope yields `direct_measured` (`MEASURED`)
+values; inferred edges remain evidence-weighted.
 
 If `GET /api/v1/health` shows `"topology": {"configured": false}`, discovery
 found no monitor and the reason is in `topology.reason`. The engine reports
@@ -347,7 +363,7 @@ engine runs as an App, take the URL from the app's info tab: the hostname is
 `f48de52e-wattmosaic-engine` for an app-store install, or
 `local-wattmosaic-engine` for a local copy, both on port `8787`.
 
-Then confirm the CT topology — see §A5.
+Then review the discovered topology and endpoint scopes — see §A5.
 
 ### D.5 Updating and removing
 
@@ -402,10 +418,10 @@ dispatched with `force`, so a published tag is immutable.
 | Database migrations | engine start log | `database_ready schema_version=N` |
 | HA reachable | engine start log | `ha_connected` |
 | API alive | `GET /api/v1/health` | `status: ok`, `ha_connected: true` |
-| Contract match | response header | `X-WattMosaic-Contract-Version: 1.1.0` |
+| Contract match | response header | `X-WattMosaic-Contract-Version: 4.1.0` |
 | Integration loaded | HA logs | `Setting up wattmosaic` |
 | Entities present | HA developer tools | `sensor.wattmosaic_*` |
-| Topology | `GET /api/v1/topology` | channels listed, `status: candidate` |
+| Topology | `GET /api/v1/topology/v3` | `version_id`, `edges` and `discovery` listed |
 
 ---
 

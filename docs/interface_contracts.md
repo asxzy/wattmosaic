@@ -9,9 +9,11 @@ define a competing schema. The complete, normative shapes and handoffs are in th
 algorithm semantics are in the
 [technical handbook](specs/realtime-topology-disaggregation/handbook.md) (HB §n).
 
-Contract 3.0 is a **breaking change**: engine and integration update together.
+Contract 3.0 was a **breaking change**: engine and integration update together.
 Legacy contract models, the `/mapping` endpoint, v2 forms and the legacy HA
-confirm endpoint were removed at the cutover. Legacy tables were archived by
+confirm endpoint were removed at the cutover. Minor versions after it (4.1.0
+added optional companion-quantity entity ids to endpoint config revisions,
+ADR-0044) are additive. Legacy tables were archived by
 migration v025 and are read-only for one release; no down-migration exists.
 
 ## 1. Ownership map

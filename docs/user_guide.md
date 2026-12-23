@@ -1,4 +1,4 @@
-# User Guide (contract 3.0)
+# User Guide (contract 4.1)
 
 This guide is about getting WattMosaic running, and about interpreting what it
 tells you — and, just as importantly, what it refuses to tell you. The
@@ -20,8 +20,8 @@ and the [design spec](../docs/specs/realtime-topology-disaggregation/design.md).
 
 The integration is deliberately thin: it computes nothing. If the engine is not
 running, the integration loads but its entities go `unavailable`. That is by
-design, not a bug. Engine and integration speak **contract 3.0.0** and must be
-upgraded together.
+design, not a bug. Engine and integration speak **contract 4.1.0** and must be
+upgraded together (a different major version is refused).
 
 ```text
 Home Assistant  ──read-only WebSocket──►  Engine  ◄──HTTP──  Integration
@@ -100,13 +100,32 @@ anything honest to say. Expect this progression — **it is normal, not a fault*
   roles/phases before looking at any device value.
 - **A device power sensor reading `unknown`** means the engine has no
   identifiable value — not that the device is off. See §2.
-- **Per-device `unavailable`** usually means the engine is unreachable or was
-  just restarted.
+- **Per-device `unavailable`** has two causes. (a) **No estimate yet** — the
+  topology is declared but inference has not produced an estimate for that
+  device (most common right after install while the engine is still learning;
+  the engine is healthy). The engine offers at most one estimate per device once
+  available, so a healthy engine with no estimate shows `unavailable`, not an
+  error. (b) **Engine unreachable or stale data** — the last successful poll is
+  older than the unavailable threshold (`unavailable_after`, default 120 s, the
+  same as `stale_after`; the integration requires `unavailable_after ≥
+  stale_after`). Check `GET /api/v1/health` to tell them apart: with
+  `"status": "ok"` and fresh snapshots you are in case (a) and just need to
+  wait for events or add a scope; with an unreachable engine you are in (b).
+  Each unavailable device entity carries an `unavailable_reason` attribute with
+  the short reason (for example `not learned yet`, `engine unreachable` or
+  `reason not reported`), so a dashboard card does not have to guess.
 
-Open the **WattMosaic** sidebar panel (the App's ingress page) to see the same
-values with the evidence behind each one: status, identifiability, bounds,
-version ids and the reasons a device was placed where it was. The panel is
-read-only — it never changes a device.
+Use **Open Web UI** on the WattMosaic App (App ingress) to see the same values
+with the evidence behind each one: status, identifiability, bounds, version ids
+and the reasons a device was placed where it was. The integration itself creates
+no Home Assistant sidebar panel. The gateway injects `X-API-Token` for ingress
+peers, so the browser never sends the token. Measurements are read-only toward
+Home Assistant; explicit panel actions (Discover apply, edge Pin/Reject,
+drag-to-reparent, endpoint scope confirm/reject, Reset database) write to the
+engine's topology, mapping or database (ADR-0043), and the integration declares
+same-device monitor companion entities (voltage, current, power factor) for a
+reader, which the engine reads without touching the HA registries (ADR-0028,
+ADR-0044). The panel never switches or actuates a device.
 
 ### 0.6 The two things to configure first: endpoints and topology
 
@@ -155,15 +174,46 @@ entities or attributes. The power sensor's state follows one rule: it shows the
 point value only when the estimate is `MEASURED`, or `ESTIMATED` and
 `IDENTIFIABLE`.
 
-| Signal | Shows | Purpose |
+HA device names come from the engine's device metadata (the physical device's
+name, e.g. `Plug` or `Master Ensuite Bathroom Toilet Pot Lights`) or, when no
+name exists yet, a readable fallback derived from the id (`Plug 2b1a` / `Load
+2b1a`). Entity ids and unique ids are not affected by a display-name change:
+existing entities keep `{entry_id}_{device_id}_{key}` and their entity ids.
+
+Per-device entities (one synthetic "Inferred load" device per engine device; the
+measurement entities move to your real HA device when a link resolves):
+
+| Entity | Key | Shows |
 | --- | --- | --- |
-| `sensor.<device>_power` | watts or `unknown` | The estimate when publication is licensed |
-| `estimate_status` | `MEASURED` / `ESTIMATED` / `ALLOCATED` / `UNKNOWN` | What kind of value this is (HB §8.5) |
-| `identifiability` | `identifiable` / `partially_identifiable` / `group_identifiable` / `non_identifiable` / `insufficient_evidence` | Whether the math separated a value (HB §8.4) |
-| `lower_w`, `upper_w`, `bounds_basis` | justified interval | What the value could be, and why |
-| `group_id` | stable id | Which group sum this device belongs to, if any |
-| version ids | topology / mapping / model | Which versions produced the value |
-| confidence components | seven `[0,1]` or `None` scores | How well supported — **not** a probability |
+| Power | `power` | watts or `unknown` — the estimate when publication is licensed |
+| Energy | `energy` | engine-owned cumulative kWh (`total_increasing`, restored on restart) |
+| Measurement source | `source` | `direct_measured` / `inferred` / `model_estimated` / `configured_prior` / `unknown` |
+| Confidence | `confidence` | engineering score in `%` — **not** a calibrated probability |
+| Evidence tier | `confidence_tier` | `tier_0_unknown` … `tier_4_verified` (an evidence grade, not a probability) |
+| Sample count | `sample_count` | number of samples behind the current estimate |
+| Model validity | `model_validity` | `valid` / `frozen` / `invalid` / `not_required` / `unknown` |
+| Operating stage | `operating_stage` | the appliance's operating stage, when known |
+| Last inference | `last_inference` | timestamp of the last inference cycle for this device |
+| Data quality | `data_quality` | `good` / `degraded` / `stale` / `bad` / `missing` |
+| Estimate status | `estimate_status` | `MEASURED` / `ESTIMATED` / `ALLOCATED` / `UNKNOWN` (HB §8.5) |
+| Identifiability | `identifiability` | `identifiable` / `partially_identifiable` / `group_identifiable` / `non_identifiable` / `insufficient_evidence` (HB §8.4) |
+| Running | `running` (binary sensor) | whether the device is running, when declared |
+
+Bounds do not have their own sensors: justified bounds (`lower_w`, `upper_w`),
+the `group_id`, the provisional flag and the three version ids
+(`topology_version_id`, `mapping_version_id`, `model_version_id`) travel as
+attributes on the device's **Power** sensor. The group sensor additionally
+carries `bounds_basis` (the `bounds.basis` field of the engine estimate). The
+engine's estimate also carries the seven-component confidence vector; Home
+Assistant exposes the derived `confidence` percentage and `confidence_tier`, and
+the panel and API show the components (each `[0,1]` or `None`).
+
+The provenance and diagnostic sensors (measurement source, confidence, evidence
+tier, sample count, model validity, operating stage, last inference, data
+quality, estimate status and identifiability) are registered under Home
+Assistant's **diagnostic** entity category, so auto-generated dashboards stay
+focused on power, energy and running. They remain ordinary entities with the
+same ids and can still be placed on any dashboard.
 
 ### Estimate status — *what kind of value is it*
 
@@ -193,14 +243,24 @@ a calibrated probability. See [`docs/confidence_model.md`](confidence_model.md).
 
 ## 3. Whole-home entities
 
-| Entity | What it means |
-| --- | --- |
-| Total incoming power | Sum of the confirmed incoming feed endpoints. Never the sum of branches. |
-| Per-phase power | Per-phase incoming power, sign preserved. |
-| Unknown / unattributed | Measured total minus everything attributed. **This is a feature.** |
-| Residual per reader | Unexplained load on each endpoint (a Reader Residual row). |
-| Data quality score | Aggregate endpoint health. |
-| Engine status | `ok` / `degraded` / `error`. |
+| Entity | Key | What it means |
+| --- | --- | --- |
+| Total incoming power | `total_power` | Sum of the incoming feed endpoints. Never the sum of branches. |
+| L1 power | `l1_power` | Phase 1 incoming power, sign preserved. |
+| L2 power | `l2_power` | Phase 2 incoming power, sign preserved. |
+| Directly measured power | `direct_measured_power` | Sum of single-subject endpoint readings. |
+| Inferred power | `inferred_power` | Sum of jointly inferred device estimates. |
+| Model power | `model_estimated_power` | Sum of model-estimated device values. |
+| Unknown / unattributed power | `unknown_power` | Measured total minus everything attributed. **This is a feature.** |
+| Power reconciliation error | `reconciliation_error` | Signed balance mismatch (null when a term is absent). |
+| Accounted fraction | `accounted_fraction` | Percentage of mains attributed to estimates/groups. |
+| Data quality score | `quality_score` | Aggregate endpoint health (`%`). |
+| Engine status | `engine_status` | `ok` / `degraded` / `error` / `offline`. |
+| Last snapshot | `last_update` | Timestamp of the last successful snapshot poll. |
+
+Binary sensors: `engine_reachable` (connectivity) and `learning_active`
+(active learning). Residual per reader is not a sensor; read it from the
+snapshot's `residual_estimates` or `/api/v1/residuals`.
 
 If "unknown" is large, that is the system being honest, not broken. Check for a
 genuinely unmonitored load or a topology error.
@@ -288,11 +348,12 @@ ones.
 ## 9. Understanding the residual
 
 ```text
-unknown_residual = main_power − Σ estimated/measured − Σ group sums − Σ unknown
+residual_w = main_w − identified_w − group_w − unknown_w
 ```
 
-It is never divided among devices, and a large residual usually means a load has
-no endpoint and no model (expected), or topology is wrong. Use
+`unknown_w` is `null` until an unknown-load model exists; the residual itself is
+never divided among devices, and a large residual usually means a load has no
+endpoint and no model (expected), or topology is wrong. Use
 `GET /api/v1/snapshot`, `/residuals` and the per-estimate evidence to see what
 supported each value.
 

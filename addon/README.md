@@ -12,10 +12,10 @@ integration.
 
 | | |
 | --- | --- |
-| Engine version | 0.1.3 |
-| Contract version | 1.1.0 |
+| Engine version | 0.3.0-dev.9 |
+| Contract version | 4.1.0 |
 | API | `http://<hostname>:8787/api/v1` (internal network; see §4) |
-| Ingress panel | yes — sidebar entry "WattMosaic" |
+| Ingress panel | yes — **Open Web UI** on the App (no HA sidebar panel is created) |
 | Architectures | `amd64`, `aarch64` |
 | Persistent data | `/data/wattmosaic.db` (SQLite, WAL) |
 
@@ -117,25 +117,34 @@ level=info component=entrypoint msg="starting engine db=/data/wattmosaic.db ..."
 ... "inference backend loaded: DisaggregationEngine"
 ```
 
-Open the sidebar panel **WattMosaic** (ingress). It is a read-only view of what the
-engine currently believes, refreshed every few seconds while the tab is visible:
+Use **Open Web UI** on the App (ingress). It shows what the engine currently
+believes, refreshed every few seconds while the tab is visible:
 
 - **Overview** — engine/HA/database state, contract version, the live power split
   (known loads, residual, and what is still unknown), and the device list.
 - **Devices** — every inferred or learned device with its latest estimate, the
   evidence grade behind it (a tier, not a probability) and its measurement age.
   Open one for history, phase/topology placement and the reasons behind its tier.
-- **Topology** — the current topology version, candidate parents and aliases, and
-  what the engine has suppressed or could not infer. **Confirm topology** records
-  the current view as authoritative.
+- **Topology** — the current topology version, candidate parents, edge strength
+  and what the engine has suppressed or could not infer. There is no topology
+  confirmation step: edges are structural only while evidence supports them
+  (ADR-0043).
 - **Data quality** — per-channel sample cadence, gaps and ages, so a bad feed can be
   told apart from a bad model.
-- **Diagnostics** — aligner state, channel health, event log, and JSON download /
-  copy for bug reports.
+- **Diagnostics** — aligner state, channel health, event log, JSON download /
+  copy for bug reports, and **Reset database**.
+- **Matrix** *(advanced)* — the device-by-reader mapping grid with drill-down.
+- **Debug** *(advanced)* — raw event chains and reader samples.
 
-The panel never changes device state; the only write it offers is confirming the
-topology the engine already inferred. Unknown values are shown as unknown rather
-than as zero.
+The panel never changes device state and the engine is read-only toward Home
+Assistant. Explicit user actions do write to the engine database: Discover
+preview/apply, edge Pin / Reject and drag-to-reparent (topology, ADR-0043),
+endpoint scope confirm/reject (mapping) and Reset database. Unknown values are
+shown as unknown rather than as zero. The integration declares same-device
+monitor companion entities (voltage, current, power factor) for a reader; the
+engine reads those declared entity ids and never the Home Assistant registries
+(ADR-0028, ADR-0044). The gateway injects `X-API-Token` for ingress peers, so
+the browser never sees the token.
 
 ### 4. Connect the integration
 
@@ -153,7 +162,9 @@ Install `custom_components/wattmosaic` in Home Assistant, then
 
 - No host networking. The app listens on the Supervisor's internal Docker network.
 - Ingress proxies the app's port `8787`; Home Assistant authentication gates the
-  panel (admin-only by default).
+  panel (admin-only by default), and the gateway injects `X-API-Token` for
+  ingress peers. The integration does not create a sidebar panel; use **Open Web
+  UI** on the App.
 - The engine itself listens on loopback `127.0.0.1:8788` and always requires
   `X-API-Token` when one is set. A tiny gateway (`gateway.py`) on `8787` injects
   the token only for Supervisor-ingress requests and exposes an unauthenticated,
