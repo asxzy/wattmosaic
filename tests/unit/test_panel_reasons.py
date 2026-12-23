@@ -557,3 +557,125 @@ def test_absent_reason_turns_engine_facts_into_short_reasons() -> None:
     assert out["cycle"] == "no value in this cycle"
     for key in ("silent", "silentNull", "silentUndef"):
         assert out[key] == "reason not reported", (key, out[key])
+
+
+# --------------------------------------------------------------------------- #
+# P1-2: absent reason beside an absent value in the Matrix cell (P1-2 panel)
+# --------------------------------------------------------------------------- #
+
+
+def _compact(cell: dict) -> dict:
+    _require_node()
+    program = (
+        "import { matrixCompactCell } from './matrix-cell.js';\n"
+        f"const cell = {lit(cell)};\n"
+        "const node = matrixCompactCell(cell);\n"
+        "const kids = node.children.map((c) => ({ cls: c.className, text: c.textContent }));\n"
+        "console.log(JSON.stringify({ cls: node.className, title: node.attrs.title, text: node.textContent, kids }));\n"
+    )
+    return run_esm(program, shim=EVENT_DOM_SHIM)
+
+
+def test_matrix_compact_cell_explains_non_identifiable_estimate() -> None:
+    out = _compact({
+        "row_kind": "device",
+        "row_id": "pd_tv",
+        "reader_id": "ct_shared",
+        "mapping": {"observability": "direct", "mapping_status": "confirmed"},
+        "power": {
+            "measurement_status": "unknown",
+            "estimated_power_w": None,
+            "bounds": {"lower_w": 0, "upper_w": 100},
+        },
+        "identifiability": "non_identifiable",
+        "group_id": "grp_shared",
+    })
+    assert out["cls"] == "matrix-cell-compact matrix-cat-group_only"
+    assert out["kids"][0]["cls"] == "matrix-cell-line"
+    assert out["kids"][1]["cls"] == "matrix-cell-text"
+    reason = next(k for k in out["kids"] if k["cls"] == "matrix-cell-reason")
+    assert reason["text"] == (
+        "not yet an estimate (positions unidentifiable — group)"
+    )
+    assert "not yet an estimate (positions unidentifiable" in out["text"]
+    assert "reason not reported" not in out["text"]
+    assert "not yet an estimate" in out["title"]
+
+
+def test_matrix_compact_cell_absent_reason_falls_back_when_engine_is_silent() -> None:
+    silent = _compact({
+        "row_kind": "device",
+        "row_id": "pd_x",
+        "reader_id": "ct_x",
+        "mapping": {"observability": "unknown", "mapping_status": "unknown"},
+        "power": {"measurement_status": "unknown", "estimated_power_w": None},
+    })
+    assert silent["kids"][0]["cls"] == "matrix-cell-line"
+    assert any(k["cls"] == "matrix-cell-text" for k in silent["kids"])
+    assert "reason not reported" in silent["text"]
+
+    conflicted = _compact({
+        "row_kind": "device",
+        "row_id": "pd_y",
+        "reader_id": "ct_y",
+        "mapping": {"observability": "unknown", "mapping_status": "conflicted"},
+        "power": {"measurement_status": "unknown", "estimated_power_w": None},
+    })
+    assert any(
+        k["cls"] == "matrix-cell-reason" and k["text"] == "mapping is conflicted"
+        for k in conflicted["kids"]
+    )
+    assert "reason not reported" not in conflicted["text"]
+
+    stale = _compact({
+        "row_kind": "device",
+        "row_id": "pd_z",
+        "reader_id": "ct_z",
+        "mapping": {"observability": "direct", "mapping_status": "confirmed"},
+        "power": {"measurement_status": "unknown", "estimated_power_w": None},
+        "stale": True,
+        "stale_reason": "8m ago",
+    })
+    assert "reader stale" in stale["text"]
+    assert "reason not reported" not in stale["text"]
+
+
+def test_matrix_cells_card_reader_column_applies_the_absent_reason() -> None:
+    """The legacy cell-detail card renders the reason beside a blank value."""
+    _require_node()
+    program = (
+        "import { matrixCellsCard, matrixCompactCell } from './matrix-cell.js';\n"
+        "const mapping = {\n"
+        "  readers: ['ct_shared'],\n"
+        "  cells: [\n"
+        "    { device_id: 'pd_tv', reader_id: 'ct_shared', status: 'non_identifiable',\n"
+        "      observability: 'shared', relation_type: 'shared',\n"
+        "      sources_used: [], evidence_count: 0 },\n"
+        "    { device_id: 'pd_lamp', reader_id: 'ct_shared', status: 'unknown',\n"
+        "      observability: 'unknown', relation_type: 'unknown',\n"
+        "      sources_used: [], evidence_count: 0 },\n"
+        "  ],\n"
+        "  coverage: { counts: { cell_count: 2, by_status: {}, by_cardinality: {} } },\n"
+        "};\n"
+        "const card = matrixCellsCard(mapping);\n"
+        "const compact = matrixCompactCell({ mapping: { observability: 'direct', mapping_status: 'confirmed' }, power: { measurement_status: 'measured', estimated_power_w: 0.0 } });\n"
+        "console.log(JSON.stringify({ card: card.textContent, compactHasReason: compact.children.some((c) => c.className === 'matrix-cell-reason') }));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    assert "not yet an estimate (positions unidentifiable — shared circuit)" in out["card"]
+    assert "reason not reported" in out["card"]
+    assert out["compactHasReason"] is False
+
+
+def test_matrix_compact_cell_keeps_a_measured_zero_clean() -> None:
+    out = _compact({
+        "row_kind": "device",
+        "row_id": "pd_plug",
+        "reader_id": "plug_2b1a",
+        "mapping": {"observability": "direct", "mapping_status": "confirmed"},
+        "power": {"measurement_status": "measured", "estimated_power_w": 0.0},
+        "identifiability": "identifiable",
+    })
+    assert out["cls"] == "matrix-cell-compact matrix-cat-directly_measured"
+    assert "0.00 W" in out["text"]
+    assert not any(k["cls"] == "matrix-cell-reason" for k in out["kids"])

@@ -7,6 +7,7 @@
 
 import { badge, card, clock, el, emptyState, get, kv, label, num, state, statusBadge, watts } from './core.js';
 import { CATEGORIES, cellView, headerRows, mappingSummary, matrixConfidence, matrixContext } from './matrix-model.js';
+import { absentReason } from './reasons.js';
 
 function matrixTraceCard(trace, mapping) {
   const dbg = state.matrix;
@@ -225,6 +226,21 @@ function matrixPivotCard(mapping, ctx) {
   });
 }
 
+// The short reason beside a blank Estimate in the cell-detail table: the
+// same facts ``absentReason`` uses (non-identifiable, stale, unknown model),
+// falling back to the documented "reason not reported".
+function _absentReasonForCellsRow(cell) {
+  const c = cell || {};
+  const status = String(c.status || '').toLowerCase();
+  return absentReason('card', {
+    identifiability: status === 'non_identifiable' ? 'non_identifiable' : c.identifiability,
+    stale: c.stale === true || Boolean(c.stale_reason),
+    stale_reason: c.stale_reason || null,
+    model_validity: c.model_validity,
+    confidence_tier: c.confidence_tier,
+  });
+}
+
 // GET /api/v1/mapping -> {cells:[...], coverage:{counts, ...}, ...}.  Richer
 // than the overview's compact card: it exposes every field the cell publishes
 // so a person can audit the mapping cell by cell.  A non-identifiable cell has
@@ -254,6 +270,9 @@ function matrixCellsCard(mapping, ctx) {
         ? matrixDeviceLabel(c.device_id, context, showRaw) : '—'),
       el('td', {}, String(c.reader_id || '—')),
       el('td', {}, statusBadge(status)),
+      el('td', {}, contribution === '—'
+        ? el('span', { class: 'matrix-cells-reason' }, _absentReasonForCellsRow(c))
+        : '—'),
       el('td', {}, label(c.observability || 'unknown')),
       el('td', {}, c.relation_type ? label(c.relation_type) : '—'),
       el('td', { class: 'num' }, contribution),
@@ -290,6 +309,7 @@ function matrixCellsCard(mapping, ctx) {
               el('th', {}, 'Device'),
               el('th', {}, 'Reader'),
               el('th', {}, 'Status'),
+              el('th', {}, 'Why no estimate'),
               el('th', {}, 'Observability'),
               el('th', {}, 'Relation'),
               el('th', { class: 'num' }, 'Estimate'),
@@ -385,9 +405,54 @@ function matrixLegend() {
   ));
 }
 
+// The engine facts behind a cell with no number, so ``absentReason`` can say
+// why in one short line beside the em dash.  Absent facts stay absent rather
+// than guessed; the reason falls back to the documented "reason not reported".
+function _cellAbsentContext(cell, view) {
+  const c = cell || {};
+  const v = view || {};
+  const power = c.power || {};
+  const mapping = c.mapping || {};
+  const bounds = power.bounds || {};
+  return {
+    identifiability: c.identifiability,
+    group_id: c.group_id,
+    stale: c.stale === true || Boolean(c.stale_reason) || Boolean(c.stale_sample),
+    stale_reason: c.stale_reason || c.stale_sample || null,
+    model_validity: c.model_validity,
+    confidence_tier: c.confidence_tier,
+    evidence_tier: c.evidence_tier,
+    has_model: c.has_model,
+    mapping_status: v.mappingStatus || mapping.mapping_status,
+    observability: v.observability || mapping.observability,
+    has_bounds: bounds.lower_w !== undefined || bounds.lower_w !== null
+      || bounds.upper_w !== undefined || bounds.upper_w !== null,
+  };
+}
+
+// A short human reason beside a missing value.  Mapping status fills the
+// engine-silent case only where it is an obvious fact (conflicted, retired);
+// everything else falls through to "reason not reported".
+function _absentReasonForCell(cell, view) {
+  const ctx = _cellAbsentContext(cell, view);
+  const direct = absentReason('matrix', ctx);
+  if (direct !== 'reason not reported') return direct;
+  if (String(ctx.mapping_status || '').toLowerCase() === 'conflicted') {
+    return 'mapping is conflicted';
+  }
+  if (String(ctx.mapping_status || '').toLowerCase() === 'retired') {
+    return 'mapping is retired';
+  }
+  if (String(ctx.observability || '').toLowerCase() === 'not_observable') {
+    return 'not observable on this reader';
+  }
+  return direct;
+}
+
 // A compact cell (DEC-29): glyph + value (or the interval when there is no
 // point), the category text, then mapping status · observability · matched
 // events and the evidence age (HB §19.3).  The rest lives in the drill-down.
+// When no number is available the cell also carries its short absent reason.
 function matrixCompactCell(cell) {
   const view = cellView(cell);
   const hasValue = view.value !== '—';
@@ -395,9 +460,11 @@ function matrixCompactCell(cell) {
   const events = view.matchedEvents
     ? `${view.matchedEvents} event${view.matchedEvents === 1 ? '' : 's'}` : '';
   const meta = [mappingSummary(view), events].filter(Boolean).join(' · ');
+  const reason = hasValue ? '' : _absentReasonForCell(cell, view);
   const tip = [
     view.text,
     meta,
+    reason ? `No estimate: ${reason}` : '',
     view.relation ? `Relation: ${label(view.relation)}` : '',
     view.interval ? `Interval: ${view.interval}` : '',
     view.confidence !== '—' ? `Confidence ${view.confidence} (dimensions assessed; not a probability)` : '',
@@ -415,6 +482,7 @@ function matrixCompactCell(cell) {
       el('span', { class: 'matrix-cell-confidence' }, view.confidence),
     ]),
     el('span', { class: 'matrix-cell-text' }, view.text),
+    reason ? el('span', { class: 'matrix-cell-reason' }, reason) : null,
     meta ? el('span', { class: 'matrix-cell-meta' }, meta) : null,
     el('span', { class: 'matrix-cell-age' }, view.age),
   ]);
