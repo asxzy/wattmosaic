@@ -54,7 +54,11 @@ from wattmosaic_engine.runtime.interfaces import (
     ResidualModelView,
 )
 
-from .candidates import generate_candidates
+from .candidates import (
+    _ordered_sub_events,
+    _sub_event_subjects,
+    generate_candidates,
+)
 from .estimates import (
     DirectReading,
     EstimateInputs,
@@ -231,13 +235,17 @@ def _model_priors_delta(
     for candidate in candidates:
         if _name(candidate.subject_kind) not in ("device", "component"):
             continue
+        if not candidate.transition:
+            # No genuine HA state change: the candidate has no transition to
+            # look a prior up with; never fabricate an ``on`` step.
+            continue
         attrs = (
             attrs_by_subject.get(candidate.subject_id, {})
             if attrs_by_subject is not None
             else {}
         )
         prior = models.transition_prior(
-            candidate.subject_id, candidate.transition or "on", attrs
+            candidate.subject_id, candidate.transition, attrs
         )
         if prior is not None:
             priors[candidate.subject_id] = prior
@@ -592,33 +600,30 @@ def _attrs_by_subject(
 
     A caller may supply the mapping explicitly; otherwise each HA sub-event's
     event supplies its ``attributes_delta`` to the subjects its entity is
-    linked to (DEC-08).  A subject keeps the first non-empty delta so a
-    repeated HA event does not overwrite the transition that opened it.
+    linked to (DEC-08).  Events are ordered chronologically and their deltas
+    merged, so a later value overwrites an earlier one while untouched keys
+    remain, matching runtime ``_ha_observation_context``.  Pure callers that
+    omit ``ha_subjects`` resolve no subject at all (an event id is never a
+    subject, DEC-08).
     """
     if supplied is not None:
         return {str(k): dict(v) for k, v in supplied.items()}
     resolved: dict[str, dict[str, Any]] = {}
-    if not ha_events:
+    if not ha_events or ha_subjects is None:
+        # Without links there is no subject to attach the event's delta to; an
+        # event id is never a subject (DEC-08), same as candidate generation.
         return resolved
-    for sub in group.sub_events:
-        if _name(sub.kind) not in {"ha_state", "ha_attribute"}:
-            continue
-        ref = sub.ref
-        if getattr(ref, "kind", None) != "ha_event":
-            continue
-        event = ha_events.get(str(ref.id))
+    for sub, event in _ordered_sub_events(group, ha_events):
         if event is None:
             continue
+        if _name(sub.kind) not in {"ha_state", "ha_attribute"}:
+            continue
         attrs = dict(event.attributes_delta or {})
-        subjects: Sequence[tuple[str, str]] = ()
-        if ha_subjects is not None:
-            subjects = ha_subjects.get(str(ref.id), ())
-        for _kind, subject_id in subjects:
+        for _kind, subject_id in _sub_event_subjects(sub, ha_subjects):
             sid = str(subject_id)
-            if attrs and not resolved.get(sid):
-                resolved[sid] = attrs
-            else:
-                resolved.setdefault(sid, {})
+            bucket = resolved.setdefault(sid, {})
+            if attrs:
+                bucket.update(attrs)
     return resolved
 
 

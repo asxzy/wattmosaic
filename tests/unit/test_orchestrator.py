@@ -19,7 +19,7 @@ inputs only.
 from __future__ import annotations
 
 import ast
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -389,3 +389,232 @@ def test_static_gate_detects_a_planted_forbidden_import() -> None:
         ):
             found = True
     assert found
+
+
+# --------------------------------------------------------------------------- #
+# Item 23 / item 3 — infer_group propagates HA transition and attrs.
+# --------------------------------------------------------------------------- #
+
+
+def _ha_state_sub(sub_id: str, event_id: str, at: datetime):
+    from wattmosaic_engine.contracts import SubEvent, SubEventKind
+
+    return SubEvent(
+        sub_event_id=sub_id,
+        kind=SubEventKind.HA_STATE,
+        ref=EvidenceRef(kind="ha_event", id=event_id),
+        observed_at=at,
+        timestamp_uncertainty_s=0.0,
+    )
+
+
+def test_infer_group_attributes_only_ha_event_has_no_transition_and_no_prior_fit() -> None:
+    """A linked attribute-only update leaves the candidate without a transition.
+
+    Without ``_model_priors_delta`` skipping a transition-less candidate and
+    ``score_candidate`` calling the prior only with a transition, the event's
+    attribute delta would drive an invented ``"on"`` prior lookup and fit.
+    """
+    from wattmosaic_engine.contracts import HAEvent, SubEvent, SubEventKind
+
+    lamp = ("device", "tv")
+    event = HAEvent.make(
+        entity_id="light.tv",
+        observed_at=T0,
+        received_at=T0,
+        from_state="on",
+        to_state="on",
+        attributes_delta={"brightness": 100},
+        linked=True,
+    )
+    sub = SubEvent(
+        sub_event_id="se-1",
+        kind=SubEventKind.HA_ATTRIBUTE,
+        ref=EvidenceRef(kind="ha_event", id=event.event_id),
+        observed_at=T0,
+        timestamp_uncertainty_s=0.0,
+    )
+    group = _group().model_copy(update={"sub_events": [sub]})
+    calls: list[tuple[str, str]] = []
+
+    class _Recording(FakeModelSet):
+        def transition_prior(self, subject_id, transition, attrs):
+            calls.append((subject_id, transition))
+            return super().transition_prior(subject_id, transition, attrs)
+
+    models = _Recording({"tv": _models().priors["tv"]}, {})
+    result = infer_group(
+        group,
+        _operator(),
+        models,
+        _residual(),
+        InMemoryHistory(),
+        InMemoryMatchStore(),
+        VT,
+        lambda: T0,
+        ha_subjects={event.event_id: (lamp,)},
+        ha_events={event.event_id: event},
+    )
+    candidate = next(c for c in result.candidates if c.subject_id == "tv")
+    assert candidate.transition is None
+    assert "ha_state" not in candidate.sources
+    assert calls == [], "an attribute-only event was given a fabricated transition"
+
+
+def test_infer_group_linked_ha_change_carries_transition_attrs_to_prior_and_solve() -> None:
+    """A genuine HA state change supplies transition and merged attrs end to end."""
+    from wattmosaic_engine.contracts import HAEvent
+
+    lamp = ("device", "tv")
+    first = HAEvent.make(
+        entity_id="light.tv",
+        observed_at=T0 - timedelta(seconds=1),
+        received_at=T0 - timedelta(seconds=1),
+        from_state="off",
+        to_state="on",
+        attributes_delta={"brightness": 100, "mode": "a"},
+        linked=True,
+    )
+    second = HAEvent.make(
+        entity_id="light.tv",
+        observed_at=T0,
+        received_at=T0,
+        from_state="on",
+        to_state="off",
+        attributes_delta={"brightness": 0},
+        linked=True,
+    )
+    subs = [
+        _ha_state_sub("se-1", first.event_id, first.observed_at),
+        _ha_state_sub("se-2", second.event_id, second.observed_at),
+    ]
+    group = _group().model_copy(update={"sub_events": subs})
+    calls: list[tuple[str, str, dict[str, Any]]] = []
+
+    class _Recording(FakeModelSet):
+        def transition_prior(self, subject_id, transition, attrs):
+            calls.append((subject_id, transition, dict(attrs)))
+            return super().transition_prior(subject_id, transition, attrs)
+
+    models = _Recording({"tv": _models().priors["tv"]}, {})
+    result = infer_group(
+        group,
+        _operator(),
+        models,
+        _residual(),
+        InMemoryHistory(),
+        InMemoryMatchStore(),
+        VT,
+        lambda: T0,
+        ha_subjects={first.event_id: (lamp,), second.event_id: (lamp,)},
+        ha_events={first.event_id: first, second.event_id: second},
+    )
+    candidate = next(c for c in result.candidates if c.subject_id == "tv")
+    assert candidate.transition == "on"
+    assert candidate.evidence_terms["B"] == 2.0  # prior sign agrees with +100 W
+    merged = {"brightness": 0, "mode": "a"}
+    assert calls and all(c == ("tv", "on", merged) for c in calls)
+
+
+def test_infer_group_explicit_attrs_by_subject_wins_over_derivation() -> None:
+    from wattmosaic_engine.contracts import HAEvent
+    from wattmosaic_engine.inference.orchestrator import _attrs_by_subject
+
+    event = HAEvent.make(
+        entity_id="light.tv",
+        observed_at=T0,
+        received_at=T0,
+        from_state="off",
+        to_state="on",
+        attributes_delta={"brightness": 255},
+        linked=True,
+    )
+    group = _group().model_copy(update={"sub_events": [_ha_state_sub("se-1", event.event_id, T0)]})
+    supplied = {"tv": {"brightness": 1}}
+    resolved = _attrs_by_subject(
+        group,
+        {event.event_id: (("device", "tv"),)},
+        {event.event_id: event},
+        supplied,
+    )
+    assert resolved == supplied
+
+
+def test_attrs_by_subject_orders_events_and_merges_deltas_chronologically() -> None:
+    from wattmosaic_engine.contracts import HAEvent
+    from wattmosaic_engine.inference.orchestrator import _attrs_by_subject, _model_priors_delta
+
+    later = HAEvent.make(
+        entity_id="light.tv",
+        observed_at=T0 + timedelta(seconds=5),
+        received_at=T0 + timedelta(seconds=5),
+        from_state="on",
+        to_state="off",
+        attributes_delta={"brightness": 0, "extra": "later"},
+        linked=True,
+    )
+    earlier = HAEvent.make(
+        entity_id="light.tv",
+        observed_at=T0,
+        received_at=T0,
+        from_state="off",
+        to_state="on",
+        attributes_delta={"brightness": 200, "mode": "a"},
+        linked=True,
+    )
+    # Deliberately reversed arrival: chronological order decides the merge.
+    subs = [
+        _ha_state_sub("se-late", later.event_id, later.observed_at),
+        _ha_state_sub("se-early", earlier.event_id, earlier.observed_at),
+    ]
+    group = _group().model_copy(update={"sub_events": subs})
+    hub = {earlier.event_id: (("device", "tv"),), later.event_id: (("device", "tv"),)}
+    events = {earlier.event_id: earlier, later.event_id: later}
+    resolved = _attrs_by_subject(group, hub, events, None)
+    assert resolved == {"tv": {"brightness": 0, "mode": "a", "extra": "later"}}
+
+    calls: list[tuple[str, str, dict[str, Any]]] = []
+
+    class _Recording(FakeModelSet):
+        def transition_prior(self, subject_id, transition, attrs):
+            calls.append((subject_id, transition, dict(attrs)))
+            return super().transition_prior(subject_id, transition, attrs)
+
+    prior = DeltaPrior(mean_w=100.0, sigma_w=5.0, sign="pos", model_version_id="m")
+    recorder = _Recording({"tv": prior}, {})
+    candidate = CandidateHypothesis(
+        candidate_id="cand::x",
+        subject_kind="device",
+        subject_id="tv",
+        sources=["ha_state"],
+        transition="on",
+        evidence_terms={},
+    )
+    priors = _model_priors_delta(recorder, [candidate], resolved)
+    assert "tv" in priors
+    assert calls[-1] == ("tv", "on", {"brightness": 0, "mode": "a", "extra": "later"})
+
+
+def test_model_priors_delta_skips_a_candidate_with_no_transition() -> None:
+    from wattmosaic_engine.inference.orchestrator import _model_priors_delta
+
+    calls: list[tuple[str, str]] = []
+
+    class _Models(FakeModelSet):
+        def transition_prior(self, subject_id, transition, attrs):
+            calls.append((subject_id, transition))
+            return super().transition_prior(subject_id, transition, attrs)
+
+    prior = DeltaPrior(mean_w=100.0, sigma_w=5.0, sign="pos", model_version_id="m")
+    models = _Models({"tv": prior}, {})
+    candidate = CandidateHypothesis(
+        candidate_id="cand::x",
+        subject_kind="device",
+        subject_id="tv",
+        sources=["prior_mapping"],
+        transition=None,
+        evidence_terms={},
+    )
+    priors = _model_priors_delta(models, [candidate], None)
+    assert priors == {}
+    assert calls == [], "a transition was invented for the solve prior"

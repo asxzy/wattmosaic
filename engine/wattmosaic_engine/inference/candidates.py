@@ -118,8 +118,10 @@ class _Acc:
             self.sources.append(source)
         if transition is not None and transition not in self.transitions:
             self.transitions.append(transition)
-        if attrs and not self.attrs:
-            self.attrs = dict(attrs)
+        if attrs:
+            # HA deltas arrive per event; the merged view is chronological, so a
+            # later value overwrites an earlier one while untouched keys remain.
+            self.attrs.update(attrs)
 
     @property
     def key(self) -> tuple[str, str]:
@@ -212,6 +214,77 @@ def _event_for(
     return ha_events.get(str(sub.ref.id))
 
 
+def _state_changed(event: Any) -> bool:
+    """Whether an HA event is a genuine state transition (grouping.py's rule).
+
+    An attribute-only update often repeats the same state (``on -> on``); it
+    never proves a load switched, so it must not invent an ``on`` transition.
+    """
+    to_state = getattr(event, "to_state", None)
+    from_state = getattr(event, "from_state", None)
+    return (to_state is not None and from_state != to_state) or (
+        to_state is None and from_state is not None
+    )
+
+
+def _event_transition(event: Any) -> str | None:
+    """The transition of a genuine HA state change; ``None`` otherwise."""
+    if event is None or not _state_changed(event):
+        return None
+    value = _transition(event)
+    return value if isinstance(value, str) and value else None
+
+
+def _ordered_sub_events(
+    group: EventGroup, ha_events: Mapping[str, HAEvent] | None
+) -> list[tuple[Any, HAEvent | None]]:
+    """The group's sub-events in chronological HA order.
+
+    Arrival order is not time order: a late HA event can be appended after a
+    newer one.  The first transition and the merged attribute delta must follow
+    ``(observed_at, event_id)``, matching runtime ``_ha_observation_context``.
+    Non-HA sub-events keep their relative position after the event lookup
+    falls back to the sub-event's own ``observed_at``.
+    """
+    ordered: list[tuple[Any, str, int, Any, HAEvent | None]] = []
+    for index, sub in enumerate(getattr(group, "sub_events", ()) or ()):
+        event = _event_for(sub, ha_events)
+        stamp = getattr(event, "observed_at", None) if event is not None else None
+        if stamp is None:
+            stamp = getattr(sub, "observed_at", None)
+        ref = getattr(sub, "ref", None)
+        event_id = str(getattr(ref, "id", ""))
+        ordered.append((stamp, event_id, index, sub, event))
+    ordered.sort(key=lambda item: (item[0] is None, item[0], item[1], item[2]))
+    return [(sub, event) for _stamp, _event_id, _index, sub, event in ordered]
+
+
+def _merged_attrs_by_subject(
+    group: EventGroup,
+    ha_subjects: Mapping[str, Sequence[tuple[str, str]]] | None,
+    ha_events: Mapping[str, HAEvent] | None,
+) -> dict[str, dict[str, Any]]:
+    """Per-subject attribute deltas merged in chronological event order.
+
+    Mirrors runtime ``_ha_observation_context``: later values overwrite
+    earlier ones while untouched keys remain.
+    """
+    attrs: dict[str, dict[str, Any]] = {}
+    if not ha_events:
+        return attrs
+    for sub, event in _ordered_sub_events(group, ha_events):
+        if event is None:
+            continue
+        delta = getattr(event, "attributes_delta", None)
+        if not isinstance(delta, Mapping) or not delta:
+            continue
+        for kind, subject_id in _sub_event_subjects(sub, ha_subjects):
+            if str(kind) not in {"device", "component"}:
+                continue
+            attrs.setdefault(str(subject_id), {}).update(delta)
+    return attrs
+
+
 def _source_ha(
     accs: dict[tuple[str, str], _Acc],
     group: EventGroup,
@@ -233,11 +306,15 @@ def _source_ha(
     transition and attribute delta live on the event, never on the reference,
     so without it a runtime candidate has no transition to score against.
     """
-    for sub in group.sub_events:
-        event = _event_for(sub, ha_events)
+    merged_attrs = _merged_attrs_by_subject(group, ha_subjects, ha_events)
+    for sub, event in _ordered_sub_events(group, ha_events):
         attrs = event.attributes_delta if event is not None else None
         if _kind(sub) == SubEventKind.HA_STATE.value:
-            transition = _transition(event) if event is not None else _transition(sub.ref)
+            transition = (
+                _event_transition(event)
+                if event is not None
+                else _transition(sub.ref)
+            )
             source = CandidateSource.HA_STATE
         elif _kind(sub) == SubEventKind.HA_ATTRIBUTE.value:
             source, transition = CandidateSource.HA_ATTRIBUTE, None
@@ -247,24 +324,25 @@ def _source_ha(
             continue
         if attrs is None and event is None:
             attrs = getattr(sub.ref, "attributes_delta", None)
-        ref_kind = getattr(sub.ref, "kind", None)
-        if ha_subjects is not None and ref_kind == "ha_event":
-            for subject in ha_subjects.get(str(sub.ref.id), ()):
-                acc = _acced(accs, (str(subject[0]), str(subject[1])))
-                if acc is not None:
-                    acc.add(source, transition, attrs)
-            continue
-        acc = _acced(accs, _subject(sub.ref))
-        if acc is not None:
-            acc.add(source, transition, attrs)
+        for subject in _sub_event_subjects(sub, ha_subjects):
+            acc = _acced(accs, (str(subject[0]), str(subject[1])))
+            if acc is None:
+                continue
+            subject_attrs = (
+                merged_attrs.get(str(subject[1]), attrs)
+                if event is not None
+                else attrs
+            )
+            acc.add(source, transition, subject_attrs)
 
     for sub in group.sub_events:
         source = _ref_source(sub.ref)
         tag = getattr(source, "kind", None) or getattr(source, "source", None)
         if isinstance(tag, str) and "plug" in tag.lower():
-            acc = _acced(accs, _subject(sub.ref))
-            if acc is not None:
-                acc.add(CandidateSource.PLUG)
+            for subject in _sub_event_subjects(sub, ha_subjects):
+                acc = _acced(accs, (str(subject[0]), str(subject[1])))
+                if acc is not None:
+                    acc.add(CandidateSource.PLUG)
 
 
 def _transition(ref: Any) -> str | None:
@@ -331,21 +409,34 @@ def _source_profiles(
     # from one sub-event is never asked again.  A dense group repeats a handful
     # of entities thousands of times; without this the loop did thousands of
     # registry lookups for the same device.
+    merged_attrs = _merged_attrs_by_subject(group, ha_subjects, ha_events)
     seen: set[tuple[str, str]] = set()
-    for sub in group.sub_events:
+    for sub, event in _ordered_sub_events(group, ha_events):
         keys = _sub_event_subjects(sub, ha_subjects)
-        event = _event_for(sub, ha_events)
         for key in keys:
             if key[0] not in {"device", "component"} or key in seen:
                 continue
+            if event is not None:
+                transition = _event_transition(event)
+                if transition is None:
+                    # An attribute-only update (or a missing event) proves no
+                    # transition, so it cannot resolve a transition prior and
+                    # must not mark the subject seen for a later genuine change.
+                    continue
+                attrs = dict(merged_attrs.get(key[1], {}))
+                lookup = transition
+            else:
+                transition = _transition(sub.ref)
+                attrs = getattr(sub.ref, "attributes_delta", {}) or {}
+                if ha_events is not None and transition is None:
+                    # Events were supplied but this sub-event's event is absent:
+                    # absence is unknown, never a fabricated ``on``.
+                    continue
+                # Legacy pure callers name a device without supplying events and
+                # keep the historical default transition for profile lookup.
+                lookup = transition or "on"
             seen.add(key)
-            transition = _transition(event) if event is not None else _transition(sub.ref)
-            attrs = (
-                event.attributes_delta
-                if event is not None
-                else (getattr(sub.ref, "attributes_delta", {}) or {})
-            )
-            prior = models.transition_prior(key[1], transition or "on", attrs)
+            prior = models.transition_prior(key[1], lookup, attrs)
             if prior is None:
                 continue
             for reader in affected:
@@ -398,37 +489,38 @@ def _source_pending(
     accs: dict[tuple[str, str], _Acc],
     group: EventGroup,
     pending_delayed: PendingDelayed | None,
+    ha_subjects: Mapping[str, Sequence[tuple[str, str]]] | None = None,
 ) -> None:
-    if pending_delayed is None:
-        return
-    now = group.opened_at
-    window = timedelta(seconds=DEFAULT_DELAY_WINDOW_S)
+    if pending_delayed is not None:
+        now = group.opened_at
+        window = timedelta(seconds=DEFAULT_DELAY_WINDOW_S)
 
-    entries: Sequence[tuple[tuple[str, str], datetime]] = ()
-    if callable(pending_delayed):
-        entries = pending_delayed(now)
-    elif isinstance(pending_delayed, Mapping):
-        entries = [
-            (key, opened)
-            for key, opened in pending_delayed.items()
-            if isinstance(key, tuple) and len(key) == 2
-        ]
-    else:
-        entries = list(pending_delayed)
+        entries: Sequence[tuple[tuple[str, str], datetime]] = ()
+        if callable(pending_delayed):
+            entries = pending_delayed(now)
+        elif isinstance(pending_delayed, Mapping):
+            entries = [
+                (key, opened)
+                for key, opened in pending_delayed.items()
+                if isinstance(key, tuple) and len(key) == 2
+            ]
+        else:
+            entries = list(pending_delayed)
 
-    for key, opened in entries:
-        if opened is not None and now - opened <= window:
-            acc = _acced(accs, (str(key[0]), str(key[1])))
-            if acc is not None:
-                acc.add(CandidateSource.DELAYED_RESPONSE)
+        for key, opened in entries:
+            if opened is not None and now - opened <= window:
+                acc = _acced(accs, (str(key[0]), str(key[1])))
+                if acc is not None:
+                    acc.add(CandidateSource.DELAYED_RESPONSE)
 
     for sub in group.sub_events:
         source = _ref_source(sub.ref)
         tag = getattr(source, "kind", None) if source is not None else None
         if isinstance(tag, str) and "delay" in tag.lower():
-            acc = _acced(accs, _subject(sub.ref))
-            if acc is not None:
-                acc.add(CandidateSource.DELAYED_RESPONSE)
+            for subject in _sub_event_subjects(sub, ha_subjects):
+                acc = _acced(accs, (str(subject[0]), str(subject[1])))
+                if acc is not None:
+                    acc.add(CandidateSource.DELAYED_RESPONSE)
 
 
 def _source_groups(
@@ -459,7 +551,11 @@ def _prior_fit(
     """A scalar prior-fit score (higher is better); no 0 W for absent priors."""
     if acc.subject_kind not in {"device", "component"}:
         return 0.0
-    transition = acc.transitions[0] if acc.transitions else "on"
+    transition = acc.transitions[0] if acc.transitions else None
+    if transition is None:
+        # A prior-mapping candidate with no genuine HA transition has no
+        # transition to fit; never invent "on".
+        return 0.0
     prior = models.transition_prior(acc.subject_id, transition, acc.attrs)
     if prior is None:
         return 0.0
@@ -539,18 +635,26 @@ def generate_candidates(
     if ring:
         for sub in ring:
             if _kind(sub) == SubEventKind.HA_STATE.value:
-                acc = _acced(accs, _subject(sub.ref))
-                if acc is not None:
-                    event = _event_for(sub, ha_events)
-                    transition = (
-                        _transition(event) if event is not None else _transition(sub.ref)
-                    )
-                    acc.add(CandidateSource.HA_STATE, transition)
+                event = _event_for(sub, ha_events)
+                transition = (
+                    _event_transition(event)
+                    if event is not None
+                    else _transition(sub.ref)
+                )
+                attrs = (
+                    event.attributes_delta
+                    if event is not None
+                    else getattr(sub.ref, "attributes_delta", None)
+                )
+                for subject in _sub_event_subjects(sub, ha_subjects):
+                    acc = _acced(accs, (str(subject[0]), str(subject[1])))
+                    if acc is not None:
+                        acc.add(CandidateSource.HA_STATE, transition, attrs)
     _source_profiles(
         accs, group, models, unknown_profiles or {}, mapping, affected, operator,
         ha_subjects, ha_events,
     )
-    _source_pending(accs, group, pending_delayed)
+    _source_pending(accs, group, pending_delayed, ha_subjects)
     _source_groups(accs, groups)
 
     result = CandidateSet()
