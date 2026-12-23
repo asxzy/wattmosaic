@@ -327,8 +327,9 @@ function matrixCellsCard(mapping, ctx) {
 // One <tr> per header level (L0–L4), one <th> per node at that level, with
 // colSpan from the pure model.  ``lead`` cells (the grid's frozen identity
 // columns) are prepended to the first row and span every level.
-function matrixHeaderRowEls(columns, lead) {
+function matrixHeaderRowEls(columns, lead, onReaderClick) {
   const rows = headerRows(columns);
+  const clickableReader = typeof onReaderClick === 'function';
   return rows.map((row, idx) => el('tr', { dataset: { level: row.level } }, [
     ...(idx === 0 && Array.isArray(lead) ? lead : []),
     ...row.cells.map((cell) => {
@@ -340,8 +341,9 @@ function matrixHeaderRowEls(columns, lead) {
       // HB §19.1: a leaf shows its readable name and, when different, its id.
       const isReader = cell.kind === 'reader' && cell.readerId;
       const showId = isReader && cell.readerId !== cell.label;
-      return el('th', {
-        class: `matrix-hdr-${row.level.toLowerCase()}${cell.synthetic ? ' matrix-hdr-span' : ''}`,
+      const clickable = Boolean(isReader && clickableReader);
+      const props = {
+        class: `matrix-hdr-${row.level.toLowerCase()}${cell.synthetic ? ' matrix-hdr-span' : ''}${clickable ? ' matrix-hdr-clickable' : ''}`,
         colspan: String(cell.colSpan),
         scope: 'colgroup',
         dataset: {
@@ -351,7 +353,15 @@ function matrixHeaderRowEls(columns, lead) {
           reader: cell.readerId || '',
         },
         title: isReader ? String(cell.readerId) : cell.label,
-      }, [
+      };
+      if (clickable) {
+        props.onclick = () => onReaderClick(String(cell.readerId));
+        props.onkeydown = (e) => {
+          if (e && (e.key === 'Enter' || e.key === ' ')) onReaderClick(String(cell.readerId));
+        };
+        props.tabindex = '0';
+      }
+      return el('th', props, [
         // A level a branch skips is a spanning placeholder: no repeated label.
         el('span', { class: 'matrix-hdr-text' }, cell.synthetic ? '' : cell.label),
         showId ? el('span', { class: 'matrix-hdr-id' }, ` · ${cell.readerId}`) : null,

@@ -284,7 +284,7 @@ function channelHealthCard(channels, aligner) {
     'Channel health',
     [
       el('p', { class: 'stat-hint', style: 'margin-bottom:10px' },
-        `${aligner.channels ?? entries.length} channels tracked in the aligner`
+        `Event-aligner channels (structural): ${aligner.channels ?? entries.length} tracked in the aligner`
         + (aligner.samples !== undefined ? ` · ${aligner.samples} samples buffered.` : '.')),
       entries.length
         ? el('div', { class: 'table-wrap' }, [
@@ -315,7 +315,7 @@ function channelHealthCard(channels, aligner) {
                 })),
             ]),
           ])
-        : el('p', { class: 'stat-hint' }, 'The aligner reported no channels yet.'),
+        : el('p', { class: 'stat-hint' }, 'No event-aligner channels are tracked yet. Data-quality channel health lives on the Data quality tab.'),
     ],
     { flush: true }
   );

@@ -146,7 +146,8 @@ const modules = JSON.parse(Buffer.from(modulesB64, 'base64').toString('utf8'));
 """
 
 
-def _run(api: dict) -> dict:
+def _run_script(script: str, api: dict) -> dict:
+    """Run one Playwright driver script against a mocked engine API."""
     node, playwright_dir, exe = _PW
     index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
     css = (UI_DIR / "app.css").read_text(encoding="utf-8")
@@ -160,7 +161,7 @@ def _run(api: dict) -> dict:
     )
     modules = {p.name: p.read_text(encoding="utf-8") for p in UI_DIR.glob("*.js")}
     completed = subprocess.run(
-        [node, "-e", _SCRIPT, exe,
+        [node, "-e", script, exe,
          base64.b64encode(html.encode()).decode(),
          base64.b64encode(json.dumps(api).encode()).decode(),
          base64.b64encode(json.dumps(modules).encode()).decode(),
@@ -174,6 +175,10 @@ def _run(api: dict) -> dict:
     marker = "__RESULT__"
     assert marker in completed.stdout, f"no result from browser: {completed.stdout}"
     return json.loads(completed.stdout.split(marker, 1)[1].strip().splitlines()[0])
+
+
+def _run(api: dict) -> dict:
+    return _run_script(_SCRIPT, api)
 
 
 def test_matrix_tab_click_renders_v3_grid() -> None:
@@ -204,6 +209,144 @@ def test_matrix_404_renders_unavailable_state() -> None:
     assert result["hasUnavailable"], result
     assert not result["hasGrid"], "no grid without a v3 payload"
     assert not result["pageErrors"], result["pageErrors"]
+
+
+_DRILL_SCRIPT = r"""
+const { chromium } = require('playwright');
+const [exe, htmlB64, apiB64, modulesB64, ingress] = process.argv.slice(1);
+const html = Buffer.from(htmlB64, 'base64').toString('utf8');
+const api = JSON.parse(Buffer.from(apiB64, 'base64').toString('utf8'));
+const modules = JSON.parse(Buffer.from(modulesB64, 'base64').toString('utf8'));
+(async () => {
+  const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: 780, height: 800 } });
+  const pageErrors = [];
+  page.on('pageerror', e => pageErrors.push(e.message));
+  await page.route('**/api/v1/**', route => {
+    const pathname = new URL(route.request().url()).pathname;
+    const key = pathname.slice(pathname.lastIndexOf('/api/v1') + '/api/v1'.length);
+    if (!(key in api)) return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
+    return route.fulfill({ status: 200, contentType: 'application/json',
+                           body: JSON.stringify(api[key]) });
+  });
+  for (const [name, source] of Object.entries(modules)) {
+    await page.route('http://panel.test' + ingress + 'ui/' + name, route =>
+      route.fulfill({ status: 200, contentType: 'text/javascript', body: source }));
+  }
+  await page.route('http://panel.test' + ingress, route =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: html }));
+  await page.goto('http://panel.test' + ingress, { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(200);
+  await page.evaluate(() => { location.hash = '#/matrix'; });
+  await page.waitForTimeout(600);
+
+  const host = page.locator('#matrix-drill-host');
+  const snapshot = async () => {
+    if (await host.count() === 0) return { present: false };
+    const visible = await host.isVisible();
+    const cardCount = await host.locator('.card').count();
+    const close = host.locator('.card button', { hasText: /^Close$/ });
+    const closeCount = await close.count();
+    const text = await host.innerText().catch(() => '');
+    return {
+      present: true,
+      hidden: await host.getAttribute('hidden') !== null,
+      visible,
+      cardCount,
+      closeCount,
+      text,
+    };
+  };
+  const closeDrill = async () => {
+    await host.locator('.card button', { hasText: /^Close$/ }).first().click();
+    await page.waitForTimeout(150);
+  };
+
+  const results = {};
+
+  // 1. A matrix cell button opens its cell drill.
+  const cell = page.locator('.matrix-cell-btn').first();
+  const cellCount = await cell.count();
+  await cell.click();
+  await page.waitForTimeout(150);
+  results.cell = await snapshot();
+  results.cellCount = cellCount;
+  if (results.cell.closeCount) await closeDrill();
+  results.cellClosed = await snapshot();
+
+  // 2. A reader leaf column header opens the reader drill for that reader.
+  const readerTh = page.locator('table.matrix-grid thead th[data-kind="reader"]').first();
+  results.readerCount = await readerTh.count();
+  results.readerId = await readerTh.getAttribute('data-reader');
+  await readerTh.click();
+  await page.waitForTimeout(150);
+  results.reader = await snapshot();
+  if (results.reader.closeCount) await closeDrill();
+  results.readerClosed = await snapshot();
+
+  // 3. A non-room row identity cell opens the row drill.
+  const rowTh = page.locator('table.matrix-grid tbody th.matrix-grid-identity[data-row-id]:not([data-row-kind="room"])').first();
+  results.rowCount = await rowTh.count();
+  results.rowId = await rowTh.getAttribute('data-row-id');
+  await rowTh.click();
+  await page.waitForTimeout(150);
+  results.row = await snapshot();
+  if (results.row.closeCount) await closeDrill();
+  results.rowClosed = await snapshot();
+
+  // 4. The toolbar buttons still mount the full reader/row tables.
+  await page.locator('.matrix-drill-actions button', { hasText: 'Reader detail' }).click();
+  await page.waitForTimeout(150);
+  results.toolbarReader = await snapshot();
+  await closeDrill();
+  await page.locator('.matrix-drill-actions button', { hasText: 'Row detail' }).click();
+  await page.waitForTimeout(150);
+  results.toolbarRow = await snapshot();
+  await closeDrill();
+  results.toolbarClosed = await snapshot();
+
+  results.pageErrors = pageErrors;
+  console.log('__RESULT__' + JSON.stringify(results));
+  await browser.close();
+})().catch(e => { console.error('SCRIPT_FAIL', e); process.exit(2); });
+"""
+
+
+def test_matrix_drill_mounts_for_cell_reader_row_and_toolbar() -> None:
+    """Clicking a cell, a reader header, a row or the toolbar mounts the drill."""
+    if _PW is None:
+        pytest.skip("Playwright / Chromium not available; browser e2e is optional")
+    result = _run_script(_DRILL_SCRIPT, _API)
+    assert not result["pageErrors"], result["pageErrors"]
+    assert result["cellCount"] >= 1, "fixture should publish at least one cell button"
+
+    # Cell drill.
+    cell = result["cell"]
+    assert cell["present"] and not cell["hidden"] and cell["visible"], cell
+    assert cell["cardCount"] == 1 and cell["closeCount"] == 1, cell
+    assert "Mapping status" in cell["text"] and "confidence" in cell["text"].lower(), cell
+    assert result["cellClosed"]["hidden"] is True
+
+    # Reader drill from the leaf header.
+    reader = result["reader"]
+    assert reader["present"] and not reader["hidden"] and reader["visible"], reader
+    assert reader["closeCount"] == 1, reader
+    assert "Reader drill-down" in reader["text"], reader
+    assert result["readerId"] and result["readerId"].lower() in reader["text"].lower(), reader
+    assert result["readerClosed"]["hidden"] is True
+
+    # Row drill from the row identity cell.
+    row = result["row"]
+    assert row["present"] and not row["hidden"] and row["visible"], row
+    assert row["closeCount"] == 1, row
+    assert "Row drill-down" in row["text"] and result["rowId"].lower() in row["text"].lower(), row
+    assert result["rowClosed"]["hidden"] is True
+
+    # Toolbar buttons open the full lists and Close hides the host again.
+    assert "Reader drill-down" in result["toolbarReader"]["text"]
+    assert "Reader detail" not in result["toolbarReader"]["text"]
+    assert "Row drill-down" in result["toolbarRow"]["text"]
+    assert result["toolbarClosed"]["hidden"] is True
 
 
 _POLL_SCRIPT = r"""
@@ -237,9 +380,10 @@ const modules = JSON.parse(Buffer.from(modulesB64, 'base64').toString('utf8'));
   }
   await page.route('http://panel.test' + ingress, route =>
     route.fulfill({ status: 200, contentType: 'text/html', body: html }));
-  await page.goto('http://panel.test' + ingress, { waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(200);
-  await page.evaluate(() => { location.hash = '#/matrix'; });
+  // Start directly on the Matrix route: the Overview renders first on the
+  // default route and fetches /matrix once for its summary card, which is not
+  // a Matrix-view refetch.
+  await page.goto('http://panel.test' + ingress + '#/matrix', { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(600);
   const unchanged = matrixFetches;
   // Simulate a mapping-version bump; the next poll must refetch exactly once.

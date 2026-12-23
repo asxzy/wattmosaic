@@ -139,7 +139,12 @@ function _drillShell(title, body) {
   return card(title, body, {
     actions: [el('button', {
       class: 'btn btn-ghost btn-sm', type: 'button',
-      onclick: (e) => { const p = e.target.closest ? e.target.closest('.card') : null; if (p) p.hidden = true; },
+      onclick: (e) => {
+        const target = e && e.target;
+        const close = target && typeof target.closest === 'function' ? target.closest('#matrix-drill-host') : null;
+        const host = close || (target && typeof target.closest === 'function' ? target.closest('.card') : null);
+        if (host) host.hidden = true;
+      },
     }, 'Close')],
     foot: 'Every value here is published by the engine. Nothing is inferred by the panel.',
   });
@@ -216,36 +221,45 @@ function matrixCellDrill(cell, payload) {
   ]);
 }
 
-function matrixReaderDrill(payload) {
+function matrixReaderDrill(payload, readerId) {
   const data = payload || {};
   const totals = data.reader_totals || {};
+  const one = readerId !== undefined && readerId !== null && String(readerId) !== '';
+  const readers = one
+    ? (Object.prototype.hasOwnProperty.call(totals, String(readerId)) ? [String(readerId)] : [])
+    : Object.keys(totals).sort();
+  const rows = readers.map((reader) => {
+    const t = totals[reader] || {};
+    return el('tr', {}, [
+      el('th', {}, reader),
+      el('td', { class: 'num' }, watts(t.measured_w)),
+      el('td', { class: 'num' }, watts(t.known_contrib_w)),
+      el('td', { class: 'num' }, watts(t.residual_w)),
+      el('td', { class: 'num' }, watts(t.unknown_w)),
+    ]);
+  });
+  const table = readers.length
+    ? el('div', { class: 'table-wrap' }, [
+        el('table', { class: 'data' }, [
+          el('thead', {}, el('tr', {}, [
+            el('th', {}, 'Reader'), el('th', { class: 'num' }, 'Measured'),
+            el('th', { class: 'num' }, 'Known'), el('th', { class: 'num' }, 'Residual'),
+            el('th', { class: 'num' }, 'Unknown'),
+          ])),
+          el('tbody', {}, rows),
+        ]),
+      ])
+    : el('p', { class: 'stat-hint' }, 'No published totals for this reader.');
   const body = el('div', {}, [
+    one ? el('div', { class: 'stat-label' }, `Reader · ${String(readerId)}`) : null,
     el('p', { class: 'stat-hint' },
       'A reader column shows its own measured total, known contributions and unexplained residual. Columns are never summed.'),
-    el('div', { class: 'table-wrap' }, [
-      el('table', { class: 'data' }, [
-        el('thead', {}, el('tr', {}, [
-          el('th', {}, 'Reader'), el('th', { class: 'num' }, 'Measured'),
-          el('th', { class: 'num' }, 'Known'), el('th', { class: 'num' }, 'Residual'),
-          el('th', { class: 'num' }, 'Unknown'),
-        ])),
-        el('tbody', {}, Object.keys(totals).sort().map((reader) => {
-          const t = totals[reader] || {};
-          return el('tr', {}, [
-            el('th', {}, reader),
-            el('td', { class: 'num' }, watts(t.measured_w)),
-            el('td', { class: 'num' }, watts(t.known_contrib_w)),
-            el('td', { class: 'num' }, watts(t.residual_w)),
-            el('td', { class: 'num' }, watts(t.unknown_w)),
-          ]);
-        })),
-      ]),
-    ]),
+    table,
   ]);
   return _drillShell('Reader drill-down', body);
 }
 
-function matrixRowDrill(payload) {
+function matrixRowDrill(payload, rowId) {
   const data = payload || {};
   const cells = Array.isArray(data.cells) ? data.cells : [];
   const byRow = new Map();
@@ -254,17 +268,30 @@ function matrixRowDrill(payload) {
     if (!byRow.has(c.row_id)) byRow.set(c.row_id, []);
     byRow.get(c.row_id).push(c);
   });
+  const one = rowId !== undefined && rowId !== null && String(rowId) !== '';
   const body = el('div', {}, [
     el('p', { class: 'stat-hint' },
       'A row shows its observed readers and mapping history. A group row represents its members; it does not identify them individually.'),
-    ...[...byRow.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([rowId, rcells]) => {
-      const readers = rcells.map((c) => `${c.reader_id}: ${cellView(c).text}`).join(', ');
-      return el('div', { class: 'matrix-row-drill-item' }, [
-        el('div', { class: 'stat-label' }, rowId),
-        el('div', { class: 'stat-hint' }, readers),
-      ]);
-    }),
   ]);
+  if (one) {
+    const id = String(rowId);
+    const rcells = byRow.get(id) || [];
+    body.append(el('div', { class: 'stat-label' }, id));
+    if (!rcells.length) {
+      body.append(el('p', { class: 'stat-hint' }, 'No cells published for this row.'));
+    } else {
+      const readers = rcells.map((c) => `${c.reader_id}: ${cellView(c).text}`).join(', ');
+      body.append(el('div', { class: 'stat-hint' }, readers));
+    }
+  } else {
+    [...byRow.entries()].sort((a, b) => a[0].localeCompare(b[0])).forEach(([rid, rcells]) => {
+      const readers = rcells.map((c) => `${c.reader_id}: ${cellView(c).text}`).join(', ');
+      body.append(el('div', { class: 'matrix-row-drill-item' }, [
+        el('div', { class: 'stat-label' }, rid),
+        el('div', { class: 'stat-hint' }, readers),
+      ]));
+    });
+  }
   return _drillShell('Row drill-down', body);
 }
 
@@ -272,8 +299,8 @@ function matrixRowDrill(payload) {
 // in the grid) so clicking a cell opens it on demand without a full re-render.
 function matrixDrillDrawer(kind, context) {
   if (kind === 'cell') return matrixCellDrill(context.cell, context.payload);
-  if (kind === 'reader') return matrixReaderDrill(context.payload);
-  if (kind === 'row') return matrixRowDrill(context.payload);
+  if (kind === 'reader') return matrixReaderDrill(context.payload, context.readerId);
+  if (kind === 'row') return matrixRowDrill(context.payload, context.rowId);
   return _drillShell('Detail', el('p', { class: 'stat-hint' }, 'No detail available.'));
 }
 

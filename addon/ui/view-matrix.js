@@ -13,7 +13,7 @@
    refetch only when the version changes.
    ========================================================================== */
 
-import { card, el, emptyState, get, label, render, statCard, state, watts } from './core.js';
+import { card, clear, el, emptyState, get, label, render, statCard, state, watts } from './core.js';
 import { applyFilters, cellView, leafReaders, matrixObserveVersion, matrixContext, matrixObserveChange, rowTree } from './matrix-model.js';
 import { matrixApplyFilter, matrixCellsCard, matrixCompactCell, matrixHeaderRowEls, matrixHeaderTable, matrixLegend, matrixPivotCard, matrixTraceCard } from './matrix-cell.js';
 import { matrixDrillDrawer, matrixIdentifiabilityCard, matrixReaderDrill, matrixRowDrill, matrixSourceLedgerCard } from './matrix-drill.js';
@@ -140,13 +140,16 @@ const _KIND_TAG = {
 // Render the v3 matrix grid: one <thead> holding the L0–L4 levels plus the
 // frozen identity and "Now" columns, then the row tree (rooms → devices →
 // components; groups collapsed), the per-reader total rows and the legend.
-function matrixGridCard(payload, onDrill, context) {
+function matrixGridCard(payload, onDrill, context, onRow) {
   const data = payload || {};
   const ctx = {
     nowById: (context && context.nowById) || new Map(),
     groupById: (context && context.groupById) || new Map(),
     nameById: (context && context.nameById) || new Map(),
   };
+  const readerClick = context && typeof context.onReader === 'function' ? context.onReader : null;
+  const rowClick = (context && typeof context.onRow === 'function' ? context.onRow : null)
+    || (typeof onRow === 'function' ? onRow : null);
   const columns = Array.isArray(data.columns) ? data.columns : [];
   const tree = rowTree(data.rows);
   const cells = Array.isArray(data.cells) ? data.cells : [];
@@ -184,12 +187,24 @@ function matrixGridCard(payload, onDrill, context) {
 
   const rowEl = (node, depth) => {
     const tag = node.unregistered ? 'not in device registry' : _KIND_TAG[node.kind];
-    const th = el('th', {
-      class: `matrix-grid-identity matrix-row-${node.kind}`,
+    const rowClickable = Boolean(rowClick && node.kind !== 'room' && node.rowId);
+    const thProps = {
+      class: `matrix-grid-identity matrix-row-${node.kind}${rowClickable ? ' matrix-row-clickable' : ''}`,
       scope: 'row',
       dataset: { rowKind: node.kind, rowId: node.rowId || '', depth: String(depth), nodeId: node.nodeId },
       title: node.rowId && node.rowId !== node.label ? `${node.label} · ${node.rowId}` : node.label,
-    }, [
+    };
+    if (rowClickable) {
+      thProps.onclick = (e) => {
+        if (e && e.target && typeof e.target.closest === 'function' && e.target.closest('button')) return;
+        rowClick(String(node.rowId), node);
+      };
+      thProps.onkeydown = (e) => {
+        if (e && (e.key === 'Enter' || e.key === ' ')) rowClick(String(node.rowId), node);
+      };
+      thProps.tabindex = '0';
+    }
+    const th = el('th', thProps, [
       el('span', { class: 'matrix-row-label' }, `${node.kind === 'room' ? '▾ ' : ''}${node.label}`),
       tag ? el('span', { class: 'matrix-row-tag' }, tag) : null,
     ]);
@@ -264,7 +279,7 @@ function matrixGridCard(payload, onDrill, context) {
     matrixLegend(),
     el('div', { class: 'table-wrap matrix-grid-wrap' }, [
       el('table', { class: 'data matrix-grid' }, [
-        el('thead', {}, matrixHeaderRowEls(columns, lead)),
+        el('thead', {}, matrixHeaderRowEls(columns, lead, readerClick)),
         el('tbody', {}, [
           ...top.map((s) => _totalsRow(s, leaves, totals, stale)),
           ...body,
@@ -355,22 +370,29 @@ async function renderMatrix(root, signal) {
     state.matrix.lastChangedAt = Date.now();
   }
 
+  // A stable host for every drill-down (cell, reader, row).  The drawer is
+  // mounted here and Close hides the host again; it is never discarded.
+  const drillHost = el('section', { id: 'matrix-drill-host', hidden: true });
+
   const v3 = applyFilters(payload, _parseFilters(dbg.filter));
-  const onDrill = (cell) => matrixDrillDrawer('cell', {
+  const onDrill = (cell) => _mountDrill(drillHost, matrixDrillDrawer('cell', {
     cell,
     payload,
     devices,
     snapshot,
-  });
+  }));
+  const onReader = (readerId) => _mountDrill(drillHost, matrixReaderDrill(payload, readerId));
+  const onRow = (rowId) => _mountDrill(drillHost, matrixRowDrill(payload, rowId));
 
-  root.append(matrixGridCard(v3, onDrill, _gridContext(devices, snapshot)));
+  root.append(matrixGridCard(v3, onDrill, { ..._gridContext(devices, snapshot), onReader, onRow }));
+  root.append(drillHost);
 
   // Column and row drill-downs (HB §19.4).
   root.append(el('div', { class: 'matrix-drill-actions' }, [
     el('button', { class: 'btn btn-ghost btn-sm', type: 'button',
-      onclick: () => matrixReaderDrill(payload) }, 'Reader detail'),
+      onclick: () => _mountDrill(drillHost, matrixReaderDrill(payload)) }, 'Reader detail'),
     el('button', { class: 'btn btn-ghost btn-sm', type: 'button',
-      onclick: () => matrixRowDrill(payload) }, 'Row detail'),
+      onclick: () => _mountDrill(drillHost, matrixRowDrill(payload)) }, 'Row detail'),
   ]));
 
   if (dbg.debug) {
@@ -393,6 +415,35 @@ async function renderMatrix(root, signal) {
   // Cheap poll: only /status.mapping_version_id.  A refetch happens solely when
   // the version changes; an unchanged version never re-requests /matrix.
   _scheduleVersionPoll(signal);
+}
+
+// Find a descendant button whose visible text is exactly ``text``.
+function _findButton(node, text) {
+  if (!node || typeof node !== 'object') return null;
+  const tag = String(node.tagName || '').toLowerCase();
+  if (tag === 'button' && String(node.textContent || '').trim() === text) return node;
+  const children = Array.isArray(node.children) ? node.children : [];
+  for (const child of children) {
+    const hit = _findButton(child, text);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+// Mount one drill card into the stable drill host: clear the previous drill,
+// append the new card, reveal the host and focus its Close button.
+function _mountDrill(host, node) {
+  if (!host) return;
+  clear(host);
+  if (!node) return;
+  host.append(node);
+  host.hidden = false;
+  try {
+    const close = _findButton(node, 'Close');
+    if (close && typeof close.focus === 'function') close.focus();
+  } catch {
+    // Focusing is best-effort: a host without focus support still shows the drill.
+  }
 }
 
 // Lookups for the grid's "Now" column, from payloads the view already fetches:
