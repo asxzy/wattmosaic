@@ -239,7 +239,7 @@ def _health(*, days: int = 0) -> dict:
     return {
         "status": "ok",
         "engine_version": "0.3.0-dev.7",
-        "contract_version": "4.1.0",
+        "contract_version": "4.2.0",
         "details": {"raw_capture": {"days": days, "enabled": days > 0}},
     }
 
@@ -279,7 +279,7 @@ def test_debug_empty_state_explains_no_events_and_raw_capture_off() -> None:
     assert "Raw CT capture" in text
     assert "Off (history comes from the Home Assistant recorder)" in text
     assert "No raw reader samples are stored while capture is off." in text
-    assert "0.3.0-dev.7" in text and "4.1.0" in text
+    assert "0.3.0-dev.7" in text and "4.2.0" in text
     assert "No event groups yet" not in text
     requests = result["requests"]
     assert all(method == "GET" for method, _ in requests), requests

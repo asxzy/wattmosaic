@@ -586,6 +586,7 @@ const state = {
   lastHealth: null,
   lastSnapshot: null,
   lastDevices: null,
+  lastMatrix: null,
   lastError: null,
   abort: null,
   devicesFilter: '',
@@ -880,9 +881,43 @@ function updateOverviewLive(health, status, snapshot, devices) {
   const root = viewRoot();
   if (!root || state.view !== 'overview') return;
   const recon = (snapshot && snapshot.reconciliation) || {};
+  const legacy = recon.main_power_w !== undefined || recon.unknown_residual_w !== undefined
+    || recon.accounted_fraction !== undefined;
+
+  // Contract 4.x ReconciliationV3: main_w, identified_w, group_w, unknown_w,
+  // residual_w.  "Accounted for" is derived from (identified + group) / main,
+  // never copied from a legacy field.  The legacy flat names (pre-4.x
+  // engines) stay behind this one branch.
+  let main = null;
+  let accounted = null;
+  let unknownText = '—';
+  if (legacy) {
+    main = recon.main_power_w === null || recon.main_power_w === undefined ? null : Number(recon.main_power_w);
+    accounted = recon.accounted_fraction === undefined || recon.accounted_fraction === null
+      ? null : recon.accounted_fraction;
+    unknownText = num(recon.unknown_residual_w, 0);
+  } else {
+    main = recon.main_w === null || recon.main_w === undefined ? null : Number(recon.main_w);
+    const identified = recon.identified_w === null || recon.identified_w === undefined ? null : Number(recon.identified_w);
+    const group = recon.group_w === null || recon.group_w === undefined ? null : Number(recon.group_w);
+    if (main !== null && Number.isFinite(main) && main > 0) {
+      const parts = [identified, group].filter((v) => v !== null && Number.isFinite(v));
+      if (parts.length) accounted = parts.reduce((a, v) => a + v, 0) / main;
+    }
+    // A null unknown_w is not zero: the engine has no unknown-load model yet.
+    // The "Unknown residual" stat shows the published residual in that case
+    // (matching overviewStats), never a bare dash.
+    if (recon.unknown_w !== null && recon.unknown_w !== undefined) {
+      unknownText = num(recon.unknown_w, 0);
+    } else if (recon.residual_w !== null && recon.residual_w !== undefined) {
+      unknownText = num(recon.residual_w, 0);
+    } else {
+      unknownText = '—';
+    }
+  }
 
   const total = root.querySelector('.hero-total .watts');
-  if (total) total.textContent = num(recon.main_power_w, 0);
+  if (total) total.textContent = main === null ? '—' : num(main, 0);
 
   const statValues = root.querySelectorAll('.stat .stat-value');
   const stats = root.querySelectorAll('.stat');
@@ -894,15 +929,20 @@ function updateOverviewLive(health, status, snapshot, devices) {
       node.textContent = value;
       if (unit) node.append(unit);
     };
-    set(0, num(recon.main_power_w, 0));
-    const accounted = recon.accounted_fraction;
-    set(1, accounted === undefined ? '—' : percent(accounted, 0));
-    set(2, num(recon.unknown_residual_w, 0));
+    set(0, main === null ? '—' : num(main, 0));
+    set(1, accounted === null || accounted === undefined ? '—' : percent(accounted, 0));
+    set(2, unknownText);
     set(3, label(health.status));
-    const score =
-      (status && status.quality && status.quality.overall_score) ??
-      (snapshot && snapshot.quality && snapshot.quality.overall_score);
-    set(4, score === undefined ? '—' : percent(score, 0));
+    // Quality on the overview is the snapshot's own system_quality score.
+    // The legacy /status.quality fallback is only for a pre-4.x engine that
+    // published no snapshot.
+    const quality = snapshot && (snapshot.system_quality || snapshot.quality);
+    const score = (quality && quality.overall_score !== undefined && quality.overall_score !== null)
+      ? Number(quality.overall_score)
+      : (!snapshot
+        ? ((status && status.quality && status.quality.overall_score) ?? undefined)
+        : null);
+    set(4, score === null || score === undefined ? '—' : percent(score, 0));
   }
 }
 

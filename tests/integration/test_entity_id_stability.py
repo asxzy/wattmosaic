@@ -591,3 +591,35 @@ class TestNewEntitiesDoNotChangeExistingIds:
         assert len({device, enum, group}) == 3
         # The device entity keeps its byte-identical unique id.
         assert device == "entry123_water_heater_power"
+
+    def test_pre_existing_device_unique_id_golden(self) -> None:
+        """Golden: ``{entry_id}_{device_id}_{key}``, unchanged by display names.
+
+        Device display names are presentation only (P0-4); a human label must
+        never enter the unique id that keys an existing entity-registry row.
+        """
+        entry_id = "entry123"
+        device_id = "pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf"
+        expected = {
+            "power": f"{entry_id}_{device_id}_power",
+            "energy": f"{entry_id}_{device_id}_energy",
+            "source": f"{entry_id}_{device_id}_source",
+            "estimate_status": f"{entry_id}_{device_id}_estimate_status",
+        }
+        for key, unique_id in expected.items():
+            assert unique_id == f"{entry_id}_{device_id}_{key}"
+            # The name is not part of the identity.
+            assert "Plug" not in unique_id
+        # The shipped pattern in ``sensor.py`` is still the literal formula.
+        import ast
+        from pathlib import Path
+
+        source = (
+            Path(__file__).resolve().parents[2]
+            / "custom_components"
+            / "wattmosaic"
+            / "sensor.py"
+        ).read_text()
+        assert 'f"{entry.entry_id}_{device_id}_{key}"' in source
+        tree = ast.parse(source)
+        assert tree is not None

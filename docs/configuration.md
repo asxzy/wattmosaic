@@ -9,8 +9,9 @@ connection, endpoints and topology.
 > database and never included in diagnostics or exports.
 
 The authoritative source is `engine/wattmosaic_engine/config/settings.py`.
-Contract 3.0 replaced the old timer-driven solver with a three-loop runtime;
-several settings below are new, and `WM_INFERENCE_INTERVAL_S` is deprecated.
+The contract 3.0 cutover replaced the old timer-driven solver with a
+three-loop runtime (the current contract is `4.2.0`); several settings below
+are new, and `WM_INFERENCE_INTERVAL_S` is deprecated.
 
 ## Home Assistant connection
 
@@ -33,10 +34,10 @@ forever with a bad URL. `--check-config` prints the redacted effective config.
 | `WM_API_PORT` | `8787` | Bind port. |
 | `WM_API_TOKEN` | empty | When set, every request must send `X-API-Token`. Strongly recommended on HA OS. Compared with `hmac.compare_digest`. |
 
-The API speaks contract `3.0.0`: base path `/api/v1`, every response carries
-`X-WattMosaic-Contract-Version: 3.0.0`. The integration refuses to run against an
-incompatible contract. The `/mapping` endpoint and v2 forms are gone — use
-`/matrix` and its drill-down routes.
+The API speaks contract `4.2.0`: base path `/api/v1`, every response carries
+`X-WattMosaic-Contract-Version: 4.2.0`. The integration refuses to run against an
+incompatible contract major version. The `/mapping` endpoint and v2 forms were
+removed at contract 3.0 — use `/matrix` and its drill-down routes.
 
 ## Storage and retention tiers
 

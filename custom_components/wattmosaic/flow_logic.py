@@ -903,8 +903,59 @@ def panel_shared_tokens(channels: Sequence[Mapping[str, Any]]) -> frozenset[str]
     return frozenset(shared)
 
 
+_V3_SUBJECT_KINDS = frozenset({"physical_device", "device", "component"})
+
+
+def readable_device_name(device_id: str) -> str:
+    """A short human label for an engine id that has no display name.
+
+    Never returns the full raw id: a hash-like id becomes ``Plug 2b1a`` /
+    ``Load 2b1a`` (the first four alphanumerics after the known prefix), and
+    plain snake_case ids become title-cased words.  Used both when normalising
+    a v3 ``DeviceEstimate`` without a label and as the HA device-name fallback.
+    """
+    raw = str(device_id or "").strip()
+    if not raw:
+        return "Load"
+    lower = raw.lower()
+
+    def _short(text: str) -> str:
+        return "".join(ch for ch in text.lower() if ch.isalnum())[:4]
+
+    for prefix, label in (
+        ("plug_", "Plug"),
+        ("pd_from_ha_", "Load"),
+        ("pd_", "Load"),
+        ("dev_auto_", "Load"),
+    ):
+        if lower.startswith(prefix):
+            short = _short(raw[len(prefix):])
+            return f"{label} {short}" if short else label
+    if "_" in raw:
+        words = [word for word in re.split(r"[_\-\s]+", raw) if word]
+        long_hashes = [
+            word for word in words
+            if len(word) >= 12 and re.fullmatch(r"[0-9a-fA-F]+", word)
+        ]
+        if long_hashes:
+            short = _short(long_hashes[-1])
+            return f"Load {short}" if short else "Load"
+        if words and all(len(word) <= 16 for word in words):
+            return " ".join(word[:1].upper() + word[1:] for word in words)
+    short = _short(raw)
+    return f"Load {short}" if short else "Load"
+
+
 def normalise_device_list(payload: Any) -> list[dict[str, Any]]:
     """Normalise ``GET /devices`` into ``[{device_id, name, has_power}]``.
+
+    Accepts both shapes the engine has served:
+
+    * legacy device rows (``device_id`` / ``id``, ``name`` / ``friendly_name``,
+      ``has_power`` / ``power_w``);
+    * contract-3+ ``DeviceEstimate`` rows (``subject_kind`` / ``subject_id``,
+      optional ``display_name`` / ``label``, ``point_w``), where a point value
+      present means the device has a power estimate (``0.0`` included).
 
     When the engine includes a per-device ``configuration`` object it is kept
     verbatim under the same key, because the integration needs it to decide
@@ -924,12 +975,43 @@ def normalise_device_list(payload: Any) -> list[dict[str, Any]]:
             device_id, name, has_power = item, item, False
             configuration = None
         elif isinstance(item, Mapping):
-            device_id = item.get("device_id") or item.get("id")
-            if not isinstance(device_id, str) or not device_id.strip():
-                continue
-            name = item.get("name") or item.get("friendly_name") or device_id
-            has_power = bool(item.get("has_power") or item.get("power_w") is not None)
-            configuration = item.get("configuration")
+            subject_kind = item.get("subject_kind")
+            is_v3 = "subject_kind" in item or (
+                "subject_id" in item and not (item.get("device_id") or item.get("id"))
+            )
+            if is_v3:
+                if subject_kind is not None and subject_kind not in _V3_SUBJECT_KINDS:
+                    continue
+                device_id = item.get("subject_id") or item.get("device_id") or item.get("id")
+                if not isinstance(device_id, str) or not device_id.strip():
+                    continue
+                label = next(
+                    (
+                        value
+                        for value in (
+                            item.get("display_name"),
+                            item.get("label"),
+                            item.get("name"),
+                            item.get("friendly_name"),
+                        )
+                        if isinstance(value, str) and value.strip()
+                    ),
+                    None,
+                )
+                name = label.strip() if label else readable_device_name(device_id)
+                has_power = bool(
+                    item.get("has_power") or item.get("point_w") is not None
+                )
+                configuration = item.get("configuration")
+            else:
+                device_id = item.get("device_id") or item.get("id")
+                if not isinstance(device_id, str) or not device_id.strip():
+                    continue
+                name = item.get("name") or item.get("friendly_name") or device_id
+                has_power = bool(
+                    item.get("has_power") or item.get("power_w") is not None
+                )
+                configuration = item.get("configuration")
         else:
             continue
         if device_id in seen:

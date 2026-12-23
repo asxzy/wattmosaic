@@ -253,7 +253,7 @@
     },
     "DeviceEstimate": {
       "additionalProperties": false,
-      "description": "A first-class estimate of one device or load component.\n\nA non-identifiable member has ``point_w is None`` and justified bounds,\nnever a fabricated number (DEC-19, HB \u00a78.4).",
+      "description": "A first-class estimate of one device or load component.\n\nA non-identifiable member has ``point_w is None`` and justified bounds,\nnever a fabricated number (DEC-19, HB \u00a78.4).\n\n``display_name`` (contract 4.2.0, additive) carries the human label of the\nactive physical device, when one is known.  It is presentation metadata\nonly: it never participates in identifiability, matching or content\nfingerprints, and remains optional for older peers.",
       "properties": {
         "subject_kind": {
           "enum": [
@@ -266,6 +266,18 @@
         "subject_id": {
           "title": "Subject Id",
           "type": "string"
+        },
+        "display_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Display Name"
         },
         "point_w": {
           "anyOf": [
@@ -819,5 +831,5 @@
   "title": "EventInferenceRecord",
   "type": "object",
   "$id": "https://wattmosaic.local/schemas/event_inference_record.json",
-  "x-contract-version": "4.1.0"
+  "x-contract-version": "4.2.0"
 }

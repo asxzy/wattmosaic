@@ -4,7 +4,7 @@ Reference for the HTTP surface exposed by `engine/wattmosaic_engine/api/`.
 This is the interface the Home Assistant integration and any operator tooling use.
 
 - **Base path:** `/api/v1`
-- **Contract version:** `4.1.0` (`wattmosaic_engine.CONTRACT_VERSION`)
+- **Contract version:** `4.2.0` (`wattmosaic_engine.CONTRACT_VERSION`)
 - **Transport:** HTTP/1.1, JSON (`application/json`) except `/metrics`
   (`text/plain; charset=utf-8`)
 - **Bind:** `127.0.0.1:8787` by default (`WM_API_HOST` / `WM_API_PORT`); port `0`
@@ -29,7 +29,7 @@ loopback-only deployments). A missing or wrong token yields:
 
 ```http
 HTTP/1.1 401 Unauthorized
-X-WattMosaic-Contract-Version: 4.1.0
+X-WattMosaic-Contract-Version: 4.2.0
 Content-Type: application/json
 
 {"error": "unauthorized", "detail": "missing or invalid X-API-Token", "retryable": false}
@@ -79,7 +79,7 @@ curl -sS -X POST http://127.0.0.1:8787/api/v1/commands \
 
 ```http
 HTTP/1.1 400 Bad Request
-X-WattMosaic-Contract-Version: 4.1.0
+X-WattMosaic-Contract-Version: 4.2.0
 
 {"error": "bad_request", "detail": "[{\"type\":\"literal_error\",\"loc\":[\"command\"],...}]", "retryable": false}
 ```
@@ -96,7 +96,7 @@ Liveness/readiness without touching the inference path. `status` is one of
 ```json
 {
   "status": "ok",
-  "contract_version": "4.1.0",
+  "contract_version": "4.2.0",
   "engine_version": "0.3.0-dev.7",
   "database": "ok",
   "ha_connected": true,
@@ -145,7 +145,7 @@ Operational summary: engine, database, ingestion and inference counters.
 ```json
 {
   "status": "ok",
-  "contract_version": "4.1.0",
+  "contract_version": "4.2.0",
   "engine_version": "0.3.0-dev.7",
   "started_at": "2026-11-05T23:39:59.100000+00:00",
   "uptime_seconds": 128.4,
@@ -177,80 +177,135 @@ values under sensitive keys (`token`, `api_key`, `password`, …) are replaced b
 
 ### 3.3 `GET /snapshot`
 
-Latest inference results for every device plus the current reconciliation.
+The latest published v3 `InferenceSnapshot` (HB §12.1): the device, group and
+residual estimates of one cycle, plus the reconciled home balance.  Every watt
+term is nullable; absent stays `null`, never `0` (HB §18).
 
 ```json
 {
-  "timestamp": "2026-11-05T23:42:10.000000+00:00",
-  "reconciliation": {
-    "timestamp": "2026-11-05T23:42:07.000000+00:00",
-    "topology_version": 1,
-    "main_power_w": 12592.956,
-    "direct_measured_w": 3962.919,
-    "inferred_w": 22.049,
-    "model_estimated_w": 0.0,
-    "unknown_residual_w": 8607.988,
-    "unmonitored_w": 8443.988,
-    "meter_disagreement_w": 164.0,
-    "reconciliation_error_w": 8607.988,
-    "reconciliation_error_ratio": 0.683,
-    "accounted_fraction": 0.317,
-    "quality_status": "degraded",
-    "explanation": ["main_power_sum_of_parallel_mains", "residual_never_redistributed"]
+  "snapshot_id": "snap-9233f6ca6f613fbe",
+  "observed_at": "2026-12-22T13:46:39.700889Z",
+  "computed_at": "2026-12-22T13:46:39.705242Z",
+  "versions": {
+    "topology_version_id": "topo-10",
+    "mapping_version_id": "map-7",
+    "model_set_id": "mset-e3b0c44298fc"
   },
-  "results": [
+  "reader_measurements": [
+    {"reader_id": "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf", "active_power_w": 0.1, "phase": "unknown"}
+  ],
+  "device_estimates": [
     {
-      "device_id": "dev_fridge",
-      "power_w": 91.487,
-      "confidence": 0.6062,
-      "quality_status": "good",
-      "direct_measured": false,
-      "explanation": ["model_estimated"]
+      "subject_kind": "device",
+      "subject_id": "pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf",
+      "display_name": "Plug",
+      "point_w": 0.0,
+      "bounds": {"lower_w": 0.0, "upper_w": 0.0, "basis": "posterior"},
+      "status": "measured",
+      "identifiability": "identifiable",
+      "method": "direct_reading",
+      "confidence": {"measurement_quality": 1.0, "identifiability": 0.0, "freshness": 0.997},
+      "source_reader_ids": ["plug_2b1a8126a74b6d8e4baab1d4ac93c8bf"],
+      "evidence_refs": [{"kind": "observation", "id": "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf"}],
+      "versions": {
+        "topology_version_id": "topo-10",
+        "mapping_version_id": "map-6",
+        "model_set_id": "mset-e3b0c44298fc"
+      },
+      "updated_at": "2026-12-22T13:45:39.517689Z",
+      "provisional": false
     }
   ],
-  "quality": null
+  "group_estimates": [],
+  "residual_estimates": [
+    {
+      "reader_id": "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf",
+      "at": "2026-12-22T13:46:39.700889Z",
+      "residual_w": 0.1,
+      "baseline_w": 0.1,
+      "dynamic_w": 0.0,
+      "noise_sigma_w": 1.0,
+      "topology_version_id": "topo-10",
+      "basis": "unknown"
+    }
+  ],
+  "reconciliation": {
+    "main_w": 2105.221,
+    "identified_w": 0.0,
+    "group_w": 0.0,
+    "unknown_w": null,
+    "residual_w": 2063.246,
+    "export_w": null,
+    "meter_spread_w": null
+  },
+  "system_quality": {"timestamp": "2026-12-22T13:46:34.720405Z", "overall_score": 0.9597, "channels": {}, "issues": []},
+  "stale_sources": ["refoss_main_panel_ensuite_in_floor_heating: stale_sample (age=312.7s)"],
+  "unresolved_events": []
 }
 ```
 
-`unknown_residual_w` is always reported and is **never** redistributed across
-devices. It is decomposed (contract 1.5.0, additive) into
-`meter_disagreement_w` — the difference between a feed and its declared alias
-on the same conductors, i.e. instrument error — and `unmonitored_w`, the
-remainder that is genuinely unclamped load. `unmonitored_w +
-meter_disagreement_w == unknown_residual_w` for a non-negative residual, and
-the published total is unchanged by the split. Both default to `0.0`; older
-engines omit them and an older reader ignores them.
+`reconciliation` is the `ReconciliationV3` balance:
+`main = identified + group + unknown + residual`. Each term is `null` when the
+engine has no value for it (`unknown_w` stays `null` until an unknown-load model
+exists); the balance is **never** filled with a fabricated zero. The residual is
+reported per reader, never redistributed across devices. Snapshot schemas are
+`data/schemas/inference_snapshot.json`, `reconciliation_v3.json` and
+`device_estimate_v3.json`.
 
 ### 3.4 `GET /devices`
 
-Array of devices from the active topology, each with its latest result and
-model state:
+Array of `DeviceEstimate` objects from the latest v3 snapshot. `display_name`
+(contract 4.2.0, additive) is the human label of the physical device and is
+`null` when none is known.
 
 ```json
 [
   {
-    "device_id": "dev_fridge",
-    "name": "Fridge",
-    "phase": "l1",
-    "double_pole": false,
-    "topology_status": "candidate",
-    "branch_ct_ids": ["br_fridge"],
-    "latest_result": {"power_w": 91.487, "confidence": 0.6062, "quality_status": "good"},
-    "model": {"model_type": "binary", "version": 2, "status": "active"}
+    "subject_kind": "device",
+    "subject_id": "pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf",
+    "display_name": "Plug",
+    "point_w": 0.0,
+    "bounds": {"lower_w": 0.0, "upper_w": 0.0, "basis": "posterior"},
+    "status": "measured",
+    "identifiability": "identifiable",
+    "group_id": null,
+    "level": null,
+    "method": "direct_reading",
+    "allocation_rule": null,
+    "confidence": {
+      "measurement_quality": 1.0,
+      "event_association": null,
+      "model_fit": null,
+      "topology_consistency": null,
+      "identifiability": 0.0,
+      "sample_coverage": null,
+      "freshness": 0.997
+    },
+    "source_reader_ids": ["plug_2b1a8126a74b6d8e4baab1d4ac93c8bf"],
+    "evidence_refs": [{"kind": "observation", "id": "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf"}],
+    "versions": {
+      "topology_version_id": "topo-10",
+      "mapping_version_id": "map-6",
+      "model_set_id": "mset-e3b0c44298fc"
+    },
+    "model_version_id": null,
+    "updated_at": "2026-12-22T13:45:39.517689Z",
+    "provisional": false
   }
 ]
 ```
 
 ### 3.5 `GET /devices/{device_id}`
 
-One device, same object shape as an element of `/devices`.
+One `DeviceEstimate` (same shape as an element of `/devices`), or `404` when
+the snapshot has no such subject.
 
-- **200** — the device exists.
-- **404** — unknown `device_id`; the facade returns `None`, which the server
-  converts centrally to an `ErrorResponse`.
+- **200** — the estimate exists.
+- **404** — unknown `subject_id`; the facade raises `NotFound`, which the
+  server converts centrally to an `ErrorResponse`.
 
 ```json
-{"error": "not_found", "detail": "device 'nope' not found", "retryable": false}
+{"error": "not_found", "detail": "device 'nope' not found in the v3 snapshot", "retryable": false}
 ```
 
 ### 3.6 `GET /topology`
@@ -827,7 +882,7 @@ wattmosaic_queue_depth 0
 wattmosaic_uptime_seconds 132.6
 # HELP wattmosaic_contract_info Contract version
 # TYPE wattmosaic_contract_info gauge
-wattmosaic_contract_info{version="4.1.0",engine="0.3.0-dev.7"} 1
+wattmosaic_contract_info{version="4.2.0",engine="0.3.0-dev.7"} 1
 ```
 
 Metrics must never fail a scrape: if the backend cannot produce them, a
@@ -933,7 +988,7 @@ replay the chain in the order it happened (`database.py:671`, `api/server.py:570
     "device_id": "dev_fridge",
     "timestamp": "2026-11-13T12:00:00+00:00",
     "algorithm_version": "disagg@2.0",
-    "contract_version": "4.1.0",
+    "contract_version": "4.2.0",
     "topology_version": 1,
     "revision": 1,
     "previous_record_id": null,
@@ -1233,7 +1288,7 @@ a token is configured (**401** otherwise).
 
 ## 4. Versioning
 
-`CONTRACT_VERSION` (`4.1.0`) follows semantic versioning:
+`CONTRACT_VERSION` (`4.2.0`) follows semantic versioning:
 
 | Change | Version bump |
 | --- | --- |

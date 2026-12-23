@@ -362,6 +362,16 @@ class EngineClient:
         """``GET /devices/{device_id}``."""
         return await self._request("GET", f"/devices/{_quote(device_id)}")
 
+    async def matrix(self) -> dict[str, Any]:
+        """``GET /matrix`` -> typed ``MatrixPayload`` (device rows and reader totals).
+
+        The matrix is a heavier read than ``/snapshot``; callers that only need
+        names should prefer the ``display_name`` carried by ``DeviceEstimate``.
+        Older engines may not expose the route, so callers treat an error as
+        optional metadata.
+        """
+        return await self._request("GET", "/matrix")
+
     async def endpoints(self) -> dict[str, Any]:
         """``GET /endpoints`` -> ``{"endpoints": [...]}``.
 

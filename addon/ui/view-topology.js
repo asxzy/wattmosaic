@@ -963,7 +963,7 @@ function topologyHierarchyCard(topology, tree) {
     id: 'topology-hierarchy',
     actions: [filter, expandAll, collapseAll],
     foot: tree
-      ? `Computed by the engine${tree.version !== undefined ? ` (contract v${tree.version})` : ''} at ${ago(tree.generated_at)}. Each device appears under the circuit it is mapped to. Drag a circuit onto another circuit (or the top-level zone) to correct its parent; your choice overrides inference.`
+      ? `Computed by the engine. Contract version is shown in the panel footer.${tree.generated_at ? ` Tree generated ${ago(tree.generated_at)}.` : ''} Each device appears under the circuit it is mapped to. Drag a circuit onto another circuit (or the top-level zone) to correct its parent; your choice overrides inference.`
       : 'Fallback view: containment from structural CONTAINS edges only. Devices are not placed.',
   });
 

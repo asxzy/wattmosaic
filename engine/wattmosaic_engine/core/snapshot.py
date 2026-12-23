@@ -473,10 +473,55 @@ class SnapshotMixin:
             raise NotFound("no v3 inference snapshot has been published")
         return snapshot
 
+    def _device_display_names(self) -> dict[str, str]:
+        """Human device names from ``physical_devices``, for read-time enrichment.
+
+        ``DeviceEstimate.display_name`` is presentation metadata (contract
+        4.2.0, additive) and is not persisted in the snapshot, so it is filled
+        here from the active entity table on read.  Only non-empty trimmed names
+        qualify; any storage failure degrades to no enrichment rather than
+        failing the read, and the snapshot content itself is never modified.
+        """
+        db = getattr(self, "db", None)
+        repos = getattr(db, "repos", None)
+        entities = getattr(repos, "entities", None)
+        if entities is None:
+            return {}
+        try:
+            rows = entities.devices()
+        except Exception:  # noqa: BLE001 - display metadata only
+            return {}
+        names: dict[str, str] = {}
+        for row in rows or ():
+            if not isinstance(row, Mapping):
+                continue
+            device_id = row.get("device_id")
+            name = row.get("name")
+            if isinstance(device_id, str) and isinstance(name, str):
+                label = name.strip()
+                if label:
+                    names[device_id] = label
+        return names
+
+    def _with_display_names(self, estimates: Sequence[DeviceEstimate]) -> list[DeviceEstimate]:
+        names = self._device_display_names()
+        if not names:
+            return list(estimates)
+        enriched: list[DeviceEstimate] = []
+        for estimate in estimates:
+            label = names.get(estimate.subject_id)
+            if label and estimate.display_name != label:
+                enriched.append(estimate.model_copy(update={"display_name": label}))
+            else:
+                enriched.append(estimate)
+        return enriched
+
     def devices_v3(self) -> list[DeviceEstimate]:
-        """Device estimates from the latest v3 snapshot."""
+        """Device estimates from the latest v3 snapshot, with display names."""
         snapshot = self._v3_snapshot()
-        return list(snapshot.device_estimates) if snapshot else []
+        if not snapshot:
+            return []
+        return self._with_display_names(snapshot.device_estimates)
 
     def device_v3(self, device_id: str) -> DeviceEstimate:
         """One device estimate, or 404 when the snapshot has no such subject."""

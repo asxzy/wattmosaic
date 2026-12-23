@@ -124,10 +124,16 @@ class DeviceEstimate(Model):
 
     A non-identifiable member has ``point_w is None`` and justified bounds,
     never a fabricated number (DEC-19, HB §8.4).
+
+    ``display_name`` (contract 4.2.0, additive) carries the human label of the
+    active physical device, when one is known.  It is presentation metadata
+    only: it never participates in identifiability, matching or content
+    fingerprints, and remains optional for older peers.
     """
 
     subject_kind: Literal["device", "component"]
     subject_id: str
+    display_name: str | None = None
     point_w: float | None = None
     bounds: Bounds
     status: EstimateStatus

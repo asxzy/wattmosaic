@@ -32,7 +32,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 #: 4.1.0 adds optional companion-quantity entity ids to endpoint config revisions
 #: (ADR-0044): voltage, current and power-factor entities declared by the
 #: integration, never read from HA's registries by the engine.  Additive change.
-CONTRACT_VERSION = "4.1.0"
+#: 4.2.0 adds the optional ``display_name`` to ``DeviceEstimate`` so an estimate
+#: can carry the human label of its physical device.  Additive change.
+CONTRACT_VERSION = "4.2.0"
 
 __all__: list[str] = [
     # Base, clock and version

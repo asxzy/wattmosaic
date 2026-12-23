@@ -6,13 +6,22 @@
    ========================================================================== */
 
 import { TIER_ORDER, ago, badge, card, clear, clock, describeError, duration, el, emptyState, fetchDevice, get, kWh, kv, label, notify, num, percent, post, sourceTone, statCard, state, statusBadge, tierBadge, tierInfo, titleCase, toneFor, watts } from './core.js';
+import { deviceEntries, deviceEstimate, deviceLabelMap, displayLabel, readerLabelMap } from './labels.js';
 
 /* --- Devices ---------------------------------------------------------- */
 
+// The Devices tab reads the v3 DeviceEstimate list plus the active Matrix rows
+// (the load list and its human labels) and the endpoint list.  Every request is
+// tolerant: an older engine without /matrix still shows the estimates it has.
 async function renderDevices(root, signal) {
-  const devices = await get('/devices', signal);
+  const [devices, matrix, endpoints] = await Promise.all([
+    get('/devices', signal).catch(() => []),
+    get('/matrix', signal).catch(() => null),
+    get('/endpoints', signal).catch(() => null),
+  ]);
   if (signal.aborted) return;
-  state.lastDevices = devices;
+  const entries = deviceEntries(devices, matrix, endpoints);
+  state.lastDevices = entries;
 
   root.append(
     el('div', { class: 'page-head' }, [
@@ -24,7 +33,7 @@ async function renderDevices(root, signal) {
     ])
   );
 
-  if (!Array.isArray(devices) || devices.length === 0) {
+  if (!entries.length) {
     root.append(
       emptyState(
         'No devices in the topology',
@@ -35,21 +44,26 @@ async function renderDevices(root, signal) {
     return;
   }
 
-  const summary = deviceSummary(devices);
+  const summary = deviceSummary(entries);
   root.append(summary);
-  root.append(deviceToolbar(devices));
+  root.append(deviceToolbar(entries));
 
   const container = el('div', { class: 'device-grid', id: 'device-grid' });
   root.append(container);
-  paintDeviceGrid(container, devices);
+  paintDeviceGrid(container, entries);
 }
 
+// Count one entry per topology load.  v3 estimates carry ``status``/``method``
+// and the adapter maps them to the panel's source vocabulary; a legacy
+// ``latest_result.source`` is read the same way.  A matrix row with no
+// estimate has no source and counts as unknown.
 function deviceSummary(devices) {
   const totals = { measured: 0, inferred: 0, modelled: 0, prior: 0, unknown: 0 };
-  for (const d of devices) {
-    const r = d.latest_result;
-    if (!r) { totals.unknown += 1; continue; }
-    switch (r.source) {
+  const list = Array.isArray(devices) ? devices : [];
+  for (const raw of list) {
+    const d = raw && raw.adapted ? raw : deviceEstimate(raw);
+    const source = d.source;
+    switch (source) {
       case 'direct_measured': totals.measured += 1; break;
       case 'inferred': totals.inferred += 1; break;
       case 'model_estimated': totals.modelled += 1; break;
@@ -58,7 +72,7 @@ function deviceSummary(devices) {
     }
   }
   return el('div', { class: 'grid cols-5', style: 'margin-bottom:16px' }, [
-    statCard('Devices', String(devices.length), { hint: 'In the active topology' }),
+    statCard('Devices', String(list.length), { hint: 'In the active topology' }),
     statCard('Direct measured', String(totals.measured), {
       hint: 'Own CT',
       tone: totals.measured ? 'ok' : null,
@@ -125,18 +139,20 @@ function deviceToolbar(devices) {
 function paintDeviceGrid(container, devices) {
   if (!container) return;
   clear(container);
+  const adapted = (Array.isArray(devices) ? devices : []).map((d) =>
+    (d && d.adapted ? d : deviceEstimate(d)));
 
-  let list = [...devices];
+  let list = [...adapted];
   const query = state.devicesFilter.trim().toLowerCase();
   if (query) {
     list = list.filter((d) =>
-      `${d.name || ''} ${d.device_id || ''}`.toLowerCase().includes(query)
+      `${d.name || ''} ${d.id || ''}`.toLowerCase().includes(query)
     );
   }
-  const tierRank = (d) => tierInfo(d.latest_result && d.latest_result.confidence_tier).index;
-  const powerOf = (d) => Number((d.latest_result && d.latest_result.power_w) || 0);
+  const tierRank = (d) => tierInfo(d.confidence_tier).index;
+  const powerOf = (d) => (d.has_power && d.point_w !== null ? Number(d.point_w) : 0);
   if (state.devicesSort === 'name') {
-    list.sort((a, b) => String(a.name || a.device_id).localeCompare(String(b.name || b.device_id)));
+    list.sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id)));
   } else if (state.devicesSort === 'tier') {
     list.sort((a, b) => tierRank(b) - tierRank(a) || powerOf(b) - powerOf(a));
   } else {
@@ -153,19 +169,21 @@ function paintDeviceGrid(container, devices) {
 }
 
 function deviceCard(device) {
-  const result = device.latest_result || null;
-  // ``power_w`` is a required float in the contract, but a stored row from an
-  // older release can carry null.  ``Number(null)`` is 0, which would claim a
-  // measured 0 W; only a real finite number is a value.
-  const hasPower = result !== null && result.power_w !== null && result.power_w !== undefined
-    && Number.isFinite(Number(result.power_w));
-  const source = result ? result.source : null;
-  const tier = (result && result.confidence_tier) || device.confidence_tier;
-  const model = device.model;
+  const d = device && device.adapted ? device : deviceEstimate(device);
+  const result = d.has_estimate === false ? null : d;
+  const hasPower = d.has_power
+    && d.point_w !== null && d.point_w !== undefined
+    && Number.isFinite(Number(d.point_w));
+  const source = d.source;
+  const tier = d.confidence_tier;
+  const model = d.model;
+  const id = d.id;
+  const name = d.name || id;
+  const point = d.point_w;
 
   const powerNode = hasPower
     ? el('div', { class: 'dc-power' }, [
-        el('span', { class: 'n' }, num(result.power_w, Math.abs(Number(result.power_w)) >= 100 ? 0 : 1)),
+        el('span', { class: 'n' }, num(point, Math.abs(Number(point)) >= 100 ? 0 : 1)),
         el('span', { class: 'u' }, 'W'),
       ])
     : el('div', { class: 'dc-power unknown' }, [
@@ -175,8 +193,8 @@ function deviceCard(device) {
   const tags = el('div', { class: 'dc-tags' }, [
     result ? badge(label(source), sourceTone(source)) : badge('No value', 'mute'),
     result ? tierBadge(tier) : null,
-    result && result.quality_status && result.quality_status !== 'good'
-      ? statusBadge(result.quality_status)
+    d.quality_status && d.quality_status !== 'good'
+      ? statusBadge(d.quality_status)
       : null,
   ]);
 
@@ -184,27 +202,27 @@ function deviceCard(device) {
     'a',
     {
       class: 'device-card',
-      href: `#/device/${encodeURIComponent(device.device_id)}`,
-      'aria-label': `${device.name || device.device_id}: ${hasPower ? watts(result.power_w) : 'unknown'}`,
+      href: `#/device/${encodeURIComponent(id)}`,
+      'aria-label': `${name}: ${hasPower ? watts(point) : 'unknown'}`,
     },
     [
       el('div', { class: 'dc-head' }, [
         el('div', { style: 'min-width:0;flex:1 1 auto' }, [
-          el('div', { class: 'dc-name' }, device.name || device.device_id),
-          el('div', { class: 'dc-id' }, device.device_id),
+          el('div', { class: 'dc-name' }, name),
+          el('div', { class: 'dc-id' }, id),
         ]),
-        device.double_pole ? badge('240 V', 'info') : null,
+        d.double_pole ? badge('240 V', 'info') : null,
       ]),
       el('div', { class: 'dc-body' }, [
         powerNode,
         tags,
-        result && result.operating_stage
-          ? el('div', { class: 'stat-hint' }, `Stage: ${titleCase(result.operating_stage)}`)
+        d.operating_stage
+          ? el('div', { class: 'stat-hint' }, `Stage: ${titleCase(d.operating_stage)}`)
           : null,
       ]),
       el('div', { class: 'dc-foot' }, [
         el('span', {}, model ? `Model v${model.version} · ${label(model.status)}` : 'No learned model'),
-        el('span', {}, result ? ago(result.timestamp) : '—'),
+        el('span', {}, d.updated_at ? ago(d.updated_at) : '—'),
       ]),
     ]
   );
@@ -214,18 +232,81 @@ function deviceCard(device) {
 
 async function renderDevice(root, signal) {
   const deviceId = state.deviceId;
-  const { device, models } = await fetchDevice(deviceId, signal);
+
+  // Fetch the legacy/lookup shape, the v3 records/matrix row and the live
+  // matrix in parallel.  Each is tolerated independently: a v3 device whose
+  // subject exists in /matrix but has no estimate yet answers 404 on
+  // /devices/{id}; it must render "No estimate yet for this device" with the
+  // load's entry state, not "Device not found" (P0-2).
+  const [base, v3data, matrix] = await Promise.all([
+    fetchDevice(deviceId, signal).catch((err) => {
+      if (err && err.name === 'AbortError') throw err;
+      return { device: null, models: null, error: err };
+    }),
+    fetchDeviceV3(deviceId, signal),
+    get('/matrix', signal).catch(() => null),
+  ]);
   if (signal.aborted) return;
 
-  // U2: additive v3 data — inference records, the matrix row drill and the
-  // endpoint list.  A backend without these routes simply renders an honest
-  // empty state; nothing here writes on render.
-  const v3data = await fetchDeviceV3(deviceId, signal);
-  if (signal.aborted) return;
-  const model = v3DeviceModel(device, v3data.cells, v3data.records, models, v3data.endpoints);
+  let device = base.device || null;
+  let models = base.models || null;
+  const endpoints = v3data.endpoints || [];
+  const matrixRow = _matrixDeviceRow(matrix, deviceId);
 
+  // A v3 DeviceEstimate (subject_id, point_w, status) is adapted to the same
+  // shape the legacy cards read, so deviceHero / the side cards work for both.
+  if (device && device.subject_id !== undefined && device.device_id === undefined) {
+    const adapted = deviceEstimate(device, { devices: deviceLabelMap(matrix, endpoints) });
+    device = {
+      device_id: adapted.id,
+      name: adapted.name,
+      estimate: device,
+      latest_result: {
+        power_w: adapted.has_power ? adapted.point_w : null,
+        source: adapted.source,
+        identifiability: adapted.identifiability,
+        status: adapted.status,
+        timestamp: adapted.updated_at,
+        power_w_is_placeholder: !adapted.has_power,
+      },
+      topology: null,
+      history: [],
+      configuration: null,
+    };
+  } else if (!device && matrixRow) {
+    device = {
+      device_id: deviceId,
+      name: matrixRow.label || deviceId,
+      latest_result: null,
+      estimate: null,
+      topology: null,
+      history: [],
+      configuration: null,
+    };
+  }
+
+  if (!device) {
+    root.append(
+      el('div', { class: 'page-head' }, [
+        el('div', {}, [
+          el('div', { style: 'display:flex;gap:10px;align-items:center;margin-bottom:4px' }, [
+            el('a', { class: 'btn btn-sm btn-ghost', href: '#/devices' }, '← Devices'),
+          ]),
+          el('h1', {}, deviceId || 'Device'),
+        ]),
+      ])
+    );
+    root.append(
+      emptyState('Device not found', 'The engine does not know this device. It may have been removed from the topology.')
+    );
+    return;
+  }
+
+  const model = v3DeviceModel(device, v3data.cells, v3data.records, models, endpoints);
   const result = device.latest_result || null;
   const topology = device.topology || null;
+  const hasEstimate = Boolean(result) || Boolean(matrixRow && matrixRow.estimate);
+  const entry = matrixRow || null;
 
   root.append(
     el('div', { class: 'page-head' }, [
@@ -246,10 +327,16 @@ async function renderDevice(root, signal) {
     ])
   );
 
-  if (!result && !topology) {
+  if (!hasEstimate && !topology) {
+    const rowState = entry && entry.operating_state ? titleCase(String(entry.operating_state)) : 'unknown';
     root.append(
-      emptyState('Device not found', 'The engine does not know this device. It may have been removed from the topology.')
+      emptyState(
+        'No estimate yet for this device',
+        `The load is in the active topology, but the engine has not published a power estimate for it yet. Entry state: ${rowState}. It appears here once inference produces one.`
+      )
     );
+    const sideCol = el('div', { class: 'detail-side' });
+    mainColNoEstimate(root, device, model);
     return;
   }
 
@@ -279,9 +366,41 @@ async function renderDevice(root, signal) {
   root.append(el('div', { class: 'detail-layout' }, [mainCol, sideCol]));
 }
 
+// The extra cards shown for a topology load with no estimate yet: the v3
+// estimate card explains the absence, and the mapping/model history still
+// renders whatever the engine published.
+function mainColNoEstimate(root, device, model) {
+  const mainCol = el('div', { style: 'display:flex;flex-direction:column;gap:16px' });
+  mainCol.append(v3DeviceEstimateCard(model));
+  mainCol.append(observedByReadersCard(model));
+  mainCol.append(v3HistoryCard(model));
+  root.append(el('div', { class: 'detail-layout' }, [mainCol]));
+}
+
+// A device row from the Matrix row tree, with its optional published estimate
+// derived from the row's cells.  Returns null when the id is not a device row.
+function _matrixDeviceRow(matrix, deviceId) {
+  if (!matrix || !Array.isArray(matrix.rows) || !deviceId) return null;
+  const stack = [...matrix.rows];
+  while (stack.length) {
+    const node = stack.pop();
+    if (!node || typeof node !== 'object') continue;
+    if (Array.isArray(node.children)) stack.push(...node.children);
+    if (String(node.kind || '') === 'device' && String(node.row_id) === String(deviceId)) {
+      return {
+        row_id: String(node.row_id),
+        label: node.label ? String(node.label) : String(deviceId),
+        operating_state: node.operating_state || null,
+        estimate: null,
+      };
+    }
+  }
+  return null;
+}
+
 function deviceHero(device, result) {
   const hasPower = result !== null && result.power_w !== null && result.power_w !== undefined
-    && Number.isFinite(Number(result.power_w));
+    && Number.isFinite(Number(result.power_w)) && result.power_w_is_placeholder !== true;
   return el('section', { class: 'card' }, [
     el('div', { class: 'card-body' }, [
       el('div', { class: 'detail-hero' }, [
@@ -549,13 +668,46 @@ async function copyExport(deviceId) {
  * ---------------------------------------------------------------------- */
 
 // GET /api/v1/residuals -> { window_hours, count, components: [...] }.
-// A component carries the signed residual, its three-way split and the
-// estimator/resolved state.  Older payloads may omit noise_w or the estimator;
-// ``watts``/the fallback render those as "—" rather than inventing a number.
-function residualDecompositionCard(payload) {
+// Two shapes are read without preference for a fabricated number:
+//   * contract 4.x: { reader_id, at, residual_w, baseline_w, dynamic_w,
+//     noise_sigma_w, basis }  — the residual model is named by ``basis``
+//     ("unknown" means no residual model exists yet);
+//   * legacy: { timestamp, residual_w, baseline_w, dynamic_w, noise_w,
+//     baseline_estimator, resolved, kind }.
+// A value the engine did not publish reads "—", never 0 W.  ``maps`` (optional)
+// resolves reader ids to their human labels; the raw id stays available.
+function residualDecompositionCard(payload, maps = null) {
   const data = payload || {};
   const components = Array.isArray(data.components) ? data.components : [];
+  const total = _absent(data.count) ? components.length : Number(data.count);
+  const isBasisShape = components.some((c) => c && c.basis !== undefined);
+  const readers = maps && maps.readers ? maps.readers : null;
+  const readerLabel = (id) => {
+    if (_absent(id)) return '—';
+    if (readers && typeof readers.get === 'function') {
+      const hit = readers.get(String(id));
+      if (hit) return String(hit);
+    }
+    return String(id);
+  };
+  const basisText = (basis) => {
+    const b = String(basis || 'unknown');
+    if (b === 'unknown') return 'Basis: unknown — no residual model yet';
+    return `Basis: ${label(b)}`;
+  };
   const rows = components.slice(0, 25).map((c) => {
+    if (isBasisShape) {
+      const at = c && (c.at || c.timestamp);
+      return [
+        at ? clock(at) : '—',
+        readerLabel(c && c.reader_id),
+        watts(c && c.residual_w),
+        watts(c && c.baseline_w),
+        watts(c && c.dynamic_w),
+        watts(c && c.noise_sigma_w),
+        basisText(c && c.basis),
+      ];
+    }
     const estimator = c && (c.baseline_estimator || c.estimator);
     return [
       c && c.timestamp ? clock(c.timestamp) : '—',
@@ -568,21 +720,40 @@ function residualDecompositionCard(payload) {
       label((c && c.kind) || 'unknown'),
     ];
   });
+  const headings = isBasisShape
+    ? [
+        el('th', {}, 'Time'),
+        el('th', {}, 'Reader'),
+        el('th', { class: 'num' }, 'Residual'),
+        el('th', { class: 'num' }, 'Baseline'),
+        el('th', { class: 'num' }, 'Dynamic'),
+        el('th', { class: 'num' }, 'Noise'),
+        el('th', {}, 'Basis'),
+      ]
+    : [
+        el('th', {}, 'Time'),
+        el('th', { class: 'num' }, 'Residual'),
+        el('th', { class: 'num' }, 'Baseline'),
+        el('th', { class: 'num' }, 'Dynamic'),
+        el('th', { class: 'num' }, 'Noise'),
+        el('th', {}, 'Estimator'),
+        el('th', {}, 'State'),
+        el('th', {}, 'Kind'),
+      ];
+  const countLine = isBasisShape && components.length > rows.length
+    ? `Showing latest ${rows.length} of ${total}`
+    : (isBasisShape ? `Showing all ${rows.length} of ${total}` : null);
   const body = rows.length
-    ? el('div', { class: 'table-wrap' }, [
-        el('table', { class: 'data residual-decomposition' }, [
-          el('thead', {}, el('tr', {}, [
-            el('th', {}, 'Time'),
-            el('th', { class: 'num' }, 'Residual'),
-            el('th', { class: 'num' }, 'Baseline'),
-            el('th', { class: 'num' }, 'Dynamic'),
-            el('th', { class: 'num' }, 'Noise'),
-            el('th', {}, 'Estimator'),
-            el('th', {}, 'State'),
-            el('th', {}, 'Kind'),
-          ])),
-          el('tbody', {},
-            rows.map((cells) => el('tr', {}, cells.map((value) => el('td', {}, value))))),
+    ? el('div', {}, [
+        countLine
+          ? el('p', { class: 'stat-hint', style: 'margin-bottom:10px' }, countLine)
+          : null,
+        el('div', { class: 'table-wrap' }, [
+          el('table', { class: 'data residual-decomposition' }, [
+            el('thead', {}, el('tr', {}, headings)),
+            el('tbody', {},
+              rows.map((cells) => el('tr', {}, cells.map((value) => el('td', {}, value))))),
+          ]),
         ]),
       ])
     : emptyState(
@@ -986,7 +1157,9 @@ const _str = (value) => (_absent(value) || value === '' ? null : String(value));
 // legacy shape or a v3 ``estimate``; both are read without inventing values.
 function v3DeviceModel(device, cells, records, models, endpoints) {
   const d = device || {};
-  const estimate = d.estimate || (d.latest_result || {});
+  const v3 = d.estimate || null;
+  const estimate = v3 || d.latest_result || {};
+  const deviceId = _str(d.device_id) || _str(v3 && v3.subject_id) || _str(d.subject_id);
   const foundCells = Array.isArray(cells) ? cells : [];
   const status = _str(estimate.status) || _str(estimate.measurement_status) || 'unknown';
   const ident = _str(estimate.identifiability)
@@ -1004,22 +1177,23 @@ function v3DeviceModel(device, cells, records, models, endpoints) {
     reader_id: _str(c && c.reader_id),
     status: _str((c && c.mapping || {}).mapping_status),
     observability: _str((c && c.mapping || {}).observability),
-    drill: `/matrix/cells/${encodeURIComponent(_str(c && c.row_id) || _str(d.device_id) || 'row')}/${encodeURIComponent(_str(c && c.reader_id) || 'reader')}`,
+    drill: `/matrix/cells/${encodeURIComponent(_str(c && c.row_id) || deviceId || 'row')}/${encodeURIComponent(_str(c && c.reader_id) || 'reader')}`,
   })).filter((r) => r.reader_id);
   return {
-    device_id: _str(d.device_id),
-    name: _str(d.name) || _str(d.device_id),
+    device_id: deviceId,
+    name: _str(d.name) || _str(v3 && (v3.display_name || v3.subject_id)) || deviceId,
     status,
     identifiability: ident,
     point_w: hasNumber ? point : null,
     bounds: { lower_w: _absent(low) ? null : low, upper_w: _absent(high) ? null : high },
     group_id: _str(estimate.group_id)
-      || (Array.isArray(estimate.group_members) ? 'group' : null),
+      || (Array.isArray(estimate.group_members)
+        ? 'group' : null),
     provisional: estimate.provisional === true || status === 'provisional',
     observed_by: observedBy,
     records: Array.isArray(records) ? records : [],
     models: Array.isArray(models) ? models : ((models && models.versions) || []),
-    endpoint_scope: _endpointScope(endpoints, _str(d.device_id)),
+    endpoint_scope: _endpointScope(endpoints, deviceId),
   };
 }
 
@@ -1174,6 +1348,7 @@ async function fetchDeviceV3(deviceId, signal) {
 }
 
 export {
+  _matrixDeviceRow,
   v3DeviceModel,
   observedByReadersCard,
   v3DeviceEstimateCard,

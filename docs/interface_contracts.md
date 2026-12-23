@@ -1,6 +1,6 @@
 # Interface Contracts (authoritative)
 
-**Contract version: `4.1.0`** — mirrors `engine/wattmosaic_engine/contracts/foundation.py` (re-exported by `engine/wattmosaic_engine/contracts/__init__.py`).
+**Contract version: `4.2.0`** — mirrors `engine/wattmosaic_engine/contracts/foundation.py` (re-exported by `engine/wattmosaic_engine/contracts/__init__.py`).
 
 The `contracts/` package is the single source of truth. JSON schemas are exported
 from it to `data/schemas/` by `tools/dev/export_schemas.py`. No component may
@@ -9,10 +9,14 @@ define a competing schema. The complete, normative shapes and handoffs are in th
 algorithm semantics are in the
 [technical handbook](specs/realtime-topology-disaggregation/handbook.md) (HB §n).
 
-Contract 3.0 is a **breaking change**: engine and integration update together.
-Legacy contract models, the `/mapping` endpoint, v2 forms and the legacy HA
-confirm endpoint were removed at the cutover. Legacy tables were archived by
-migration v025 and are read-only for one release; no down-migration exists.
+Contract 3.0 was the **breaking cutover**: engine and integration update
+together across a major version. Legacy contract models, the `/mapping`
+endpoint, v2 forms and the legacy HA confirm endpoint were removed at that
+cutover. Legacy tables were archived by migration v025 and are read-only for one
+release; no down-migration exists. The current contract is **4.2.0**; 4.1.0
+added optional companion-quantity entity ids and 4.2.0 adds the optional
+`DeviceEstimate.display_name` (additive, default `None`) carrying the human
+label of the estimate's physical device.
 
 ## 1. Ownership map
 
@@ -46,21 +50,22 @@ migration v025 and are read-only for one release; no down-migration exists.
 
 ### 2.2 Integration → engine (HTTP, `X-API-Token` when configured)
 
-Base path `/api/v1`. Every response carries `X-WattMosaic-Contract-Version: 4.1.0`.
+Base path `/api/v1`. Every response carries `X-WattMosaic-Contract-Version: 4.2.0`.
 Error shape: `ErrorResponse` with HTTP 4xx/5xx.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/health`, `/status` | health + engine/DB/learning summary |
 | GET | `/snapshot` | `InferenceSnapshot` — latest persisted estimates + groups + residual |
-| GET | `/devices`, `/devices/{id}` | `DeviceEstimate` + `PhysicalDevice` + components |
+| GET | `/devices`, `/devices/{id}` | `DeviceEstimate[]` / one `DeviceEstimate` (with optional `display_name`) |
 | GET | `/devices/{id}/records` | paged event inference records |
 | GET | `/groups`, `/groups/{id}` | `DeviceGroupEstimate` |
 | GET | `/events`, `/events/{group_id}` | event groups + record revisions |
-| GET | `/endpoints`, `PUT /endpoints/{id}`, `POST /endpoints/{id}/scope` | endpoints; confirm/reject single-subject scope |
-| GET | `/topology/v3`, `/topology/tree`, `/topology/versions` | active topology, primary tree, history |
-| POST | `/topology/edges`, `.../{id}/pin`, `.../{id}/reject` | typed edges + per-edge user authority |
+| GET | `/endpoints`, `POST /endpoints/{id}/scope` | endpoints; confirm/reject single-subject scope |
+| GET | `/topology/endpoints`, `/topology/v3`, `/topology/tree`, `/topology/versions` | endpoints, active topology, primary tree, history |
+| POST | `/topology/edges`, `.../{id}/pin`, `.../{id}/reject`, `/topology/circuits/{reader_id}/parent` | typed edges, per-edge user authority, drag-to-reparent |
 | PUT | `/topology/endpoints/{id}/config` | append-only endpoint configuration revision |
+| POST | `/discover/placements` | preview/apply discovery of devices and placements |
 | GET | `/configuration-events` | typed configuration-change events |
 | GET | `/matrix`, `/matrix/cells/{row}/{reader}`, `/matrix/readers/{id}`, `/matrix/rows/{id}` | mapping matrix + drill-down |
 | GET | `/residuals`, `/unknown-profiles` | per-reader residual points, unknown-load profiles |
