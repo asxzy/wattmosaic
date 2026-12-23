@@ -376,6 +376,8 @@ def infer_group(
     attrs_by_subject: Mapping[str, Mapping[str, Any]] | None = None,
     profiles: Mapping[str, Any] | None = None,
     reader_quality: Mapping[str, float | None] | None = None,
+    runtime_linked: Collection[tuple[str, str]] = (),
+    entity_linked: Collection[tuple[str, str]] = (),
 ) -> JointInferenceResult:
     """Compose I1→I2→I3→I4→I5→I6 for one event group (pure).
 
@@ -402,6 +404,10 @@ def infer_group(
     declarations; when ``attrs_by_subject`` is omitted it is derived from the
     HA events linked to each subject.  All are pure values, so the call stays
     deterministic and replayable.
+
+    ``runtime_linked`` and ``entity_linked`` (optional, keyword-only) are
+    passed to I1: the subjects whose declared runtime entity must change for
+    them to be a candidate, and the subjects with any declared HA entity.
     """
     at = clock()
 
@@ -417,6 +423,8 @@ def infer_group(
         _OperatorMapping(operator),
         ha_subjects=ha_subjects,
         ha_events=ha_events,
+        runtime_linked=runtime_linked,
+        entity_linked=entity_linked,
     )
     candidates = [
         candidate
@@ -515,6 +523,10 @@ def infer_group(
         column = _op_column(operator, sid)
         if column is not None and column < x_full.size:
             value = _finite(x_full[column])
+            # A subject with no evidence in this group carries no point: the
+            # contract forbids a value on an INSUFFICIENT_EVIDENCE estimate.
+            if report.subjects.get(sid) is IdentifiabilityStatus.INSUFFICIENT_EVIDENCE:
+                value = None
             points[sid] = value
     model_points = {
         sid: value
@@ -806,8 +818,11 @@ def _single_subject_report(
 
 
 def _empty_report(operator: ObservationOperator) -> IdentifiabilityReport:
+    # No subject was a hypothesis for this group (the unknown scope explains
+    # it), so the report names none.  Listing every operator subject with an
+    # empty ``subjects`` dict made ``identifiable_ids`` and I5 raise KeyError.
     return IdentifiabilityReport(
-        subject_ids=tuple(sid for _kind, sid in operator.subjects),
+        subject_ids=(),
         subjects={},
         groups=(),
         rank=0,

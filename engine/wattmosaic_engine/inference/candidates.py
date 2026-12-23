@@ -212,6 +212,44 @@ def _event_for(
     return ha_events.get(str(sub.ref.id))
 
 
+#: HA states that mean a runtime entity reports the load running / stopped.
+_ON_STATES = frozenset({"on", "open", "running", "active", "heating", "cooling", "true", "1"})
+_OFF_STATES = frozenset({"off", "closed", "idle", "inactive", "false", "0", "standby"})
+
+
+def normalize_transition(state: str | None) -> str | None:
+    """Map a runtime entity's new HA state to ``"on"``/``"off"``.
+
+    Any other state is returned unchanged (lower-cased) so a multi-state
+    controller keeps its own label; ``None`` stays ``None``.
+    """
+    if state is None:
+        return None
+    value = str(state).strip().lower()
+    if value in _ON_STATES:
+        return "on"
+    if value in _OFF_STATES:
+        return "off"
+    return value or None
+
+
+#: Filter reason for a subject whose declared runtime entity did not change.
+RUNTIME_UNCHANGED = "runtime_entity_unchanged"
+#: Filter reason for a mapped-only subject in a group another HA change explains.
+NO_DIRECT_EVIDENCE = "no_direct_evidence"
+#: Candidate sources that are evidence this subject itself changed.
+_DIRECT_EVIDENCE = frozenset(
+    {
+        CandidateSource.HA_STATE,
+        CandidateSource.HA_ATTRIBUTE,
+        CandidateSource.DELAYED_RESPONSE,
+        CandidateSource.LEARNED_PROFILE,
+        CandidateSource.PLUG,
+        CandidateSource.DEVICE_GROUP,
+    }
+)
+
+
 def _source_ha(
     accs: dict[tuple[str, str], _Acc],
     group: EventGroup,
@@ -523,6 +561,8 @@ def generate_candidates(
     ring: Collection[SubEvent] | None = None,
     ha_subjects: Mapping[str, Sequence[tuple[str, str]]] | None = None,
     ha_events: Mapping[str, HAEvent] | None = None,
+    runtime_linked: Collection[tuple[str, str]] = (),
+    entity_linked: Collection[tuple[str, str]] = (),
 ) -> CandidateSet:
     """Generate, filter, rank and cap candidate hypotheses for ``group``.
 
@@ -531,6 +571,18 @@ def generate_candidates(
     because their producers (T6, I4, P1/P5) may not exist yet — when absent, the
     corresponding source simply contributes nothing except the guaranteed
     unknown-scope candidates.
+
+    ``runtime_linked`` lists the subjects that have a declared runtime (load
+    state) entity.  Such a subject can only explain a step when its own entity
+    changed in this group (or a delayed response is pending for it): a device
+    whose runtime signal stayed put did not switch.  Without this rule every
+    subject mapped to a shared reader is a candidate for every step on it, and
+    a single whole-home reader splits each step evenly across all of them.
+
+    ``entity_linked`` lists the subjects with any declared HA entity (runtime
+    or mode).  When another subject's HA entity changed in this group, such a
+    subject stays a candidate only with direct evidence of its own; a subject
+    with no entity at all (a non-smart load) keeps competing as before.
     """
     affected = _affected_readers(group)
     accs: dict[tuple[str, str], _Acc] = {}
@@ -555,6 +607,8 @@ def generate_candidates(
 
     result = CandidateSet()
     _add_unknown_scopes(result, group, operator, affected)
+    runtime_set = {(str(kind), str(sid)) for kind, sid in runtime_linked}
+    linked_set = runtime_set | {(str(kind), str(sid)) for kind, sid in entity_linked}
 
     survivors: list[CandidateHypothesis] = []
     for key in sorted(accs):
@@ -562,6 +616,13 @@ def generate_candidates(
         if key[0] == "unknown_scope":
             continue
         hypothesis = _build_hypothesis(acc, group, models)
+        if key in runtime_set and not (
+            {CandidateSource.HA_STATE, CandidateSource.DELAYED_RESPONSE} & set(acc.sources)
+        ):
+            hypothesis.filtered = True
+            hypothesis.filter_reason = RUNTIME_UNCHANGED
+            result.rejected.append(hypothesis)
+            continue
         verdict = evaluate_topology(key, affected, operator, mapping)
         if verdict.filtered:
             hypothesis.filtered = True
@@ -574,6 +635,26 @@ def generate_candidates(
                 PROVISIONAL_FLAG: 1.0,
             }
         survivors.append(hypothesis)
+
+    # When some subject's own HA entity reported a change in this group, an
+    # entity-linked subject that is a candidate *only* because it is mapped to /
+    # visible from the reader has no evidence of switching at all.  Keeping it
+    # lets the solve split the step with it (a symmetric least-squares answer,
+    # not a measurement).  It stays only with direct evidence: its own HA
+    # change, a fitting learned profile, a pending delayed response, a plug
+    # step or an established group.  Steps with no HA change at all keep the
+    # old behaviour, so unmetered loads still compete with the unknown scope.
+    if any(CandidateSource.HA_STATE in h.sources for h in survivors):
+        kept: list[CandidateHypothesis] = []
+        for hypothesis in survivors:
+            key = (str(hypothesis.subject_kind), str(hypothesis.subject_id))
+            if key in linked_set and not (_DIRECT_EVIDENCE & set(hypothesis.sources)):
+                hypothesis.filtered = True
+                hypothesis.filter_reason = NO_DIRECT_EVIDENCE
+                result.rejected.append(hypothesis)
+                continue
+            kept.append(hypothesis)
+        survivors = kept
 
     survivors.sort(
         key=lambda h: (
