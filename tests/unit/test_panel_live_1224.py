@@ -709,3 +709,195 @@ def test_matrix_reader_and_row_drills_use_labels_and_keep_raw_ids(live: dict[str
     assert "Soffit East" in soffit, soffit[:300]
     assert "Refoss main panel L2" in soffit, soffit[:300]
     assert SOFFIT_EAST_ID in soffit and "refoss_main_panel_l2" in soffit
+
+
+# --------------------------------------------------------------------------- #
+# G — Topology: human labels, honest counts, bounded lists, unique link text
+# --------------------------------------------------------------------------- #
+
+
+def _topology_api(live: dict[str, dict]) -> dict:
+    return {
+        "/topology/v3": live["topology_v3"],
+        "/endpoints": live["endpoints"],
+        "/topology/tree": live["topology_tree"],
+        "/status": live["status"],
+        "/health": live["health"],
+    }
+
+
+_TOPO_FETCH_STUB = r"""
+const __requests = [];
+globalThis.fetch = async (url, init) => {
+  const method = (init && init.method) || 'GET';
+  const path = String(url).replace(/^.*\/api\/v1/, '');
+  __requests.push([method, path]);
+  const key = path.split('?')[0];
+  if (method === 'GET' && key in globalThis.__api) {
+    const body = JSON.stringify(globalThis.__api[key]);
+    return { ok: true, status: 200, text: async () => body };
+  }
+  return { ok: false, status: 404, text: async () => '{"error":"not_found"}' };
+};
+Node.prototype.scrollIntoView = function () {};
+Node.prototype.focus = function () {};
+Node.prototype.querySelectorAll = function () { return []; };
+"""
+
+
+def _render_topology_live(live: dict[str, dict], *, expand: str | None = None) -> dict:
+    _require_node()
+    expand_js = ""
+    if expand:
+        expand_js = (
+            "const toggle = walk(root, (n) => hasClass(n, 'hier-toggle') && String(n.attrs['aria-label'] || '').includes("
+            + lit(expand)
+            + "))[0];\n"
+            "if (toggle) toggle.fire('click', { target: toggle, currentTarget: toggle });\n"
+        )
+    program = (
+        "import { renderTopology } from './view-topology.js';\n"
+        "import { slots } from './slots.js';\n"
+        "import { topologyLearningBanner, topologyDiscoverSlot, discoverWindowSelect } from './view-discover.js';\n"
+        "Object.assign(slots, { topologyLearningBanner, topologyDiscoverSlot, discoverWindowSelect,\n"
+        "  runDiscovery: () => {}, reviewTopologyEdges: () => {} });\n"
+        f"globalThis.__api = {lit(_topology_api(live))};\n"
+        "const root = document.createElement('div');\n"
+        "document.body.append(root);\n"
+        "const ctl = new AbortController();\n"
+        "await renderTopology(root, ctl.signal);\n"
+        "const walk = (n, pred, out = []) => { if (n instanceof Node && pred(n)) out.push(n); for (const c of n.children || []) walk(c, pred, out); return out; };\n"
+        "const hasClass = (n, cls) => String(n.className || '').split(/\\s+/).includes(cls);\n"
+        + expand_js +
+        "const rows = walk(root, (n) => hasClass(n, 'hier-row') && ['circuit', 'group'].includes(n.dataset.kind));\n"
+        "const circuitRows = rows.filter((r) => r.dataset.kind === 'circuit');\n"
+        "const groups = walk(root, (n) => hasClass(n, 'hier-group-label')).map((n) => n.textContent);\n"
+        "const channelsCard = walk(root, (n) => n.id === 'topology-channels')[0];\n"
+        "const channelsBody = channelsCard ? walk(channelsCard, (n) => hasClass(n, 'card-body'))[0] : null;\n"
+        "const directChannels = channelsBody ? (channelsBody.children || []).filter((n) => n instanceof Node && hasClass(n, 'channel-row')) : [];\n"
+        "const channels = walk(root, (n) => hasClass(n, 'channel-row'));\n"
+        "const chan = (id) => {\n"
+        "  const row = channels.find((r) => walk(r, (n) => hasClass(n, 'ch-name'))[0] && r.textContent.includes(id));\n"
+        "  if (!row) return null;\n"
+        "  return {\n"
+        "    name: (walk(row, (n) => hasClass(n, 'ch-name'))[0] || {}).textContent,\n"
+        "    subs: walk(row, (n) => hasClass(n, 'ch-sub')).map((n) => n.textContent),\n"
+        "  };\n"
+        "};\n"
+        "const details = walk(root, (n) => n.tagName === 'details');\n"
+        "const edgeRows = walk(root, (n) => hasClass(n, 'topo-v3-edge'));\n"
+        "const links = walk(root, (n) => n.tagName === 'a' && hasClass(n, 'v3-provenance')).map((a) => ({ text: a.textContent, href: a.getAttribute('href') }));\n"
+        "const summaryTiles = walk(root, (n) => hasClass(n, 'stat-card') || hasClass(n, 'stat')).map((n) => n.textContent);\n"
+        "console.log(JSON.stringify({\n"
+        "  text: root.textContent,\n"
+        "  circuitRows: circuitRows.map((r) => r.textContent),\n"
+        "  groups,\n"
+        "  directNames: directChannels.map((r) => (walk(r, (n) => hasClass(n, 'ch-name'))[0] || {}).textContent),\n"
+        "  directChannelCount: directChannels.length,\n"
+        "  chanL1: chan('refoss_main_panel_l1'),\n"
+        "  chanKitchen: chan('kitchen_plug'),\n"
+        "  chanEnsuite: chan('ensuite_in_floor_heating'),\n"
+        "  details: details.map((d) => ({ cls: d.className, open: d.attrs.open !== undefined, summary: (walk(d, (n) => n.tagName === 'summary')[0] || {}).textContent })),\n"
+        "  edgeRows: edgeRows.length,\n"
+        "  links,\n"
+        "  summaryText: summaryTiles.join(' | '),\n"
+        "  requests: __requests,\n"
+        "}));\n"
+    )
+    return run_esm(program, shim=EVENT_DOM_SHIM + _TOPO_FETCH_STUB)
+
+
+def test_topology_roots_use_human_panel_labels_not_raw_reader_ids(live: dict[str, dict]) -> None:
+    """Defect G: roots rendered `l2 / refoss_main_panel_l2`, `l1 / refoss_sub_panel_l1`."""
+    out = _render_topology_live(live)
+    rows = out["circuitRows"]
+    # The first panel root now reads as its matrix/topology label.
+    assert any("Refoss main panel L2" in r for r in rows), rows[:5]
+    assert not any(r.startswith("◉l2refoss_main_panel_l2") for r in rows), rows[:5]
+    assert not any("l2refoss_main_panel_l2" in r for r in rows), rows[:5]
+    # Raw reader id remains as the quiet secondary line for auditing.
+    l2 = next(r for r in rows if "Refoss main panel L2" in r)
+    assert "refoss_main_panel_l2" in l2, l2
+    # The duplicated phase label is not printed as the visible name alone.
+    assert all(r.split("low confidence")[0].strip() not in ("◉l2", "◉l1") for r in rows), rows[:8]
+    # The second root (Refoss sub panel L1) is collapsed by default; expand it
+    # and its own row and its child panel row are human-labelled too.
+    expanded = _render_topology_live(live, expand="Refoss sub panel L1")
+    assert any("Refoss sub panel L1" in r for r in expanded["circuitRows"]), expanded["circuitRows"][:10]
+    assert any("Refoss main panel L1" in r for r in expanded["circuitRows"]), expanded["circuitRows"][:10]
+
+
+def test_topology_endpoint_names_are_human_and_counts_are_split_honestly(live: dict[str, dict]) -> None:
+    """Defect G: endpoint rows led with a bare `l1` and the stat card added up two sets."""
+    out = _render_topology_live(live)
+    # Endpoint rows: a symbolic phase label is replaced by a human channel name,
+    # with the raw id and entity id kept as the quiet secondary lines.
+    l1 = out["chanL1"]
+    assert l1 is not None, "the refoss_main_panel_l1 endpoint row must render"
+    assert l1["name"] != "l1", "an endpoint named only by its phase is unreadable"
+    assert "Refoss main panel L1" in l1["name"] or "refoss_main_panel_l1" in l1["name"], l1
+    assert any("refoss_main_panel_l1" in s for s in l1["subs"]), l1
+    assert any("sensor.server_room_refoss_main_panel_ct1_power" in s for s in l1["subs"]), l1
+    # The 10 endpoints shown directly all have a readable name, never a bare phase.
+    assert out["directChannelCount"] == 10, out["directChannelCount"]
+    assert all(name and name not in ("l1", "l2") for name in out["directNames"]), out["directNames"]
+    # The Devices tile no longer claims 10 unplaced measurements as devices.
+    summary = out["summaryText"]
+    assert "12 unplaced" not in summary, summary
+    assert "2 unplaced devices" in summary and "10 unplaced measurements" in summary, summary
+    # Both unplaced groups are still listed in the hierarchy.
+    assert any("UNPLACED MEASUREMENTS" in g for g in out["groups"]), out["groups"]
+    assert any("UNPLACED DEVICES" in g for g in out["groups"]), out["groups"]
+    # The endpoint list and the edge list are bounded behind disclosures.
+    by_cls = {d["cls"]: d for d in out["details"]}
+    assert "topo-more-channels" in by_cls, list(by_cls)
+    assert "topo-more-edges" in by_cls, list(by_cls)
+    assert "v3-conflicts" in by_cls, list(by_cls)
+    assert by_cls["topo-more-channels"]["open"] is False
+    assert by_cls["topo-more-edges"]["open"] is False
+    assert by_cls["v3-conflicts"]["open"] is False
+    assert "45" in by_cls["topo-more-channels"]["summary"] or "40" in by_cls["topo-more-channels"]["summary"]
+    assert "45" in by_cls["topo-more-edges"]["summary"], by_cls["topo-more-edges"]
+    # Every edge's Matrix columns link names its channel endpoint, not a
+    # repeated identical "Matrix columns" label; href still targets the drill.
+    links = out["links"]
+    assert links, "edges must still link to their matrix columns"
+    texts = [link["text"] for link in links]
+    assert len(set(texts)) > 1, texts[:5]
+    assert all(t != "Matrix columns" for t in texts), texts[:5]
+    for link in links:
+        assert link["href"].startswith("#/matrix/readers/"), link
+        assert len(link["text"]) > len("Matrix columns"), link["text"]
+    # No new endpoints are requested beyond the documented three reads.
+    methods = {m for m, _ in out["requests"]}
+    assert methods == {"GET"}, out["requests"]
+    paths = {p.split("?")[0] for _, p in out["requests"]}
+    assert paths <= {"/topology/v3", "/endpoints", "/topology/tree", "/status", "/health"}, paths
+
+
+def test_topology_image_link_text_names_the_reader(live: dict[str, dict]) -> None:
+    """The per-edge link text includes the child/reader it opens, humanised."""
+    out = _render_topology_live(live)
+    links = out["links"]
+    # The structural edge from Refoss main panel L1 to the ensuite heating
+    # circuit reads with the edge endpoints, not a bare 'Matrix columns'.
+    sample = next((link for link in links if "ensuite" in link["text"].lower()), None)
+    assert sample is not None, [link["text"] for link in links[:8]]
+    assert "ensuite" in sample["text"].lower(), sample
+
+
+def test_topology_summary_labels_unplaced_split_in_summary_card(live: dict[str, dict]) -> None:
+    """Defect G: 12 unplaced under DEVICES was 10 measurements + 2 devices."""
+    _require_node()
+    program = (
+        "import { topologySummary, topologyModel } from './view-topology.js';\n"
+        f"const model = topologyModel({{ v3: {lit(live['topology_v3'])}, endpoints: {lit(live['endpoints'])}, tree: {lit(live['topology_tree'])}, health: {lit(live['health'])} }});\n"
+        f"const out = topologySummary(model, {lit(live['topology_tree'])});\n"
+        "console.log(JSON.stringify({ text: out.textContent }));\n"
+    )
+    text = run_esm(program, shim=EVENT_DOM_SHIM)["text"]
+    assert "2 unplaced devices" in text, text
+    assert "10 unplaced measurements" in text, text
+    assert "12 unplaced" not in text, text
+    # Panels, circuits and devices still report the tree's numbers.
+    assert "23" in text and "41" in text

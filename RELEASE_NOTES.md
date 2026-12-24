@@ -56,6 +56,17 @@ Quality issue rows. Panel-only fixes, no contract or API change.
   the version skew between the matrix header and cells computed under older
   topology/mapping versions is shown as a summary badge plus a per-cell marker
   and an explicit line in the cell drill.
+- **G — Topology tab humanises names, splits unplaced counts and bounds its lists**
+  (`view-topology.js`, `app.css`). Panel roots and circuit rows take their human
+  label from `/topology/v3.primary_display_tree` (raw reader id stays as the
+  quiet secondary line); endpoint rows lead with a readable channel name instead
+  of a bare phase like `l1`, keeping the endpoint and entity ids as sublines; the
+  Devices tile reports `2 unplaced devices · 10 unplaced measurements` rather
+  than summing them into "12 unplaced"; the 45-row endpoint table and the
+  actionable v3 edges are bounded behind closed disclosures ("Show 35 more
+  endpoints", "Show … more edges") so the tab drops from 9,684 px to ~3,235 px
+  desktop (17,550 px → ~7,535 px mobile at 320 px); and each edge's Matrix
+  columns link names both endpoints instead of repeating one label 72 times.
 
 
 ## Unreleased — derived-table retention no longer blocks `/health` or the HA heartbeat

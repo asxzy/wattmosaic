@@ -197,7 +197,7 @@ async function renderTopology(root, signal) {
     el('div', { class: 'topo-grid' }, [
       topologyChannelsCard(topology, endpointsResult.ok ? null : endpointsResult.err),
       v3Result.ok
-        ? v3EdgesCard(v3TopologyModel(v3Result.data))
+        ? v3EdgesCard(v3TopologyModel(v3Result.data, topology.reader_labels))
         : card('Typed topology edges (v3)', [
           el('p', { class: 'stat-hint' },
             `GET /api/v1/topology/v3 failed (${describeError(v3Result.err)}). The hierarchy above is still usable; no edge is promoted or written in the meantime.`),
@@ -291,14 +291,50 @@ function containsParents(edges) {
   return parents;
 }
 
+// reader_id -> human label from GET /topology/v3's primary_display_tree.
+// The tree roots in /topology/tree carry the circuit id ("l2") or a bare
+// phase ("l1") while primary_display_tree carries the label the engine's own
+// display tree uses ("Refoss main panel L2").  This is the only label source
+// the topology tab can read without another request.
+function readerDisplayLabels(v3) {
+  const out = new Map();
+  const walk = (nodes) => {
+    for (const node of Array.isArray(nodes) ? nodes : []) {
+      if (!node || typeof node !== 'object') continue;
+      if (node.reader_id && node.label) {
+        const id = String(node.reader_id);
+        if (!out.has(id)) out.set(id, String(node.label));
+      }
+      if (Array.isArray(node.children)) walk(node.children);
+    }
+  };
+  if (v3 && Array.isArray(v3.primary_display_tree)) walk(v3.primary_display_tree);
+  return out;
+}
+
+// A symbolic phase label ("l1", "l2") or a bare id says nothing to a reader.
+const _symbolicName = (name, phase, id) => {
+  const n = String(name || '').trim();
+  if (!n) return true;
+  if (n === id) return true;
+  if (phase && n.toLowerCase() === String(phase).toLowerCase()) return true;
+  return /^l[0-9]$/i.test(n);
+};
+
 // One measurement endpoint as the channel row the cards render.  The CT role
 // is read from the declared scope and the structural CONTAINS edges; it is
 // never guessed from a name or an id.
-function endpointChannel(endpoint, parents, hasChildren) {
+function endpointChannel(endpoint, parents, hasChildren, readerLabels = null) {
   const id = String(endpoint.endpoint_id);
   const rev = latestRevision(endpoint) || {};
   const parent = parents.get(id) || null;
   const scope = _lower(endpoint.scope);
+  const phase = _edgeText(rev.phase) || 'unknown';
+  const declared = _edgeText(endpoint.display_name);
+  const wanted = _symbolicName(declared, phase, id) && readerLabels && readerLabels.get
+    ? readerLabels.get(id)
+    : null;
+  const displayName = wanted || declared || (readerLabels && readerLabels.get ? readerLabels.get(id) : null) || null;
   const ctType = scope === 'panel_feed' || (!parent && hasChildren.has(id))
     ? 'main'
     : parent || scope === 'circuit'
@@ -306,7 +342,8 @@ function endpointChannel(endpoint, parents, hasChildren) {
       : 'unknown';
   return {
     ct_id: id,
-    name: _edgeText(endpoint.display_name),
+    name: displayName,
+    display_name: declared,
     entity_id: _edgeText(endpoint.entity_id),
     kind: _edgeText(endpoint.kind),
     scope: _edgeText(endpoint.scope),
@@ -338,9 +375,10 @@ function topologyModel({ v3 = null, endpoints = null, tree = null, health = null
   const list = endpointList(endpoints);
   const parents = containsParents(edges);
   const hasChildren = new Set(parents.values());
+  const readerLabels = readerDisplayLabels(v3);
   const channels = (list || [])
     .filter((ep) => ep && !_absent(ep.endpoint_id))
-    .map((ep) => endpointChannel(ep, parents, hasChildren));
+    .map((ep) => endpointChannel(ep, parents, hasChildren, readerLabels));
   const healthTopology = (health && health.details && health.details.topology) || {};
   const stats = (tree && tree.stats) || {};
   return {
@@ -358,6 +396,7 @@ function topologyModel({ v3 = null, endpoints = null, tree = null, health = null
     device_count: !_absent(stats.devices) ? Number(stats.devices)
       : (!_absent(healthTopology.devices) ? Number(healthTopology.devices) : null),
     primary_display_tree: v3 && Array.isArray(v3.primary_display_tree) ? v3.primary_display_tree : [],
+    reader_labels: readerLabels,
   };
 }
 
@@ -410,9 +449,19 @@ function topologySummary(topology, tree) {
     : topology.device_count !== undefined && topology.device_count !== null
       ? String(topology.device_count)
       : String((topology.devices || []).length);
-  const unplaced = stats
-    ? (Number(stats.unplaced_devices) || 0) + (Number(stats.unplaced_circuits) || 0)
-    : 0;
+  const unplacedDevices = stats ? (Number(stats.unplaced_devices) || 0) : 0;
+  const unplacedCircuits = stats ? (Number(stats.unplaced_circuits) || 0) : 0;
+  const unplaced = unplacedDevices + unplacedCircuits;
+  const unplacedParts = [];
+  if (unplacedDevices) {
+    unplacedParts.push(`${unplacedDevices} unplaced device${unplacedDevices === 1 ? '' : 's'}`);
+  }
+  if (unplacedCircuits) {
+    unplacedParts.push(`${unplacedCircuits} unplaced measurement${unplacedCircuits === 1 ? '' : 's'}`);
+  }
+  const unplacedHint = unplacedParts.length
+    ? `${unplacedParts.join(' · ')} — shown, never dropped`
+    : 'each placed once';
 
   // OD-51: a candidate topology is dynamic and authoritative for inference
   // and learning — never a gate.  Show its published confidence as status,
@@ -434,7 +483,7 @@ function topologySummary(topology, tree) {
         hint: `${counts.main} feed · ${counts.branch} branch · ${counts.unknown} unknown`,
       }),
       statCard('Devices', devices, {
-        hint: unplaced ? `${unplaced} unplaced — shown, never dropped` : 'each placed once',
+        hint: unplacedHint,
         tone: unplaced ? 'warn' : null,
       }),
       statCard('Status', label(topology.status), { tone: toneFor(topology.status) }),
@@ -820,7 +869,28 @@ function topologyHierarchyCard(topology, tree) {
   // this copy.  Re-deriving it per repaint cloned the whole tree several
   // times per keystroke and per toggle for no benefit: the payload does not
   // change while the card is on screen.
-  const nodes = hierarchyNodes(topology, tree);
+  const rawNodes = hierarchyNodes(topology, tree);
+  const readerLabels = (topology && topology.reader_labels) || new Map();
+  const relabel = (nodes) => (Array.isArray(nodes) ? nodes.map((node) => {
+    if (!node || typeof node !== 'object') return node;
+    const kids = Array.isArray(node.children) ? relabel(node.children) : node.children;
+    let label = node.label;
+    if (String(node.kind || '') === 'circuit' && node.reader_id && readerLabels.get) {
+      const human = readerLabels.get(String(node.reader_id));
+      if (human) {
+        // Keep the raw reader id as the secondary line when the tree's own
+        // subtitle is missing or repeats the bare label.
+        const rawSub = node.subtitle
+          && String(node.subtitle) !== String(human)
+          && String(node.subtitle) !== String(label)
+          ? node.subtitle
+          : String(node.reader_id);
+        return { ...node, label: human, subtitle: rawSub, raw_label: label, children: kids };
+      }
+    }
+    return kids === node.children ? node : { ...node, children: kids };
+  }) : nodes);
+  const nodes = relabel(rawNodes);
 
   // ADR-0046: drag-and-drop is only available when the
   // hierarchy came from the engine.  The legacy fallback stays read-only.
@@ -1285,6 +1355,49 @@ const nodeChips = (node) =>
 
 const GLYPHS = { panel: '▤', group: '▫', circuit: '◉', device: '◆' };
 
+function _channelRow(ch) {
+  const humanName = ch.name && ch.name !== ch.phase ? ch.name : ch.ct_id;
+  const showRaw = humanName !== ch.ct_id;
+  return el('div', { class: 'channel-row', dataset: { type: ch.ct_type } }, [
+    el('span', { class: 'sw', 'aria-hidden': 'true' }),
+    el('div', { class: 'ch-main' }, [
+      // The primary label is the human channel name; the raw endpoint id and
+      // the entity id stay as quiet monospace lines for auditing.
+      el('div', { class: 'ch-name' }, humanName),
+      showRaw ? el('div', { class: 'ch-sub' }, ch.ct_id) : null,
+      el('div', { class: 'ch-sub' }, ch.entity_id || ch.ct_id),
+      ch.parent_ct_id
+        ? el('div', { class: 'ch-sub' }, `parent: ${ch.parent_ct_id}`)
+        : null,
+    ]),
+    el('div', { class: 'ch-tags' }, [
+      badge(label(ch.ct_type), ctTone(ch.ct_type)),
+      ch.kind && ch.kind !== 'ct' ? badge(label(ch.kind), 'mute') : null,
+      badge(label(ch.phase), 'mute'),
+      ch.enabled === false ? badge('Disabled', 'bad') : null,
+      ch.scope === 'single_subject' && ch.scope_status && ch.scope_status !== 'confirmed'
+        ? statusBadge(ch.scope_status)
+        : null,
+      ch.polarity === 'inverted' ? badge('Inverted', 'warn') : null,
+    ]),
+  ]);
+}
+
+// A long list is rendered in full only behind a closed disclosure; the first
+// ``limit`` rows stay direct so the card is never a wall of rows.
+function _boundedList(items, limit, cls, summaryText, renderItem) {
+  const list = Array.isArray(items) ? items : [];
+  if (list.length <= limit) return list.map(renderItem);
+  const shown = list.slice(0, limit).map(renderItem);
+  const rest = list.slice(limit).map(renderItem);
+  return shown.concat([
+    el('details', { class: cls }, [
+      el('summary', {}, summaryText(list.length - limit)),
+      el('div', { class: 'topo-more-body' }, rest),
+    ]),
+  ]);
+}
+
 function topologyChannelsCard(topology, err = null) {
   const channels = [...(topology.channels || [])].sort((a, b) => {
     const order = { main: 0, branch: 1, unknown: 2 };
@@ -1293,43 +1406,22 @@ function topologyChannelsCard(topology, err = null) {
   const empty = err
     ? emptyState('Endpoints unavailable', `GET /api/v1/endpoints failed (${describeError(err)}).`)
     : emptyState('No measurement endpoints', 'The engine has no measurement endpoints yet.');
+  const rows = channels.length
+    ? _boundedList(
+        channels,
+        10,
+        'topo-more-channels',
+        (more) => `Show ${more} more endpoint${more === 1 ? '' : 's'} (${channels.length} total)`,
+        _channelRow
+      )
+    : [empty];
   return el('section', { class: 'card', id: 'topology-channels' }, [
     el('div', { class: 'card-head' }, [
       el('h2', {}, 'Measurement endpoints'),
       el('span', { class: 'spacer' }),
       el('span', { class: 'stat-hint' }, `${channels.length} total`),
     ]),
-    el(
-      'div',
-      { class: 'card-body flush' },
-      channels.length
-        ? channels.map((ch) =>
-            el('div', { class: 'channel-row', dataset: { type: ch.ct_type } }, [
-              el('span', { class: 'sw', 'aria-hidden': 'true' }),
-              el('div', { class: 'ch-main' }, [
-                // A CT whose name is just its phase ("l1") tells the reader
-                // nothing; the id does.  This mirrors the pre-existing rule.
-                el('div', { class: 'ch-name' },
-                  ch.name && ch.name !== ch.phase ? ch.name : ch.ct_id),
-                el('div', { class: 'ch-sub' }, ch.entity_id || ch.ct_id),
-                ch.parent_ct_id
-                  ? el('div', { class: 'ch-sub' }, `parent: ${ch.parent_ct_id}`)
-                  : null,
-              ]),
-              el('div', { class: 'ch-tags' }, [
-                badge(label(ch.ct_type), ctTone(ch.ct_type)),
-                ch.kind && ch.kind !== 'ct' ? badge(label(ch.kind), 'mute') : null,
-                badge(label(ch.phase), 'mute'),
-                ch.enabled === false ? badge('Disabled', 'bad') : null,
-                ch.scope === 'single_subject' && ch.scope_status && ch.scope_status !== 'confirmed'
-                  ? statusBadge(ch.scope_status)
-                  : null,
-                ch.polarity === 'inverted' ? badge('Inverted', 'warn') : null,
-              ]),
-            ])
-          )
-        : empty
-    ),
+    el('div', { class: 'card-body flush' }, rows),
   ]);
 }
 
@@ -1388,7 +1480,7 @@ function v3EdgeView(edge) {
 
 // Build the typed-edge model from a /topology/v3 payload.  Edges with a
 // published lifecycle are all kept; nothing is promoted past CANDIDATE here.
-function v3TopologyModel(payload) {
+function v3TopologyModel(payload, readerLabels = null) {
   const data = payload || {};
   const edges = Array.isArray(data.edges)
     ? data.edges
@@ -1396,6 +1488,7 @@ function v3TopologyModel(payload) {
   const views = edges.map(v3EdgeView);
   return {
     edges: views,
+    reader_labels: readerLabels || readerDisplayLabels(data),
     provisional: views.filter((e) => e.provisional),
     byType: views.reduce((acc, e) => {
       (acc[e.edge_type] ||= []).push(e);
@@ -1463,13 +1556,20 @@ const edgeAction = (text, cls, action, ok, fail) =>
 
 // Render the typed-edge card.  The buttons are wired to the user actions
 // above; PROVISIONAL edges are soft and always show a lifecycle badge.
-function _v3EdgeRow(edge, { neutral = false } = {}) {
+function _v3EdgeRow(edge, { neutral = false, labels = null } = {}) {
   // P1-5: conflicted edges are hypotheses the engine could not resolve; they
   // are collapsed by default and styled neutrally (mute, never warn/bad) so
   // the actionable structural/provisional rows stay on top.
   const conflicted = edge.lifecycle === 'conflicted';
   const stateTone = neutral || conflicted ? 'mute' : (edge.provisional ? 'warn' : 'mute');
   const actionable = !conflicted && (edge.provisional || edge.pinnable);
+  const nameOf = (id) => {
+    if (id === null || id === undefined || id === '') return '—';
+    const raw = String(id);
+    const human = labels && labels.get ? labels.get(raw) : null;
+    return human && human !== raw ? human : raw;
+  };
+  const linkLabel = `Matrix columns · ${nameOf(edge.parent_id)} → ${nameOf(edge.child_id)}`;
   return el('div', {
     class: 'topo-v3-edge',
     dataset: {
@@ -1484,7 +1584,11 @@ function _v3EdgeRow(edge, { neutral = false } = {}) {
     edge.pinned ? badge('Pinned', 'ok') : null,
     el('span', {}, `${edge.parent_id || '—'} → ${edge.child_id || '—'}`),
     el('span', { class: 'stat-hint' }, `state ${edge.state || edge.lifecycle} · strength ${edge.strength.toFixed(1)} · conflict ${Math.round((edge.conflict_ratio || 0) * 100)}%`),
-    el('a', { class: 'v3-provenance', href: `#${edge.matrix_drill}` }, 'Matrix columns'),
+    el('a', {
+      class: 'v3-provenance',
+      href: `#${edge.matrix_drill}`,
+      title: `Open the matrix column for ${edge.parent_id || '—'} → ${edge.child_id || '—'}`,
+    }, linkLabel),
     actionable
       ? el('span', { class: 'topo-v3-actions' }, [
           edgeAction(
@@ -1508,15 +1612,30 @@ function _v3EdgeRow(edge, { neutral = false } = {}) {
 
 function v3EdgesCard(model) {
   const m = model || v3TopologyModel(null);
+  const labels = m.reader_labels || null;
   const conflicted = m.edges.filter((edge) => edge.lifecycle === 'conflicted');
   const actionable = m.edges.filter((edge) => edge.lifecycle !== 'conflicted');
-  const rows = actionable.map((edge) => _v3EdgeRow(edge));
+  const provisional = actionable.filter((edge) => edge.provisional).length;
+  const structural = actionable.length - provisional;
+  if (actionable.length > 8) {
+    const shown = actionable.slice(0, 8).map((edge) => _v3EdgeRow(edge, { labels }));
+    const rest = actionable.slice(8).map((edge) => _v3EdgeRow(edge, { labels }));
+    const quiet = structural - (shown.filter((row) => row.dataset && row.dataset.lifecycle !== 'provisional').length);
+    const more = rest.length;
+    shown.push(el('details', { class: 'topo-more-edges' }, [
+      el('summary', {}, `Show ${more} more edge${more === 1 ? '' : 's'} (${provisional} provisional, ${quiet} other) — ${actionable.length} in force`),
+      el('div', { class: 'topo-more-body' }, rest),
+    ]));
+    var rows = shown;
+  } else {
+    var rows = actionable.map((edge) => _v3EdgeRow(edge, { labels }));
+  }
   if (conflicted.length) {
     // Closed by default; the count stays visible so the owner knows the
     // hypotheses exist without scrolling past them.
     rows.push(el('details', { class: 'v3-conflicts' }, [
       el('summary', {}, `Show ${conflicted.length} conflict${conflicted.length === 1 ? '' : 's'}`),
-      el('div', { class: 'v3-conflict-list' }, conflicted.map((edge) => _v3EdgeRow(edge, { neutral: true }))),
+      el('div', { class: 'v3-conflict-list' }, conflicted.map((edge) => _v3EdgeRow(edge, { neutral: true, labels }))),
     ]));
   }
   const body = rows.length ? rows : [
@@ -1543,6 +1662,7 @@ export {
   TREE_PATH,
   V3_PATH,
   ENDPOINTS_PATH,
+  readerDisplayLabels,
   edgeInForce,
   edgeStructural,
   topologyStatusFromEdges,

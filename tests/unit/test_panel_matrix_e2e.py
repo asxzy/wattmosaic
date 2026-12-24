@@ -1103,3 +1103,184 @@ def test_matrix_grid_is_bounded_pinned_humanised_and_explains_skew() -> None:
         assert "upper bound unknown" in drill["text"], (width, drill["text"][:400])
         assert "0.00 W – —" not in drill["text"], (width, drill["text"][:400])
         assert "older versions" in drill["text"], (width, drill["text"][:600])
+
+
+_G_TOPO_SCRIPT = r"""
+const { chromium } = require('playwright');
+const fs = require('fs');
+const [exe, payloadPath, ingress, width, height] = process.argv.slice(1);
+const bundle = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
+const { html, api, modules } = bundle;
+(async () => {
+  const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: Number(width), height: Number(height) } });
+  const pageErrors = [];
+  page.on('pageerror', e => pageErrors.push(e.message));
+  await page.route('**/api/v1/**', route => {
+    const pathname = new URL(route.request().url()).pathname;
+    const key = pathname.slice(pathname.lastIndexOf('/api/v1') + '/api/v1'.length);
+    if (!(key in api) || api[key] === null) {
+      return route.fulfill({ status: 404, contentType: 'application/json',
+        body: JSON.stringify({ error: 'not_found', detail: 'Not Found', retryable: false }) });
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(api[key]) });
+  });
+  for (const [name, source] of Object.entries(modules)) {
+    await page.route('http://panel.test' + ingress + 'ui/' + name, route =>
+      route.fulfill({ status: 200, contentType: 'text/javascript', body: source }));
+  }
+  await page.route('http://panel.test' + ingress, route =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: html }));
+  await page.goto('http://panel.test' + ingress + '#/topology', { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(900);
+  const snap = () => page.evaluate(() => {
+    const doc = document.documentElement;
+    const card = (sel) => document.querySelector(sel);
+    const visibleRows = (sel) => [...document.querySelectorAll(sel)].filter((e) => e.checkVisibility()).length;
+    const details = [...document.querySelectorAll('#view details')].map((d) => ({
+      cls: d.className,
+      open: d.open,
+      summary: (d.querySelector('summary') || {}).textContent || '',
+      visibleChildren: [...d.children].filter((c) => c.tagName !== 'summary' && c.checkVisibility()).length,
+    }));
+    const chanNames = [...document.querySelectorAll('#topology-channels .channel-row .ch-name')]
+      .slice(0, 6).map((n) => n.textContent);
+    const roots = [...document.querySelectorAll('#topology-hierarchy .hier-row[data-kind="circuit"] .hier-label')]
+      .slice(0, 4).map((n) => n.textContent);
+    const linkTexts = [...document.querySelectorAll('#topology-edges a.v3-provenance')]
+      .slice(0, 5).map((a) => a.textContent);
+    const uniqueLinks = new Set([...document.querySelectorAll('#topology-edges a.v3-provenance')]
+      .map((a) => a.textContent)).size;
+    const statHints = [...document.querySelectorAll('#view .stat-card .stat-hint, #view .stat .stat-hint')]
+      .map((n) => n.textContent);
+    return {
+      docHeight: doc.scrollHeight,
+      docOverflow: doc.scrollWidth > window.innerWidth,
+      bodyOverflow: document.body.scrollWidth > window.innerWidth,
+      details,
+      chanNames,
+      roots,
+      linkTexts,
+      uniqueLinks,
+      statHints,
+      visibleChannels: visibleRows('#topology-channels .channel-row'),
+      visibleEdges: visibleRows('#topology-edges .topo-v3-edge'),
+      channelsCardH: Math.round((card('#topology-channels') || {getBoundingClientRect: () => ({height: 0})}).getBoundingClientRect().height),
+      edgesCardH: Math.round((card('#topology-edges') || {getBoundingClientRect: () => ({height: 0})}).getBoundingClientRect().height),
+      height: doc.scrollHeight,
+    };
+  });
+  const before = await snap();
+  // Open the bounded endpoint disclosure and confirm all 45 rows appear.
+  await page.evaluate(() => {
+    const d = document.querySelector('details.topo-more-channels');
+    if (d) d.open = true;
+  });
+  await page.waitForTimeout(80);
+  const channelsOpened = await page.evaluate(() => ({
+    rows: [...document.querySelectorAll('#topology-channels .channel-row')].filter((e) => e.checkVisibility()).length,
+  }));
+  await page.evaluate(() => {
+    const d = document.querySelector('details.topo-more-channels');
+    if (d) d.open = false;
+    const e = document.querySelector('details.topo-more-edges');
+    if (e) e.open = true;
+  });
+  await page.waitForTimeout(80);
+  const edgesOpened = await page.evaluate(() => ({
+    rows: [...document.querySelectorAll('#topology-edges > .topo-v3-edge')].filter((e) => e.checkVisibility()).length,
+    inside: [...document.querySelectorAll('details.topo-more-edges .topo-v3-edge')].filter((e) => e.checkVisibility()).length,
+  }));
+  console.log('__RESULT__' + JSON.stringify({ before, channelsOpened, edgesOpened, pageErrors }));
+  await browser.close();
+})().catch(e => { console.error('SCRIPT_FAIL', e); process.exit(2); });
+"""
+
+
+def _run_topo_page(api: dict, *, width: int) -> dict:
+    import tempfile
+    node, playwright_dir, exe = _PW
+    index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+    css = (UI_DIR / "app.css").read_text(encoding="utf-8")
+    matrix_css = (UI_DIR / "matrix.css").read_text(encoding="utf-8")
+    ingress = "/api/hassio_ingress/fake-token/"
+    html = (
+        index_html.replace('<link rel="stylesheet" href="ui/app.css">', f"<style>{css}</style>")
+        .replace('<link rel="stylesheet" href="ui/matrix.css">', f"<style>{matrix_css}</style>")
+        .replace('<script type="module" src="ui/main.js"></script>',
+                 f'<script type="module" src="{ingress}ui/main.js"></script>')
+    )
+    modules = {p.name: p.read_text(encoding="utf-8") for p in UI_DIR.glob("*.js")}
+    with tempfile.TemporaryDirectory(prefix="wm-gtopo-") as tmp:
+        payload_path = Path(tmp) / "bundle.json"
+        payload_path.write_text(
+            json.dumps({"html": html, "api": api, "modules": modules}),
+            encoding="utf-8",
+        )
+        completed = subprocess.run(
+            [node, "-e", _G_TOPO_SCRIPT, exe, str(payload_path), ingress, str(width), "844"],
+            capture_output=True, text=True,
+            env={"NODE_PATH": playwright_dir, "PATH": "/usr/bin:/bin:/usr/local/bin"},
+            timeout=60,
+        )
+    assert completed.returncode == 0, f"browser script failed: {completed.stderr}"
+    return json.loads(completed.stdout.split("__RESULT__", 1)[1].strip().splitlines()[0])
+
+
+def test_topology_is_bounded_humanised_and_links_name_their_reader() -> None:
+    """Defect G: the Topology tab was 9,684 px desktop / 17,550 px mobile, roots
+    read `l2 / refoss_main_panel_l2`, endpoint rows led with `l1`, the Devices
+    tile summed devices + measurements into "12 unplaced", and every edge link
+    said only "Matrix columns"."""
+    if _PW is None:
+        pytest.skip("Playwright / Chromium not available; browser e2e is optional")
+    live = _live_1224()
+    api = {
+        "/health": live["health"],
+        "/status": live["status"],
+        "/snapshot": live["snapshot"],
+        "/devices": live["devices"],
+        "/matrix": live["matrix"],
+        "/endpoints": live["endpoints"],
+        "/residuals": live["residuals"],
+        "/diagnostics": live["diagnostics"],
+        "/quality": live["quality"],
+        "/topology/tree": live["topology_tree"],
+        "/topology/v3": live["topology_v3"],
+    }
+    for width, max_height, max_edges, max_channels in (
+        (320, 10000, 2600, 2000),
+        (1440, 5000, 1600, 1200),
+    ):
+        result = _run_topo_page(api, width=width)
+        assert not result["pageErrors"], (width, result["pageErrors"])
+        before = result["before"]
+        assert before["docOverflow"] is False, (width, before)
+        assert before["bodyOverflow"] is False, (width, before)
+        assert before["height"] < max_height, (width, before["height"])
+        # Roots read as human panel labels; endpoint rows lead with a human name.
+        assert "Refoss main panel L2" in before["roots"], (width, before["roots"])
+        assert all(n and n not in ("l1", "l2") for n in before["chanNames"]), (
+            width, before["chanNames"])
+        # The Devices tile splits the two unplaced sets.
+        hints = " | ".join(before["statHints"])
+        assert "2 unplaced devices" in hints and "10 unplaced measurements" in hints, (width, hints)
+        assert "12 unplaced" not in hints, (width, hints)
+        # Bounded lists: only the first rows show; the rest sit behind closed
+        # disclosures that are keyboard/playwright-openable.
+        assert before["visibleChannels"] == 10, (width, before["visibleChannels"])
+        by_cls = {d["cls"]: d for d in before["details"]}
+        assert by_cls["topo-more-channels"]["open"] is False, (width, by_cls)
+        assert by_cls["topo-more-edges"]["open"] is False, (width, by_cls)
+        assert by_cls["v3-conflicts"]["open"] is False, (width, by_cls)
+        assert "45 total" in by_cls["topo-more-channels"]["summary"], (width, by_cls)
+        assert before["edgesCardH"] < max_edges, (width, before["edgesCardH"])
+        assert before["channelsCardH"] < max_channels, (width, before["channelsCardH"])
+        # Every edge link text names the edge; it is not the same 16 chars 72×.
+        assert before["uniqueLinks"] > 10, (width, before["uniqueLinks"])
+        assert all(t.startswith("Matrix columns · ") for t in before["linkTexts"]), (
+            width, before["linkTexts"])
+        # Opening the endpoint disclosure reveals all 45 rows; opening the edge
+        # disclosure reveals the remaining actionable edges.
+        assert result["channelsOpened"]["rows"] == 45, (width, result["channelsOpened"])
+        assert result["edgesOpened"]["inside"] > 0, (width, result["edgesOpened"])
