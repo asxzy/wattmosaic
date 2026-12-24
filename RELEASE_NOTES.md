@@ -1,5 +1,33 @@
 # Release Notes
 
+## Unreleased — discovery apply is idempotent and startup heals prior auto placements
+
+Re-running discovery placement apply on the live install accumulated state
+instead of converging: each applying run promoted a mapping version with only
+its own `auto_placement` edges while the earlier auto edges stayed in force as
+orphans, the mapping-edge writer used `INSERT OR REPLACE` (rewriting history),
+and discovery appended a fresh open `load_state` link per entity per run. The
+dev.10 live check found 13 orphan in-force auto edges, 3 subjects with two live
+edges and 12 duplicate open discovery links — 28 validator problems that
+blocked the repair apply and the toggle (ADR-0049).
+
+- **Prior auto state is retired, never deleted or overwritten.** Each applying
+  run closes in-force `declared_by="auto_placement"` mapping edges
+  (`lifecycle='retired'`, `valid_until` strictly past `valid_from`) and closes
+  open discovery `load_state` links through
+  `EntitiesRepository.close_discovery_load_state_links`, keeping the newest
+  link. User/non-auto edges and discovery `power_measurement` links are never
+  touched, and a subject with an in-force user edge is not auto-placed.
+- **New edges are declared with collision-free ids** (`me::<device>-><reader>`
+  when free, otherwise the next `-rN` suffix), matching the repair tool.
+- **Every applying return path honours the opt-in**, including empty plans and
+  short-circuits, which withdraw the prior auto state. `apply: false` or the
+  opt-in off writes nothing.
+- **Data-only migration v033** heals databases written before this change
+  (orphan/duplicate in-force auto edges, duplicate open discovery links) at
+  startup, logs the counts, and is a no-op on a clean database. No schema or
+  contract change (contract stays 4.2.0).
+
 ## Unreleased — a restart resumes step detection instead of relearning noise
 
 With the production default `raw_capture_days: 0` (ADR-0042) there is no
