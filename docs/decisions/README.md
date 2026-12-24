@@ -2554,3 +2554,78 @@ than mis-measuring the first live sample against a stale level. No schema change
 the blob lives in the existing `engine_state` key/value table.
 
 ---
+
+---
+
+## ADR-0049 — Discovery apply is idempotent over its own prior auto placements
+
+**Status:** Accepted · 2026-12-24 · Related ADR-0043 (dynamic topology), ADR-0045 (placement is display), HB §4.3 / §14
+
+**Context.** `discover_placements(apply=true)` promoted a new mapping version
+referencing only this run's `auto_placement` edges, but the old auto edges were
+merely omitted from the new version's id list: their rows stayed in force
+(`valid_until IS NULL`) while no active version referenced them. The mapping
+edge writer used `INSERT OR REPLACE`, rewriting the canonical row in place so a
+re-run could overwrite historical evidence. Discovery links were appended with
+a fresh `valid_from` on every run because `add_entity_link` is keyed on
+`(entity, target_kind, target_id, valid_from)`, which only deduplicates an exact
+timestamp replay. Re-running on a real install therefore accumulated 13 orphan
+in-force auto edges, 3 subjects with two in-force edges (one auto candidate
+coexisting with the user-confirmed edge, two old/new auto pairs), and 12
+duplicate open discovery `load_state` links — all rejected by the structural
+validator, and the dual-edge state also means an operator repair is needed
+after the fact.
+
+**Decision.**
+
+1. **Prior auto state is retired, never deleted or overwritten.** Each applying
+   run retires every in-force `declared_by="auto_placement"` mapping edge via
+   `VersionService.retire_auto_placement_mapping_edges` (`lifecycle='retired'`,
+   `valid_until` clamped strictly past `valid_from`; no filter on non-auto rows)
+   and closes open discovery `load_state` links through
+   `EntitiesRepository.close_discovery_load_state_links` (clamped `valid_until`,
+   keeping the newest matching link). Rows survive as history; active versions
+   and their digests are appended never edited.
+2. **A new auto edge is declared, not replaced.** New rows use
+   `declare_mapping_edge_row` with a collision-free id: the canonical
+   `me::<device>-><reader>` when free, otherwise the next free `-rN` suffix in
+   that base's family (`-r2` after the base), matching the repair tool. The new
+   version's ids are the kept non-auto ids of the active version plus the fresh
+   auto ids, appended with `propose_mapping_ids` and promoted only when the
+   state changed.
+3. **User declarations win.** A subject that already has an in-force non-auto
+   mapping edge is not given an auto edge; a non-auto edge is never retired by
+   auto placement. Non-discovery (user/HA) links and discovery
+   `power_measurement` links are never closed.
+4. **All apply-return paths honour `apply=true` with the opt-in on.** An empty
+   plan, no endpoints, no candidate entities/rows or a failed/empty history
+   query withdraws the previous run's auto edges/links append-only. `apply=false`,
+   omitted `apply`, or the stored opt-in off writes nothing and leaves prior
+   auto state alone. If no version service is wired, link/device writes proceed
+   and mapping writes are skipped.
+5. **Startup heals databases written before this change.** Data-only migration
+   `v033` retires orphan and duplicate in-force auto edges and closes older
+   duplicate open discovery `load_state` links, leaving every pre-existing row
+   count, active version, digest and historical version untouched. It logs the
+   counts at INFO and is a no-op on a clean database.
+
+**Consequences.** Applying the same discovery repeatedly converges: at most one
+in-force mapping edge per subject, no orphan in-force auto edges, and no
+duplicate open discovery links. User mappings, historical versions and
+attachment history are preserved, and the validator holds on a dirty live copy
+after startup migration. The cost is one extra append-only mapping version per
+changing run (already the normal pattern) and healed rows marked `retired` /
+closed rather than removed, which the validator accepts as history.
+
+**Verification.**
+
+* `tests/unit/test_discovery_apply_idempotent.py` — repeated apply retires old
+  auto edges and reuses discovery links, collision-free `-r2`/`-r3` suffixes
+  without overwriting historical rows/digests, user mapping edge wins, stale
+  discovery target closed append-only with power/user links untouched, same-clock
+  link collision does not lose a new link, empty/early-return apply withdraws
+  prior auto state, non-applying/disabled runs write nothing, absent version
+  service is tolerated, and the retirement seam clamps at `valid_from + 1µs`.
+* `tests/unit/test_migration_v033.py` — dirty live-shaped fixture heals to zero
+  validator problems with row counts preserved, clean database is byte-identical,
+  rerun is idempotent, missing tables no-op.

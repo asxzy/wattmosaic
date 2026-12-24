@@ -602,6 +602,78 @@ class EntitiesRepository(Repository):
             self._invalidate_caches(revisions=False)
         return closed
 
+    def close_discovery_load_state_links(
+        self,
+        entity_id: str,
+        *,
+        at: datetime | str,
+        keep_target_id: str | None = None,
+        keep_valid_from: datetime | str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Close open discovery ``load_state`` links for one entity (append-only).
+
+        Discovery re-derives a fixture's ``load_state`` link on every apply run.
+        A matching open discovery link is reused; every other open discovery
+        ``load_state`` link for the entity -- a stale target, or an older
+        duplicate -- is closed with a clamped ``valid_until`` rather than
+        deleted.  Non-discovery (user/HA) links and discovery
+        ``power_measurement`` links are never touched.  When closing a duplicate
+        of the kept link the older row ends at the kept row's ``valid_from`` so
+        the intervals stay disjoint; a stale target ends at ``at``.  Returns the
+        rows that were closed.
+        """
+        instant = _coerce_time(at)
+        keep_start = iso(_coerce_time(keep_valid_from)) if keep_valid_from is not None else None
+        closed: list[dict[str, Any]] = []
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = self._conn.execute(
+                    f"SELECT {', '.join(_LINK_COLUMNS)} FROM ha_entity_links "
+                    "WHERE entity_id = ? AND target_kind = 'device' "
+                    "AND role = 'load_state' AND declared_by = 'discovery' "
+                    "AND valid_until IS NULL ORDER BY valid_from",
+                    (str(entity_id),),
+                ).fetchall()
+                for row in rows:
+                    current = dict(row)
+                    if (
+                        keep_target_id is not None
+                        and str(current["target_id"]) == str(keep_target_id)
+                        and (keep_start is None or str(current["valid_from"]) == keep_start)
+                    ):
+                        continue
+                    start = _coerce_time(current["valid_from"])
+                    reference = instant
+                    if (
+                        keep_target_id is not None
+                        and str(current["target_id"]) == str(keep_target_id)
+                        and keep_start is not None
+                    ):
+                        reference = _coerce_time(keep_start)
+                    stamp = iso(max(reference, start + _MIN_LINK_INTERVAL))
+                    self._conn.execute(
+                        "UPDATE ha_entity_links SET valid_until = ? "
+                        "WHERE entity_id = ? AND target_kind = ? AND target_id = ? "
+                        "AND valid_from = ?",
+                        (
+                            stamp,
+                            str(entity_id),
+                            str(current["target_kind"]),
+                            str(current["target_id"]),
+                            current["valid_from"],
+                        ),
+                    )
+                    current["valid_until"] = stamp
+                    closed.append(current)
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+        if closed:
+            self._invalidate_caches(revisions=False)
+        return closed
+
     def open_entity_links(self, entity_id: str) -> list[dict[str, Any]]:
         """Every still-valid link of one entity (no clock, no memo)."""
         with self._reader() as conn:
