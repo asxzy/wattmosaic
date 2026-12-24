@@ -373,6 +373,25 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.12 — 2026-12-24 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): group the item 34 integration-surface notes under Unreleased
+- merge: HA integration surface fixes (item 34)
+- merge: indexed, lazy derived retention (item 35, ADR-0050)
+- fix(storage): make derived retention indexed, lazy and lock-bounded per table (item 35)
+- test(entity-registry): use a synthetic non-ULID config-entry id in the category test
+- docs(user-guide): qualify unavailable_reason, names/ids, categories, hub and unknown power
+- fix(unknown-power): treat floating-point noise around zero as 0 W, not absent
+- fix(entity-registry): fill in diagnostic category for existing provenance entries (P1-3)
+- fix(hub-device): name the integration hub 'WattMosaic Integration' to stop _2 collisions (P1 / UI review F4)
+- fix(device-names): humanise HA device names from /matrix labels and readable fallback (P1-1)
+- fix(ha-entities): expose unavailable_reason via capability_attributes (P1-2)
+- fix(unknown-power): never publish a negative unknown load (HB §18)
+
 ## v0.3.0-dev.11 — 2026-12-24 (development channel)
 
 Automatic development build.
