@@ -2629,3 +2629,77 @@ closed rather than removed, which the validator accepts as history.
 * `tests/unit/test_migration_v033.py` — dirty live-shaped fixture heals to zero
   validator problems with row counts preserved, clean database is byte-identical,
   rerun is idempotent, missing tables no-op.
+
+
+---
+
+## ADR-0050 — Derived-table retention is indexed, lazy and lock-bounded per table
+
+**Status:** Accepted · 2026-12-24 · Related DEC-30 (retention), DEC-37 / ADR-0033 (background budget and health latency), HB §12.3 / §15
+
+**Context.** On a live 824 MB schema-32 database the 60 s `_prune_derived` job
+wrapped all of `apply_derived_retention` in `with self.db._lock` and spent
+21–33 s inside it. `_live_group_keys` read all 54 937 wide `event_groups` rows
+(192 MB of blobs) and then rescanned that list for each live group (O(n²),
+12.7–14.2 s); `_active_record_ids` scanned `event_inference_records` including
+`result_json` (about 5.2 s); candidate timestamp queries walked unindexed
+columns (`inference_snapshots.created_at`, `ha_events_v3.observed_at`,
+`reader_residual_series.at`). `Database.ping()` takes the same writer lock, so
+`GET /api/v1/health` blocked 24–40 s about once per minute, `/snapshot` timed
+out at 30 s, and the HA websocket dropped on PONG timeout.
+
+**Decision.**
+
+1. **Schema migration v034 adds five indexes, DDL only.** Partial
+   `idx_event_groups_live` on `group_id` with the live-group predicate and
+   partial `idx_event_records_previous` on `previous_record_id` where not
+   null, plus `idx_inference_snapshots_created(created_at, id)`,
+   `idx_ha_events_v3_observed(observed_at, event_id)` and
+   `idx_reader_residual_series_at(at, reader_id)`. All are `IF NOT EXISTS`,
+   no row is read or rewritten, and the partial predicates are spelled
+   verbatim in the retention SQL so SQLite can use them.
+2. **The live-group set is one indexed `DISTINCT`.** `_live_group_keys`
+   walks the partial index instead of loading every wide row; a legacy table
+   without `closed_at` falls back to all group ids as before.
+3. **Retention probes lazily before collecting provenance.** Each table first
+   asks its indexed age column whether any row is past the horizon; when none
+   is, it skips protection reads, snapshot payload decoding and write
+   transaction. Only tables with aged rows build their protection set.
+4. **Protection is applied in SQL before the chunk bound.** Live groups,
+   active revision-chain records, snapshot-cited HA events/readers and the
+   live snapshot id are excluded before `LIMIT`, so an old protected prefix
+   cannot starve pruning. Finalized `event_groups` seek the two final statuses
+   through `idx_event_groups_status(status, opened_at)` and merge the streams
+   in age order; caller-side dedup handles one group with several revisions.
+5. **The writer lock covers one table's transaction, not the whole pass.**
+   `apply_derived_retention(..., lock=...)` acquires the optional lock per
+   table, probes and gathers protection under it, then runs that table's
+   deletes in its own `BEGIN IMMEDIATE`/`COMMIT`. `_prune_derived` passes
+   `self.db._lock` instead of wrapping the call. `Database.ping()` remains a
+   cheap `SELECT 1` with no integrity scan.
+
+**Consequences.** A pass with nothing aged out is one indexed probe per table
+with no write transaction and no snapshot decode. On an aged copy of the live
+database the first pass took 0.3–1.1 s wall (worst single-table lock wait
+0.35–0.7 s, dominated by one cold batch statement) and later passes under
+0.3 s, against 21–33 s at baseline; `/health` and `/snapshot` stayed at
+0.01–0.02 s in a 345-request real-engine run. Provenance semantics are
+unchanged: the current snapshot, non-finalized/superseded groups, active
+records and snapshot-cited evidence are still never pruned. No contract
+change (contract 4.2.0, schema 34).
+
+**Verification.**
+
+* `tests/unit/test_derived_retention_stall.py` — indexed plans with no temp
+  sort, partial-index live-group and active-record reads, old protected
+  prefixes do not starve candidates, recent-only pass performs no protection
+  scans or write transactions, each aged table commits its own transaction,
+  and `Database.ping()` stays under 0.25 s behind `_prune_derived` on 2 000
+  live groups × 8 revisions.
+* `tests/unit/test_migration_v034.py` — v034 adds the five indexes once over
+  a schema-32 database, leaves rows and pre-existing indexes intact, and is a
+  no-op on a partial schema.
+* Real-engine rehearsal on an 824 MB copy of a schema-32 live database:
+  startup migrated to 34 in 5.7 s with a pre-migration backup, all five
+  indexes were created, every pre-existing row count was preserved, and a
+  second `apply_migrations` was a no-op.

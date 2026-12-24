@@ -29,7 +29,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -542,6 +543,15 @@ DERIVED_PRUNE_CHUNK_SIZE = 500
 #: even if it is older than the horizon (HB §12.3, DEC-30 replay guarantee).
 _LIVE_GROUP_STATUSES = frozenset({"detected", "matching", "provisional", "unresolved"})
 
+#: The live-group predicate, spelled exactly as the partial index
+#: ``idx_event_groups_live`` (migration v034) declares it so SQLite can answer
+#: this read by walking the small partial index instead of every wide
+#: ``event_groups`` row (the latter held the writer lock for seconds).
+_LIVE_GROUP_PREDICATE = (
+    "lower(status) IN ('detected','matching','provisional','unresolved') "
+    "OR closed_at IS NULL OR closed_at = ''"
+)
+
 
 def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
     """Columns of ``table`` (empty when the table does not exist yet)."""
@@ -557,40 +567,29 @@ def _live_group_keys(conn: sqlite3.Connection) -> frozenset[str]:
     revision is immutable history a revision chain still points at).  A
     CONFIRMED/REVISED group with a ``closed_at`` and no newer revision is
     finalized and may be pruned once it ages out.
+
+    One SQL ``DISTINCT`` over the partial live-group index answers this; the
+    previous Python loop read every wide ``event_groups`` row (blobs included)
+    and then scanned the whole result again for each live group, which made a
+    single maintenance tick O(n²) and blocked ``/health``.
     """
     columns = _table_columns(conn, "event_groups")
     if not columns or "status" not in columns:
         return frozenset()
-    closed_expr = "closed_at" if "closed_at" in columns else "NULL"
+    if "closed_at" in columns:
+        sql = (
+            "SELECT DISTINCT group_id FROM event_groups "  # noqa: S608 - fixed names
+            f"WHERE {_LIVE_GROUP_PREDICATE}"
+        )
+    else:
+        # Legacy schemas without closed_at treat every row as unclosed (old
+        # semantics: ``closed_expr = NULL`` made every group non-final).
+        sql = "SELECT DISTINCT group_id FROM event_groups"
     try:
-        rows = conn.execute(
-            f"SELECT group_id, revision, status, {closed_expr} FROM event_groups"  # noqa: S608
-        ).fetchall()
+        rows = conn.execute(sql).fetchall()
     except sqlite3.Error:
         return frozenset()
-    non_final_revisions: dict[str, int] = {}
-    for row in rows:
-        group_id = str(row[0])
-        try:
-            revision = int(row[1])
-        except (TypeError, ValueError):
-            revision = 0
-        status = str(row[2]).lower()
-        closed = str(row[3]) if row[3] is not None else ""
-        if status in _LIVE_GROUP_STATUSES or not closed:
-            non_final_revisions[group_id] = max(non_final_revisions.get(group_id, 0), revision)
-    protected = set(non_final_revisions)
-    # A superseded revision is referenced by the newest revision of the same
-    # group; protect every older revision of a group that is itself non-final.
-    for group_id, revision in non_final_revisions.items():
-        rows_for_group = [r for r in rows if str(r[0]) == group_id]
-        for r in rows_for_group:
-            try:
-                if int(r[1]) < revision:
-                    protected.add(group_id)
-            except (TypeError, ValueError):
-                continue
-    return frozenset(protected)
+    return frozenset(str(row[0]) for row in rows)
 
 
 def _snapshot_referenced_ids(conn: sqlite3.Connection) -> dict[str, frozenset[str]]:
@@ -705,6 +704,37 @@ def _active_record_ids(conn: sqlite3.Connection) -> frozenset[str]:
     return frozenset(protected)
 
 
+def _not_in_values(
+    column: str, values: Iterable[str]
+) -> tuple[str, tuple[object, ...]]:
+    """SQL fragment excluding ``column`` values through a JSON list.
+
+    A JSON array keeps the query one statement (SQLite's ``json_each`` is
+    built in) so a protected prefix can never starve the candidate LIMIT: the
+    excluded rows are filtered inside SQLite before the bound is applied.  The
+    fragment is empty when there is nothing to protect, keeping the plain
+    index-only query on the hot path.
+    """
+    items = sorted({str(value) for value in values})
+    if not items:
+        return "", ()
+    return (
+        f" AND {column} NOT IN (SELECT value FROM json_each(?))",  # noqa: S608
+        (json.dumps(items),),
+    )
+
+
+def _live_snapshot_id(conn: sqlite3.Connection) -> int | None:
+    """The id of the newest ``inference_snapshots`` row, or ``None``."""
+    try:
+        row = conn.execute(
+            "SELECT id FROM inference_snapshots ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    return int(row[0]) if row is not None else None
+
+
 def apply_derived_retention(
     conn: sqlite3.Connection,
     *,
@@ -712,6 +742,7 @@ def apply_derived_retention(
     horizons: Mapping[str, int] | None = None,
     chunk_size: int = DERIVED_PRUNE_CHUNK_SIZE,
     budget: Any | None = None,
+    lock: Any | None = None,
 ) -> dict[str, int]:
     """Age-prune the derived tables, respecting provenance and DEC-37's CPU cap.
 
@@ -740,6 +771,14 @@ def apply_derived_retention(
       is never deleted;
     * evidence rows still cited by a newer revision are already protected by
       :func:`apply_evidence_retention` -- this pass does not touch that table.
+
+    Provenance is gathered lazily: a table with no row past its horizon is
+    skipped after one indexed probe, so a quiet database does no protection
+    scan, reads no snapshot payload and opens no write transaction.  Each table
+    that has prunable rows then deletes them in its own short transaction.
+    ``lock`` is the optional writer lock shared with the rest of the engine;
+    it is held per table (never across the whole pass) so ``Database.ping()``
+    on ``/health`` can interleave between tables (item 35, DEC-30/DEC-37).
     """
     if horizons is None:
         horizons = {}
@@ -747,20 +786,6 @@ def apply_derived_retention(
         raise TypeError("horizons must be a mapping of table -> days")
     limit = max(1, int(chunk_size))
     current = _as_utc(now) if now is not None else utcnow()
-
-    # Collect protection sets once, before any delete (deleting a snapshot first
-    # would make the references it carried undiscoverable mid-pass).
-    snapshot_ids = _snapshot_referenced_ids(conn)
-    live_groups = _live_group_keys(conn)
-    active_records = _active_record_ids(conn)
-    # The live snapshot row itself is the newest id; never prune it.
-    live_snapshot_id: int | None = None
-    if _table_columns(conn, "inference_snapshots"):
-        row = conn.execute(
-            "SELECT id FROM inference_snapshots ORDER BY id DESC LIMIT 1"
-        ).fetchone()
-        if row is not None:
-            live_snapshot_id = int(row[0])
 
     totals = {table: 0 for table, _col, _key in DERIVED_RETENTION_TABLES}
     # Compute all cutoffs up front from one `now`, so horizons are consistent
@@ -770,84 +795,189 @@ def apply_derived_retention(
         days = int(horizons.get(table, DEFAULT_DERIVED_RETENTION_DAYS[table]))
         cutoffs[table] = (current - timedelta(days=max(1, days))).isoformat()
 
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        for table, age_col, key_col in DERIVED_RETENTION_TABLES:
+    for table, age_col, key_col in DERIVED_RETENTION_TABLES:
+        lock_ctx = lock if lock is not None else nullcontext()
+        with lock_ctx:
+            # Protection is read fresh for every table under the writer lock:
+            # the lock is released between tables, so a concurrent snapshot or
+            # lifecycle transition must not be judged by a stale cached set.
+            protection: dict[str, Any] = {}
             columns = _table_columns(conn, table)
             if not columns or age_col not in columns:
                 continue
             cutoff = cutoffs[table]
-            # Fetch candidate keys aged past the horizon, bounded by one chunk.
-            candidates = conn.execute(
-                f"SELECT {key_col}, {age_col} FROM {table} "  # noqa: S608 - fixed names
-                f"WHERE {age_col} < ? ORDER BY {age_col} ASC LIMIT ?",
-                (cutoff, limit),
-            ).fetchall()
-            deleted = 0
-            for key, _aged_value in candidates:
-                if budget is not None and budget.exceeded():
-                    break
-                if not _is_prunable_row(
-                    table,
-                    key,
-                    live_snapshot_id=live_snapshot_id,
-                    snapshot_ids=snapshot_ids,
-                    live_groups=live_groups,
-                    active_records=active_records,
-                ):
-                    continue
-                # A group's members share its fate; delete them first so the
-                # FOREIGN KEY from event_group_members -> event_groups holds.
-                member = DERIVED_MEMBER_TABLES.get(table)
-                if member is not None:
-                    member_table, member_key = member
-                    if _table_columns(conn, member_table):
+            # One indexed probe first: with nothing aged out there is no reason
+            # to build any protection set or open a write transaction.
+            try:
+                has_aged = conn.execute(
+                    f"SELECT 1 FROM {table} WHERE {age_col} < ? "  # noqa: S608 - fixed names
+                    f"ORDER BY {age_col} ASC LIMIT 1",
+                    (cutoff,),
+                ).fetchone()
+            except sqlite3.Error:
+                continue
+            if has_aged is None:
+                continue
+            # A spent DEC-37 budget yields before paying for protection reads
+            # too: the next maintenance pass resumes with fresh allowance.
+            if budget is not None and budget.exceeded():
+                continue
+
+            candidates = _derived_candidates(
+                conn,
+                table,
+                age_col=age_col,
+                key_col=key_col,
+                cutoff=cutoff,
+                limit=limit,
+                protection=protection,
+            )
+            if not candidates:
+                continue
+
+            # A group's members share its fate; delete them first so the
+            # FOREIGN KEY from event_group_members -> event_groups holds.
+            member = DERIVED_MEMBER_TABLES.get(table)
+            delete_members = False
+            if member is not None:
+                member_table, _member_key = member
+                delete_members = bool(_table_columns(conn, member_table))
+
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                deleted = 0
+                for key in candidates:
+                    if budget is not None and budget.exceeded():
+                        break
+                    if delete_members and member is not None:
+                        member_table, member_key = member
                         conn.execute(
                             f"DELETE FROM {member_table} WHERE {member_key} = ?",  # noqa: S608
                             (key,),
                         )
-                conn.execute(
-                    f"DELETE FROM {table} WHERE {key_col} = ?",  # noqa: S608 - fixed names
-                    (key,),
-                )
-                deleted += 1
+                    conn.execute(
+                        f"DELETE FROM {table} WHERE {key_col} = ?",  # noqa: S608 - fixed names
+                        (key,),
+                    )
+                    deleted += 1
+                conn.execute("COMMIT")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
             totals[table] = deleted
-        conn.execute("COMMIT")
-    except Exception:
-        conn.execute("ROLLBACK")
-        raise
     return totals
 
 
-def _is_prunable_row(
+def _cached(protection: dict[str, Any], key: str, build: Callable[[], Any]) -> Any:
+    """Build one protection set at most once per retention pass."""
+    if key not in protection:
+        protection[key] = build()
+    return protection[key]
+
+
+#: Finalized group states, in the canonical lower-case spelling the schema
+#: stores.  Only these can be pruned; live states are excluded by the partial
+#: live-group set and the equality seek uses the existing
+#: ``idx_event_groups_status(status, opened_at)`` index in age order (no sort).
+_FINAL_GROUP_STATUSES: tuple[str, ...] = ("confirmed", "revised")
+
+
+def _derived_candidates(
+    conn: sqlite3.Connection,
     table: str,
-    key: Any,
     *,
-    live_snapshot_id: int | None,
-    snapshot_ids: Mapping[str, frozenset[str]],
-    live_groups: frozenset[str],
-    active_records: frozenset[str],
-) -> bool:
-    """Whether one aged candidate row may be deleted (all provenance checks)."""
-    identifier = str(key)
+    age_col: str,
+    key_col: str,
+    cutoff: str,
+    limit: int,
+    protection: dict[str, Any],
+) -> list[Any]:
+    """Aged keys that still pass provenance, bounded by one chunk.
+
+    Every query orders by its indexed age column and excludes protected keys in
+    SQL before ``LIMIT``, so an old protected prefix cannot starve a table
+    forever.  Provenance is read here (only for a table that actually has aged
+    rows) from the latest snapshot and the indexed live/active sets.
+    """
+    protected: Iterable[str] = ()
+    extra_where = ""
+    extra_params: tuple[object, ...] = ()
     if table == "inference_snapshots":
-        # The current snapshot is protected; an older snapshot whose content is
-        # identical to the current one is also protected from deletion only by
-        # its age (all older snapshots are history and may be pruned).
-        return live_snapshot_id is None or int(key) != live_snapshot_id
-    if table == "ha_events_v3":
-        return identifier not in snapshot_ids["ha_events"]
+        live_snapshot_id = _cached(protection, "live_snapshot_id", lambda: _live_snapshot_id(conn))
+        if live_snapshot_id is not None:
+            extra_where = " AND id <> ?"
+            extra_params = (live_snapshot_id,)
+    elif table in {
+        "event_inference_records",
+        "event_groups",
+        "ha_events_v3",
+        "reader_residual_series",
+    }:
+        snapshot_ids = _cached(
+            protection, "snapshot_ids", lambda: _snapshot_referenced_ids(conn)
+        )
+        if table == "event_inference_records":
+            protected = (
+                _cached(protection, "active_records", lambda: _active_record_ids(conn))
+                | snapshot_ids["records"]
+            )
+        elif table == "event_groups":
+            protected = (
+                _cached(protection, "live_groups", lambda: _live_group_keys(conn))
+                | snapshot_ids["groups"]
+            )
+        elif table == "ha_events_v3":
+            protected = snapshot_ids["ha_events"]
+        else:
+            protected = snapshot_ids["residual_readers"]
+
     if table == "event_groups":
-        return identifier not in live_groups and identifier not in snapshot_ids["groups"]
-    if table == "event_inference_records":
-        # A record cited by a newer revision (active run) or by the live snapshot's
-        # group evidence is immutable history that replay still resolves.
-        return identifier not in active_records and identifier not in snapshot_ids["records"]
-    if table == "reader_residual_series":
-        # key_col is reader_id; a reader whose residual the current snapshot
-        # publishes is still live and its series must outlive its age horizon.
-        return identifier not in snapshot_ids["residual_readers"]
-    return True
+        # ``event_groups`` has one wide row per revision and most groups are
+        # live (so permanently protected).  Seek only the finalized statuses
+        # through ``idx_event_groups_status`` in ``opened_at`` order; walking
+        # the global ``idx_event_groups_opened`` index would touch every live
+        # group's revision row just to reject it.  The live and snapshot group
+        # ids are excluded in SQL before ``LIMIT``, so a protected old prefix
+        # cannot starve the table.
+        clause, exclude_params = _not_in_values(key_col, protected)
+        rows: list[Any] = []
+        for status in _FINAL_GROUP_STATUSES:
+            rows.extend(
+                conn.execute(
+                    f"SELECT {key_col}, {age_col} FROM event_groups "  # noqa: S608
+                    f"WHERE status = ? AND {age_col} < ?{clause} "
+                    f"ORDER BY {age_col} ASC LIMIT ?",
+                    (status, cutoff, *exclude_params, limit),
+                ).fetchall()
+            )
+        # Merge the two status streams into one oldest-first chunk.
+        rows.sort(key=lambda row: str(row[1]))
+    else:
+        if protected:
+            clause, params = _not_in_values(key_col, protected)
+            extra_where += clause
+            extra_params += params
+        rows = conn.execute(
+            f"SELECT {key_col}, {age_col} FROM {table} "  # noqa: S608 - fixed names
+            f"WHERE {age_col} < ?{extra_where} "
+            f"ORDER BY {age_col} ASC LIMIT ?",
+            (cutoff, *extra_params, limit),
+        ).fetchall()
+    # event_groups has one row per revision; deleting by group_id removes every
+    # revision at once, so count that key only once in this chunk.
+    seen: set[str] = set()
+    candidates: list[Any] = []
+    for row in rows:
+        key = row[0]
+        marker = str(key)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        candidates.append(key)
+        if len(candidates) >= limit:
+            break
+    return candidates
 
 
 def partition_decision() -> str:
