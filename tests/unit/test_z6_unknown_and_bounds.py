@@ -199,6 +199,20 @@ def test_assembler_unknown_w_is_none_when_any_estimate_is_unconstrained() -> Non
     assert _assembled_unknown_w(unknowns) is None
 
 
+def test_assembler_negative_unknown_w_is_absent_not_a_negative_load() -> None:
+    """A negative unknown sum is not publishable (unknown load is >= 0).
+
+    Internally ``UnknownEstimate.delta_w`` is signed (HB §2.3), so a sum of
+    signed terms can dip below zero.  Exporting that as "Unknown power:
+    -214 W" is nonsense; HB §18 says an absent quantity is ``None``, never a
+    fabricated value (and never 0 when the truth is unknown).
+    """
+    unknowns = [
+        UnknownEstimate(scope_reader_id="a", delta_w=-3.0),
+    ]
+    assert _assembled_unknown_w(unknowns) is None
+
+
 def test_reconciliation_balance_error_is_computable_when_all_terms_present() -> None:
     recon = ReconciliationV3(
         main_w=100.0,

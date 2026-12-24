@@ -103,6 +103,20 @@ def as_int(value: Any) -> int | None:
     return int(number)
 
 
+def as_load_float(value: Any) -> float | None:
+    """A non-negative load in watts; a signed negative value is absent.
+
+    An unknown/unattributed load is a magnitude (>= 0 W).  Live defect: a
+    signed residual summed to ``-214.38 W`` and HA showed "Unknown /
+    unattributed power: -214.38 W".  HB §18: an absent quantity is ``None``,
+    never a negative number and never a fabricated 0 W.
+    """
+    number = as_float(value)
+    if number is not None and number < 0:
+        return None
+    return number
+
+
 def clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
 
@@ -431,6 +445,9 @@ def coerce_reconciliation(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     def _opt(key: str) -> float | None:
         return as_float(raw.get(key))
 
+    def _opt_load(key: str) -> float | None:
+        return as_load_float(raw.get(key))
+
     return {
         "present": present,
         "timestamp": parse_datetime(raw.get("timestamp")),
@@ -445,7 +462,7 @@ def coerce_reconciliation(raw: Mapping[str, Any] | None) -> dict[str, Any]:
         "direct_measured_w": as_float(raw.get("direct_measured_w")),
         "inferred_w": as_float(raw.get("inferred_w")),
         "model_estimated_w": as_float(raw.get("model_estimated_w")),
-        "unknown_residual_w": as_float(raw.get("unknown_residual_w")),
+        "unknown_residual_w": _opt_load("unknown_residual_w"),
         #: The contract 1.4.0 decomposition of ``unknown_residual_w``, corrected
         #: in 1.5.0.  All are coerced like every other optional number, so an
         #: engine that predates the split (or a snapshot from before a restart)

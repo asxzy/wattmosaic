@@ -1052,6 +1052,76 @@ class TestStaleness:
         assert values["unmonitored_power"] is None
         assert values["meter_disagreement_power"] is None
 
+    def test_a_negative_unknown_residual_never_reaches_a_power_entity(self) -> None:
+        """Live defect: HA showed "Unknown / unattributed power: -214.38 W".
+
+        An unknown/unattributed load is a magnitude (>= 0 W).  A signed tiny
+        negative residual (e.g. solver noise, or nested-scope over-attribution)
+        is not a publishable load: HB §18 says an absent quantity is ``None``,
+        never a negative value and never a fabricated 0 W.
+        """
+        snapshot = _global_snapshot(
+            {
+                "timestamp": NOW.isoformat(),
+                "reconciliation": {
+                    "main_power_w": 1826.92,
+                    "quality_status": "good",
+                    "unknown_residual_w": -214.38,
+                },
+            }
+        )
+        assert snapshot["reconciliation"]["unknown_residual_w"] is None
+        values = entity_values.global_values(
+            snapshot, {}, engine_available=True, now=NOW, stale_after=120
+        )
+        assert values["unknown_power"] is None
+
+    def test_v3_snapshot_drops_a_negative_unknown_w(self) -> None:
+        snapshot = util.coerce_v3_snapshot(
+            _v3_snapshot(
+                reconciliation={"main_w": 1826.92, "identified_w": 0.0, "group_w": 0.0, "unknown_w": -214.38}
+            )
+        )
+        assert snapshot["reconciliation"]["unknown_residual_w"] is None
+        values = entity_values.global_values(
+            snapshot, {}, engine_available=True, now=NOW, stale_after=120
+        )
+        assert values["unknown_power"] is None
+
+    def test_unknown_power_zero_is_still_published(self) -> None:
+        """Only *negative* unknown values are absent; a measured 0 W means 0 W."""
+        snapshot = _global_snapshot(
+            {
+                "timestamp": NOW.isoformat(),
+                "reconciliation": {
+                    "main_power_w": 100.0,
+                    "quality_status": "good",
+                    "unknown_residual_w": 0.0,
+                },
+            }
+        )
+        values = entity_values.global_values(
+            snapshot, {}, engine_available=True, now=NOW, stale_after=120
+        )
+        assert values["unknown_power"] == 0.0
+
+    def test_global_values_guards_a_negative_unknown_power_even_uncoerced(self) -> None:
+        """Defence in depth: a caller passing a raw snapshot cannot publish -W."""
+        snapshot = {
+            "timestamp": NOW,
+            "reconciliation": {
+                "present": True,
+                "main_power_w": 1826.92,
+                "unknown_residual_w": -214.38,
+                "quality_status": "good",
+            },
+        }
+        values = entity_values.global_values(
+            snapshot, {}, engine_available=True, now=NOW, stale_after=120
+        )
+        assert values["unknown_power"] is None
+        assert values["total_power"] == 1826.92
+
 
 # --------------------------------------------------------------------------- #
 # Flags read back from stored options

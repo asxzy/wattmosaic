@@ -15,6 +15,7 @@ from .util import (
     as_bool,
     as_float,
     as_int,
+    as_load_float,
     as_percentage,
     device_entities_available,
     device_is_running,
@@ -273,7 +274,10 @@ def global_values(
         "direct_measured_power": as_float(reconciliation.get("direct_measured_w")),
         "inferred_power": as_float(reconciliation.get("inferred_w")),
         "model_estimated_power": as_float(reconciliation.get("model_estimated_w")),
-        "unknown_power": as_float(reconciliation.get("unknown_residual_w")),
+        #: An unknown/unattributed load is never negative (HB §18: absent is
+        #: ``None``).  A raw caller cannot publish "-214.38 W" as unknown load;
+        #: the coercer already drops it, this is defence in depth.
+        "unknown_power": as_load_float(reconciliation.get("unknown_residual_w")),
         #: The same residual, decomposed (contract 1.4.0, corrected in 1.5.0).
         #: ``unknown_power`` above keeps its exact meaning -- the whole gap -- so
         #: a dashboard that reads only it sees no change.  These two say *what
