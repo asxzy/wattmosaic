@@ -609,6 +609,16 @@ Response (frozen shape; `accepted`, `refused`, `groups`, `withheld` and
 - `accepted[].applied` reflects whether *that* device was actually written.
   When the write is declined (opt-in disabled, or `apply: false`) the analysis is
   still returned, with a `detail` explaining the refusal.
+- Applying is idempotent over prior auto placements (ADR-0049). Each run that
+  writes retires the previous `auto_placement` mapping edges and open discovery
+  `load_state` links append-only (they keep their rows, lifecycle `retired` /
+  `valid_until`), reuses a matching discovery link instead of appending a second
+  open one, never touches user/non-auto edges or discovery `power_measurement`
+  links, and skips auto-placing a subject that already has an in-force user
+  edge. A later `apply: true` run whose plan or short-circuit is empty withdraws
+  the prior auto state; `apply: false`, `apply` omitted or the opt-in off writes
+  nothing. When a mapping version was appended the response carries the additive
+  `mapping_version_id`.
 - `groups` is always present. It is empty when there is nothing to report; it is
   not emptied by `include_groups: false`, which suppresses only the tier-B
   aggregate fit. A group is **evidence only**: its members' individual wattages

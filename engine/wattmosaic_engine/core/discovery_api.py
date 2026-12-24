@@ -522,9 +522,9 @@ class DiscoveryApiMixin:
         This is the only facade entry point that creates devices from an
         inference, so every guard that makes that safe is visible here:
 
-        * **opt-in** -- ``config.auto_placement`` (or an explicit ``apply=True``)
-          gates the write.  Analysing without writing is always allowed, because
-          it changes nothing;
+        * **opt-in** -- the stored ``config.auto_placement`` option *and* an
+          explicit ``apply=True`` both gate the write.  Analysing without
+          writing is always allowed, because it changes nothing;
         * **candidate population is structural** -- every ``light``/``switch``/
           ``fan``/``input_boolean`` state is considered, minus entities the user
           already declared and WattMosaic's own output.  Names, areas and
@@ -563,9 +563,18 @@ class DiscoveryApiMixin:
         if max_candidates < 1:
             raise InvalidRequest("max_candidates must be at least 1")
 
+        # Contract §3.1: a write needs **both** the request's consent and the
+        # stored opt-in.  ``apply`` defaults to false, so ``None`` is read-only;
+        # an explicit ``apply=True`` cannot override a disabled opt-in, because
+        # that switch is the user's standing decision.  Computed before any
+        # early return so an explicit apply still withdraws prior auto state
+        # when analysis short-circuits (ADR-0049).
+        allow_apply = apply is True and bool(self.config.auto_placement)
         endpoints = self._matrix_endpoints()
         topology_version = self._matrix_versions()["topology_version_id"]
         if not endpoints:
+            if allow_apply:
+                self._retire_auto_placement_state(at=self._clock())
             return {
                 "ok": False,
                 "detail": "no measurement endpoints to place devices on",
@@ -669,6 +678,11 @@ class DiscoveryApiMixin:
 
         def _short_circuit(reason: str, skipped: dict[str, Any]) -> dict[str, Any]:
             """The frozen response shape with an honest "nothing was analysed"."""
+            if allow_apply:
+                # Nothing was analysed this run, so the honest placement is none:
+                # withdraw the previous run's auto edges/links append-only rather
+                # than leave stale placements standing (ADR-0049).
+                self._retire_auto_placement_state(at=self._clock())
             return {
                 "ok": True,
                 "applied": False,
@@ -757,8 +771,6 @@ class DiscoveryApiMixin:
             Any,
             list[dict[str, Any]],
             dict[str, Any],
-            bool,
-            Any,
         ]:
             """The CPU-bound half of discovery, run off the event loop."""
             state_history, readings, levels = parse_history_payload(payload)
@@ -792,11 +804,6 @@ class DiscoveryApiMixin:
             report = correlate(observations, now=end, row_noise_w=row_noise)
             time.sleep(0)
 
-            # Contract §3.1: a write needs **both** the request's consent and the
-            # stored opt-in.  ``apply`` defaults to false, so ``None`` is read-only;
-            # an explicit ``apply=True`` cannot override a disabled opt-in, because
-            # that switch is the user's standing decision.
-            allow_apply = apply is True and bool(self.config.auto_placement)
             labels = {candidate.entity_id: candidate.friendly_name for candidate in candidates}
             # The declared wiring: `child -> parent` from the CONTAINS edges the
             # topology ledger already holds, so a tie between two ordinary branch
@@ -1094,7 +1101,6 @@ class DiscoveryApiMixin:
                 row_noise,
                 accepted,
                 refused,
-                allow_apply,
             )
 
         (
@@ -1105,7 +1111,6 @@ class DiscoveryApiMixin:
             row_noise,
             accepted,
             refused,
-            allow_apply,
         ) = await asyncio.to_thread(_analyse)
         stats["withheld"] = len(withheld)
 
@@ -1152,6 +1157,10 @@ class DiscoveryApiMixin:
             "notes": notes,
         }
         if not plan.accepted:
+            if allow_apply:
+                version_id = self._retire_auto_placement_state(at=self._clock())
+                if version_id is not None:
+                    result["mapping_version_id"] = version_id
             return result
         if not allow_apply:
             if not self.config.auto_placement:
@@ -1173,31 +1182,13 @@ class DiscoveryApiMixin:
             if self.db.repos.entities.get_device(device.device_id) is None:
                 self.db.repos.entities.upsert_device(device)
         for link in links_for_plan(plan, valid_from=now):
-            self.db.repos.entities.add_entity_link(link)
+            self._apply_discovery_link(link, at=now)
         # The placement's reader becomes a CANDIDATE mapping edge (S15).  The
         # version service owns the append-only write and the version bump.
         versions = getattr(self, "version_service", None)
         if versions is not None:
-            # Auto placements are replaced wholesale on each run.  Keep every
-            # declared/user edge from the active version, drop only the previous
-            # auto-placement edges, then append this run's proposals.
-            active_id = versions.mapping_version_id()
-            persisted: list[Any] = []
-            if active_id:
-                from ..versioning.service import _map_edge_contract
-
-                persisted = [
-                    edge
-                    for edge in (
-                        _map_edge_contract(row)
-                        for row in self.db.repos.mapping.mapping_edges(active_id)
-                    )
-                    if getattr(edge, "declared_by", None) != "auto_placement"
-                ]
-            edges = (*persisted, *mapping_edges_for_plan(plan, valid_from=now))
-            if edges:
-                version_id = versions.propose_mapping(edges, None)
-                versions.promote_mapping(version_id, "auto placement")
+            version_id = self._apply_auto_placement_mapping(versions, plan, at=now)
+            if version_id is not None:
                 result["mapping_version_id"] = version_id
         self.db.log_system_event(
             "info",
@@ -1209,6 +1200,219 @@ class DiscoveryApiMixin:
             item["applied"] = True
         result["applied"] = True
         return result
+
+    # -- idempotent auto-placement state ------------------------------------ #
+
+    def _apply_discovery_link(self, link: Any, *, at: datetime) -> bool:
+        """Store one plan's discovery ``load_state`` link idempotently.
+
+        A matching open discovery ``load_state`` link (same entity and device)
+        is reused with no new row.  Any other open discovery ``load_state`` link
+        for the entity -- a stale target, or an older duplicate -- is closed
+        append-only via the repository helper, and only then is a new link
+        appended.  Non-discovery (user / HA) links and discovery
+        ``power_measurement`` links are never touched.  When the exact
+        ``(entity, target, role, valid_from)`` key is already occupied (a closed
+        historical row at this frozen clock), ``valid_from`` advances past that
+        row's ``valid_until`` so the new link is not silently ignored by
+        ``INSERT OR IGNORE``.
+        """
+        from datetime import timedelta
+
+        from ..contracts import HaEntityLink
+
+        entities = self.db.repos.entities
+        entity_id = str(getattr(link, "entity_id", ""))
+        target_id = str(getattr(link, "target_id", ""))
+        rows = entities.links()
+        open_discovery = [
+            row
+            for row in rows
+            if str(row["entity_id"]) == entity_id
+            and str(row["target_kind"]) == "device"
+            and str(row["role"]) == "load_state"
+            and str(row.get("declared_by") or "") == "discovery"
+            and row.get("valid_until") is None
+        ]
+        matching = [row for row in open_discovery if str(row["target_id"]) == target_id]
+        if matching:
+            # Reuse the newest open link to this device; close any older
+            # duplicate of the same discovery link append-only.
+            newest = max(matching, key=lambda row: str(row["valid_from"]))
+            entities.close_discovery_load_state_links(
+                entity_id,
+                at=at,
+                keep_target_id=target_id,
+                keep_valid_from=newest["valid_from"],
+            )
+            return False
+        entities.close_discovery_load_state_links(entity_id, at=at)
+
+        valid_from = at
+        occupied = [
+            row
+            for row in rows
+            if str(row["entity_id"]) == entity_id
+            and str(row["target_kind"]) == "device"
+            and str(row["target_id"]) == target_id
+            and str(row["valid_from"]) == at.isoformat()
+        ]
+        if occupied:
+            latest_until = max(
+                (
+                    datetime.fromisoformat(str(row["valid_until"]))
+                    for row in occupied
+                    if row.get("valid_until")
+                ),
+                default=None,
+            )
+            valid_from = (
+                latest_until + timedelta(microseconds=1)
+                if latest_until is not None
+                else at + timedelta(microseconds=1)
+            )
+        if valid_from != at:
+            link = HaEntityLink(
+                entity_id=entity_id,
+                target_kind="device",
+                target_id=target_id,
+                role=getattr(link, "role", "load_state"),
+                valid_from=valid_from,
+                declared_by="discovery",
+            )
+        entities.add_entity_link(link)
+        return True
+
+    def _retire_auto_placement_state(self, *, at: datetime) -> str | None:
+        """Withdraw discovery's own prior auto-placement state, append-only.
+
+        Used by every apply path that places nothing this run (empty plan or a
+        short-circuit).  Open discovery ``load_state`` links are closed; every
+        in-force ``auto_placement`` mapping edge is retired and a new mapping
+        version carrying only the kept non-auto edges is appended and promoted.
+        Returns the new mapping version id when one was appended, else ``None``.
+        """
+        from ..versioning.service import _map_edge_contract
+
+        entities = self.db.repos.entities
+        for row in entities.links():
+            if (
+                row.get("valid_until") is None
+                and str(row["target_kind"]) == "device"
+                and str(row["role"]) == "load_state"
+                and str(row.get("declared_by") or "") == "discovery"
+            ):
+                entities.close_discovery_load_state_links(
+                    str(row["entity_id"]), at=at
+                )
+        versions = getattr(self, "version_service", None)
+        if versions is None:
+            return None
+        active_id = versions.mapping_version_id()
+        kept: list[Any] = []
+        if active_id:
+            kept = [
+                edge
+                for edge in (
+                    _map_edge_contract(row)
+                    for row in self.db.repos.mapping.mapping_edges(active_id)
+                )
+                if getattr(edge, "declared_by", None) != "auto_placement"
+            ]
+        active_ids = {
+            str(row["mapping_edge_id"])
+            for row in self.db.repos.mapping.mapping_edges(active_id)
+        }
+        retired = versions.retire_auto_placement_mapping_edges(at=at)
+        carried = sorted({edge.mapping_edge_id for edge in kept})
+        if not retired and active_ids == set(carried):
+            return None
+        version_id = versions.propose_mapping_ids(carried, None)
+        versions.promote_mapping(version_id, "auto placement withdrawn")
+        return version_id
+
+    def _apply_auto_placement_mapping(
+        self, versions: Any, plan: PlacementPlan, *, at: datetime
+    ) -> str | None:
+        """Append this run's auto-placement edges without rewriting history.
+
+        The previous run's auto edges are retired append-only via
+        :meth:`VersionService.retire_auto_placement_mapping_edges`; the kept
+        non-auto edges of the active version plus this run's fresh auto edges
+        form a new candidate version that is promoted only when the mapping
+        state actually changed.  New edges are declared with a plain INSERT,
+        never ``INSERT OR REPLACE``; the canonical id names the triple, and when
+        that id is already taken (a retired row or a user declaration in the same
+        ``-rN`` family) the next free ``-rN`` suffix is allocated.  A subject
+        that already has an in-force non-auto edge is not given an auto edge: a
+        user declaration wins.  Returns the new version id, or ``None`` when
+        nothing changed or no version service is wired.
+        """
+        from ..versioning.service import _map_edge_contract
+
+        active_id = versions.mapping_version_id()
+        active_rows = (
+            list(self.db.repos.mapping.mapping_edges(active_id)) if active_id else []
+        )
+        active_edges = [_map_edge_contract(row) for row in active_rows]
+        kept = [
+            edge for edge in active_edges if getattr(edge, "declared_by", None) != "auto_placement"
+        ]
+        active_non_auto_subjects = {
+            (str(edge.subject_kind), str(edge.subject_id))
+            for edge in kept
+            if getattr(edge, "valid_until", None) is None
+            and str(getattr(edge, "lifecycle", "")) not in ("rejected", "retired")
+        }
+
+        retired = versions.retire_auto_placement_mapping_edges(at=at)
+        taken = set(self.db.repos.mapping.mapping_edge_ids())
+
+        fresh: list[Any] = []
+        for edge in mapping_edges_for_plan(plan, valid_from=at):
+            if (str(edge.subject_kind), str(edge.subject_id)) in active_non_auto_subjects:
+                continue
+            edge = self._collision_free_edge(edge, taken)
+            versions.declare_mapping_edge_row(edge)
+            taken.add(edge.mapping_edge_id)
+            fresh.append(edge)
+
+        kept_ids = sorted({edge.mapping_edge_id for edge in kept})
+        fresh_ids = sorted({edge.mapping_edge_id for edge in fresh})
+        new_ids = sorted({*kept_ids, *fresh_ids})
+        if not retired and set(new_ids) == {str(row["mapping_edge_id"]) for row in active_rows}:
+            # A replay with identical in-force auto state changed nothing.
+            return None
+        version_id = versions.propose_mapping_ids(new_ids, None)
+        versions.promote_mapping(version_id, "auto placement")
+        return version_id
+
+    @staticmethod
+    def _collision_free_edge(edge: Any, taken: set[str]) -> Any:
+        """Give ``edge`` an id that collides with nothing in ``taken``.
+
+        The canonical id is ``me::<device>-><reader>``; when it is already held
+        (for example by a retired row) the suffix follows the family already in
+        the table (``-r2`` after the base, then ``-r3``), matching the repair
+        tool's allocation so an id is never rewritten or reused.
+        """
+        canonical = str(edge.mapping_edge_id)
+        if canonical not in taken:
+            return edge
+        base = canonical
+        if "-r" in base and base.rsplit("-r", 1)[1].isdigit():
+            base = base.rsplit("-r", 1)[0]
+        revisions = [
+            int(item.rsplit("-r", 1)[1])
+            for item in taken
+            if item.startswith(base + "-r") and item.rsplit("-r", 1)[1].isdigit()
+        ]
+        suffix = (max(revisions) + 1) if revisions else 2
+        candidate = f"{base}-r{suffix}"
+        while candidate in taken:
+            suffix += 1
+            candidate = f"{base}-r{suffix}"
+        return edge.model_copy(update={"mapping_edge_id": candidate})
 
 
 #: ``_fit_rows`` releases the GIL (``time.sleep(0)``) after this many rows, so a

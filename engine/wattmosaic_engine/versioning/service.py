@@ -32,7 +32,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
 from typing import Any, Protocol, runtime_checkable
 
@@ -1061,6 +1061,45 @@ class VersionService:
             ),
             self._map,
         )
+
+    def retire_auto_placement_mapping_edges(self, *, at: datetime | None = None) -> list[str]:
+        """Retire every in-force ``auto_placement`` edge, append-only.
+
+        Auto placement is a standing inference that each apply run replaces
+        wholesale; its previous edges are withdrawn (``lifecycle='retired'`` and
+        a ``valid_until``) rather than deleted or left in force, and never
+        touch a non-auto (user/inference) edge.  ``valid_until`` is clamped
+        strictly past ``valid_from`` so a row that started at (or after) the
+        supplied instant still carries a valid half-open interval; the active
+        mapping version is not changed here (the caller appends one referencing
+        the kept edges).  Returns the retired ``mapping_edge_id`` values.
+        """
+        instant = at if at is not None else self._clock()
+        rows = self._conn_fetchall(
+            "SELECT mapping_edge_id, valid_from FROM mapping_edges "
+            "WHERE declared_by='auto_placement' AND valid_until IS NULL "
+            "AND lifecycle NOT IN ('rejected', 'retired') ORDER BY mapping_edge_id",
+            (),
+            self._map,
+        )
+        retired: list[str] = []
+        for row in rows:
+            start = _as_utc(row["valid_from"])
+            stamp = max(instant, start + timedelta(microseconds=1))
+            self._conn_execute(
+                "UPDATE mapping_edges SET lifecycle=?, valid_until=? "
+                "WHERE mapping_edge_id=? AND valid_until IS NULL",
+                (
+                    EdgeLifecycleV3.RETIRED.value,
+                    _iso(stamp),
+                    str(row["mapping_edge_id"]),
+                ),
+                self._map,
+            )
+            retired.append(str(row["mapping_edge_id"]))
+        if retired:
+            self._map_views.clear()
+        return retired
 
     # -- declared/inferred change events (T7) ------------------------------- #
     def _emit_configuration_event(self, event: ConfigurationEvent) -> ConfigurationEvent:
