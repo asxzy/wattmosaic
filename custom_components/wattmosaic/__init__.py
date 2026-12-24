@@ -39,7 +39,7 @@ from .const import (
 from .coordinator import WattMosaicCoordinator
 from .entity_migration import async_migrate_entity_ids, async_reconcile_entity_categories
 from .flow_logic import placement_request_parameters
-from .hub_device import async_create_engine_device
+from .hub_device import async_apply_registry_device_names, async_create_engine_device
 from .service_logic import (
     ConfirmationRequired,
     ServiceValidationError,
@@ -241,6 +241,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # diagnostic category for the provenance sensors that are still unset.
     # Only entity_category is written: ids and unique_ids are untouched.
     await async_reconcile_entity_categories(hass, entry)
+
+    # P1-1 follow-up: existing registry devices whose name was generated from a
+    # raw engine id (or the readable fallback) get the engine's human label.
+    # Human labels, user-chosen names and the App device are never touched.
+    async_apply_registry_device_names(hass, entry, coordinator)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))

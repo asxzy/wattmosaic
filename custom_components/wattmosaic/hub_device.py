@@ -35,6 +35,7 @@ from homeassistant.helpers import device_registry as dr
 
 from .const import DOMAIN, HUB_DEVICE_NAME, MANUFACTURER, VERSION
 from .entity_values import via_device_kwargs
+from .flow_logic import planned_device_name_update
 
 
 def engine_identifier(entry: ConfigEntry) -> tuple[str, str]:
@@ -79,7 +80,65 @@ def async_create_engine_device(
         sw_version=health.get("engine_version", VERSION),
         configuration_url=coordinator.client.base_url,
     )
+    # ``async_get_or_create`` returns the existing device when the identifier is
+    # already registered; on Home Assistant versions that do not rewrite the
+    # stored name there, an old display name would otherwise persist forever.
+    # Replace only the integration's old shipped default and only on our own
+    # hub device: a user-chosen name (``name_by_user``) is preserved, and the
+    # Supervisor App's ``hassio`` device is never touched.
+    if (
+        getattr(device, "name_by_user", None) is None
+        and getattr(device, "name", None) == "WattMosaic Engine"
+        and getattr(device, "id", None)
+    ):
+        registry.async_update_device(device.id, name=HUB_DEVICE_NAME)
     return device.id
+
+
+def async_apply_registry_device_names(
+    hass: HomeAssistant, entry: ConfigEntry, coordinator: Any
+) -> list[tuple[str, str]]:
+    """Rename generated load-device labels from the engine's human metadata.
+
+    Only entry-owned load devices are considered: the hub and synthetic group
+    devices have their own namespaces, and any device carrying a user label
+    (``name_by_user``) or an existing human registry label is left untouched.
+    A raw engine id or the readable fallback is replaced by the engine's label
+    when the coordinator has one.  Returns ``(device_id, new_name)`` pairs that
+    were applied; never touches the Supervisor App device.
+    """
+    registry = dr.async_get(hass)
+    device_names = getattr(coordinator, "device_names", {}) or {}
+    prefix = f"{entry.entry_id}_"
+    applied: list[tuple[str, str]] = []
+    for device in registry.devices:
+        if getattr(device, "config_entry_id", None) != entry.entry_id:
+            continue
+        engine_id: str | None = None
+        identifier_value = ""
+        for identifier in getattr(device, "identifiers", ()):
+            if not isinstance(identifier, tuple) or len(identifier) != 2:
+                continue
+            domain, value = identifier
+            if domain == DOMAIN and isinstance(value, str) and value.startswith(prefix):
+                identifier_value = value[len(prefix):]
+                break
+        if not identifier_value or identifier_value.startswith("group_"):
+            continue
+        engine_id = identifier_value
+        desired = device_names.get(engine_id)
+        current = getattr(device, "name", None)
+        new_name = planned_device_name_update(
+            current,
+            desired,
+            device_id=engine_id,
+            name_by_user=getattr(device, "name_by_user", None),
+        )
+        if new_name is None:
+            continue
+        registry.async_update_device(device.id, name=new_name)
+        applied.append((device.id, new_name))
+    return applied
 
 
 def via_device_for_entry(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
