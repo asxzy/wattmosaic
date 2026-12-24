@@ -109,6 +109,133 @@ def planned_renames(
     return renames
 
 
+def planned_category_updates(
+    registry_entries: Iterable[Mapping[str, Any]],
+    *,
+    entry_id: str,
+) -> list[tuple[str, str]]:
+    """Return ``[(entity_id, category)]`` for entries whose category drifted.
+
+    ``entity_category`` is applied when an entity is first registered, and an
+    existing registry entry keeps its old value unless the entity is created
+    again with a different one.  A live capture showed 11 of 18 device bases
+    never re-added (their devices have no estimate yet), so their provenance
+    sensors stayed top-level instead of diagnostic.
+
+    The desired category is derived from the exact ``unique_id`` patterns the
+    platforms produce (see ``sensor.py``/``binary_sensor.py`` and
+    ``test_golden_unique_ids_are_unchanged``):
+
+    * ``{entry_id}_global_{key}``
+    * ``{entry_id}_{device_id}_{key}``
+    * ``{entry_id}_group_{group_id}_power``
+
+    Only entries of this config entry are considered; the caller passes
+    registry rows that belong to this integration.  An entry that already has
+    the desired category is omitted, and a non-empty category the user chose is
+    never overwritten (only an unset category is filled in).  Device ids can
+    contain underscores, so per-device entries are matched on the trailing
+    ``_{key}`` segment, not on a fixed split.
+    """
+    from .entity_defs import (
+        DEVICE_BINARY_SENSORS,
+        DEVICE_SENSORS,
+        GLOBAL_BINARY_SENSORS,
+        GLOBAL_SENSORS,
+        GROUP_SENSORS,
+    )
+
+    global_diagnostic = {
+        key
+        for table in (GLOBAL_SENSORS, GLOBAL_BINARY_SENSORS)
+        for key, definition in table.items()
+        if definition.get("entity_category") == "diagnostic"
+    }
+    device_diagnostic = {
+        key
+        for table in (DEVICE_SENSORS, DEVICE_BINARY_SENSORS)
+        for key, definition in table.items()
+        if definition.get("entity_category") == "diagnostic"
+    }
+    group_diagnostic = {
+        key
+        for key, definition in GROUP_SENSORS.items()
+        if definition.get("entity_category") == "diagnostic"
+    }
+
+    prefix = f"{entry_id}_"
+    updates: list[tuple[str, str]] = []
+    for entry in registry_entries:
+        if not isinstance(entry, Mapping):
+            continue
+        unique_id = entry.get("unique_id")
+        entity_id = entry.get("entity_id")
+        if not isinstance(unique_id, str) or not unique_id.startswith(prefix):
+            continue
+        if not isinstance(entity_id, str) or not entity_id:
+            continue
+        current = entry.get("entity_category")
+        if current == "diagnostic":
+            continue
+        if current not in (None, ""):
+            # A category the user chose is respected; only unset is filled in.
+            continue
+        rest = unique_id[len(prefix) :]
+        if rest.startswith("global_") and rest[len("global_") :] in global_diagnostic:
+            updates.append((entity_id, "diagnostic"))
+            continue
+        if rest.startswith("group_") and rest.endswith("_power"):
+            group_key = rest[len("group_") : -len("_power")]
+            # ``group_key`` is ``{group_id}_{key}``; match a diagnostic group
+            # sensor by its trailing key.
+            if any(group_key.endswith(f"_{key}") for key in group_diagnostic):
+                updates.append((entity_id, "diagnostic"))
+            continue
+        if any(rest.endswith(f"_{key}") for key in device_diagnostic):
+            updates.append((entity_id, "diagnostic"))
+    return updates
+
+
+async def async_reconcile_entity_categories(
+    hass: Any, entry: Any
+) -> list[tuple[str, str]]:
+    """Apply :func:`planned_category_updates` to existing registry entries.
+
+    Called once after setup, before platforms are forwarded, so entities that
+    will never be re-added (a device with no estimate yet) still move their
+    provenance sensors under Home Assistant's Diagnostic category.  Only
+    ``entity_category`` is written -- never ``entity_id``, ``unique_id`` or
+    ``device_id`` -- and a registry failure is logged and skipped so it can
+    never block startup.  Returns the updates performed.
+    """
+    from homeassistant.const import EntityCategory
+    from homeassistant.helpers import entity_registry as er
+
+    try:
+        registry = er.async_get(hass)
+        entries = list(er.async_entries_for_config_entry(registry, entry.entry_id))
+    except Exception:  # noqa: BLE001 - registry hiccup must not block setup
+        return []
+    rows = [
+        {
+            "entity_id": item.entity_id,
+            "unique_id": item.unique_id,
+            "entity_category": item.entity_category,
+        }
+        for item in entries
+    ]
+    applied: list[tuple[str, str]] = []
+    for entity_id, category in planned_category_updates(rows, entry_id=entry.entry_id):
+        try:
+            registry.async_update_entity(
+                entity_id, entity_category=EntityCategory(category)
+            )
+        except Exception:  # noqa: BLE001 - one bad entry must not block startup
+            continue
+        applied.append((entity_id, category))
+    return applied
+
+
 async def async_migrate_entity_ids(hass: Any, entry: Any, *, domain: str) -> list[tuple[str, str]]:
     """Apply :func:`planned_renames` through the entity registry.
 
