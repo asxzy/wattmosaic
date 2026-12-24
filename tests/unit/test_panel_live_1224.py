@@ -901,3 +901,206 @@ def test_topology_summary_labels_unplaced_split_in_summary_card(live: dict[str, 
     assert "12 unplaced" not in text, text
     # Panels, circuits and devices still report the tree's numbers.
     assert "23" in text and "41" in text
+
+
+# --------------------------------------------------------------------------- #
+# H — Quality: group duplicate issues, humanise channel names, honest caption
+# --------------------------------------------------------------------------- #
+
+
+def _quality_api(live: dict[str, dict]) -> dict:
+    return {
+        "/quality": live["quality"],
+        "/matrix": live["matrix"],
+        "/endpoints": live["endpoints"],
+        "/status": live["status"],
+        "/health": live["health"],
+    }
+
+
+_QUALITY_FETCH_STUB = r"""
+const __requests = [];
+globalThis.__api = API;
+const notFound = { error: 'not_found', detail: 'Not Found', retryable: false };
+globalThis.fetch = async (url, init) => {
+  const method = (init && init.method) || 'GET';
+  const path = String(url).replace(/^.*\/api\/v1/, '');
+  __requests.push([method, path]);
+  const key = path.split('?')[0];
+  if (method === 'GET' && key in globalThis.__api) {
+    return { ok: true, status: 200, text: async () => JSON.stringify(globalThis.__api[key]) };
+  }
+  return { ok: false, status: 404, text: async () => JSON.stringify(notFound) };
+};
+Node.prototype.scrollIntoView = function () {};
+Node.prototype.focus = function () {};
+Node.prototype.querySelectorAll = function () { return []; };
+"""
+
+
+def _render_quality_live(live: dict[str, dict]) -> dict:
+    _require_node()
+    program = (
+        _QUALITY_FETCH_STUB.replace("API", lit(_quality_api(live)))
+        + "import { renderQuality } from './view-quality.js';\n"
+        "const root = document.createElement('div');\n"
+        "document.body.append(root);\n"
+        "const ctl = new AbortController();\n"
+        "await renderQuality(root, ctl.signal);\n"
+        "const walk = (n, pred, out = []) => { if (n instanceof Node && pred(n)) out.push(n); for (const c of n.children || []) walk(c, pred, out); return out; };\n"
+        "const hasClass = (n, cls) => String(n.className || '').split(/\\s+/).includes(cls);\n"
+        "const issuesCard = walk(root, (n) => n.tagName === 'section' && String(n.textContent || '').startsWith('Issues'))[0];\n"
+        "const issueRows = walk(root, (n) => hasClass(n, 'issue'));\n"
+        "const issueLabels = walk(root, (n) => hasClass(n, 'issue-label')).map((n) => ({ text: n.textContent, title: n.getAttribute('title') }));\n"
+        "const issueCodes = walk(root, (n) => hasClass(n, 'issue-code')).map((n) => n.textContent);\n"
+        "const channelRows = walk(root, (n) => hasClass(n, 'qchannel'));\n"
+        "const rowInfo = channelRows.map((r) => ({\n"
+        "  name: (walk(r, (n) => hasClass(n, 'qc-name'))[0] || {}).textContent || '',\n"
+        "  raw: (walk(r, (n) => hasClass(n, 'qc-raw'))[0] || {}).textContent || '',\n"
+        "  issues: walk(r, (n) => hasClass(n, 'qc-issue')).map((n) => n.textContent),\n"
+        "}));\n"
+        "const details = walk(root, (n) => n.tagName === 'details').map((d) => ({\n"
+        "  cls: d.className, open: d.attrs.open !== undefined,\n"
+        "  summary: (walk(d, (n) => n.tagName === 'summary')[0] || {}).textContent || '',\n"
+        "  classes: walk(d, (n) => hasClass(n, 'issue-channel') || hasClass(n, 'qc-name')).map((n) => n.textContent),\n"
+        "}));\n"
+        "console.log(JSON.stringify({\n"
+        "  text: root.textContent,\n"
+        "  issueRows: issueRows.length,\n"
+        "  issueLabels, issueCodes,\n"
+        "  rowInfo, details,\n"
+        "  issuesCardText: issuesCard ? issuesCard.textContent : '',\n"
+        "  requests: __requests,\n"
+        "}));\n"
+    )
+    return run_esm(program, shim=EVENT_DOM_SHIM)
+
+
+def test_quality_groups_identical_issue_rows_and_humanises_channels(live: dict[str, dict]) -> None:
+    """Defect H: 40 identical "No sample in the window" rows and raw channel ids."""
+    out = _render_quality_live(live)
+    # 40 engine issues collapse into two grouped rows by issue type.
+    assert out["issueRows"] == 2, out["issueLabels"]
+    labels = [item["text"] for item in out["issueLabels"]]
+    assert any(t.startswith("No sample in the window") for t in labels), labels
+    assert any(t.startswith("No channels available") for t in labels), labels
+    # No raw technical code leaks into the visible card when codes are off.
+    assert "missing_sample" not in out["issuesCardText"]
+    assert "no_channels_available" not in out["issuesCardText"]
+    # The caption no longer claims the engine deduplicated the issues.
+    assert "deduplicated by the engine" not in out["issuesCardText"], out["issuesCardText"]
+    assert "grouped" in out["issuesCardText"].lower(), out["issuesCardText"]
+    assert out["issueCodes"] == []
+    # Every affected channel is named, humanised, and the long tail is bounded.
+    grouped = out["issuesCardText"]
+    assert "Refoss main panel L1" in grouped, grouped[:1200]
+    assert "ensuite in floor heating" in grouped, grouped[:1200]
+    assert len(out["details"]) == 1, out["details"]
+    assert out["details"][0]["open"] is False
+    assert out["details"][0]["cls"].startswith("issue-more")
+    assert "more channels" in out["details"][0]["summary"]
+    # Channel rows lead with the human label; raw ids are quiet secondary text.
+    rows = out["rowInfo"]
+    assert len(rows) == 39, len(rows)
+    l1 = next((r for r in rows if r["raw"] == "refoss_main_panel_l1"), None)
+    assert l1 is not None, rows[:5]
+    assert l1["name"] == "Refoss main panel L1", l1
+    assert all(r["name"] and r["name"] != r["raw"] for r in rows), rows[:5]
+    assert all(not r["name"].startswith(("plug_", "refoss_")) for r in rows), rows[:5]
+    plugs = [r for r in rows if r["raw"].startswith("plug_")]
+    assert len(plugs) == 3, plugs
+    assert all(r["name"].startswith("Plug (") for r in plugs), plugs
+    assert all(r["raw"] in r["name"] or r["raw"] for r in plugs)
+    assert len({r["name"] for r in plugs}) == 3, plugs
+    # The view reads /quality once and resolves labels from /matrix + /endpoints;
+    # no extra polling routes are called.
+    methods = {m for m, _ in out["requests"]}
+    assert methods == {"GET"}, out["requests"]
+    paths = [p.split("?")[0] for _, p in out["requests"]]
+    assert sorted(paths) == ["/endpoints", "/matrix", "/quality"], paths
+
+
+def test_quality_issue_groups_handle_code_only_issues_and_show_codes(live: dict[str, dict]) -> None:
+    """Engine-wide ``no_channels_available`` and the Show codes toggle."""
+    _require_node()
+    program = (
+        "import { humaniseIssue, issueCode, issueGroups, qualityIssuesCard } from './view-quality.js';\n"
+        f"const report = {lit(live['quality'])};\n"
+        "const groups = issueGroups(report.issues);\n"
+        "const on = qualityIssuesCard(report.issues, true);\n"
+        "const walk = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, pred, out); return out; };\n"
+        "const codes = walk(on, (n) => n.className === 'issue-code', []).map((n) => n.textContent);\n"
+        "console.log(JSON.stringify({\n"
+        "  groups: groups.map((g) => ({ code: g.code, label: g.label, count: g.count, channels: g.channels.length })),\n"
+        "  noChannelsLabel: humaniseIssue('no_channels_available (39 requested)'),\n"
+        "  noChannelsCode: issueCode('no_channels_available (39 requested)'),\n"
+        "  onText: on.textContent,\n"
+        "  codes,\n"
+        "}));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    groups = out["groups"]
+    assert len(groups) == 2, groups
+    missing = next(g for g in groups if g["code"] == "missing_sample")
+    assert missing["count"] == 39 and missing["channels"] == 39, missing
+    engine = next(g for g in groups if g["code"] == "no_channels_available")
+    assert engine["count"] == 1 and engine["channels"] == 0, engine
+    assert out["noChannelsLabel"] == "No channels available"
+    assert out["noChannelsCode"] == "no_channels_available"
+    codes_text = " ".join(out["codes"])
+    assert "missing_sample" in codes_text and "no_channels_available" in codes_text, out["codes"]
+    assert "No channels available" in out["onText"]
+
+
+def test_issue_parts_handles_absent_and_malformed_issue_strings() -> None:
+    _require_node()
+    program = (
+        "import { humaniseIssue, issueParts, issueGroups } from './view-quality.js';\n"
+        "console.log(JSON.stringify({\n"
+        "  none: humaniseIssue(null),\n"
+        "  undef: issueParts(undefined),\n"
+        "  empty: issueGroups([]),\n"
+        "  junk: issueGroups([null, '', 'plain text', 'ch_a: stale_sample (age=x)']),\n"
+        "}));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    assert out["none"] == ""
+    assert out["undef"]["raw"] == "" and out["undef"]["label"] == ""
+    assert out["empty"] == []
+    assert len(out["junk"]) >= 1
+
+
+def test_quality_channel_names_are_humanised_even_without_matrix_cache() -> None:
+    """A cold /quality render with no Matrix/endpoint labels still names
+    readers readably instead of printing raw `plug_<hex>` / `refoss_*` ids."""
+    _require_node()
+    program = (
+        "import { qualityChannelRow, qualityIssuesCard } from './view-quality.js';\n"
+        "const rows = [\n"
+        "  qualityChannelRow('plug_2b1a8126a74b6d8e4baab1d4ac93c8bf', { status: 'missing', issues: [] }),\n"
+        "  qualityChannelRow('refoss_main_panel_l1', { status: 'missing', issues: [] }),\n"
+        "  qualityChannelRow('refoss_sub_panel_boiler', { status: 'missing', issues: [] }),\n"
+        "  qualityChannelRow('', { status: 'missing', issues: [] }),\n"
+        "];\n"
+        "const card = qualityIssuesCard(['plug_2b1a8126a74b6d8e4baab1d4ac93c8bf: missing_sample (no sample in window)'], false);\n"
+        "const walk = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, pred, out); return out; };\n"
+        "const nameOf = (r) => (walk(r, (n) => n.className === 'qc-name')[0] || {}).textContent || '';\n"
+        "const rawOf = (r) => (walk(r, (n) => n.className === 'qc-raw')[0] || {}).textContent || '';\n"
+        "const channelText = (card) => walk(card, (n) => n.className === 'issue-channel').map((n) => n.textContent);\n"
+        "console.log(JSON.stringify({\n"
+        "  names: rows.map(nameOf), raw: rows.map(rawOf),\n"
+        "  channels: channelText(card),\n"
+        "}));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    assert out["names"][0].startswith("Plug ("), out["names"]
+    assert out["names"][1] == "Refoss main panel L1", out["names"]
+    assert out["names"][2] == "Refoss sub panel boiler", out["names"]
+    assert out["names"][3] == "", out["names"]
+    # Every non-empty human name differs from its raw id, and the raw id stays
+    # reachable as the secondary line.
+    assert out["raw"][0] == "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf", out["raw"]
+    assert out["raw"][1] == "refoss_main_panel_l1", out["raw"]
+    assert "plug_2b1a" not in out["names"][0]
+    assert out["channels"] and not out["channels"][0].startswith("plug_"), out["channels"]
+    assert out["channels"][0].startswith("Plug ("), out["channels"]

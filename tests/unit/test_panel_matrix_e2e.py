@@ -1284,3 +1284,166 @@ def test_topology_is_bounded_humanised_and_links_name_their_reader() -> None:
         # disclosure reveals the remaining actionable edges.
         assert result["channelsOpened"]["rows"] == 45, (width, result["channelsOpened"])
         assert result["edgesOpened"]["inside"] > 0, (width, result["edgesOpened"])
+
+
+_QUALITY_PAGE_SCRIPT = r"""
+const { chromium } = require('playwright');
+const fs = require('fs');
+const [exe, payloadPath, ingress, width, height] = process.argv.slice(1);
+const bundle = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
+const { html, api, modules } = bundle;
+(async () => {
+  const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: Number(width), height: Number(height) } });
+  const pageErrors = [];
+  page.on('pageerror', e => pageErrors.push(e.message));
+  const consoleErrors = [];
+  page.on('console', m => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+  await page.route('**/api/v1/**', route => {
+    const pathname = new URL(route.request().url()).pathname;
+    const key = pathname.slice(pathname.lastIndexOf('/api/v1') + '/api/v1'.length);
+    if (!(key in api) || api[key] === null) {
+      return route.fulfill({ status: 404, contentType: 'application/json',
+        body: JSON.stringify({ error: 'not_found', detail: 'Not Found', retryable: false }) });
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(api[key]) });
+  });
+  for (const [name, source] of Object.entries(modules)) {
+    await page.route('http://panel.test' + ingress + 'ui/' + name, route =>
+      route.fulfill({ status: 200, contentType: 'text/javascript', body: source }));
+  }
+  await page.route('http://panel.test' + ingress, route =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: html }));
+  await page.goto('http://panel.test' + ingress + '#/quality', { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(800);
+  const snap = () => page.evaluate(() => {
+    const doc = document.documentElement;
+    const issues = [...document.querySelectorAll('#view .issue')];
+    const labels = issues.map((n) => (n.querySelector('.issue-label') || {}).textContent || '');
+    const details = [...document.querySelectorAll('#view details')].map((d) => ({
+      cls: d.className, open: d.open,
+      summary: (d.querySelector('summary') || {}).textContent || '',
+      visibleChips: [...d.querySelectorAll('.issue-channel')].filter((c) => c.checkVisibility()).length,
+    }));
+    const rows = [...document.querySelectorAll('#view .qchannel')];
+    const names = rows.map((r) => (r.querySelector('.qc-name') || {}).textContent || '');
+    const raws = rows.map((r) => (r.querySelector('.qc-raw') || {}).textContent || '');
+    const wide = [];
+    for (const el of document.querySelectorAll('#view *')) {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.right > window.innerWidth + 1) wide.push(el.className || el.tagName);
+    }
+    return {
+      height: doc.scrollHeight,
+      docOverflow: doc.scrollWidth > window.innerWidth,
+      bodyOverflow: document.body.scrollWidth > window.innerWidth,
+      issueRows: issues.length,
+      labels,
+      details,
+      channelRows: rows.length,
+      names,
+      raws,
+      rawIdPrimary: names.filter((n) => /^(plug_|refoss_)/.test(n)).length,
+      visibleChips: [...document.querySelectorAll('#view .issue-channel')].filter((c) => c.checkVisibility()).length,
+      issueText: issues.map((n) => n.innerText).join(' | '),
+      foot: ((card) => card ? ((card.querySelector('.card-foot') || {}).textContent || '') : '')([...document.querySelectorAll('#view .card')].find((c) => ((c.querySelector('h2') || {}).textContent || '') === 'Issues')),
+      wide: wide.slice(0, 5),
+    };
+  });
+  const before = await snap();
+  await page.evaluate(() => {
+    const d = document.querySelector('details.issue-more');
+    if (d) d.open = true;
+  });
+  await page.waitForTimeout(80);
+  const opened = await page.evaluate(() => ({
+    visibleChips: [...document.querySelectorAll('#view .issue-channel')].filter((c) => c.checkVisibility()).length,
+    detailsOpen: [...document.querySelectorAll('details.issue-more')].map((d) => d.open),
+  }));
+  console.log('__RESULT__' + JSON.stringify({ before, opened, pageErrors, consoleErrors }));
+  await browser.close();
+})().catch(e => { console.error('SCRIPT_FAIL', e); process.exit(2); });
+"""
+
+
+def _run_quality_page(api: dict, *, width: int) -> dict:
+    import tempfile
+    node, playwright_dir, exe = _PW
+    index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+    css = (UI_DIR / "app.css").read_text(encoding="utf-8")
+    matrix_css = (UI_DIR / "matrix.css").read_text(encoding="utf-8")
+    ingress = "/api/hassio_ingress/fake-token/"
+    html = (
+        index_html.replace('<link rel="stylesheet" href="ui/app.css">', f"<style>{css}</style>")
+        .replace('<link rel="stylesheet" href="ui/matrix.css">', f"<style>{matrix_css}</style>")
+        .replace('<script type="module" src="ui/main.js"></script>',
+                 f'<script type="module" src="{ingress}ui/main.js"></script>')
+    )
+    modules = {p.name: p.read_text(encoding="utf-8") for p in UI_DIR.glob("*.js")}
+    with tempfile.TemporaryDirectory(prefix="wm-gqual-") as tmp:
+        payload_path = Path(tmp) / "bundle.json"
+        payload_path.write_text(
+            json.dumps({"html": html, "api": api, "modules": modules}),
+            encoding="utf-8",
+        )
+        completed = subprocess.run(
+            [node, "-e", _QUALITY_PAGE_SCRIPT, exe, str(payload_path), ingress, str(width), "844"],
+            capture_output=True, text=True,
+            env={"NODE_PATH": playwright_dir, "PATH": "/usr/bin:/bin:/usr/local/bin"},
+            timeout=60,
+        )
+    assert completed.returncode == 0, f"browser script failed: {completed.stderr}"
+    return json.loads(completed.stdout.split("__RESULT__", 1)[1].strip().splitlines()[0])
+
+
+def test_quality_groups_issues_and_shows_human_channel_names_without_overflow() -> None:
+    """Defect H: 40 identical “No sample in the window” rows and 39 raw channel
+    ids in the Data quality tab."""
+    if _PW is None:
+        pytest.skip("Playwright / Chromium not available; browser e2e is optional")
+    live = _live_1224()
+    api = {
+        "/health": live["health"],
+        "/status": live["status"],
+        "/snapshot": live["snapshot"],
+        "/devices": live["devices"],
+        "/matrix": live["matrix"],
+        "/endpoints": live["endpoints"],
+        "/residuals": live["residuals"],
+        "/diagnostics": live["diagnostics"],
+        "/quality": live["quality"],
+        "/topology/tree": live["topology_tree"],
+        "/topology/v3": live["topology_v3"],
+    }
+    for width in (320, 390, 1440):
+        result = _run_quality_page(api, width=width)
+        assert not result["pageErrors"], (width, result["pageErrors"])
+        before = result["before"]
+        assert before["docOverflow"] is False, (width, before["wide"])
+        assert before["bodyOverflow"] is False, (width, before["wide"])
+        # 40 engine issue strings collapse to two grouped rows.
+        assert before["issueRows"] == 2, (width, before["labels"])
+        assert any(t.startswith("No sample in the window") for t in before["labels"]), before["labels"]
+        assert sum(1 for t in before["labels"] if "No sample in the window" in t) == 1, before["labels"]
+        assert any(t.startswith("No channels available") for t in before["labels"]), before["labels"]
+        assert "missing_sample" not in before["issueText"], before["issueText"]
+        # Long channel tail is bounded behind a closed disclosure; 12 inline.
+        assert len(before["details"]) == 1, (width, before["details"])
+        assert before["details"][0]["cls"].startswith("issue-more"), before["details"]
+        assert before["details"][0]["open"] is False, before["details"]
+        assert before["details"][0]["summary"] == "Show 27 more channels", before["details"]
+        assert before["visibleChips"] == 12, (width, before["visibleChips"])
+        # Channel rows lead with human names; raw ids stay as quiet sublines.
+        assert before["channelRows"] == 39, before["channelRows"]
+        assert before["rawIdPrimary"] == 0, before["names"]
+        assert "Refoss main panel L1" in before["names"], before["names"]
+        assert all(raw for raw in before["raws"]), before["raws"][:3]
+        # Caption describes grouping instead of promising engine deduplication.
+        assert "deduplicated by the engine" not in before["foot"], before["foot"]
+        assert "grouped into 2 types" in before["foot"], before["foot"]
+        # Opening the disclosure reveals all 39 affected channel names.
+        assert result["opened"]["detailsOpen"] == [True], (width, result["opened"])
+        assert result["opened"]["visibleChips"] == 39, (width, result["opened"])
+        # The browser console only logs the favicon/asset probe noise Playwright
+        # cannot route on the fake origin; pageErrors already caught real faults.
+        assert [e for e in result["consoleErrors"] if 'favicon' not in e.lower() and 'ERR_NAME_NOT_RESOLVED' not in e] == [], (width, result["consoleErrors"])

@@ -67,6 +67,17 @@ Quality issue rows. Panel-only fixes, no contract or API change.
   endpoints", "Show … more edges") so the tab drops from 9,684 px to ~3,235 px
   desktop (17,550 px → ~7,535 px mobile at 320 px); and each edge's Matrix
   columns link names both endpoints instead of repeating one label 72 times.
+- **H — Data quality groups duplicate issues and names channels**
+  (`view-quality.js`, `app.css`). Raw `/quality` issue strings are grouped by
+  issue type and humanised age (40 live issues become 2 rows: “No sample in
+  the window · 39 channels” and “No channels available”), each row names the
+  affected channels with the long tail behind a closed disclosure
+  (“Show 27 more channels”), engine-wide code-only issues are humanised
+  instead of printed raw, and the caption states the grouping instead of
+  claiming the engine deduplicated them. Channel rows lead with their human
+  label (from the Matrix column tree and endpoint display names, cached or
+  fetched once best-effort with no new polling route) while the raw id stays a
+  quiet secondary line.
 
 
 ## Unreleased — derived-table retention no longer blocks `/health` or the HA heartbeat

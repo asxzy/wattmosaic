@@ -922,7 +922,16 @@ table.data td.num, table.data th.num { text-align: right; font-variant-numeric: 
 .issue:last-child { border-bottom: none; }
 .issue .sev { flex: none; width: 8px; height: 8px; border-radius: 50%; margin-top: 7px; background: var(--warn); }
 .issue[data-sev="bad"] .sev { background: var(--bad); }
-.issue .txt { min-width: 0; overflow-wrap: anywhere; }
+.issue .txt { min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 4px; }
+.issue .issue-channels { display: flex; flex-wrap: wrap; gap: 4px 6px; font-size: 12px; color: var(--text-dim); }
+.issue .issue-channel { background: var(--bg-sunken); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; }
+.issue details.issue-more { font-size: 12px; }
+.issue details.issue-more > summary { cursor: pointer; color: var(--text-mute); list-style: none; display: inline-flex; gap: 4px; }
+.issue details.issue-more > summary::-webkit-details-marker { display: none; }
+.issue details.issue-more > summary::before { content: "▸"; font-size: 9px; }
+.issue details.issue-more[open] > summary::before { content: "▾"; }
+.issue details.issue-more:not([open]) .issue-more-body { display: none; }
+.issue details.issue-more .issue-more-body { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 4px; }
 
 /* A long list inside a card stays bounded: the first rows paint inline and the
    remainder sit behind a native closed disclosure. */
@@ -942,7 +951,8 @@ details.more-rows .more-rows-body { border-top: 1px solid var(--line); }
 .qchannel:last-child { border-bottom: none; }
 .qchannel .qc-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .qchannel .qc-head .spacer { flex: 1 1 auto; }
-.qchannel .qc-name { font-weight: 600; font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
+.qchannel .qc-name { font-weight: 600; font-size: 13px; overflow-wrap: anywhere; }
+.qchannel .qc-raw { font-family: var(--mono); font-size: 11px; color: var(--text-mute); overflow-wrap: anywhere; }
 .qchannel .qc-detail { font-size: 12px; color: var(--text-mute); margin-top: 4px; }
 
 /* --- 8. diagnostics ------------------------------------------------------ */

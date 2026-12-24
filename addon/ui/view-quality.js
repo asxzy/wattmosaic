@@ -7,6 +7,7 @@
 
 import { renderStatusBanner, statusBanner } from './reasons.js';
 import { ago, badge, card, el, emptyState, get, kWh, label, percent, render, state, statusBadge, titleCase, watts } from './core.js';
+import { buildLabelMaps, displayLabel } from './labels.js';
 
 /* --- Quality ---------------------------------------------------------- */
 
@@ -15,15 +16,45 @@ import { ago, badge, card, el, emptyState, get, kWh, label, percent, render, sta
 // e.g. "plug_2b1a...: stale_sample (age=237.7s)".  Split it so the code can
 // stay available (title / Show codes) while the owner sees plain language.
 const _ISSUE_RE = /^\s*([^:\s]+):\s*([a-z0-9_]+)\s*(?:\(([^)]*)\))?\s*$/i;
+// Engine-wide issues carry no leading channel: "no_channels_available (39 requested)".
+const _ENGINE_ISSUE_RE = /^\s*([a-z0-9_]+)\s*(?:\(([^)]*)\))?\s*$/i;
 
-function issueParts(text) {
+function _parseIssue(text) {
   const raw = String(text ?? '');
   const match = _ISSUE_RE.exec(raw);
-  if (!match) {
-    return { raw, channel: null, code: null, detail: '', label: raw };
+  if (match) {
+    const [, channel, code, detail] = match;
+    return { raw, channel, code, detail: detail || '' };
   }
-  const [, channel, code, detail] = match;
-  return { raw, channel, code, detail: detail || '', label: humaniseIssue(raw) };
+  const engine = _ENGINE_ISSUE_RE.exec(raw);
+  if (engine) {
+    const [, code, detail] = engine;
+    return { raw, channel: null, code, detail: detail || '' };
+  }
+  return { raw, channel: null, code: null, detail: '' };
+}
+
+// The plain-language label for a parsed issue (known codes get plain English;
+// any other code falls back to a title-cased form so underscores never leak).
+function _issueLabel(parts) {
+  if (!parts.raw.trim()) return '';
+  const code = String(parts.code || '').toLowerCase();
+  const detail = parts.detail || '';
+  if (!code) return parts.raw;
+  if (code === 'stale_sample') {
+    const ageMatch = /age\s*=\s*([0-9.]+)\s*s/i.exec(detail);
+    const age = ageMatch ? _ageText(Number(ageMatch[1])) : null;
+    return age ? `Stale sample (last seen ${age})` : 'Stale sample';
+  }
+  if (code === 'missing_sample') return 'No sample in the window';
+  if (code === 'phase_unknown') return 'Phase unknown';
+  if (code === 'no_channels_available') return 'No channels available';
+  return titleCase(code.replace(/_/g, ' '));
+}
+
+function issueParts(text) {
+  const parsed = _parseIssue(text);
+  return { ...parsed, label: _issueLabel(parsed) };
 }
 
 // A readable age from a seconds value, used by the stale_sample humanisation:
@@ -43,19 +74,7 @@ function _ageText(seconds) {
 // falls back to a title-cased form of the code so underscores never leak into
 // the primary label.  The raw string stays available via issueParts().raw.
 function humaniseIssue(text) {
-  const raw = String(text ?? '');
-  const match = _ISSUE_RE.exec(raw);
-  if (!match) return raw;
-  const code = String(match[2] || '').toLowerCase();
-  const detail = match[3] || '';
-  if (code === 'stale_sample') {
-    const ageMatch = /age\s*=\s*([0-9.]+)\s*s/i.exec(detail);
-    const age = ageMatch ? _ageText(Number(ageMatch[1])) : null;
-    return age ? `Stale sample (last seen ${age})` : 'Stale sample';
-  }
-  if (code === 'missing_sample') return 'No sample in the window';
-  if (code === 'phase_unknown') return 'Phase unknown';
-  return titleCase(code.replace(/_/g, ' '));
+  return _issueLabel(_parseIssue(text));
 }
 
 // The raw technical code (e.g. "stale_sample") from an issue string.
@@ -64,24 +83,130 @@ function issueCode(text) {
   return parts.code || null;
 }
 
-// One issue row: humanised label, raw code in the title attribute, and the
-// full raw string as secondary <code> text when "Show codes" is on.
-function _issueRow(text, showCodes) {
-  const parts = issueParts(text);
+// Group raw issue strings by their issue code so forty identical
+// "No sample in the window" entries become one row that names the affected
+// channels.  Engine-wide issues (no leading channel, e.g.
+// "no_channels_available (39 requested)") keep ``channels: []``.
+function issueGroups(issues) {
+  const list = Array.isArray(issues) ? issues : [];
+  const byKey = new Map();
+  const groups = [];
+  for (const text of list) {
+    if (text === null || text === undefined) continue;
+    const parts = issueParts(String(text));
+    // A stale_sample carries a per-channel age in its detail; group by the
+    // humanised age ("4 min ago"), not the raw seconds, so channels reported
+    // a few seconds apart still collapse into one row.
+    const key = parts.code
+      ? (parts.code === 'stale_sample' ? `${parts.code}|${parts.label}` : parts.code)
+      : `other:${parts.label}`;
+    let group = byKey.get(key);
+    if (!group) {
+      group = {
+        code: parts.code,
+        label: parts.label,
+        detail: parts.detail,
+        raw: parts.raw,
+        count: 0,
+        channels: [],
+      };
+      byKey.set(key, group);
+      groups.push(group);
+    }
+    group.count += 1;
+    if (parts.channel && !group.channels.includes(parts.channel)) {
+      group.channels.push(parts.channel);
+    }
+  }
+  return groups;
+}
+
+const _Q_CHANNELS_INLINE = 12;
+
+// A readable fallback for a raw reader id when the Matrix/endpoint labels were
+// unavailable (cold deep link with a pre-v3 engine, or a reader added after
+// the cached matrix): never show an unreplaced `plug_<hex>` or
+// `refoss_sub_panel_*` token as the primary name.  The raw id stays available
+// as the row's secondary line and title.
+function _humanChannelId(id) {
+  const raw = String(id ?? '');
+  if (!raw) return '';
+  if (/^plug_/i.test(raw)) {
+    const tail = raw.slice(raw.indexOf('_') + 1);
+    return `Plug (${tail.slice(0, 4)}…)`;
+  }
+  if (/^pd_from_ha_/i.test(raw)) {
+    return `Device (${raw.slice(raw.indexOf('_ha_') + 4, raw.indexOf('_ha_') + 8)}…)`;
+  }
+  const parts = raw.replace(/^ct_/i, '').split('_').filter(Boolean);
+  if (!parts.length) return raw;
+  return parts
+    .map((word, index) => {
+      if (index === 0) return `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
+      if (/^l[0-9]$/i.test(word)) return word.toUpperCase();
+      if (/^ct[0-9]+$/i.test(word)) return word.toUpperCase();
+      return word;
+    })
+    .join(' ');
+}
+
+function _channelLookup(maps) {
+  return (id) => {
+    const raw = String(id);
+    if (!maps) return _humanChannelId(raw);
+    const human = displayLabel('reader', raw, maps, { duplicates: maps.counts });
+    // displayLabel falls back to the raw id when the map has no entry; in that
+    // case derive a readable fallback rather than leading with the token.
+    return human && human !== raw ? human : _humanChannelId(raw);
+  };
+}
+
+// One grouped issue row: humanised label, raw code in the title attribute, the
+// affected channels (humanised, bounded), and the representative raw string as
+// secondary <code> text when "Show codes" is on.
+function _issueRow(group, showCodes, nameOf) {
+  const channels = Array.isArray(group.channels) ? group.channels : [];
+  const countText = group.count > 1
+    ? (channels.length > 1 ? ` · ${channels.length} channels` : ` · ${group.count} reports`)
+    : '';
+  const labelText = `${group.label}${countText}`;
+  const names = channels.map((id) => nameOf(id));
+  const unique = [...new Set(names)];
+  const shown = unique.slice(0, _Q_CHANNELS_INLINE);
+  const rest = unique.slice(_Q_CHANNELS_INLINE);
+  const channelList = unique.length
+    ? el('div', { class: 'issue-channels' }, [
+        ...shown.map((name) => el('span', { class: 'issue-channel' }, name)),
+        rest.length
+          ? el('details', { class: 'issue-more' }, [
+              el('summary', {}, `Show ${rest.length} more channel${rest.length === 1 ? '' : 's'}`),
+              el('div', { class: 'issue-more-body' },
+                rest.map((name) => el('span', { class: 'issue-channel' }, name))),
+            ])
+          : null,
+      ])
+    : null;
   return el('div', { class: 'issue' }, [
     el('span', { class: 'sev', 'aria-hidden': 'true' }),
     el('div', { class: 'txt' }, [
-      el('span', { class: 'issue-label', title: parts.raw }, parts.label),
+      el('span', { class: 'issue-label', title: group.raw }, labelText),
+      channelList,
       showCodes
-        ? el('code', { class: 'issue-code', title: parts.raw }, parts.raw)
+        ? el('code', { class: 'issue-code', title: group.raw }, group.raw)
         : null,
     ]),
   ]);
 }
 
-function qualityIssuesCard(issues, showCodes) {
+function qualityIssuesCard(issues, showCodes, maps = null) {
   const list = Array.isArray(issues) ? issues : [];
   const show = showCodes === undefined ? Boolean(state.qualityShowCodes) : Boolean(showCodes);
+  const groups = issueGroups(list);
+  // Callers that only pass the report's issue strings (or mount the card
+  // without the full view) still get the human labels when an earlier view
+  // has already cached the matrix columns.
+  const labelMaps = maps || (state.lastMatrix ? buildLabelMaps(state.lastMatrix, state.lastEndpoints || null) : null);
+  const nameOf = _channelLookup(labelMaps);
   const toggle = el('button', {
     class: `btn btn-sm ${show ? 'btn-primary' : 'btn-ghost'}`,
     type: 'button',
@@ -92,14 +217,14 @@ function qualityIssuesCard(issues, showCodes) {
   return card(
     'Issues',
     [
-      list.length
-        ? el('div', {}, list.map((text) => _issueRow(text, show)))
+      groups.length
+        ? el('div', {}, groups.map((group) => _issueRow(group, show, nameOf)))
         : el('p', { class: 'stat-hint' }, 'The engine reported no data-quality issues.'),
     ],
     {
       flush: true,
       actions: [toggle],
-      foot: 'Issues are deduplicated by the engine, one per cluster. Turn on Show codes to see the engine’s raw code.',
+      foot: `${list.length} reported issue${list.length === 1 ? '' : 's'} grouped into ${groups.length || 0} type${groups.length === 1 ? '' : 's'}; each group names the channels affected. Turn on Show codes to see the engine’s raw code.`,
     }
   );
 }
@@ -144,8 +269,22 @@ function qualityScoreCard(report) {
 }
 
 async function renderQuality(root, signal) {
-  const report = await get('/quality', signal);
+  // The channel/issue labels come from the Matrix column tree and the endpoint
+  // display names, both already served by the engine; /quality alone carries
+  // only raw ids.  If the Overview already cached /matrix this session, reuse
+  // it instead of re-fetching; otherwise fetch both best-effort once so a cold
+  // deep link onto #/quality still names readers instead of printing raw ids.
+  const cachedMatrix = state.lastMatrix || null;
+  const cachedEndpoints = state.lastEndpoints || null;
+  const [report, matrix, endpoints] = await Promise.all([
+    get('/quality', signal),
+    cachedMatrix ? Promise.resolve(cachedMatrix) : get('/matrix', signal).catch(() => null),
+    cachedEndpoints ? Promise.resolve(cachedEndpoints) : get('/endpoints', signal).catch(() => null),
+  ]);
   if (signal.aborted) return;
+  state.lastMatrix = matrix || cachedMatrix;
+  state.lastEndpoints = endpoints || cachedEndpoints;
+  const maps = (matrix || endpoints) ? buildLabelMaps(matrix, endpoints) : null;
 
   root.append(
     el('div', { class: 'page-head' }, [
@@ -170,13 +309,14 @@ async function renderQuality(root, signal) {
 
   root.append(
     el('div', { class: 'grid cols-2' }, [
-      qualityIssuesCard(issues),
-      qualityChannelsCard(channels),
+      qualityIssuesCard(issues, undefined, maps),
+      qualityChannelsCard(channels, maps),
     ])
   );
 }
 
-function qualityChannelsCard(channels) {
+function qualityChannelsCard(channels, maps = null) {
+  const labelMaps = maps || (state.lastMatrix ? buildLabelMaps(state.lastMatrix, state.lastEndpoints || null) : null);
   const filter = state.qualityFilter;
   const visible = channels.filter(([, ch]) => {
     if (filter === 'all') return true;
@@ -202,12 +342,15 @@ function qualityChannelsCard(channels) {
     ]),
     el('div', { class: 'card-body flush' },
       visible.length
-        ? visible.map(([name, ch]) => qualityChannelRow(name, ch))
+        ? visible.map(([name, ch]) => qualityChannelRow(name, ch, labelMaps))
         : emptyState('No channels match', 'Change the filter to see the evaluated channels.')),
   ]);
 }
 
-function qualityChannelRow(name, ch) {
+function qualityChannelRow(name, ch, maps = null) {
+  const rawId = String(name ?? '');
+  const labelMaps = maps || (state.lastMatrix ? buildLabelMaps(state.lastMatrix, state.lastEndpoints || null) : null);
+  const human = _channelLookup(labelMaps)(rawId);
   const issues = ch.issues || [];
   const show = Boolean(state.qualityShowCodes);
   const value =
@@ -227,7 +370,8 @@ function qualityChannelRow(name, ch) {
     : null;
   return el('div', { class: 'qchannel' }, [
     el('div', { class: 'qc-head' }, [
-      el('span', { class: 'qc-name' }, name),
+      el('span', { class: 'qc-name' }, human),
+      human !== rawId ? el('span', { class: 'qc-raw' }, rawId) : null,
       statusBadge(ch.status),
       ch.domain ? badge(String(ch.domain), 'mute') : null,
       el('span', { class: 'spacer' }),
@@ -248,5 +392,6 @@ export {
   qualityChannelRow,
   humaniseIssue,
   issueCode,
-  issueParts
+  issueParts,
+  issueGroups
 };
