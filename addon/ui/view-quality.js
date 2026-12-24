@@ -139,7 +139,7 @@ function qualityScoreCard(report) {
       ]),
     ]),
     el('div', { class: 'card-foot' },
-      'Audits every configured reader, including readers with no sample in the window. The Overview score covers only channels measured this cycle.'),
+      'Audits every configured reader, including readers with no sample in the window. The Overview stat is the latest snapshot score; the channel audit here counts stale and missing readers.'),
   ]);
 }
 

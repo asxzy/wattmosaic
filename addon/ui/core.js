@@ -935,12 +935,10 @@ function updateOverviewLive(health, status, snapshot, devices) {
       if (parts.length) accounted = parts.reduce((a, v) => a + v, 0) / main;
     }
     // A null unknown_w is not zero: the engine has no unknown-load model yet.
-    // The "Unknown residual" stat shows the published residual in that case
-    // (matching overviewStats), never a bare dash.
+    // The stat stays an em dash with no unit (matching overviewStats); the
+    // measured residual is shown in the hero and reconciliation card.
     if (recon.unknown_w !== null && recon.unknown_w !== undefined) {
       unknownText = num(recon.unknown_w, 0);
-    } else if (recon.residual_w !== null && recon.residual_w !== undefined) {
-      unknownText = num(recon.residual_w, 0);
     } else {
       unknownText = '—';
     }
@@ -962,6 +960,10 @@ function updateOverviewLive(health, status, snapshot, devices) {
     set(0, main === null ? '—' : num(main, 0));
     set(1, accounted === null || accounted === undefined ? '—' : percent(accounted, 0));
     set(2, unknownText);
+    if (!legacy && (recon.unknown_w === null || recon.unknown_w === undefined)) {
+      const unit = statValues[2] && statValues[2].querySelector ? statValues[2].querySelector('.unit') : null;
+      if (unit) unit.textContent = '';
+    }
     set(3, label(health.status));
     // Quality on the overview is the snapshot's own system_quality score.
     // The legacy /status.quality fallback is only for a pre-4.x engine that

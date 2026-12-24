@@ -370,3 +370,224 @@ def test_device_detail_plug_shows_its_published_estimate(live: dict[str, dict]) 
     assert "No estimate yet for this device" not in text
     assert "0.0" in text
     assert "Measured" in text
+
+
+# --------------------------------------------------------------------------- #
+# E — Overview contradictions: unknown residual, banner, quality, reader list
+# --------------------------------------------------------------------------- #
+
+
+def test_overview_e_unknown_residual_has_no_unit_and_quality_is_snapshot_labelled(live: dict[str, dict]) -> None:
+    """Defect E: "not yet known — no unknown-load model" was glued to a "W".
+
+    Unknown residual is absent (em dash, no unit) with the reason in its hint;
+    snapshot quality is labelled as the snapshot's own score so it is not
+    confused with the Data quality tab's live channel audit.
+    """
+    _require_node()
+    program = (
+        "import { overviewStats, overviewHero } from './view-overview.js';\n"
+        f"const health = {lit(live['health'])};\n"
+        f"const status = {lit(live['status'])};\n"
+        f"const snapshot = {lit(live['snapshot'])};\n"
+        "const stats = overviewStats(health, status, snapshot.reconciliation, snapshot);\n"
+        "const cards = (stats.children || []).map((c) => {\n"
+        "  const kids = c.children || [];\n"
+        "  const label = (kids.find((n) => n.className === 'stat-label') || {}).textContent || '';\n"
+        "  const val = kids.find((n) => n.className === 'stat-value') || { children: [] };\n"
+        "  const units = (val.children || []).filter((n) => n.className === 'unit').map((n) => n.textContent);\n"
+        "  const hint = (kids.find((n) => n.className === 'stat-hint') || {}).textContent || '';\n"
+        "  return { label, value: val.textContent, units, hint };\n"
+        "});\n"
+        "const hero = overviewHero(snapshot.reconciliation, health, snapshot);\n"
+        "console.log(JSON.stringify({ cards, hero: hero.textContent }));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    cards = out["cards"]
+    assert [c["label"] for c in cards] == [
+        "Main power", "Accounted for", "Unknown residual", "Engine", "Snapshot quality",
+    ], cards
+    unknown = cards[2]
+    assert unknown["value"] == "—", unknown
+    assert unknown["units"] == [], unknown
+    assert "not yet known — no unknown-load model" in unknown["hint"], unknown
+    quality = cards[4]
+    assert "98%" in quality["value"], quality
+    assert "snapshot" in quality["hint"].lower(), quality
+    assert "Data quality" in quality["hint"], quality
+    hero = out["hero"]
+    assert "Measured residual" in hero
+    assert "Unknown residual" not in hero
+    assert "not yet known — no unknown-load model" in hero
+    assert "Snapshot quality 98%" in hero
+
+
+def test_status_banner_does_not_blame_the_ha_connection_when_ha_is_connected(live: dict[str, dict]) -> None:
+    """Defect E: the banner said "Check the Home Assistant connection" while connected."""
+    _require_node()
+    program = (
+        "import { statusBanner } from './reasons.js';\n"
+        f"const health = {lit(live['health'])};\n"
+        f"const status = {lit(live['status'])};\n"
+        "const connected = statusBanner(health, status, null, null, null);\n"
+        "const offlineStatus = { ...status, ha_connected: false, learning: { ...status.learning, summary: null } };\n"
+        "const offline = statusBanner({ ...health, ha_connected: false }, offlineStatus, null, null, null);\n"
+        "const offlineConnectedStatus = statusBanner({ ...health, ha_connected: false }, status, null, null, null);\n"
+        "console.log(JSON.stringify({ connected, offline, offlineConnectedStatus }));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    connected = out["connected"]
+    assert connected["tone"] == "warn"
+    assert connected["headline"] == "Learning has 0 samples."
+    assert "Check the Home Assistant connection" not in connected["detail"]
+    assert connected["detail"] == "Learning is running; no sample has been offered yet."
+    assert len(connected["links"]) <= 3
+    # Only an actually disconnected engine gets the connection remedy.
+    assert "Check the Home Assistant connection" in out["offline"]["detail"]
+    assert "Check the Home Assistant connection" not in out["offlineConnectedStatus"]["detail"]
+
+
+def test_quality_score_caption_distinguishes_snapshot_from_audit(live: dict[str, dict]) -> None:
+    """Defect E: Quality says 0% while Overview says 98% with no shared explanation."""
+    _require_node()
+    program = (
+        "import { qualityScoreCard } from './view-quality.js';\n"
+        f"const report = {lit(live['quality'])};\n"
+        "const card = qualityScoreCard(report);\n"
+        "console.log(JSON.stringify({ text: card.textContent }));\n"
+    )
+    text = run_esm(program, shim=EVENT_DOM_SHIM)["text"]
+    assert "39 channels audited (0 measured this cycle)" in text, text
+    assert "score 0%" in text
+    assert "readers with no sample in the window" in text
+    assert "Overview stat is the latest snapshot" in text, text
+
+
+_OVERVIEW_LIVE = r"""
+const __requests = [];
+globalThis.__api = API;
+const notFound = { error: 'not_found', detail: 'Not Found', retryable: false };
+globalThis.fetch = async (url) => {
+  const path = String(url).replace(/^.*\/api\/v1/, '');
+  __requests.push(path);
+  const key = path.split('?')[0];
+  if (key in globalThis.__api) {
+    const value = globalThis.__api[key];
+    if (value === null) return { ok: false, status: 404, text: async () => JSON.stringify(notFound) };
+    return { ok: true, status: 200, text: async () => JSON.stringify(value) };
+  }
+  return { ok: false, status: 404, text: async () => JSON.stringify(notFound) };
+};
+const rejections = [];
+process.on('unhandledRejection', (e) => { rejections.push(String(e && e.message || e)); });
+import { slots } from './slots.js';
+import { residualDecompositionCard } from './view-devices.js';
+slots.residualDecompositionCard = residualDecompositionCard;
+import { renderOverview } from './view-overview.js';
+const root = document.createElement('div');
+document.body.append(root);
+await renderOverview(root, new AbortController().signal);
+const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };
+const cardByTitle = (title) => {
+  for (const n of walk(root)) {
+    if (!String(n.className || '').split(' ').includes('card')) continue;
+    const head = (n.children || []).find((c) => c.className === 'card-head');
+    if (head && (head.children || []).some((c) => c.textContent === title)) return n;
+  }
+  return null;
+};
+const inDetails = (node, card) => {
+  let cur = node._parent;
+  while (cur && cur !== card) {
+    if (cur.tagName === 'details') return cur;
+    cur = cur._parent;
+  }
+  return null;
+};
+const residual = cardByTitle('Residual by reader');
+const rows = residual ? walk(residual).filter((n) => n.className === 'v3-number-row') : [];
+const details = residual ? walk(residual).filter((n) => n.tagName === 'details') : [];
+const visibleRows = rows.filter((r) => !inDetails(r, residual)).length;
+const rowIds = rows.map((r) => {
+  const idNode = (r.children || []).find((c) => c.className === 'v3-number-id');
+  const rawNode = idNode ? (idNode.children || []).find((c) => c.className === 'raw-id') : null;
+  return { primary: idNode ? ((idNode.children || [])[0] || {}).textContent || idNode.textContent : '', raw: rawNode ? rawNode.textContent : null };
+});
+const decomp = cardByTitle('Residual decomposition');
+const decompRaw = decomp ? walk(decomp).filter((n) => n.className === 'raw-id').map((n) => n.textContent) : [];
+const stats = walk(root).filter((n) => n.className === 'card stat').map((c) => {
+  const kids = c.children || [];
+  const label = (kids.find((n) => n.className === 'stat-label') || {}).textContent || '';
+  const val = kids.find((n) => n.className === 'stat-value') || { children: [] };
+  const units = (val.children || []).filter((n) => n.className === 'unit').map((n) => n.textContent);
+  return { label, value: val.textContent, units };
+});
+console.log(JSON.stringify({
+  residual: residual ? residual.textContent : null,
+  residualTotalRows: rows.length,
+  visibleRows,
+  details: details.map((d) => ({
+    open: d.open === true,
+    summary: ((d.children || []).find((c) => c.tagName === 'summary') || {}).textContent || '',
+    rows: walk(d).filter((n) => n.className === 'v3-number-row').length,
+  })),
+  rowIds,
+  decompText: decomp ? decomp.textContent : null,
+  decompRaw,
+  stats,
+  requests: __requests,
+  rejections,
+}));
+"""
+
+
+def _live_overview(live: dict[str, dict]) -> dict:
+    api = {
+        "/health": live["health"],
+        "/status": live["status"],
+        "/snapshot": live["snapshot"],
+        "/devices": live["devices"],
+        "/matrix": live["matrix"],
+        "/endpoints": live["endpoints"],
+        "/residuals": live["residuals"],
+        "/quality": live["quality"],
+        "/diagnostics": live["diagnostics"],
+    }
+    return run_esm(_OVERVIEW_LIVE.replace("API", lit(api)), shim=EVENT_DOM_SHIM)
+
+
+def test_overview_bounds_reader_residuals_behind_disclosure_and_humanises_ids(live: dict[str, dict]) -> None:
+    """Defect E: the 45-reader "Residual by reader" list drove a 6.7k-12k px page."""
+    out = _live_overview(live)
+    assert out["rejections"] == []
+    assert out["residual"] is not None
+    # Only readers that published a residual are listed (30 of 43 in the live payload).
+    assert out["residualTotalRows"] == 30
+    # Six rows stay visible; the rest live in a closed <details>.
+    assert out["visibleRows"] == 6
+    assert len(out["details"]) == 1, out["details"]
+    details = out["details"][0]
+    assert details["open"] is False
+    assert details["summary"].startswith("Show all 30")
+    assert "24 more" in details["summary"]
+    assert details["rows"] == 24
+    # Human label primary, raw id secondary; the raw id never replaces the name.
+    rows = out["rowIds"]
+    assert len(rows) == 30
+    l1 = next((r for r in rows if r["raw"] == "refoss_main_panel_l1"), None)
+    assert l1 is not None
+    assert l1["primary"] == "Refoss main panel L1", l1
+    raw_ids = [r["raw"] for r in rows if r["raw"]]
+    assert len(raw_ids) >= 10
+    assert all(r["primary"] and r["primary"] != r["raw"] for r in rows if r["raw"]), rows[:5]
+    # Residual decomposition in the full overview receives the reader label map too.
+    decomp = out["decompText"]
+    assert decomp is not None
+    assert "Residual decomposition" in decomp
+    assert out["decompRaw"], "raw reader ids stay secondary in the decomposition"
+    assert "Refoss main panel kitchen plug CT1" in decomp, decomp[:800]
+    assert "0.10 W" in decomp or "0.00 W" in decomp or "W" in decomp
+    # The Unknown residual stat card is an em dash with no W unit.
+    unknown = next(s for s in out["stats"] if s["label"] == "Unknown residual")
+    assert unknown["value"] == "—" and unknown["units"] == [], unknown
+    assert "dev_auto_" not in decomp

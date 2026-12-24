@@ -731,3 +731,179 @@ def test_device_detail_is_bounded_at_320px_and_scrolls_tables_internally() -> No
     assert "reason not reported" not in none["text"]
     assert "dev_auto_basement_bathroom_basement_bathroom_toilet_pot_lights" not in none["text"]
     assert none["h1"] == "Master Ensuite Bathroom Toilet Pot Lights", none["h1"]
+
+
+
+_OVERVIEW_PAGE_SCRIPT = r"""
+const { chromium } = require('playwright');
+const fs = require('fs');
+const [exe, payloadPath, ingress, width, height] = process.argv.slice(1);
+const bundle = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
+const html = bundle.html;
+const api = bundle.api;
+const modules = bundle.modules;
+(async () => {
+  const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: Number(width), height: Number(height) } });
+  const pageErrors = [];
+  page.on('pageerror', e => pageErrors.push(e.message));
+  await page.route('**/api/v1/**', route => {
+    const pathname = new URL(route.request().url()).pathname;
+    const key = pathname.slice(pathname.lastIndexOf('/api/v1') + '/api/v1'.length);
+    if (!(key in api) || api[key] === null) {
+      return route.fulfill({ status: 404, contentType: 'application/json',
+        body: JSON.stringify({ error: 'not_found', detail: 'Not Found', retryable: false }) });
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(api[key]) });
+  });
+  for (const [name, source] of Object.entries(modules)) {
+    await page.route('http://panel.test' + ingress + 'ui/' + name, route =>
+      route.fulfill({ status: 200, contentType: 'text/javascript', body: source }));
+  }
+  await page.route('http://panel.test' + ingress, route =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: html }));
+  await page.goto('http://panel.test' + ingress + '#/overview', { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(900);
+  const snap = () => page.evaluate(() => {
+    const card = [...document.querySelectorAll('#view section.card')]
+      .find((c) => (c.querySelector('.card-head h2') || {}).textContent === 'Residual by reader');
+    const rows = card ? [...card.querySelectorAll('.v3-number-row')] : [];
+    // A closed <details> keeps its content in the DOM (scrollHeight) but clips
+    // it from layout: a row counts as shown only when its box intersects the
+    // card's visible clip rect.
+    const details = card ? card.querySelector('details.more-rows') : null;
+    const clip = details ? details.getBoundingClientRect() : null;
+    const shown = (r) => {
+      const b = r.getBoundingClientRect();
+      if (b.height <= 0) return false;
+      if (!clip || !details.contains(r)) return true;
+      const limit = details.open ? clip.bottom : Math.min(clip.bottom, clip.top + clip.height);
+      return b.top < limit && b.bottom > clip.top;
+    };
+    const visible = rows.filter(shown).length;
+    const openRows = details && details.open
+      ? [...details.querySelectorAll('.v3-number-row')].filter(shown).length : 0;
+    const stats = [...document.querySelectorAll('#view .card.stat')].map((c) => {
+      const label = (c.querySelector('.stat-label') || {}).textContent || '';
+      const val = c.querySelector('.stat-value');
+      const units = val ? [...val.querySelectorAll('.unit')].map((u) => u.textContent) : [];
+      return { label, value: val ? val.textContent : '', units };
+    });
+    const decomp = [...document.querySelectorAll('#view section.card')]
+      .find((c) => (c.querySelector('.card-head h2') || {}).textContent === 'Residual decomposition');
+    return {
+      cardRows: rows.length,
+      visibleRows: visible,
+      openRows,
+      summary: details && details.querySelector('summary') ? details.querySelector('summary').textContent : '',
+      stats,
+      decompText: decomp ? decomp.textContent.slice(0, 1500) : '',
+      residualCardHeight: card ? Math.round(card.getBoundingClientRect().height) : null,
+      docOverflow: document.documentElement.scrollWidth > window.innerWidth,
+      height: document.documentElement.scrollHeight,
+    };
+  });
+  const before = await snap();
+  if (before.cardRows) {
+    await page.evaluate(() => {
+      const d = document.querySelector('#view section.card details.more-rows');
+      if (d) d.open = true;
+    });
+    await page.waitForTimeout(50);
+  }
+  const after = await snap();
+  const unknown = before.stats.find((s) => s.label === 'Unknown residual') || null;
+  console.log('__RESULT__' + JSON.stringify({
+    pageErrors,
+    cardRows: before.cardRows,
+    visibleRows: before.visibleRows,
+    openRows: before.openRows,
+    summary: before.summary,
+    unknownStat: unknown ? { value: unknown.value, units: unknown.units } : null,
+    decompText: before.decompText,
+    docOverflow: before.docOverflow,
+    height: before.height,
+    residualCardHeight: before.residualCardHeight,
+    afterOpen: { rows: after.cardRows, visibleRows: after.visibleRows },
+  }));
+  await browser.close();
+})().catch(e => { console.error('SCRIPT_FAIL', e); process.exit(2); });
+"""
+
+
+def _run_overview_page(api: dict, *, width: int, height: int = 844) -> dict:
+    import tempfile
+    node, playwright_dir, exe = _PW
+    index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+    css = (UI_DIR / "app.css").read_text(encoding="utf-8")
+    matrix_css = (UI_DIR / "matrix.css").read_text(encoding="utf-8")
+    ingress = "/api/hassio_ingress/fake-token/"
+    html = (
+        index_html.replace('<link rel="stylesheet" href="ui/app.css">', f"<style>{css}</style>")
+        .replace('<link rel="stylesheet" href="ui/matrix.css">', f"<style>{matrix_css}</style>")
+        .replace('<script type="module" src="ui/main.js"></script>',
+                 f'<script type="module" src="{ingress}ui/main.js"></script>')
+    )
+    modules = {p.name: p.read_text(encoding="utf-8") for p in UI_DIR.glob("*.js")}
+    with tempfile.TemporaryDirectory(prefix="wm-overview-") as tmp:
+        payload_path = Path(tmp) / "bundle.json"
+        payload_path.write_text(
+            json.dumps({"html": html, "api": api, "modules": modules}),
+            encoding="utf-8",
+        )
+        completed = subprocess.run(
+            [node, "-e", _OVERVIEW_PAGE_SCRIPT, exe, str(payload_path),
+             ingress, str(width), str(height)],
+            capture_output=True,
+            text=True,
+            env={"NODE_PATH": playwright_dir, "PATH": "/usr/bin:/bin:/usr/local/bin"},
+            timeout=60,
+        )
+    assert completed.returncode == 0, f"browser script failed: {completed.stderr}"
+    return json.loads(completed.stdout.split("__RESULT__", 1)[1].strip().splitlines()[0])
+
+
+def test_overview_reader_residuals_are_bounded_until_opened(live: dict[str, dict] | None = None) -> None:
+    """Defect E: the 43-row "Residual by reader" list drove a 6.7k–12k px page.
+
+    Only readers with a published residual render (30 on the live payload), six
+    inline, the remaining 24 behind a closed native disclosure; opening it shows
+    them.  On mobile the Overview stays inside the viewport width.
+    """
+    if _PW is None:
+        pytest.skip("Playwright / Chromium not available; browser e2e is optional")
+    live = _live_1224()
+    api = {
+        "/health": live["health"],
+        "/status": live["status"],
+        "/snapshot": live["snapshot"],
+        "/devices": live["devices"],
+        "/matrix": live["matrix"],
+        "/endpoints": live["endpoints"],
+        "/residuals": live["residuals"],
+        "/diagnostics": live["diagnostics"],
+        "/quality": live["quality"],
+    }
+    result = _run_overview_page(api, width=390)
+    assert not result["pageErrors"], result["pageErrors"]
+    assert result["docOverflow"] is False, result["wide"][:5]
+    assert result["cardRows"] == 30, result["cardRows"]
+    assert result["visibleRows"] == 6, result["visibleRows"]
+    assert result["openRows"] == 0, result["openRows"]
+    assert result["summary"].startswith("Show all 30"), result["summary"]
+    assert result["unknownStat"] == {"value": "—", "units": []}, result["unknownStat"]
+    # Opening the disclosure reveals the remaining rows.
+    assert result["afterOpen"]["rows"] == 30, result["afterOpen"]
+    assert result["afterOpen"]["visibleRows"] == 30, result["afterOpen"]
+    # The reader-residual card itself stays short (6 rows + a summary row),
+    # no longer the ~30-row list that drove the page height.
+    assert result["residualCardHeight"] < 900, result["residualCardHeight"]
+    assert result["height"] < 10000, result["height"]
+
+    # The desktop height stays bounded too and the decomposition names readers.
+    desktop = _run_overview_page(api, width=1440)
+    assert not desktop["pageErrors"], desktop["pageErrors"]
+    assert desktop["docOverflow"] is False
+    assert desktop["cardRows"] == 30
+    assert desktop["residualCardHeight"] < 900, desktop["residualCardHeight"]
+    assert "Refoss main panel kitchen plug CT1" in desktop["decompText"], desktop["decompText"][:400]

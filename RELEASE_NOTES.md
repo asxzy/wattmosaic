@@ -33,6 +33,18 @@ Quality issue rows. Panel-only fixes, no contract or API change.
   "reason not reported"; duplicate names (`Plug` ×3, `Soffit South` ×2) are
   disambiguated with a short-id suffix; and the raw id is no longer printed on
   the card (it stays in the link target and filter).
+- **E — Overview no longer contradicts itself** (`view-overview.js`,
+  `reasons.js`, `view-quality.js`, `core.js`, `app.css`). With no
+  unknown-load model the Unknown residual stat is an em dash with no `W` unit
+  and the reason in its hint, while the measured residual has its own row and
+  stays in the hero; the snapshot quality stat is labelled "Snapshot quality"
+  and the Data quality card explains that its channel audit counts stale and
+  missing readers; the 0-samples banner only tells you to check the Home
+  Assistant connection when the engine reports HA disconnected, and otherwise
+  says learning is running with no sample offered yet; "Residual by reader"
+  lists only readers that published a residual, six inline with the rest
+  behind a closed disclosure, and the decomposition receives the reader label
+  map.
 
 
 ## Unreleased — derived-table retention no longer blocks `/health` or the HA heartbeat

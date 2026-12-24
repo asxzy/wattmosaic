@@ -177,10 +177,17 @@ function statusBanner(health, status, snapshot, quality, diagnostics) {
   const ingestedRaw = _obj(_obj(h)?.details)?.samples_ingested;
   const ingested = ingestedRaw !== undefined && ingestedRaw !== null ? Number(ingestedRaw) : null;
   if ((samplesSeen !== null && samplesSeen === 0) || (ingested !== null && ingested === 0)) {
+    // Do not blame the Home Assistant connection when the engine itself
+    // reports it is connected (health.ha_connected / status.ha_connected).
+    // The honest detail is the engine's own "no sample offered yet" state.
+    const haConnected = _obj(h)?.ha_connected === true || _obj(st)?.ha_connected === true
+      || String(_obj(h)?.ha_state || '').toLowerCase() === 'connected';
     return {
       tone: 'warn',
       headline: 'Learning has 0 samples.',
-      detail: 'Check the Home Assistant connection and wait for readers to report.',
+      detail: haConnected
+        ? 'Learning is running; no sample has been offered yet.'
+        : 'Check the Home Assistant connection and wait for readers to report.',
       links: _links('diagnostics', 'devices', 'debug'),
     };
   }
