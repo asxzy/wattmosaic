@@ -10,6 +10,14 @@ from __future__ import annotations
 
 DOMAIN = "wattmosaic"
 NAME = "WattMosaic"
+#: Device-registry name for the integration's engine (hub) device.
+#:
+#: Deliberately distinct from the App's own device ("WattMosaic Engine", the
+#: Supervisor App/Add-on).  When both devices carried the same name Home
+#: Assistant disambiguated the colliding entity ids with a ``_2`` suffix
+#: (``sensor.wattmosaic_engine_total_incoming_power_2`` for all 14 globals).
+#: Kept here so ``hub_device.py`` and both platforms agree on the one name.
+HUB_DEVICE_NAME = f"{NAME} Integration"
 MANUFACTURER = "WattMosaic"
 VERSION = "0.3.0-dev.10"
 

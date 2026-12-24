@@ -217,9 +217,15 @@ Changing options triggers a clean config-entry reload.
 
 ## 3. Entities
 
-Entities exist in two groups. All per-device entities belong to a device named
-after the engine device; all entities hang off a **WattMosaic Engine** device
-(via-device), so the device registry stays tidy.
+Entities exist in two groups. Per-device entities belong to a device named
+after the engine device, and the whole-home entities hang off the integration's
+hub device, **WattMosaic Integration** (via-device), so the device registry
+stays tidy. The hub name is deliberately distinct from **WattMosaic Engine**,
+the name of the Supervisor App/Add-on device: when the two devices shared a
+name, Home Assistant appended `_2` to every colliding whole-home entity id
+(e.g. `sensor.wattmosaic_engine_total_incoming_power_2`). The hub identifier is
+unchanged, so existing installations keep their entities and only the hub's
+display name is updated on the next reload.
 
 ### 3.1 Per device
 

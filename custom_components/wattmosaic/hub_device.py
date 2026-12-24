@@ -33,7 +33,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 
-from .const import DOMAIN, MANUFACTURER, NAME, VERSION
+from .const import DOMAIN, HUB_DEVICE_NAME, MANUFACTURER, VERSION
 from .entity_values import via_device_kwargs
 
 
@@ -73,7 +73,7 @@ def async_create_engine_device(
     device = registry.async_get_or_create(
         config_entry_id=entry.entry_id,
         identifiers={engine_identifier(entry)},
-        name=f"{NAME} Engine",
+        name=HUB_DEVICE_NAME,
         manufacturer=MANUFACTURER,
         model="Local inference engine",
         sw_version=health.get("engine_version", VERSION),

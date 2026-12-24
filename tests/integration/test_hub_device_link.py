@@ -169,3 +169,39 @@ class TestHubRegistrationOrder:
     def test_hub_id_is_stored_for_the_platforms_to_read(self) -> None:
         source = (PACKAGE_DIR / "__init__.py").read_text()
         assert '"engine_device_id"' in source
+
+
+class TestHubDeviceName:
+    """The integration hub must not collide with the App's own device name.
+
+    Live defect: the integration's hub device and the Supervisor App device
+    (the ``wattmosaic_engine`` App, model "Home Assistant App") were both named
+    "WattMosaic Engine", so Home Assistant appended ``_2`` to all 14 global
+    entity ids (``sensor.wattmosaic_engine_total_incoming_power_2``).  The hub
+    name must therefore be distinct and agreed across every place that builds
+    the hub's ``DeviceInfo``.
+    """
+
+    def test_hub_name_is_distinct_from_the_app_name(self) -> None:
+        const = importlib.import_module(f"{PACKAGE_NAME}.const")
+        assert const.HUB_DEVICE_NAME != f"{const.NAME} Engine"
+        assert const.HUB_DEVICE_NAME != "WattMosaic Engine"
+        assert const.NAME in const.HUB_DEVICE_NAME
+        assert const.HUB_DEVICE_NAME == "WattMosaic Integration"
+
+    def test_every_hub_device_info_uses_the_shared_name(self) -> None:
+        for name in ("hub_device.py", "sensor.py", "binary_sensor.py"):
+            source = (PACKAGE_DIR / name).read_text(encoding="utf-8")
+            assert "HUB_DEVICE_NAME" in source, name
+            assert 'name=f"{NAME} Engine"' not in source, name
+            assert 'name="WattMosaic Engine"' not in source, name
+
+    def test_hub_identifier_is_unchanged(self) -> None:
+        # The existing registry device keeps its identity; only its display
+        # name changes on re-registration -- entity ids/unique_ids stay put.
+        source = (PACKAGE_DIR / "hub_device.py").read_text(encoding="utf-8")
+        assert 'return (DOMAIN, f"engine_{entry.entry_id}")' in source
+        for name in ("sensor.py", "binary_sensor.py"):
+            assert 'identifiers={(DOMAIN, f"engine_{entry.entry_id}")}' in (
+                PACKAGE_DIR / name
+            ).read_text(encoding="utf-8"), name

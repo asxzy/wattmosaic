@@ -24,6 +24,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
     DOMAIN,
+    HUB_DEVICE_NAME,
     MANUFACTURER,
     NAME,
     VERSION,
@@ -151,7 +152,7 @@ class _WattMosaicBase(CoordinatorEntity[WattMosaicCoordinator], SensorEntity):
         self._entry = entry
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, f"engine_{entry.entry_id}")},
-            name=f"{NAME} Engine",
+            name=HUB_DEVICE_NAME,
             manufacturer=MANUFACTURER,
             model="Local inference engine",
             sw_version=coordinator.data.health.get("engine_version", VERSION)

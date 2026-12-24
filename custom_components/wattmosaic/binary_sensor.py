@@ -19,7 +19,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, MANUFACTURER, NAME, VERSION
+from .const import DOMAIN, HUB_DEVICE_NAME, MANUFACTURER, VERSION
 from .coordinator import WattMosaicCoordinator
 from .entity_defs import DEVICE_BINARY_SENSORS, GLOBAL_BINARY_SENSORS
 from .entity_values import device_values, global_values
@@ -87,7 +87,7 @@ class _Base(CoordinatorEntity[WattMosaicCoordinator], BinarySensorEntity):
         self._entry = entry
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, f"engine_{entry.entry_id}")},
-            name=f"{NAME} Engine",
+            name=HUB_DEVICE_NAME,
             manufacturer=MANUFACTURER,
             model="Local inference engine",
             sw_version=coordinator.data.health.get("engine_version", VERSION)
