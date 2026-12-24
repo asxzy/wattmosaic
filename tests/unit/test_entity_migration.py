@@ -16,6 +16,7 @@ import importlib.util
 import sys
 import types
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -119,3 +120,128 @@ def test_two_stale_entities_cannot_be_renamed_onto_one_target():
 )
 def test_real_world_ids(old, new):
     assert planned_renames([_entry(old)]) == [(old, new)]
+
+
+# --------------------------------------------------------------------------- #
+# P1-3: existing registry entries get the diagnostic category filled in
+# --------------------------------------------------------------------------- #
+
+
+ENTRY = "0123456789ABCDEFGHIJKLMNOPQRSTUV"
+
+
+def _registry_row(
+    entity_id: str,
+    unique_id: str,
+    category: Any = None,
+) -> dict[str, Any]:
+    return {
+        "entity_id": entity_id,
+        "unique_id": unique_id,
+        "entity_category": category,
+    }
+
+
+class TestPlannedCategoryUpdates:
+    def test_planned_category_updates_is_pure(self) -> None:
+        migration = importlib.import_module(f"{PACKAGE_NAME}.entity_migration")
+        assert migration.planned_category_updates(
+            [_registry_row("sensor.x_confidence", f"{ENTRY}_dev_auto_9c1f00aa_confidence")],
+            entry_id=ENTRY,
+        ) == [("sensor.x_confidence", "diagnostic")]
+
+    def test_fills_unset_diagnostic_device_sensors(self) -> None:
+        migration = importlib.import_module(f"{PACKAGE_NAME}.entity_migration")
+        rows = [
+            _registry_row(
+                "sensor.office_lights_measurement_source",
+                f"{ENTRY}_dev_auto_office_office_main_lights_source",
+            ),
+            _registry_row(
+                "sensor.office_lights_confidence",
+                f"{ENTRY}_dev_auto_office_office_main_lights_confidence",
+            ),
+            _registry_row(
+                "sensor.office_lights_identifiability",
+                f"{ENTRY}_dev_auto_office_office_main_lights_identifiability",
+            ),
+        ]
+        updates = migration.planned_category_updates(rows, entry_id=ENTRY)
+        assert [entity for entity, _ in updates] == [
+            "sensor.office_lights_measurement_source",
+            "sensor.office_lights_confidence",
+            "sensor.office_lights_identifiability",
+        ]
+        assert all(category == "diagnostic" for _, category in updates)
+
+    def test_never_touches_primary_entities(self) -> None:
+        migration = importlib.import_module(f"{PACKAGE_NAME}.entity_migration")
+        rows = [
+            _registry_row("sensor.power", f"{ENTRY}_dev_auto_9c1f00aa_power"),
+            _registry_row("sensor.energy", f"{ENTRY}_dev_auto_9c1f00aa_energy"),
+            _registry_row("binary_sensor.running", f"{ENTRY}_dev_auto_9c1f00aa_running"),
+            _registry_row("sensor.total_power", f"{ENTRY}_global_total_power"),
+            _registry_row("binary_sensor.reachable", f"{ENTRY}_global_engine_reachable"),
+            _registry_row("sensor.group_power", f"{ENTRY}_group_group-1_power"),
+        ]
+        assert migration.planned_category_updates(rows, entry_id=ENTRY) == []
+
+    def test_already_diagnostic_entries_are_not_rewritten(self) -> None:
+        migration = importlib.import_module(f"{PACKAGE_NAME}.entity_migration")
+        rows = [
+            _registry_row(
+                "sensor.power_confidence",
+                f"{ENTRY}_pd_from_ha_2b1a_confidence",
+                category="diagnostic",
+            )
+        ]
+        assert migration.planned_category_updates(rows, entry_id=ENTRY) == []
+
+    def test_user_chosen_categories_are_respected(self) -> None:
+        migration = importlib.import_module(f"{PACKAGE_NAME}.entity_migration")
+        rows = [
+            _registry_row(
+                "sensor.power_confidence",
+                f"{ENTRY}_pd_from_ha_2b1a_confidence",
+                category="config",
+            )
+        ]
+        assert migration.planned_category_updates(rows, entry_id=ENTRY) == []
+
+    def test_other_config_entries_and_other_integrations_are_ignored(self) -> None:
+        migration = importlib.import_module(f"{PACKAGE_NAME}.entity_migration")
+        other = "01HXSYNTHETICENTRYID0000000"
+        rows = [
+            _registry_row("sensor.other", f"{other}_dev_auto_9c1f00aa_confidence"),
+            _registry_row("sensor.foreign", "some_other_integration_unique_id_confidence"),
+            _registry_row("sensor.wattmosaic_engine_version", "hassio_version"),
+        ]
+        assert migration.planned_category_updates(rows, entry_id=ENTRY) == []
+
+    def test_malformed_rows_never_raise(self) -> None:
+        migration = importlib.import_module(f"{PACKAGE_NAME}.entity_migration")
+        rows: list[Any] = [
+            None,
+            "x",
+            {},
+            {"entity_id": "sensor.a", "unique_id": None},
+            {"entity_id": None, "unique_id": f"{ENTRY}_x_confidence"},
+            {"entity_id": "", "unique_id": f"{ENTRY}_x_confidence"},
+        ]
+        assert migration.planned_category_updates(rows, entry_id=ENTRY) == []
+
+    def test_setup_reconciles_categories_before_forwarding_platforms(self) -> None:
+        source = (PACKAGE_DIR / "__init__.py").read_text(encoding="utf-8")
+        reconcile_at = source.index("await async_reconcile_entity_categories(hass, entry)")
+        forward_at = source.index("async_forward_entry_setups(entry, PLATFORMS)")
+        assert reconcile_at < forward_at
+
+    def test_reconcile_writes_only_entity_category(self) -> None:
+        source = (PACKAGE_DIR / "entity_migration.py").read_text(encoding="utf-8")
+        start = source.index("async def async_reconcile_entity_categories")
+        end = source.index("async def async_migrate_entity_ids", start)
+        body = source[start:end]
+        assert "async_update_entity(" in body
+        assert "entity_category=EntityCategory(category)" in body
+        assert "new_entity_id" not in body
+        assert "unique_id=" not in body

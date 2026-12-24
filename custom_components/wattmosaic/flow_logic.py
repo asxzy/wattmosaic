@@ -946,6 +946,84 @@ def readable_device_name(device_id: str) -> str:
     return f"Load {short}" if short else "Load"
 
 
+def matrix_device_labels(payload: Any) -> dict[str, str]:
+    """Human device labels from a ``GET /matrix`` payload, keyed by row id.
+
+    ``GET /matrix`` carries a row per engine device (``kind == "device"``) with
+    the label the engine shows in its own matrix.  That label is a better
+    fallback than a raw uuid-shaped id (the plural ``/devices`` payload does not
+    always include a ``display_name``), and it lets a snapshot device that is
+    absent from ``/devices`` still get a human name.
+
+    Only non-empty string labels for device rows are returned; malformed rows,
+    other kinds (readers, residuals, summary), and non-mapping payloads are
+    ignored rather than raising.  A duplicated row id keeps the first label.
+    """
+    if not isinstance(payload, Mapping):
+        return {}
+    rows = payload.get("rows")
+    if not isinstance(rows, list):
+        return {}
+    labels: dict[str, str] = {}
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        if str(row.get("kind") or "").strip().lower() != "device":
+            continue
+        row_id = row.get("row_id") or row.get("node_id")
+        if not isinstance(row_id, str) or not row_id.strip():
+            continue
+        label = row.get("label")
+        if not isinstance(label, str) or not label.strip():
+            continue
+        key = row_id.strip()
+        if key not in labels:
+            labels[key] = label.strip()
+    return labels
+
+
+def merge_device_metadata(
+    devices: Mapping[str, Mapping[str, Any]],
+    matrix_labels: Mapping[str, str],
+) -> dict[str, dict[str, Any]]:
+    """Combine ``/devices`` metadata with fallback labels from ``/matrix``.
+
+    The engine's ``/devices`` payload is authoritative for a device it names;
+    the matrix label fills in a device that has no explicit name (the
+    normaliser falls back to the readable id when no label is present) and adds
+    a metadata row for a device the matrix knows but ``/devices`` omitted.
+    Inputs are not mutated.  Never invents a name: an absent or non-string
+    label leaves the existing metadata untouched.
+    """
+    merged: dict[str, dict[str, Any]] = {
+        str(device_id): dict(meta)
+        for device_id, meta in devices.items()
+        if isinstance(meta, Mapping)
+    }
+    for device_id, label in matrix_labels.items():
+        if not isinstance(device_id, str) or not device_id:
+            continue
+        if not isinstance(label, str) or not label.strip():
+            continue
+        meta = merged.get(device_id)
+        if meta is None:
+            merged[device_id] = {
+                "device_id": device_id,
+                "name": label.strip(),
+                "has_power": False,
+            }
+            continue
+        name = meta.get("name")
+        if (
+            not isinstance(name, str)
+            or not name.strip()
+            or name == device_id
+            or name == readable_device_name(device_id)
+        ):
+            meta["name"] = label.strip()
+    return merged
+
+
 def normalise_device_list(payload: Any) -> list[dict[str, Any]]:
     """Normalise ``GET /devices`` into ``[{device_id, name, has_power}]``.
 
@@ -1007,7 +1085,15 @@ def normalise_device_list(payload: Any) -> list[dict[str, Any]]:
                 device_id = item.get("device_id") or item.get("id")
                 if not isinstance(device_id, str) or not device_id.strip():
                     continue
-                name = item.get("name") or item.get("friendly_name") or device_id
+                label = next(
+                    (
+                        value
+                        for value in (item.get("name"), item.get("friendly_name"))
+                        if isinstance(value, str) and value.strip()
+                    ),
+                    None,
+                )
+                name = label.strip() if label else readable_device_name(device_id)
                 has_power = bool(
                     item.get("has_power") or item.get("power_w") is not None
                 )

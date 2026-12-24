@@ -19,10 +19,11 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, MANUFACTURER, NAME, VERSION
+from .const import DOMAIN, HUB_DEVICE_NAME, MANUFACTURER, VERSION
 from .coordinator import WattMosaicCoordinator
 from .entity_defs import DEVICE_BINARY_SENSORS, GLOBAL_BINARY_SENSORS
 from .entity_values import device_values, global_values
+from .flow_logic import readable_device_name
 from .hub_device import via_device_for_entry
 from .util import utcnow
 
@@ -86,7 +87,7 @@ class _Base(CoordinatorEntity[WattMosaicCoordinator], BinarySensorEntity):
         self._entry = entry
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, f"engine_{entry.entry_id}")},
-            name=f"{NAME} Engine",
+            name=HUB_DEVICE_NAME,
             manufacturer=MANUFACTURER,
             model="Local inference engine",
             sw_version=coordinator.data.health.get("engine_version", VERSION)
@@ -94,6 +95,26 @@ class _Base(CoordinatorEntity[WattMosaicCoordinator], BinarySensorEntity):
             else VERSION,
             configuration_url=coordinator.client.base_url,
         )
+
+    def _unavailable_reason(self) -> str | None:
+        """Short reason this entity is unavailable; overridden per entity kind."""
+        return None
+
+    @property
+    def capability_attributes(self) -> dict[str, Any] | None:
+        """Attributes Home Assistant keeps while the entity is unavailable.
+
+        ``Entity.__async_calculate_state`` drops ``extra_state_attributes`` for
+        an unavailable entity but always merges ``capability_attributes`` (and
+        stores them in the registry for restored states).  The reason must
+        therefore live here too, merged with ``super().capability_attributes``.
+        """
+        capabilities = dict(super().capability_attributes or {})
+        if not self.available:
+            reason = self._unavailable_reason()
+            if reason:
+                capabilities["unavailable_reason"] = reason
+        return capabilities or None
 
 
 class WattMosaicGlobalBinarySensor(_Base):
@@ -186,7 +207,7 @@ class WattMosaicDeviceBinarySensor(_Base):
         self._attr_device_class = _DEVICE_CLASS_MAP.get(definition.get("device_class") or "")
         self._attr_entity_category = _ENTITY_CATEGORY_MAP.get(definition.get("entity_category") or "")
         self._attr_icon = definition.get("icon")
-        name = coordinator.device_names.get(device_id) or device_id
+        name = coordinator.device_names.get(device_id) or readable_device_name(device_id)
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, f"{entry.entry_id}_{device_id}")},
             name=name,
@@ -206,6 +227,10 @@ class WattMosaicDeviceBinarySensor(_Base):
     @property
     def available(self) -> bool:
         return bool(self._values().get("running_available"))
+
+    def _unavailable_reason(self) -> str | None:
+        values = self._values()
+        return values.get("unavailable_reason") or "reason not reported"
 
     @property
     def is_on(self) -> bool | None:

@@ -37,7 +37,7 @@ from .const import (
     SERVICES,
 )
 from .coordinator import WattMosaicCoordinator
-from .entity_migration import async_migrate_entity_ids
+from .entity_migration import async_migrate_entity_ids, async_reconcile_entity_categories
 from .flow_logic import placement_request_parameters
 from .hub_device import async_create_engine_device
 from .service_logic import (
@@ -234,6 +234,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # explicitly so the recorder migrates its long-term statistics; without this
     # a second entity would be created and the old series would be orphaned.
     await async_migrate_entity_ids(hass, entry, domain="sensor")
+
+    # P1-3 follow-up: entity_category is applied when an entity is first
+    # registered; an existing entry (including one whose device has no estimate
+    # yet and is therefore never re-added) kept its old category.  Fill in the
+    # diagnostic category for the provenance sensors that are still unset.
+    # Only entity_category is written: ids and unique_ids are untouched.
+    await async_reconcile_entity_categories(hass, entry)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))

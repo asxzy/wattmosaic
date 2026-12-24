@@ -1052,6 +1052,76 @@ class TestStaleness:
         assert values["unmonitored_power"] is None
         assert values["meter_disagreement_power"] is None
 
+    def test_a_negative_unknown_residual_never_reaches_a_power_entity(self) -> None:
+        """Live defect: HA showed "Unknown / unattributed power: -214.38 W".
+
+        An unknown/unattributed load is a magnitude (>= 0 W).  A signed tiny
+        negative residual (e.g. solver noise, or nested-scope over-attribution)
+        is not a publishable load: HB §18 says an absent quantity is ``None``,
+        never a negative value and never a fabricated 0 W.
+        """
+        snapshot = _global_snapshot(
+            {
+                "timestamp": NOW.isoformat(),
+                "reconciliation": {
+                    "main_power_w": 1826.92,
+                    "quality_status": "good",
+                    "unknown_residual_w": -214.38,
+                },
+            }
+        )
+        assert snapshot["reconciliation"]["unknown_residual_w"] is None
+        values = entity_values.global_values(
+            snapshot, {}, engine_available=True, now=NOW, stale_after=120
+        )
+        assert values["unknown_power"] is None
+
+    def test_v3_snapshot_drops_a_negative_unknown_w(self) -> None:
+        snapshot = util.coerce_v3_snapshot(
+            _v3_snapshot(
+                reconciliation={"main_w": 1826.92, "identified_w": 0.0, "group_w": 0.0, "unknown_w": -214.38}
+            )
+        )
+        assert snapshot["reconciliation"]["unknown_residual_w"] is None
+        values = entity_values.global_values(
+            snapshot, {}, engine_available=True, now=NOW, stale_after=120
+        )
+        assert values["unknown_power"] is None
+
+    def test_unknown_power_zero_is_still_published(self) -> None:
+        """Only *negative* unknown values are absent; a measured 0 W means 0 W."""
+        snapshot = _global_snapshot(
+            {
+                "timestamp": NOW.isoformat(),
+                "reconciliation": {
+                    "main_power_w": 100.0,
+                    "quality_status": "good",
+                    "unknown_residual_w": 0.0,
+                },
+            }
+        )
+        values = entity_values.global_values(
+            snapshot, {}, engine_available=True, now=NOW, stale_after=120
+        )
+        assert values["unknown_power"] == 0.0
+
+    def test_global_values_guards_a_negative_unknown_power_even_uncoerced(self) -> None:
+        """Defence in depth: a caller passing a raw snapshot cannot publish -W."""
+        snapshot = {
+            "timestamp": NOW,
+            "reconciliation": {
+                "present": True,
+                "main_power_w": 1826.92,
+                "unknown_residual_w": -214.38,
+                "quality_status": "good",
+            },
+        }
+        values = entity_values.global_values(
+            snapshot, {}, engine_available=True, now=NOW, stale_after=120
+        )
+        assert values["unknown_power"] is None
+        assert values["total_power"] == 1826.92
+
 
 # --------------------------------------------------------------------------- #
 # Flags read back from stored options
@@ -3640,6 +3710,107 @@ class TestP1DiagnosticCategories:
             index = source.index(marker)
             window = source[max(0, index - 260):index]
             assert "if not self.available:" in window, name
+
+    def test_capability_attributes_carry_the_reason_while_unavailable(self) -> None:
+        """HA drops extra_state_attributes when unavailable; capabilities stay.
+
+        ``Entity.__async_calculate_state`` merges ``extra_state_attributes``
+        only when the entity is available, but always merges
+        ``capability_attributes`` (and stores them in the registry for restored
+        unavailable states).  The unavailable reason must therefore be exposed
+        as a capability attribute too, merged over the platform's own
+        capabilities instead of replacing them.
+        """
+        import ast
+
+        for name in ("sensor", "binary_sensor"):
+            source = (PACKAGE_DIR / f"{name}.py").read_text(encoding="utf-8")
+            tree = ast.parse(source)
+            base = next(
+                node for node in tree.body
+                if isinstance(node, ast.ClassDef)
+                and node.name in ("_WattMosaicBase", "_Base")
+            )
+            method = next(
+                node for node in base.body
+                if isinstance(node, ast.FunctionDef)
+                and node.name == "capability_attributes"
+            )
+            assert any(
+                isinstance(decorator, ast.Name) and decorator.id == "property"
+                for decorator in method.decorator_list
+            ), name
+            body_text = ast.unparse(method)
+            assert "super().capability_attributes" in body_text, name
+            assert "if not self.available:" in body_text, name
+            assert "capabilities['unavailable_reason']" in body_text, name
+
+    def test_unavailable_reason_helpers_cover_every_entity_kind(self) -> None:
+        import ast
+
+        sensor_tree = ast.parse((PACKAGE_DIR / "sensor.py").read_text(encoding="utf-8"))
+        binary_tree = ast.parse((PACKAGE_DIR / "binary_sensor.py").read_text(encoding="utf-8"))
+        for tree, classes in (
+            (sensor_tree, ("WattMosaicGlobalSensor", "WattMosaicDeviceSensor", "WattMosaicGroupSensor")),
+            (binary_tree, ("WattMosaicDeviceBinarySensor",)),
+        ):
+            for cls_name in classes:
+                cls = next(
+                    node for node in tree.body
+                    if isinstance(node, ast.ClassDef) and node.name == cls_name
+                )
+                assert any(
+                    isinstance(node, ast.FunctionDef) and node.name == "_unavailable_reason"
+                    for node in cls.body
+                ), cls_name
+
+    def test_global_and_group_reasons_are_honest(self) -> None:
+        # Engine down: both say why without inventing another cause.
+        values = entity_values.global_values(
+            None, None, engine_available=False, now=NOW, stale_after=120
+        )
+        assert values["unavailable_reason"] == "engine unreachable"
+        assert values["reconciliation_unavailable_reason"] == "engine unreachable"
+        # Stale snapshot: the snapshot is why current values are unavailable.
+        stale = _global_snapshot(
+            {
+                "timestamp": (NOW - timedelta(seconds=400)).isoformat(),
+                "reconciliation": {"main_power_w": 5000.0, "quality_status": "good"},
+            }
+        )
+        values = entity_values.global_values(
+            stale, {"status": "ok"}, engine_available=True, now=NOW, stale_after=120
+        )
+        assert values["available"] is False
+        assert values["unavailable_reason"] == "snapshot stale (no recent poll)"
+        # No reconciliation reported: say so, never "reason not reported" for it.
+        fresh = _global_snapshot({"timestamp": NOW.isoformat()})
+        values = entity_values.global_values(
+            fresh, {"status": "ok"}, engine_available=True, now=NOW, stale_after=120
+        )
+        assert values["available"] is True
+        assert values["reconciliation_available"] is False
+        assert values["reconciliation_unavailable_reason"] == "reconciliation not reported"
+        # Stale reconciliation quality names the quality.
+        stale_quality = _global_snapshot(
+            {
+                "timestamp": NOW.isoformat(),
+                "reconciliation": {"main_power_w": 1.0, "quality_status": "stale"},
+            }
+        )
+        values = entity_values.global_values(
+            stale_quality, {}, engine_available=True, now=NOW, stale_after=120
+        )
+        assert values["reconciliation_unavailable_reason"] == "reconciliation data is stale"
+        # Group reasons: reachability, retained disappearance, nothing reported.
+        assert entity_values.group_unavailable_reason(
+            {"available": True}, engine_available=False
+        ) == "engine unreachable"
+        assert entity_values.group_unavailable_reason(
+            {"group_id": "g1", "available": False, "point_w": None}, engine_available=True
+        ) == "group has no current estimate (retained)"
+        assert entity_values.group_unavailable_reason(None, engine_available=True) == "group not reported"
+        assert "group_unavailable_reason" in entity_values.__all__
 
     def test_golden_unique_ids_are_unchanged(self) -> None:
         sensor = (PACKAGE_DIR / "sensor.py").read_text(encoding="utf-8")

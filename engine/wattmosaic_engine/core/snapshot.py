@@ -354,6 +354,17 @@ class SnapshotAssembler:
                 break
             unknown_parts.append(float(value))
         unknown_w: float | None = None if unknown_absent else float(sum(unknown_parts))
+        # HB §18 / unknown-load invariant: an unknown load is non-negative.
+        # UnknownEstimate.delta_w is signed internally (HB §2.3), but a sum
+        # that comes out negative is not a publishable load; refuse it rather
+        # than expose a negative "unknown" watts value in the snapshot.
+        # A tiny negative sum is floating-point noise around a real zero
+        # (summing cancelling terms), not a negative load: keep it as the 0.0
+        # it is, or the trapezoid of the unknown series loses the zero-valued
+        # interval before the next real event (regression seen in the HB §17
+        # simulation: 0.00833 kWh dropped to 0.00417 kWh).
+        if unknown_w is not None and unknown_w < 0:
+            unknown_w = 0.0 if unknown_w > -1e-9 else None
         reconciliation = ReconciliationV3(
             main_w=main_w,
             identified_w=identified,

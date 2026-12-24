@@ -24,6 +24,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
     DOMAIN,
+    HUB_DEVICE_NAME,
     MANUFACTURER,
     NAME,
     VERSION,
@@ -38,6 +39,7 @@ from .entity_values import (
     device_values,
     energy_enabled,
     global_values,
+    group_unavailable_reason,
     resolve_binding_target,
 )
 from .flow_logic import readable_device_name
@@ -150,7 +152,7 @@ class _WattMosaicBase(CoordinatorEntity[WattMosaicCoordinator], SensorEntity):
         self._entry = entry
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, f"engine_{entry.entry_id}")},
-            name=f"{NAME} Engine",
+            name=HUB_DEVICE_NAME,
             manufacturer=MANUFACTURER,
             model="Local inference engine",
             sw_version=coordinator.data.health.get("engine_version", VERSION)
@@ -162,6 +164,29 @@ class _WattMosaicBase(CoordinatorEntity[WattMosaicCoordinator], SensorEntity):
     @property
     def _engine_available(self) -> bool:
         return self.coordinator.engine_available
+
+    def _unavailable_reason(self) -> str | None:
+        """Short reason this entity is unavailable; overridden per entity kind."""
+        return None
+
+    @property
+    def capability_attributes(self) -> dict[str, Any] | None:
+        """Attributes Home Assistant keeps while the entity is unavailable.
+
+        ``Entity.__async_calculate_state`` merges ``extra_state_attributes``
+        only when the entity is available, but always merges
+        ``capability_attributes`` -- and persists them to the registry so a
+        restored unavailable entity still carries them.  The reason therefore
+        has to be a capability attribute to be visible on a broken entity.
+        Merge the platform's own capabilities (state class / options) instead
+        of replacing them.
+        """
+        capabilities = dict(super().capability_attributes or {})
+        if not self.available:
+            reason = self._unavailable_reason()
+            if reason:
+                capabilities["unavailable_reason"] = reason
+        return capabilities or None
 
 
 class WattMosaicGlobalSensor(_WattMosaicBase):
@@ -209,6 +234,18 @@ class WattMosaicGlobalSensor(_WattMosaicBase):
         if self._key in RECONCILIATION_KEYS:
             return bool(values["reconciliation_available"])
         return bool(values["available"])
+
+    def _unavailable_reason(self) -> str | None:
+        if self._key in ("engine_status", "last_update"):
+            return None
+        values = self._values()
+        if self._key in RECONCILIATION_KEYS:
+            return (
+                values.get("reconciliation_unavailable_reason")
+                or values.get("unavailable_reason")
+                or "reason not reported"
+            )
+        return values.get("unavailable_reason") or "reason not reported"
 
     @property
     def native_value(self) -> Any:
@@ -589,6 +626,10 @@ class WattMosaicDeviceSensor(_WattMosaicBase, RestoreEntity):
             return True
         return bool(self._values()["available"])
 
+    def _unavailable_reason(self) -> str | None:
+        values = self._values()
+        return values.get("unavailable_reason") or "reason not reported"
+
     @property
     def native_value(self) -> Any:
         if self._key == "energy":
@@ -715,6 +756,11 @@ class WattMosaicGroupSensor(_WattMosaicBase, RestoreEntity):
     def available(self) -> bool:
         group = self._group()
         return bool(group.get("available")) and self._engine_available
+
+    def _unavailable_reason(self) -> str | None:
+        return group_unavailable_reason(
+            self._group(), engine_available=self._engine_available
+        )
 
     @property
     def native_value(self) -> Any:

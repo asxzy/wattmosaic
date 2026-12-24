@@ -111,9 +111,15 @@ anything honest to say. Expect this progression — **it is normal, not a fault*
   stale_after`). Check `GET /api/v1/health` to tell them apart: with
   `"status": "ok"` and fresh snapshots you are in case (a) and just need to
   wait for events or add a scope; with an unreachable engine you are in (b).
-  Each unavailable device entity carries an `unavailable_reason` attribute with
-  the short reason (for example `not learned yet`, `engine unreachable` or
-  `reason not reported`), so a dashboard card does not have to guess.
+  Each unavailable entity exposes a short `unavailable_reason` capability
+  attribute (for example `not learned yet`, `engine unreachable`,
+  `snapshot stale (no recent poll)` or `reason not reported`), so a dashboard
+  card does not have to guess. Home Assistant drops `extra_state_attributes`
+  for an unavailable entity but keeps capability attributes, so the reason is
+  published there; whole-home and group entities carry their own reason too.
+  It appears after a reload that re-registers the entity or, for an existing
+  install, after the next setup — entities restored from a previous Home
+  Assistant run without ever being re-registered keep no reason until then.
 
 Open **Open Web UI** on the WattMosaic App (App ingress) to see the same values
 with the evidence behind each one: status, identifiability, bounds, version ids
@@ -176,10 +182,20 @@ point value only when the estimate is `MEASURED`, or `ESTIMATED` and
 
 HA device names come from the engine's `display_name` for each estimate (the
 physical device's name, e.g. `Plug` or `Master Ensuite Bathroom Toilet Pot
-Lights`) or, when no name exists yet, a readable fallback derived from the id
-(`Plug 2b1a` / `Load 2b1a`). Entity ids and unique ids are not affected by a
-display-name change: existing entities keep `{entry_id}_{device_id}_{key}` and
-their entity ids.
+Lights`), then from the device's label in the engine matrix (`GET /api/v1/matrix`,
+which names every engine device), and only when neither exists from a readable
+fallback derived from the id (`Plug 2b1a` / `Load 2b1a`) — never the raw engine
+id. Entity ids and unique ids are not affected by a display-name change:
+existing entities keep `{entry_id}_{device_id}_{key}` and their entity ids.
+Two consequences for an existing installation: (a) a device whose name was
+derived before the engine had a label (or from a stale device slug) keeps its
+old registry `name` until the entity is re-added or the device is edited — the
+integration never renames a device automatically, because HA derives new entity
+ids from a device name; (b) entity ids that were allocated from an older slug
+(such as `sensor.load_hall_power` for a device now named `Hallway Bathroom Pot
+Light`) stay as they are: renaming an `entity_id` changes the long-term
+statistics key and breaks dashboards, so rename it yourself only if you accept
+that.
 
 Per-device entities (one synthetic "Inferred load" device per engine device; the
 measurement entities move to your real HA device when a link resolves):
@@ -213,7 +229,12 @@ tier, sample count, model validity, operating stage, last inference, data
 quality, estimate status and identifiability) are registered under Home
 Assistant's **diagnostic** entity category, so auto-generated dashboards stay
 focused on power, energy and running. They remain ordinary entities with the
-same ids and can still be placed on any dashboard.
+same ids and can still be placed on any dashboard. New entities get the
+category when first registered; on setup the integration fills it in for
+existing entries that still have no category (including devices that have no
+estimate yet and are therefore never re-added). A category you chose yourself
+is left alone, and only the category is written — entity ids and unique ids
+never change.
 
 ### Estimate status — *what kind of value is it*
 
@@ -261,6 +282,16 @@ a calibrated probability. See [`docs/confidence_model.md`](confidence_model.md).
 Binary sensors: `engine_reachable` (connectivity) and `learning_active`
 (active learning). Residual per reader is not a sensor; read it from the
 snapshot's `residual_estimates` or `/api/v1/residuals`.
+
+Whole-home entities live on the integration's hub device, **WattMosaic
+Integration**. It is deliberately named differently from the App/Add-on device
+(**WattMosaic Engine**): keeping one name for both made Home Assistant suffix
+colliding entity ids with `_2`. On an existing installation those `_2` ids are
+left as they are (renaming them would break dashboards and statistics); new
+installs get unsuffixed ids. If a whole-home sensor is `unavailable`, its
+`unavailable_reason` attribute says why (`engine unreachable`, `no snapshot
+yet`, `snapshot stale (no recent poll)`, `reconciliation not reported`,
+`reconciliation data is stale` / `missing` / `bad`).
 
 If "unknown" is large, that is the system being honest, not broken. Check for a
 genuinely unmonitored load or a topology error.
@@ -353,7 +384,10 @@ residual_w = main_w − identified_w − group_w − unknown_w
 
 `unknown_w` is `null` until an unknown-load model exists; the residual itself is
 never divided among devices, and a large residual usually means a load has no
-endpoint and no model (expected), or topology is wrong. Use
+endpoint and no model (expected), or topology is wrong. An unknown/unattributed
+load is a magnitude (`>= 0 W`): a negative residual is reported as absent
+(`null` / `unknown` in HA), never as a negative load and never as a fabricated
+0 W (HB §18). A measured `0 W` is still published as `0`. Use
 `GET /api/v1/snapshot`, `/residuals` and the per-estimate evidence to see what
 supported each value.
 
