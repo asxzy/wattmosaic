@@ -317,6 +317,16 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.11 — 2026-12-24 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): note idempotent discovery apply and v033 healing migration
+- merge: idempotent discovery apply and healing migration v033 (item 32)
+- fix(discovery): make placement apply idempotent over auto-placement state
+
 ## v0.3.0-dev.10 — 2026-12-23 (development channel)
 
 Automatic development build.
