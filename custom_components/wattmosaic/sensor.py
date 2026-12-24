@@ -31,6 +31,7 @@ from .const import (
 )
 from .coordinator import WattMosaicCoordinator
 from .entity_defs import DEVICE_SENSORS, GLOBAL_SENSORS, GROUP_SENSORS
+from .entity_migration import registered_entity_targets
 from .entity_values import (
     BINDABLE_KEYS,
     RECONCILIATION_KEYS,
@@ -92,7 +93,31 @@ async def async_setup_entry(
         WattMosaicGlobalSensor(coordinator, entry, key) for key in GLOBAL_SENSORS
     ]
     known_devices: set[str] = set()
+    known_entities: set[tuple[str, str]] = set()
     known_groups: set[str] = set()
+    known_group_entities: set[tuple[str, str]] = set()
+
+    def _registered_targets() -> list[tuple[str, str, str]]:
+        from homeassistant.helpers import entity_registry as er
+
+        try:
+            registry = er.async_get(hass)
+            entries = er.async_entries_for_config_entry(registry, entry.entry_id)
+        except Exception as err:  # noqa: BLE001 - registry hiccup must not block setup
+            _LOGGER.info(
+                "WattMosaic sensor refresh skipped; registry read failed: %s", err
+            )
+            return []
+        rows = [
+            {
+                "entity_id": item.entity_id,
+                "unique_id": item.unique_id,
+                "platform": getattr(item, "platform", None),
+                "disabled_by": getattr(item, "disabled_by", None),
+            }
+            for item in entries
+        ]
+        return registered_entity_targets(rows, entry_id=entry.entry_id, platform="sensor")
 
     @callback
     def _add_new_devices() -> None:
@@ -108,6 +133,9 @@ async def async_setup_entry(
                 if key == "energy" and not energy_enabled(configuration):
                     # The user opted this device out of an energy entity.
                     continue
+                if (device_id, key) in known_entities:
+                    continue
+                known_entities.add((device_id, key))
                 new_entities.append(
                     WattMosaicDeviceSensor(coordinator, entry, device_id, key)
                 )
@@ -120,8 +148,33 @@ async def async_setup_entry(
                 continue
             known_groups.add(group_id)
             for key in GROUP_SENSORS:
+                if (group_id, key) in known_group_entities:
+                    continue
+                known_group_entities.add((group_id, key))
                 new_entities.append(
                     WattMosaicGroupSensor(coordinator, entry, group_id, key)
+                )
+        # A restored placeholder runs no entity code and keeps stale registry
+        # capabilities (for example no unavailable_reason).  Re-add registered
+        # entities that are absent from the current results/groups so they
+        # execute normally and publish fresh capabilities while unavailable.
+        for kind, identifier, key in _registered_targets():
+            if kind == "device":
+                if (identifier, key) in known_entities:
+                    continue
+                configuration = coordinator.device_configuration(identifier)
+                if key == "energy" and not energy_enabled(configuration):
+                    continue
+                known_entities.add((identifier, key))
+                new_entities.append(
+                    WattMosaicDeviceSensor(coordinator, entry, identifier, key)
+                )
+            elif kind == "group":
+                if (identifier, key) in known_group_entities:
+                    continue
+                known_group_entities.add((identifier, key))
+                new_entities.append(
+                    WattMosaicGroupSensor(coordinator, entry, identifier, key)
                 )
         if new_entities:
             async_add_entities(new_entities)
