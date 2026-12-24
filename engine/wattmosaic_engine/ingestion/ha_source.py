@@ -847,10 +847,14 @@ class HASource:
         :attr:`last_history_error` naming the slice): returning the slices that
         did succeed would silently truncate the window while looking complete.
         """
+        # The error describes the *most recent* call only.  Clear it before the
+        # early returns too: a call made while disconnected (or with no entities)
+        # never reached the recorder, so it must not keep reporting an older
+        # slice failure as if it were this call's result (live dev.11).
+        self.last_history_error = None
         wanted = [str(entity_id) for entity_id in entity_ids if entity_id]
         if not wanted or not self.connected:
             return {}
-        self.last_history_error = None
         end_time = _as_aware(end) or utcnow()
         start_time = _as_aware(start) or end_time
         slices = history_window_slices(start_time, end_time)

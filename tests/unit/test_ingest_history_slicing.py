@@ -350,6 +350,82 @@ async def test_a_successful_multi_slice_fetch_clears_the_error() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_real_timeout_error_is_cleared_by_the_next_successful_call() -> None:
+    """The error from a real failed call must not outlive that call."""
+    failing = _source(_FakeRecorder(_rows_hours(24), fail_at=1))
+    assert await failing.history(
+        [CT_ENTITY], start=START, end=START + timedelta(hours=24)
+    ) == {}
+    assert failing.last_history_error is not None
+    assert "TimeoutError" in failing.last_history_error
+
+    failing._request = _FakeRecorder(_rows_hours(24))  # type: ignore[method-assign]
+    payload = await failing.history(
+        [CT_ENTITY], start=START, end=START + timedelta(hours=24)
+    )
+    assert payload
+    assert failing.last_history_error is None
+
+
+@pytest.mark.asyncio
+async def test_a_disconnected_call_clears_a_stale_error() -> None:
+    """A later empty answer while disconnected must not surface an older slice.
+
+    Live dev.11: after a failed 168 h attempt the socket dropped, and the next
+    24 h discovery call returned ``{}`` while still reporting the old
+    ``slice 1 of 14 [...] ConnectionClosedError`` as if it described that call.
+    The error describes the most recent call only; a call that never reached the
+    recorder has no error of its own.
+    """
+    source = _source(_FakeRecorder(_rows_hours(24)))
+    source.last_history_error = (
+        "slice 1 of 14 [2026-12-17T15:12:03+00:00, 2026-12-18T03:12:03+00:00) "
+        "failed: ConnectionClosedError: no close frame received or sent"
+    )
+    source._state = ConnectionState.DISCONNECTED
+
+    payload = await source.history(
+        [CT_ENTITY], start=START, end=START + timedelta(hours=24)
+    )
+
+    assert payload == {}
+    assert source.last_history_error is None
+
+
+@pytest.mark.asyncio
+async def test_an_empty_request_clears_a_stale_error() -> None:
+    """No entities means no query; it is still a new call with no error."""
+    source = _source(_FakeRecorder(_rows_hours(24)))
+    source.last_history_error = "TimeoutError: stale"
+
+    payload = await source.history([], start=START, end=START + timedelta(hours=24))
+
+    assert payload == {}
+    assert source.last_history_error is None
+
+
+def test_an_absent_error_starts_as_none() -> None:
+    """A fresh source has no history error to report."""
+    assert HASource("http://ha.local:8123", "token").last_history_error is None
+
+
+@pytest.mark.asyncio
+async def test_a_failing_call_still_reports_its_own_error() -> None:
+    """Clearing at the start must never swallow the failure of this call."""
+    source = _source(_FakeRecorder(_rows_hours(24), fail_at=1))
+    source.last_history_error = "ConnectionError: stale"
+
+    payload = await source.history(
+        [CT_ENTITY], start=START, end=START + timedelta(hours=24)
+    )
+
+    assert payload == {}
+    assert source.last_history_error is not None
+    assert "TimeoutError" in source.last_history_error
+    assert "stale" not in source.last_history_error
+
+
+@pytest.mark.asyncio
 async def test_a_failed_slice_is_reported_with_its_window() -> None:
     """The diagnostic must locate the failure, not just name an exception.
 
