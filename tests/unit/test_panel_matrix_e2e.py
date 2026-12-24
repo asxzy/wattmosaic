@@ -907,3 +907,199 @@ def test_overview_reader_residuals_are_bounded_until_opened(live: dict[str, dict
     assert desktop["cardRows"] == 30
     assert desktop["residualCardHeight"] < 900, desktop["residualCardHeight"]
     assert "Refoss main panel kitchen plug CT1" in desktop["decompText"], desktop["decompText"][:400]
+
+
+_F_MATRIX_SCRIPT = r"""
+const { chromium } = require('playwright');
+const fs = require('fs');
+const [exe, payloadPath, ingress, width, height] = process.argv.slice(1);
+const bundle = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
+const { html, api, modules } = bundle;
+(async () => {
+  const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: Number(width), height: Number(height) } });
+  const pageErrors = [];
+  page.on('pageerror', e => pageErrors.push(e.message));
+  await page.route('**/api/v1/**', route => {
+    const pathname = new URL(route.request().url()).pathname;
+    const key = pathname.slice(pathname.lastIndexOf('/api/v1') + '/api/v1'.length);
+    if (!(key in api) || api[key] === null) {
+      return route.fulfill({ status: 404, contentType: 'application/json',
+        body: JSON.stringify({ error: 'not_found', detail: 'Not Found', retryable: false }) });
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(api[key]) });
+  });
+  for (const [name, source] of Object.entries(modules)) {
+    await page.route('http://panel.test' + ingress + 'ui/' + name, route =>
+      route.fulfill({ status: 200, contentType: 'text/javascript', body: source }));
+  }
+  await page.route('http://panel.test' + ingress, route =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: html }));
+  await page.goto('http://panel.test' + ingress + '#/matrix', { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(900);
+  const layout = await page.evaluate(() => {
+    const wrap = document.querySelector('.matrix-grid-wrap');
+    const table = document.querySelector('table.matrix-grid');
+    const l1 = [...document.querySelectorAll('table.matrix-grid thead th')]
+      .find((th) => th.dataset && th.dataset.kind === 'reader' && th.dataset.reader === 'refoss_main_panel_l1');
+    const ident = document.querySelector('table.matrix-grid tbody th.matrix-grid-identity');
+    const identStyle = ident ? getComputedStyle(ident) : null;
+    const l1Style = l1 ? getComputedStyle(l1) : null;
+    const label = l1 ? l1.querySelector('.matrix-hdr-label') : null;
+    const raw = l1 ? l1.querySelector('.matrix-hdr-raw') : null;
+    const skew = document.querySelector('.matrix-provenance-skew');
+    const leaves = [...document.querySelectorAll('table.matrix-grid thead th')]
+      .filter((th) => th.dataset && th.dataset.kind === 'reader');
+    const cellSkews = [...document.querySelectorAll('.matrix-cell-skew')];
+    return {
+      wrap: wrap ? {
+        clientW: wrap.clientWidth, scrollW: wrap.scrollWidth,
+        overflowX: getComputedStyle(wrap).overflowX, overflowY: getComputedStyle(wrap).overflowY,
+        maxH: getComputedStyle(wrap).maxHeight, wrapH: Math.round(wrap.getBoundingClientRect().height),
+        right: Math.round(wrap.getBoundingClientRect().right),
+      } : null,
+      tableW: table ? table.scrollWidth : null,
+      tableLayout: table ? getComputedStyle(table).tableLayout : null,
+      leafCount: leaves.length,
+      maxLeafW: leaves.length ? Math.max(...leaves.map((th) => th.getBoundingClientRect().width)) : null,
+      l1Label: label ? label.textContent : null,
+      l1Raw: raw ? raw.textContent : null,
+      l1Transform: l1Style ? l1Style.textTransform : null,
+      identSticky: identStyle ? identStyle.position : null,
+      identLeft: identStyle ? identStyle.left : null,
+      skewText: skew ? skew.textContent : null,
+      cellSkews: cellSkews.length,
+      docOverflow: document.documentElement.scrollWidth > window.innerWidth,
+      height: document.documentElement.scrollHeight,
+    };
+  });
+  // Scroll the grid horizontally and check the identity column stays put.
+  await page.evaluate(() => { const w = document.querySelector('.matrix-grid-wrap'); if (w) w.scrollLeft = 600; });
+  await page.waitForTimeout(80);
+  const afterScroll = await page.evaluate(() => {
+    const ident = document.querySelector('table.matrix-grid tbody th.matrix-grid-identity');
+    const wrap = document.querySelector('.matrix-grid-wrap');
+    return {
+      identLeft: ident ? Math.round(ident.getBoundingClientRect().left) : null,
+      wrapLeft: wrap ? Math.round(wrap.getBoundingClientRect().left) : null,
+      scrollLeft: wrap ? wrap.scrollLeft : null,
+    };
+  });
+  // Open the first cell's drill: human title, named unknown bound, skew note.
+  await page.evaluate(() => {
+    const w = document.querySelector('.matrix-grid-wrap');
+    if (w) w.scrollLeft = 0;
+    const btn = document.querySelector('.matrix-cell-btn');
+    if (btn) btn.click();
+  });
+  await page.waitForTimeout(150);
+  const drill = await page.evaluate(() => {
+    const host = document.getElementById('matrix-drill-host');
+    const main = host.querySelector('.matrix-drill-title-main');
+    const raw = host.querySelector('.matrix-drill-title-raw');
+    return {
+      title: main ? main.textContent : null,
+      raw: raw ? raw.textContent : null,
+      text: host.innerText.slice(0, 1600),
+    };
+  });
+  console.log('__RESULT__' + JSON.stringify({ layout, afterScroll, drill, pageErrors }));
+  await browser.close();
+})().catch(e => { console.error('SCRIPT_FAIL', e); process.exit(2); });
+"""
+
+
+def _run_matrix_layout(api: dict, *, width: int, height: int = 844) -> dict:
+    import tempfile
+    node, playwright_dir, exe = _PW
+    index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+    css = (UI_DIR / "app.css").read_text(encoding="utf-8")
+    matrix_css = (UI_DIR / "matrix.css").read_text(encoding="utf-8")
+    ingress = "/api/hassio_ingress/fake-token/"
+    html = (
+        index_html.replace('<link rel="stylesheet" href="ui/app.css">', f"<style>{css}</style>")
+        .replace('<link rel="stylesheet" href="ui/matrix.css">', f"<style>{matrix_css}</style>")
+        .replace('<script type="module" src="ui/main.js"></script>',
+                 f'<script type="module" src="{ingress}ui/main.js"></script>')
+    )
+    modules = {p.name: p.read_text(encoding="utf-8") for p in UI_DIR.glob("*.js")}
+    with tempfile.TemporaryDirectory(prefix="wm-fmatrix-") as tmp:
+        payload_path = Path(tmp) / "bundle.json"
+        payload_path.write_text(
+            json.dumps({"html": html, "api": api, "modules": modules}),
+            encoding="utf-8",
+        )
+        completed = subprocess.run(
+            [node, "-e", _F_MATRIX_SCRIPT, exe, str(payload_path),
+             ingress, str(width), str(height)],
+            capture_output=True, text=True,
+            env={"NODE_PATH": playwright_dir, "PATH": "/usr/bin:/bin:/usr/local/bin"},
+            timeout=60,
+        )
+    assert completed.returncode == 0, f"browser script failed: {completed.stderr}"
+    return json.loads(completed.stdout.split("__RESULT__", 1)[1].strip().splitlines()[0])
+
+
+def test_matrix_grid_is_bounded_pinned_humanised_and_explains_skew() -> None:
+    """Defect F: an unconstrained 17,119 px grid stretched the page at both widths.
+
+    The grid now scrolls inside a capped wrapper with a pinned identity column,
+    fixed reader column widths (no uppercase header, human label + raw id),
+    a provenance-skew badge and per-cell skew marker, and the cell drill names
+    the unknown upper bound instead of `0.00 W – —`.
+    """
+    if _PW is None:
+        pytest.skip("Playwright / Chromium not available; browser e2e is optional")
+    live = _live_1224()
+    api = {
+        "/health": live["health"],
+        "/status": live["status"],
+        "/snapshot": live["snapshot"],
+        "/devices": live["devices"],
+        "/matrix": live["matrix"],
+        "/endpoints": live["endpoints"],
+        "/residuals": live["residuals"],
+        "/diagnostics": live["diagnostics"],
+        "/quality": live["quality"],
+    }
+    for width in (320, 1440):
+        result = _run_matrix_layout(api, width=width)
+        assert not result["pageErrors"], (width, result["pageErrors"])
+        layout = result["layout"]
+        assert layout["docOverflow"] is False, (width, layout)
+        wrap = layout["wrap"]
+        assert wrap["overflowX"] in ("auto", "scroll"), (width, wrap)
+        assert wrap["overflowY"] in ("auto", "scroll"), (width, wrap)
+        assert wrap["maxH"] not in ("none", ""), (width, wrap)
+        assert wrap["right"] <= width + 1, (width, wrap)
+        # The table stays wider than its wrapper and scrolls internally, but
+        # its width is bounded by the fixed column widths rather than 17k px.
+        assert wrap["scrollW"] > wrap["clientW"], (width, wrap)
+        assert layout["tableW"] < 8000, (width, layout["tableW"])
+        assert layout["tableLayout"] == "fixed", (width, layout["tableLayout"])
+        assert layout["leafCount"] == 41, (width, layout["leafCount"])
+        assert layout["maxLeafW"] <= 140, (width, layout["maxLeafW"])
+        # Headers keep readable case, human label primary and raw id secondary.
+        assert layout["l1Label"] == "Refoss main panel L1", (width, layout)
+        assert layout["l1Raw"] == "refoss_main_panel_l1", (width, layout)
+        assert layout["l1Transform"] == "none", (width, layout["l1Transform"])
+        # The identity column is pinned and stays in place after scrolling.
+        assert layout["identSticky"] == "sticky", (width, layout)
+        assert layout["identLeft"] in ("0px", "0"), (width, layout)
+        assert result["afterScroll"]["scrollLeft"] > 0, (width, result["afterScroll"])
+        assert abs(result["afterScroll"]["identLeft"] - result["afterScroll"]["wrapLeft"]) <= 2, (
+            width, result["afterScroll"])
+        # Version skew is flagged once at the top and on each rendered cell.
+        assert layout["skewText"] and "23 of 23 cells from older versions" in layout["skewText"], (
+            width, layout["skewText"])
+        assert "topo-225" in layout["skewText"] and "map-31" in layout["skewText"]
+        assert layout["cellSkews"] == 21, (width, layout["cellSkews"])
+        # The page is no longer the 17k-wide horizontal overflow.
+        assert layout["height"] < 4000, (width, layout["height"])
+        # Cell drill: human title + raw secondary, readable bounds, skew note.
+        drill = result["drill"]
+        assert "Cell · " in (drill["title"] or ""), (width, drill["title"])
+        assert "dev_auto_" not in (drill["title"] or ""), (width, drill["title"])
+        assert "upper bound unknown" in drill["text"], (width, drill["text"][:400])
+        assert "0.00 W – —" not in drill["text"], (width, drill["text"][:400])
+        assert "older versions" in drill["text"], (width, drill["text"][:600])

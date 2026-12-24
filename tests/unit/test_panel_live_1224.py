@@ -591,3 +591,121 @@ def test_overview_bounds_reader_residuals_behind_disclosure_and_humanises_ids(li
     unknown = next(s for s in out["stats"] if s["label"] == "Unknown residual")
     assert unknown["value"] == "—" and unknown["units"] == [], unknown
     assert "dev_auto_" not in decomp
+
+
+# --------------------------------------------------------------------------- #
+# F — Matrix grid bounded, human headers/drills, readable bounds, provenance
+# --------------------------------------------------------------------------- #
+
+
+def test_matrix_headers_humanised_and_provenance_skew_flagged(live: dict[str, dict]) -> None:
+    """Defect F: headers repeated raw ids in uppercase and cells hid version skew."""
+    _require_node()
+    program = (
+        "import { matrixGridCard } from './view-matrix.js';\n"
+        f"const m = {lit(live['matrix'])};\n"
+        "const card = matrixGridCard(m, null, {}, null);\n"
+        "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        "const nodes = walk(card);\n"
+        "const leaf = (id) => nodes.find((n) => n.tagName === 'th' && n.dataset && n.dataset.kind === 'reader' && n.dataset.reader === id);\n"
+        "const leaves = nodes.filter((n) => n.tagName === 'th' && n.dataset && n.dataset.kind === 'reader');\n"
+        "const l1 = leaf('refoss_main_panel_l1');\n"
+        "const raw = (th) => (th ? walk(th).filter((n) => String(n.className || '').includes('matrix-hdr-raw')).map((n) => n.textContent) : []);\n"
+        "const label = (th) => (th ? walk(th).filter((n) => String(n.className || '').includes('matrix-hdr-label')).map((n) => n.textContent) : []);\n"
+        "const skew = nodes.filter((n) => String(n.className || '').includes('matrix-provenance-skew'));\n"
+        "const perCell = nodes.filter((n) => String(n.className || '').includes('matrix-cell-skew'));\n"
+        "console.log(JSON.stringify({\n"
+        "  leafCount: leaves.length,\n"
+        "  l1Text: l1 ? l1.textContent : null,\n"
+        "  l1Label: label(l1), l1Raw: raw(l1), l1Title: l1 ? l1.attrs.title : null,\n"
+        "  skewCount: skew.length,\n"
+        "  skewText: skew.map((n) => n.textContent).join(' | '),\n"
+        "  perCell: perCell.length,\n"
+        "  perCellText: perCell.length ? perCell[0].textContent : null,\n"
+        "}));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    assert out["leafCount"] == 41, out["leafCount"]
+    # Human name and raw id live in separate styled spans (no uppercase, no
+    # "label · raw" run-on); raw id stays in the header for AT-12.
+    assert out["l1Label"] == ["Refoss main panel L1"], out
+    assert out["l1Raw"] == ["refoss_main_panel_l1"], out
+    assert " · " not in (out["l1Text"] or ""), out["l1Text"]
+    assert out["l1Title"] == "refoss_main_panel_l1", out["l1Title"]
+    # All 23 published cells come from older versions than the matrix header.
+    assert out["skewCount"] == 1, out["skewCount"]
+    skew = out["skewText"]
+    assert "23 of 23 cells" in skew, skew
+    assert "topo-225" in skew and "map-31" in skew, skew
+    assert "topo-173" in skew and "map-29" in skew, skew
+    # Two plug cells sit outside the column tree (not observable columns), so
+    # 21 of the 23 published cells render in the grid; every rendered one is
+    # marked.  A sample carries its exact older versions.
+    assert out["perCell"] == 21, out["perCell"]
+    assert out["perCellText"] and "older: topo-" in out["perCellText"], out["perCellText"]
+
+    # A clean payload carries no skew badge.
+    clean = run_esm(
+        "import { matrixGridCard } from './view-matrix.js';\n"
+        "const card = matrixGridCard({ columns: [], rows: [], cells: [], versions: { topology_version_id: 'topo-1', mapping_version_id: 'map-1' } }, null, {}, null);\n"
+        "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        "console.log(JSON.stringify({ skew: walk(card).filter((n) => String(n.className || '').includes('matrix-provenance-skew')).length }));\n",
+        shim=EVENT_DOM_SHIM,
+    )
+    assert clean["skew"] == 0
+
+
+def test_matrix_cell_drill_humanises_titles_and_names_unknown_bounds(live: dict[str, dict]) -> None:
+    """Defect F: raw ids in the title, `0.00 W – —` bounds and silent skew."""
+    _require_node()
+    matrix = live["matrix"]
+    cell = next(
+        c for c in matrix["cells"]
+        if c["row_id"] == SOFFIT_EAST_ID and c["reader_id"] == "refoss_main_panel_l2"
+    )
+    program = (
+        "import { matrixCellDrill } from './matrix-drill.js';\n"
+        f"const cell = {lit(cell)};\n"
+        f"const payload = {lit(matrix)};\n"
+        "console.log(JSON.stringify({ text: matrixCellDrill(cell, payload).textContent }));\n"
+    )
+    text = run_esm(program, shim=EVENT_DOM_SHIM)["text"]
+    assert "Cell · Soffit East × Refoss main panel L2" in text, text[:300]
+    assert "Cell · dev_auto_exterior_soffit_east × refoss_main_panel_l2" not in text
+    # Bounds: the unknown upper bound is named, never a dangling em dash joined to W.
+    assert "0.00 W – upper bound unknown" in text, text
+    assert "0.00 W – —" not in text
+    # Raw ids remain in the drill's mapping table for auditing.
+    assert SOFFIT_EAST_ID in text and "refoss_main_panel_l2" in text
+    # The cell names both its own provenance and the current versions it lags.
+    assert "topo-173" in text and "map-29" in text
+    assert "topo-225" in text and "map-31" in text
+    assert "older versions" in text.lower()
+
+
+def test_matrix_reader_and_row_drills_use_labels_and_keep_raw_ids(live: dict[str, dict]) -> None:
+    """Defect F: reader and row drill titles showed only raw ids."""
+    _require_node()
+    matrix = live["matrix"]
+    program = (
+        "import { matrixReaderDrill, matrixRowDrill } from './matrix-drill.js';\n"
+        f"const m = {lit(matrix)};\n"
+        "console.log(JSON.stringify({\n"
+        "  reader: matrixReaderDrill(m, 'refoss_main_panel_l1').textContent,\n"
+        "  noCells: matrixRowDrill(m, 'dev_auto_basement_bathroom_basement_bathroom_toilet_pot_lights').textContent,\n"
+        "  soffit: matrixRowDrill(m, 'dev_auto_exterior_soffit_east').textContent,\n"
+        "}));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    reader = out["reader"]
+    assert "Reader · Refoss main panel L1" in reader, reader[:300]
+    assert "Reader · refoss_main_panel_l1" not in reader
+    assert "refoss_main_panel_l1" in reader, "raw reader id stays available secondary"
+    no_cells = out["noCells"]
+    assert "Master Ensuite Bathroom Toilet Pot Lights" in no_cells, no_cells[:300]
+    assert NO_CELL_DEVICE_ID in no_cells, "raw row id stays available secondary"
+    assert "No cells published for this row." in no_cells
+    soffit = out["soffit"]
+    assert "Soffit East" in soffit, soffit[:300]
+    assert "Refoss main panel L2" in soffit, soffit[:300]
+    assert SOFFIT_EAST_ID in soffit and "refoss_main_panel_l2" in soffit

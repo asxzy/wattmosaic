@@ -45,6 +45,17 @@ Quality issue rows. Panel-only fixes, no contract or API change.
   lists only readers that published a residual, six inline with the rest
   behind a closed disclosure, and the decomposition receives the reader label
   map.
+- **F — Matrix grid is bounded, readable and flags stale provenance**
+  (`matrix-model.js`, `matrix-cell.js`, `matrix-drill.js`, `view-matrix.js`,
+  `matrix.css`). The 41-reader grid gets fixed column widths and scrolls inside
+  a capped wrapper with the identity and Now columns pinned (17,119 px table
+  becomes 5,552 px inside a scrollable pane at any viewport); headers keep
+  their own case with the human label primary and the raw reader id as a quiet
+  secondary; cell/reader/row drills lead with the human name and name an
+  unknown bound ("0.00 W – upper bound unknown") instead of `0.00 W – —`; and
+  the version skew between the matrix header and cells computed under older
+  topology/mapping versions is shown as a summary badge plus a per-cell marker
+  and an explicit line in the cell drill.
 
 
 ## Unreleased — derived-table retention no longer blocks `/health` or the HA heartbeat

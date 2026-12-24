@@ -199,3 +199,118 @@ table.data.matrix-grid tbody th.matrix-row-total-label { color: var(--text-dim);
   border-radius: var(--radius-sm); color: var(--text-dim); font-size: 12.5px;
 }
 
+
+/* --- F: bounded, readable v3 matrix grid ------------------------------- *
+ * 41 readers with free-form headers used to stretch the table to ~17k px.
+ * The grid now has fixed column widths (colgroup) and scrolls inside a
+ * capped wrapper; the identity column and the "Now" column stay pinned so
+ * the load name is never lost while panning readers.  Header labels keep
+ * their own case; the raw reader id is a quiet secondary line. */
+.table-wrap.matrix-grid-wrap {
+  max-width: 100%;
+  max-height: 72vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+table.data.matrix-grid {
+  width: max-content;
+  min-width: 0;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+table.data.matrix-grid col.matrix-col-identity { width: 216px; }
+table.data.matrix-grid col.matrix-col-now { width: 88px; }
+table.data.matrix-grid col.matrix-col-reader { width: 128px; }
+table.data.matrix-grid thead th {
+  white-space: normal;
+  text-transform: none;
+  letter-spacing: normal;
+  font-size: 11.5px;
+  line-height: 1.25;
+  padding: 6px 7px;
+  vertical-align: bottom;
+  overflow-wrap: anywhere;
+}
+table.data.matrix-grid thead th.matrix-hdr-l4 { vertical-align: top; }
+.matrix-hdr-label { display: block; color: var(--text); }
+.matrix-hdr-raw {
+  display: block;
+  margin-top: 2px;
+  font-size: 9.5px;
+  font-family: var(--mono);
+  font-weight: 400;
+  color: var(--text-mute);
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+table.data.matrix-grid th.matrix-grid-identity {
+  max-width: 216px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: var(--bg-elev);
+  box-shadow: 1px 0 0 var(--line);
+}
+table.data.matrix-grid th.matrix-grid-identity .matrix-row-label {
+  white-space: normal;
+}
+table.data.matrix-grid th.matrix-grid-now-head,
+table.data.matrix-grid td.matrix-grid-now {
+  position: sticky;
+  left: 216px;
+  z-index: 2;
+  background: var(--bg-elev);
+  box-shadow: 1px 0 0 var(--line);
+}
+table.data.matrix-grid thead th.matrix-grid-now-head { z-index: 4; }
+table.data.matrix-grid tbody td.matrix-grid-now { background: var(--bg-elev); }
+table.data.matrix-grid tbody th.matrix-grid-identity { z-index: 3; }
+table.data.matrix-grid thead th.matrix-grid-identity { z-index: 5; }
+table.data.matrix-grid th.matrix-grid-identity[data-depth="1"] { padding-left: 18px; }
+table.data.matrix-grid th.matrix-grid-identity[data-depth="2"] { padding-left: 28px; }
+table.data.matrix-grid th.matrix-grid-identity[data-depth="3"] { padding-left: 38px; }
+.matrix-grid-cell { max-width: 128px; overflow: hidden; vertical-align: top; }
+.matrix-cell-compact { min-width: 0; white-space: normal; padding: 4px 7px; }
+.matrix-cell-line { flex-wrap: wrap; white-space: normal; }
+.matrix-cell-meta { white-space: normal; overflow-wrap: anywhere; }
+.matrix-cell-reason { white-space: normal; overflow-wrap: anywhere; }
+.matrix-cell-skew {
+  display: block;
+  margin-top: 3px;
+  font-size: 9.5px;
+  font-family: var(--mono);
+  color: var(--warn);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.matrix-cell-btn { white-space: normal; }
+.matrix-grid-now { max-width: 88px; white-space: normal; }
+.matrix-now-value { white-space: nowrap; }
+.matrix-provenance-skew { margin: 6px 0; }
+.matrix-provenance-skew .badge {
+  white-space: normal;
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+  text-align: left;
+}
+
+.matrix-drill-title { display: flex; flex-direction: column; gap: 2px; }
+.matrix-drill-title-main { font-weight: 600; overflow-wrap: anywhere; }
+.matrix-drill-title-raw {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--text-mute);
+  overflow-wrap: anywhere;
+}
+.matrix-drill-raw {
+  display: block;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--text-mute);
+}
+.matrix-drill-labelled { display: flex; flex-direction: column; gap: 1px; }
+.matrix-cell-skew-note { color: var(--warn); }

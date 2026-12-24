@@ -64,7 +64,9 @@ def test_reader_drill_with_reader_id_shows_only_that_reader(payload: dict) -> No
     )
     one = result["one"]
     assert "Reader drill-down" in one
-    assert "Reader · ct_main" in one
+    # F: the title leads with the human column label from the matrix columns,
+    # and keeps the raw reader id as a quiet secondary for auditing.
+    assert "Reader · Main CT" in one
     assert "ct_main" in one
     # ct_main's published totals, never another reader's.
     assert "1,500 W" in one and "600 W" in one and "120 W" in one

@@ -451,9 +451,11 @@ function matrixHeaderRowEls(columns, lead, onReaderClick) {
         props.tabindex = '0';
       }
       return el('th', props, [
-        // A level a branch skips is a spanning placeholder: no repeated label.
-        el('span', { class: 'matrix-hdr-text' }, cell.synthetic ? '' : cell.label),
-        showId ? el('span', { class: 'matrix-hdr-id' }, ` · ${cell.readerId}`) : null,
+        // The readable label is the visible header; the raw id is a separate,
+        // secondary line (never a "LABEL · RAW_ID" run-on and never uppercase;
+        // in-page matching and AT-12 still find the id here).
+        el('span', { class: 'matrix-hdr-label' }, cell.synthetic ? '' : cell.label),
+        showId ? el('span', { class: 'matrix-hdr-raw' }, cell.readerId) : null,
         ...chips,
       ]);
     }),
