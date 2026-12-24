@@ -5558,16 +5558,20 @@ class RuntimeMixin:
             "event_group_members": cfg.retention_days_groups,
             "reader_residual_series": cfg.retention_days_residual_series,
         }
-        with self.db._lock:  # noqa: SLF001 - single-writer storage seam
-            try:
-                apply_derived_retention(
-                    self.db._conn,
-                    now=self._clock(),
-                    horizons=horizons,
-                    budget=budget,
-                )
-            except Exception:  # noqa: BLE001 - table may not exist yet
-                log.debug("derived retention prune skipped", exc_info=True)
+        # The decision layer takes the writer lock per table (never across the
+        # whole pass), so a concurrent ``ping()`` on ``/health`` can interleave
+        # between tables instead of waiting out a multi-second protection scan
+        # (item 35).
+        try:
+            apply_derived_retention(
+                self.db._conn,
+                now=self._clock(),
+                horizons=horizons,
+                budget=budget,
+                lock=self.db._lock,
+            )
+        except Exception:  # noqa: BLE001 - table may not exist yet
+            log.debug("derived retention prune skipped", exc_info=True)
 
     async def _self_heal_loop(self) -> None:
         """T7 detectors on the background executor every 15 minutes."""

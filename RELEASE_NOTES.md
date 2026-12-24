@@ -1,5 +1,31 @@
 # Release Notes
 
+## Unreleased — derived-table retention no longer blocks `/health` or the HA heartbeat
+
+Every 60 s the background derived-table retention job could hold the SQLite
+writer lock for 20–40 s on a database with normal history: it rebuilt the
+live-group protection set by reading every wide `event_groups` row and then
+rescanning it per live group (O(n²)), scanned `event_inference_records` for
+active revision-chain records, and probed candidate timestamps on unindexed
+columns. `Database.ping()` on `/api/v1/health` waited on the same lock, so the
+App watchdog saw 24–40 s health stalls and the HA websocket dropped on a PONG
+timeout.
+
+- **Migration v034 adds the retention indexes** (DDL only, idempotent, no row
+  or version rewritten): the partial `idx_event_groups_live`,
+  partial `idx_event_records_previous`, and `idx_inference_snapshots_created`,
+  `idx_ha_events_v3_observed`, `idx_reader_residual_series_at`.
+- **Quiet passes do no protection work.** Each derived table first probes its
+  indexed age column and skips protection scans, snapshot decoding and write
+  transactions when nothing has aged out.
+- **Protected rows cannot starve pruning.** Live groups, active records and
+  snapshot-cited ids are excluded in SQL before the bounded `LIMIT`, and
+  finalized groups seek `idx_event_groups_status` in age order.
+- **The writer lock is held per table, not across the pass.** Each table with
+  candidates commits its own short transaction, so `/health` and `/snapshot`
+  interleave between tables instead of waiting out a multi-second scan. No
+  contract change (4.2.0); latest schema was 34 at this change.
+
 ## Unreleased — discovery apply is idempotent and startup heals prior auto placements
 
 Re-running discovery placement apply on the live install accumulated state
