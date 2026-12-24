@@ -135,8 +135,9 @@ async def test_panel_nav_groups_advanced_views_behind_a_disclosure(
     """P1-5: primary tabs stay direct; Diagnostics/Matrix/Debug sit in Advanced.
 
     The routes are unchanged (deep links keep working); only the nav grouping is
-    different.  All seven links remain inside <nav> and the advanced group is
-    open by default so no existing tab becomes a two-click journey.
+    different.  All seven links remain inside <nav>, and the Advanced group is
+    closed by default so the three advanced links do not crowd the primary tabs
+    (it opens on click and when a deep link lands on an advanced view).
     """
     response = await trusted.get("/", headers=INGRESS_USER)
     assert response.status == 200
@@ -144,12 +145,15 @@ async def test_panel_nav_groups_advanced_views_behind_a_disclosure(
     nav = re.search(r"<nav\b[^>]*>(.*?)</nav>", body, re.DOTALL)
     assert nav is not None, "shell has no <nav> block"
     nav_html = nav.group(1)
+    assert not re.search(
+        r'<details\s+class="nav-advanced"[^>]*\bopen\b', nav_html
+    ), "the Advanced disclosure must start closed"
     details = re.search(
-        r'<details\s+class="nav-advanced"\s+open>(.*?)</details>',
+        r'<details\s+class="nav-advanced">(.*?)</details>',
         nav_html,
         re.DOTALL,
     )
-    assert details is not None, "nav has no open <details class=\"nav-advanced\">"
+    assert details is not None, "nav has no closed <details class=\"nav-advanced\">"
     before, after = nav_html.split(details.group(0), 1)
     # Primary tabs are direct links before the Advanced group.
     for name in ("overview", "devices", "topology", "quality"):
@@ -165,6 +169,39 @@ async def test_panel_nav_groups_advanced_views_behind_a_disclosure(
     # The group label is styled in the one stylesheet (no inline style).
     css = (REPO_ROOT / "addon" / "ui" / "app.css").read_text(encoding="utf-8")
     assert ".nav-advanced" in css and ".nav-advanced-links" in css
+
+
+async def test_nav_advanced_starts_closed_with_links_hidden_until_opened(
+    trusted: TestClient,
+) -> None:
+    """Retest of dev.10 defect A: the disclosure must actually hide its links.
+
+    The shell ships a closed <details class="nav-advanced">; the stylesheet
+    keeps .nav-advanced-links out of the flow unless [open] is set.  A styled
+    summary must never defeat the native <details> state.
+    """
+    response = await trusted.get("/", headers=INGRESS_USER)
+    assert response.status == 200
+    body = await response.text()
+    assert '<details class="nav-advanced">' in body
+    assert '<details class="nav-advanced" open>' not in body
+    css = (REPO_ROOT / "addon" / "ui" / "app.css").read_text(encoding="utf-8")
+    base = re.search(r"^\.nav-advanced-links\s*\{([^}]*)\}", css, re.MULTILINE)
+    assert base is not None, "missing base .nav-advanced-links rule"
+    assert "display: none" in base.group(1), base.group(1)
+    opened = re.search(
+        r"^\.nav-advanced\[open\]\s+\.nav-advanced-links\s*\{([^}]*)\}", css, re.MULTILINE
+    )
+    assert opened is not None, "missing .nav-advanced[open] .nav-advanced-links rule"
+    assert "display: inline-flex" in opened.group(1), opened.group(1)
+
+
+def test_router_opens_advanced_disclosure_only_for_advanced_views() -> None:
+    """Deep links to Diagnostics/Matrix/Debug open Advanced; primary tabs close it."""
+    core = (REPO_ROOT / "addon" / "ui" / "core.js").read_text(encoding="utf-8")
+    assert "function syncAdvancedNav(" in core
+    assert "'diagnostics', 'matrix', 'debug'" in core
+    assert "syncAdvancedNav(state.view);" in core
 
 
 async def test_panel_shell_carries_the_strict_csp(trusted: TestClient) -> None:

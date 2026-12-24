@@ -118,6 +118,15 @@ const modules = JSON.parse(Buffer.from(modulesB64, 'base64').toString('utf8'));
   await page.goto('http://panel.test' + ingress, { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(400);
 
+  // Advanced views (Diagnostics/Matrix/Debug) sit behind a closed disclosure;
+  // open it first, then click the Matrix tab at its real on-screen position.
+  const advanced = page.locator('nav.nav details.nav-advanced');
+  const advancedSummary = advanced.locator('summary');
+  const closedBox = await page.locator('nav.nav [data-nav="matrix"]').boundingBox();
+  const closedVisible = await page.locator('nav.nav [data-nav="matrix"]').isVisible();
+  const closedOpen = await advanced.getAttribute('open');
+  await advancedSummary.click();
+  await page.waitForTimeout(150);
   const link = page.locator('nav.nav [data-nav="matrix"]');
   const box = await link.boundingBox();
   const hit = await page.evaluate(({x, y}) => {
@@ -129,6 +138,9 @@ const modules = JSON.parse(Buffer.from(modulesB64, 'base64').toString('utf8'));
 
   const viewText = await page.locator('#view').innerText();
   const result = {
+    closedBox: closedBox ? true : false,
+    closedVisible,
+    closedOpen,
     hash: await page.evaluate(() => location.hash),
     hit,
     viewHead: viewText.split('\n')[0],
@@ -186,6 +198,9 @@ def test_matrix_tab_click_renders_v3_grid() -> None:
     if _PW is None:
         pytest.skip("Playwright / Chromium not available; browser e2e is optional")
     result = _run(_API)
+    assert result["closedOpen"] is None, result
+    assert result["closedVisible"] is False, result
+    assert not result["closedBox"], "a closed Advanced disclosure must not expose the Matrix link box"
     assert result["hit"] == "matrix", f"click landed on {result['hit']!r}, not the Matrix link"
     assert result["hash"] == "#/matrix", f"hash after click was {result['hash']!r}"
     assert result["viewHead"] == "Matrix", (result, result["pageErrors"])
@@ -347,6 +362,113 @@ def test_matrix_drill_mounts_for_cell_reader_row_and_toolbar() -> None:
     assert "Reader detail" not in result["toolbarReader"]["text"]
     assert "Row drill-down" in result["toolbarRow"]["text"]
     assert result["toolbarClosed"]["hidden"] is True
+
+
+_NAV_SCRIPT = r"""
+const { chromium } = require('playwright');
+const [exe, htmlB64, apiB64, modulesB64, ingress, width, height] = process.argv.slice(1);
+const html = Buffer.from(htmlB64, 'base64').toString('utf8');
+const api = JSON.parse(Buffer.from(apiB64, 'base64').toString('utf8'));
+const modules = JSON.parse(Buffer.from(modulesB64, 'base64').toString('utf8'));
+(async () => {
+  const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: Number(width), height: Number(height) } });
+  const pageErrors = [];
+  page.on('pageerror', e => pageErrors.push(e.message));
+  await page.route('**/api/v1/**', route => {
+    const pathname = new URL(route.request().url()).pathname;
+    const key = pathname.slice(pathname.lastIndexOf('/api/v1') + '/api/v1'.length);
+    if (!(key in api)) return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(api[key]) });
+  });
+  for (const [name, source] of Object.entries(modules)) {
+    await page.route('http://panel.test' + ingress + 'ui/' + name, route =>
+      route.fulfill({ status: 200, contentType: 'text/javascript', body: source }));
+  }
+  await page.route('http://panel.test' + ingress, route =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: html }));
+  await page.goto('http://panel.test' + ingress, { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(300);
+
+  const details = page.locator('nav.nav details.nav-advanced');
+  const summary = details.locator('summary');
+  const links = page.locator('nav.nav .nav-advanced-links a');
+  const state = async () => ({
+    open: await details.getAttribute('open') !== null,
+    visibleLinks: await links.evaluateAll((els) => els.filter((e) => e.checkVisibility()).map((e) => e.dataset.nav)),
+    summaryVisible: await summary.isVisible(),
+    docOverflow: await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth),
+    navHeight: (await page.locator('nav.nav').boundingBox()).height,
+  });
+  const out = { initial: await state() };
+  await summary.click();
+  await page.waitForTimeout(120);
+  out.opened = await state();
+  await summary.click();
+  await page.waitForTimeout(120);
+  out.closedAgain = await state();
+  // Deep link to an advanced view opens the group; going back to a primary tab closes it.
+  await page.evaluate(() => { location.hash = '#/matrix'; });
+  await page.waitForTimeout(500);
+  out.deepMatrix = await state();
+  await page.evaluate(() => { location.hash = '#/devices'; });
+  await page.waitForTimeout(400);
+  out.backPrimary = await state();
+  out.pageErrors = pageErrors;
+  console.log('__RESULT__' + JSON.stringify(out));
+  await browser.close();
+})().catch(e => { console.error('SCRIPT_FAIL', e); process.exit(2); });
+"""
+
+
+def _run_nav_script(api: dict, *, width: int, height: int) -> dict:
+    node, playwright_dir, exe = _PW
+    index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+    css = (UI_DIR / "app.css").read_text(encoding="utf-8")
+    matrix_css = (UI_DIR / "matrix.css").read_text(encoding="utf-8")
+    ingress = "/api/hassio_ingress/fake-token/"
+    html = (
+        index_html.replace('<link rel="stylesheet" href="ui/app.css">', f"<style>{css}</style>")
+        .replace('<link rel="stylesheet" href="ui/matrix.css">', f"<style>{matrix_css}</style>")
+        .replace('<script type="module" src="ui/main.js"></script>',
+                 f'<script type="module" src="{ingress}ui/main.js"></script>')
+    )
+    modules = {p.name: p.read_text(encoding="utf-8") for p in UI_DIR.glob("*.js")}
+    completed = subprocess.run(
+        [node, "-e", _NAV_SCRIPT, exe,
+         base64.b64encode(html.encode()).decode(),
+         base64.b64encode(json.dumps(api).encode()).decode(),
+         base64.b64encode(json.dumps(modules).encode()).decode(),
+         ingress, str(width), str(height)],
+        capture_output=True,
+        text=True,
+        env={"NODE_PATH": playwright_dir, "PATH": "/usr/bin:/bin:/usr/local/bin"},
+        timeout=60,
+    )
+    assert completed.returncode == 0, f"browser script failed: {completed.stderr}"
+    return json.loads(completed.stdout.split("__RESULT__", 1)[1].strip().splitlines()[0])
+
+
+def test_advanced_nav_disclosure_collapses_opens_and_survives_deep_links() -> None:
+    """Defect A: Advanced summary toggles the links at desktop and phone widths."""
+    if _PW is None:
+        pytest.skip("Playwright / Chromium not available; browser e2e is optional")
+    for width, height in ((1440, 900), (390, 844)):
+        result = _run_nav_script(_API, width=width, height=height)
+        assert not result["pageErrors"], (width, result["pageErrors"])
+        assert result["initial"]["open"] is False, (width, result["initial"])
+        assert result["initial"]["summaryVisible"] is True, (width, result["initial"])
+        assert result["initial"]["visibleLinks"] == [], (width, result["initial"])
+        assert result["initial"]["docOverflow"] is False, (width, result["initial"])
+        assert result["opened"]["open"] is True, (width, result["opened"])
+        assert result["opened"]["visibleLinks"] == ["diagnostics", "matrix", "debug"], (
+            width, result["opened"])
+        assert result["closedAgain"]["open"] is False, (width, result["closedAgain"])
+        assert result["closedAgain"]["visibleLinks"] == [], (width, result["closedAgain"])
+        assert result["deepMatrix"]["open"] is True, (width, result["deepMatrix"])
+        assert "matrix" in result["deepMatrix"]["visibleLinks"], (width, result["deepMatrix"])
+        assert result["backPrimary"]["open"] is False, (width, result["backPrimary"])
+        assert result["backPrimary"]["visibleLinks"] == [], (width, result["backPrimary"])
 
 
 _POLL_SCRIPT = r"""

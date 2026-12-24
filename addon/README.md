@@ -131,10 +131,15 @@ believes, refreshed every few seconds while the tab is visible:
   (ADR-0043).
 - **Data quality** — per-channel sample cadence, gaps and ages, so a bad feed can be
   told apart from a bad model.
-- **Diagnostics** — aligner state, channel health, event log, JSON download /
-  copy for bug reports, and **Reset database**.
-- **Matrix** *(advanced)* — the device-by-reader mapping grid with drill-down.
-- **Debug** *(advanced)* — raw event chains and reader samples.
+The last three views sit inside a collapsed **Advanced** disclosure in the
+navigation bar: click **Advanced** to show **Diagnostics**, **Matrix** and
+**Debug**. Deep links (for example `#/matrix`) open the disclosure
+automatically, and choosing a primary tab collapses it again.
+
+- **Diagnostics** *(Advanced)* — aligner state, channel health, event log, JSON
+  download / copy for bug reports, and **Reset database**.
+- **Matrix** *(Advanced)* — the device-by-reader mapping grid with drill-down.
+- **Debug** *(Advanced)* — raw event chains and reader samples.
 
 The panel never changes device state and the engine is read-only toward Home
 Assistant. Explicit user actions do write to the engine database: Discover

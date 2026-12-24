@@ -1,5 +1,23 @@
 # Release Notes
 
+## Unreleased — panel dev.10 live-review defects (A–I)
+
+The dev.10 live UI review on a real install found the panel's Advanced nav
+disclosure never collapsed, two 404s and raw ids in device detail, generic
+device-card reasons and duplicate names, contradictory Overview copy (unknown
+residual glued to `W`, a "check HA connection" banner while HA was connected,
+98% vs 0% quality), an unconstrained 17k-px Matrix grid with stale-provenance
+cells, raw Topology roots/endpoint labels and excessive height, and 40 repeated
+Quality issue rows. Panel-only fixes, no contract or API change.
+
+- **A — Advanced nav disclosure starts closed** (`index.html`, `app.css`,
+  `core.js`, `main.js`). A styled summary no longer defeats the native
+  `<details>` state; links are hidden until opened, the router opens the group
+  for Diagnostics/Matrix/Debug deep links and collapses it on primary tabs.
+- **I — docs** (`addon/README.md`, `docs/user_guide.md`,
+  `docs/installation.md`) describe the collapsible Advanced group.
+
+
 ## Unreleased — derived-table retention no longer blocks `/health` or the HA heartbeat
 
 Every 60 s the background derived-table retention job could hold the SQLite

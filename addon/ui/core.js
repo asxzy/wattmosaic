@@ -701,6 +701,19 @@ function parseHash() {
   return { view: 'overview', deviceId: null };
 }
 
+// Diagnostics, Matrix and Debug live behind the "Advanced" nav disclosure.
+// Keep it open while the active route is one of them, and close it again when
+// the user navigates back to a primary tab, so the three links never crowd the
+// primary tabs.  A click on <summary> still toggles the native <details> state.
+const ADVANCED_VIEWS = new Set(['diagnostics', 'matrix', 'debug']);
+
+function syncAdvancedNav(view) {
+  const details = document.querySelector('details.nav-advanced');
+  if (!details) return;
+  if (ADVANCED_VIEWS.has(view)) details.open = true;
+  else details.open = false;
+}
+
 function applyRoute() {
   const route = parseHash();
   // Cancel any in-flight discovery poll: its cached generation no longer
@@ -708,6 +721,7 @@ function applyRoute() {
   slots.discoveryGeneration += 1;
   state.view = route.view;
   state.deviceId = route.deviceId;
+  syncAdvancedNav(state.view);
   for (const link of document.querySelectorAll('[data-nav]')) {
     const target = link.getAttribute('data-nav');
     const active =
@@ -962,6 +976,8 @@ export {
   BASE,
   API_PREFIX,
   INGRESS,
+  ADVANCED_VIEWS,
+  syncAdvancedNav,
   clearSessionReloadMark,
   reloadForSession,
   ApiError,
