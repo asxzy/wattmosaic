@@ -26,6 +26,36 @@ timeout.
   interleave between tables instead of waiting out a multi-second scan. No
   contract change (4.2.0); latest schema was 34 at this change.
 
+## Unreleased — HA integration surface: honest unavailable reasons, human device names and diagnostic categories
+
+The live dev.11 capture found the HA surface diverging from the docs: unavailable
+sensors carried no `unavailable_reason` (0/204), 17 of 19 devices showed raw
+engine ids, the hub device shared the App's name so 14 whole-home entities got
+`_2` ids, unknown power could publish a negative value, and provenance sensors
+of device bases that were never re-added kept no `entity_category`. No contract
+change (4.2.0).
+
+- **Unavailable reasons survive HA's state calculation.** `capability_attributes`
+  is merged even while an entity is unavailable, so the sensor and binary_sensor
+  bases expose `unavailable_reason` there (merged with super(), guarded
+  `extra_state_attributes` kept for legacy readers) with honest reasons for
+  global and group entities (HB §18).
+- **Unknown/unattributed power is never negative.** A signed residual sum below
+  zero is reported as absent; floating-point noise around zero is a real 0 W,
+  and the integration guards defensively against an older payload.
+- **Device names are humanised** from the engine `display_name`, then the
+  `/matrix` label, then a readable fallback, without changing unique_ids or
+  entity_id slugs.
+- **The hub device is named "WattMosaic Integration"**, distinct from the App
+  device; existing `_2` entity ids stay as documented (owner-approved rename
+  pending).
+- **Existing provenance entries get `entity_category: diagnostic`** filled in
+  once at setup by `async_reconcile_entity_categories` (only unset categories;
+  user-chosen categories and ids untouched) — 110 entities planned on the live
+  install.
+- Docs in `docs/user_guide.md` and `docs/integration.md` qualify names, ids,
+  categories, the hub and unknown power to match the shipped behaviour.
+
 ## Unreleased — discovery apply is idempotent and startup heals prior auto placements
 
 Re-running discovery placement apply on the live install accumulated state
