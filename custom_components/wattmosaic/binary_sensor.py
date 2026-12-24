@@ -95,6 +95,26 @@ class _Base(CoordinatorEntity[WattMosaicCoordinator], BinarySensorEntity):
             configuration_url=coordinator.client.base_url,
         )
 
+    def _unavailable_reason(self) -> str | None:
+        """Short reason this entity is unavailable; overridden per entity kind."""
+        return None
+
+    @property
+    def capability_attributes(self) -> dict[str, Any] | None:
+        """Attributes Home Assistant keeps while the entity is unavailable.
+
+        ``Entity.__async_calculate_state`` drops ``extra_state_attributes`` for
+        an unavailable entity but always merges ``capability_attributes`` (and
+        stores them in the registry for restored states).  The reason must
+        therefore live here too, merged with ``super().capability_attributes``.
+        """
+        capabilities = dict(super().capability_attributes or {})
+        if not self.available:
+            reason = self._unavailable_reason()
+            if reason:
+                capabilities["unavailable_reason"] = reason
+        return capabilities or None
+
 
 class WattMosaicGlobalBinarySensor(_Base):
     def __init__(
@@ -206,6 +226,10 @@ class WattMosaicDeviceBinarySensor(_Base):
     @property
     def available(self) -> bool:
         return bool(self._values().get("running_available"))
+
+    def _unavailable_reason(self) -> str | None:
+        values = self._values()
+        return values.get("unavailable_reason") or "reason not reported"
 
     @property
     def is_on(self) -> bool | None:

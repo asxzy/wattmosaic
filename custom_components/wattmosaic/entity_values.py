@@ -80,6 +80,26 @@ def unavailable_reason(
     return "reason not reported"
 
 
+def group_unavailable_reason(
+    group: Mapping[str, Any] | None,
+    *,
+    engine_available: bool,
+) -> str:
+    """Short reason a group power sensor is unavailable (H1 step 4, DEC-25).
+
+    A group that disappeared stays retained for 7 days with ``available=False``
+    and no value; the reason says that rather than leaving the dashboard to
+    guess.  Never invents a cause: nothing else explains it.
+    """
+    if not engine_available:
+        return "engine unreachable"
+    if not isinstance(group, Mapping) or not group:
+        return "group not reported"
+    if not group.get("available"):
+        return "group has no current estimate (retained)"
+    return "reason not reported"
+
+
 def device_values(
     result: Mapping[str, Any] | None,
     *,
@@ -265,9 +285,33 @@ def global_values(
 
     learning = learning_values(health, engine_available=engine_available)
 
+    if not engine_available:
+        snapshot_reason = "engine unreachable"
+    elif timestamp is None:
+        snapshot_reason = "no snapshot yet"
+    elif stale:
+        snapshot_reason = "snapshot stale (no recent poll)"
+    else:
+        snapshot_reason = "reason not reported"
+    if snapshot_reason != "reason not reported":
+        reconciliation_reason = snapshot_reason
+    elif not reconciliation.get("present"):
+        reconciliation_reason = "reconciliation not reported"
+    elif not reconciliation_available:
+        reconciliation_quality = str(
+            reconciliation.get("quality_status") or "missing"
+        ).strip().lower()
+        if reconciliation_quality not in ("stale", "missing", "bad"):
+            reconciliation_quality = "missing"
+        reconciliation_reason = f"reconciliation data is {reconciliation_quality}"
+    else:
+        reconciliation_reason = "reason not reported"
+
     return {
         "available": available,
         "reconciliation_available": reconciliation_available,
+        "unavailable_reason": snapshot_reason,
+        "reconciliation_unavailable_reason": reconciliation_reason,
         "total_power": as_float(reconciliation.get("main_power_w")),
         "l1_power": as_float(reconciliation.get("l1_power_w")),
         "l2_power": as_float(reconciliation.get("l2_power_w")),
@@ -540,6 +584,7 @@ __all__ = [
     "engine_device_available",
     "explicit_device_link",
     "global_values",
+    "group_unavailable_reason",
     "merge_energy_choice",
     "resolve_binding_target",
     "via_device_kwargs",
