@@ -225,7 +225,8 @@ the name of the Supervisor App/Add-on device: when the two devices shared a
 name, Home Assistant appended `_2` to every colliding whole-home entity id
 (e.g. `sensor.wattmosaic_engine_total_incoming_power_2`). The hub identifier is
 unchanged, so existing installations keep their entities and only the hub's
-display name is updated on the next reload.
+display name is updated on setup; a user-chosen hub name (`name_by_user`), the
+Supervisor App device and every existing entity id/unique_id are left alone.
 
 ### 3.1 Per device
 

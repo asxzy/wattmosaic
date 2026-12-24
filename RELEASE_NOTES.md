@@ -39,22 +39,33 @@ change (4.2.0).
   is merged even while an entity is unavailable, so the sensor and binary_sensor
   bases expose `unavailable_reason` there (merged with super(), guarded
   `extra_state_attributes` kept for legacy readers) with honest reasons for
-  global and group entities (HB §18).
+  global and group entities (HB §18). Platforms also re-add registered
+  entities missing from the current results/groups so restored placeholders
+  execute entity code and publish fresh capabilities.
+- **Category reconcile and entity-id migration no longer fail silently.** Read
+  failures, per-entity update failures and planned/applied/failed counts are
+  logged at INFO and startup continues; `entity_migration` still writes only
+  `entity_category` during reconcile and never changes unique ids.
 - **Unknown/unattributed power is never negative.** A signed residual sum below
   zero is reported as absent; floating-point noise around zero is a real 0 W,
   and the integration guards defensively against an older payload.
 - **Device names are humanised** from the engine `display_name`, then the
   `/matrix` label, then a readable fallback, without changing unique_ids or
-  entity_id slugs.
+  entity_id slugs. On setup existing load devices whose registry name is still
+  a raw engine id or the readable fallback are updated from the engine label
+  through the same pure planner; human labels, `name_by_user` and the App
+  device are preserved.
 - **The hub device is named "WattMosaic Integration"**, distinct from the App
-  device; existing `_2` entity ids stay as documented (owner-approved rename
-  pending).
+  device; on setup the old shipped hub name is replaced through an explicit
+  hub-only registry update (a user-chosen name and the App device are never
+  touched), and existing `_2` entity ids stay untouched pending owner choice.
 - **Existing provenance entries get `entity_category: diagnostic`** filled in
   once at setup by `async_reconcile_entity_categories` (only unset categories;
   user-chosen categories and ids untouched) — 110 entities planned on the live
   install.
 - Docs in `docs/user_guide.md` and `docs/integration.md` qualify names, ids,
-  categories, the hub and unknown power to match the shipped behaviour.
+  categories, the hub, restored-entity reasons and unknown power to match the
+  shipped behaviour.
 
 ## Unreleased — discovery apply is idempotent and startup heals prior auto placements
 
