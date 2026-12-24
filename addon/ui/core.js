@@ -767,10 +767,26 @@ async function fetchOverviewLive(signal) {
   return { health, status, snapshot, devices };
 }
 
+// Device detail looks up a legacy/v3 estimate and its learned model.  Both
+// routes answer 404 for a topology load that simply has no estimate or model
+// yet (the engine only publishes estimates for identifiable loads), which is
+// an honest absence, not a failed load: return null so the detail renders its
+// "No estimate yet" state without a rejected promise or console error.  A
+// genuine failure on the device lookup still surfaces; /models stays
+// best-effort (any failure except an abort is a missing model).
 async function fetchDevice(deviceId, signal) {
+  const absentOn404 = (err) => {
+    if (err && err.name === 'AbortError') throw err;
+    if (err && err.status === 404) return null;
+    throw err;
+  };
+  const modelsOrNull = (err) => {
+    if (err && err.name === 'AbortError') throw err;
+    return null;
+  };
   const [device, models] = await Promise.all([
-    get(`/devices/${encodeURIComponent(deviceId)}`, signal),
-    get(`/models/${encodeURIComponent(deviceId)}`, signal).catch(() => null),
+    get(`/devices/${encodeURIComponent(deviceId)}`, signal).catch(absentOn404),
+    get(`/models/${encodeURIComponent(deviceId)}`, signal).catch(modelsOrNull),
   ]);
   return { device, models };
 }

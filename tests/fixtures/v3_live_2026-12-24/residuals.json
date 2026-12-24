@@ -1,0 +1,607 @@
+{
+ "window_hours": 24.0,
+ "count": 500,
+ "components": [
+  {
+   "reader_id": "refoss_main_panel_kitchen_plug_ct1",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 1.771,
+   "baseline_w": 1.771,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_main_panel_l1",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 679.873,
+   "baseline_w": 679.873,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 5.231299003797955,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_main_panel_l2",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 750.771,
+   "baseline_w": 750.771,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 11.313339318534286,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_main_panel_lights_ct1",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 8.327,
+   "baseline_w": 8.327,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_main_panel_lights_ct2",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 78.265,
+   "baseline_w": 78.265,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_main_panel_lights_ct3",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 16.653,
+   "baseline_w": 16.653,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_main_panel_main_floor_ac",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 54.352,
+   "baseline_w": 54.352,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_main_panel_main_floor_furnace",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 342.814,
+   "baseline_w": 342.814,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.1138787958988738,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_main_panel_upper_floor_ac",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 54.287,
+   "baseline_w": 54.287,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_main_panel_upper_floor_furance",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 6.878,
+   "baseline_w": 6.878,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_bar_fridge_1",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 2.762,
+   "baseline_w": 2.762,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_bar_fridge_2",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 100.424,
+   "baseline_w": 100.424,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_boiler",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 14.787,
+   "baseline_w": 14.787,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_ensuite_bidet",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 3.527,
+   "baseline_w": 3.527,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 4.163547894505767,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_garage_plug",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 67.386,
+   "baseline_w": 67.386,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_l1",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 293.27599999999995,
+   "baseline_w": 293.27599999999995,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 8.407295062316244,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_l2",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 474.005,
+   "baseline_w": 474.005,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 4.6237764040583205,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_main_floor_bidet",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 0.0,
+   "baseline_w": 0.0,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_main_floor_humidifier",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 4.246,
+   "baseline_w": 4.246,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_main_floor_plug",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 57.848,
+   "baseline_w": 57.848,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 2.1596144184015835,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_outdoor_plug",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 6.889,
+   "baseline_w": 6.889,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_phantom_screen",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 32.226,
+   "baseline_w": 32.226,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_server_rack",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 235.678,
+   "baseline_w": 235.678,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 2.171670518310119,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_soffit_plug",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 58.372,
+   "baseline_w": 58.372,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_upper_floor_hrv",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 8.082,
+   "baseline_w": 8.082,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_upper_floor_humidifier",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 4.064,
+   "baseline_w": 4.064,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_upper_floor_plug_ct1",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 36.169,
+   "baseline_w": 36.169,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_upper_floor_plug_ct2",
+   "at": "2026-12-23T23:18:58.095825+00:00",
+   "residual_w": 5.222,
+   "baseline_w": 5.222,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf",
+   "at": "2026-12-23T23:18:18.047950+00:00",
+   "residual_w": 0.0,
+   "baseline_w": 0.0,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_main_panel_l1",
+   "at": "2026-12-23T23:18:18.047950+00:00",
+   "residual_w": 696.698,
+   "baseline_w": 696.698,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 5.231299003797955,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_main_floor_bidet",
+   "at": "2026-12-23T23:18:18.047950+00:00",
+   "residual_w": 1.419,
+   "baseline_w": 1.419,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf",
+   "at": "2026-12-23T23:18:04.815695+00:00",
+   "residual_w": 0.1,
+   "baseline_w": 0.1,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_bar_fridge_1",
+   "at": "2026-12-23T23:18:04.815695+00:00",
+   "residual_w": 2.771,
+   "baseline_w": 2.771,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_bar_fridge_2",
+   "at": "2026-12-23T23:18:04.815695+00:00",
+   "residual_w": 101.755,
+   "baseline_w": 101.755,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_boiler",
+   "at": "2026-12-23T23:18:04.815695+00:00",
+   "residual_w": 14.705,
+   "baseline_w": 14.705,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_ensuite_bidet",
+   "at": "2026-12-23T23:18:04.815695+00:00",
+   "residual_w": 1.835,
+   "baseline_w": 1.835,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 4.163547894505767,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_garage_plug",
+   "at": "2026-12-23T23:18:04.815695+00:00",
+   "residual_w": 64.394,
+   "baseline_w": 64.394,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_l1",
+   "at": "2026-12-23T23:18:04.815695+00:00",
+   "residual_w": 292.58000000000004,
+   "baseline_w": 292.58000000000004,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 8.407295062316244,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_l2",
+   "at": "2026-12-23T23:18:04.815695+00:00",
+   "residual_w": 485.984,
+   "baseline_w": 485.984,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 4.6237764040583205,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_main_floor_plug",
+   "at": "2026-12-23T23:18:04.815695+00:00",
+   "residual_w": 61.85,
+   "baseline_w": 61.85,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 2.1596144184015835,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_outdoor_plug",
+   "at": "2026-12-23T23:18:04.815695+00:00",
+   "residual_w": 6.87,
+   "baseline_w": 6.87,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_phantom_screen",
+   "at": "2026-12-23T23:18:04.815695+00:00",
+   "residual_w": 32.155,
+   "baseline_w": 32.155,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_server_rack",
+   "at": "2026-12-23T23:18:04.815695+00:00",
+   "residual_w": 235.152,
+   "baseline_w": 235.152,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 2.171670518310119,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_soffit_plug",
+   "at": "2026-12-23T23:18:04.815695+00:00",
+   "residual_w": 58.285,
+   "baseline_w": 58.285,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_upper_floor_hrv",
+   "at": "2026-12-23T23:18:04.815695+00:00",
+   "residual_w": 8.141,
+   "baseline_w": 8.141,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_upper_floor_humidifier",
+   "at": "2026-12-23T23:18:04.815695+00:00",
+   "residual_w": 4.044,
+   "baseline_w": 4.044,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_upper_floor_plug_ct1",
+   "at": "2026-12-23T23:18:04.815695+00:00",
+   "residual_w": 36.46,
+   "baseline_w": 36.46,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_upper_floor_plug_ct2",
+   "at": "2026-12-23T23:18:04.815695+00:00",
+   "residual_w": 4.561,
+   "baseline_w": 4.561,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_main_panel_ev_charger",
+   "at": "2026-12-23T23:18:03.964988+00:00",
+   "residual_w": 4.196,
+   "baseline_w": 4.196,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_main_panel_kitchen_plug_ct1",
+   "at": "2026-12-23T23:18:03.964988+00:00",
+   "residual_w": 1.751,
+   "baseline_w": 1.751,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_main_panel_l1",
+   "at": "2026-12-23T23:18:03.964988+00:00",
+   "residual_w": 698.117,
+   "baseline_w": 698.117,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 5.231299003797955,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_main_panel_l2",
+   "at": "2026-12-23T23:18:03.964988+00:00",
+   "residual_w": 744.9929999999999,
+   "baseline_w": 744.9929999999999,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 11.313339318534286,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_main_panel_lights_ct1",
+   "at": "2026-12-23T23:18:03.964988+00:00",
+   "residual_w": 8.389,
+   "baseline_w": 8.389,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_main_panel_lights_ct2",
+   "at": "2026-12-23T23:18:03.964988+00:00",
+   "residual_w": 78.214,
+   "baseline_w": 78.214,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_main_panel_lights_ct3",
+   "at": "2026-12-23T23:18:03.964988+00:00",
+   "residual_w": 16.595,
+   "baseline_w": 16.595,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_main_panel_main_floor_ac",
+   "at": "2026-12-23T23:18:03.964988+00:00",
+   "residual_w": 54.284,
+   "baseline_w": 54.284,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_main_panel_main_floor_furnace",
+   "at": "2026-12-23T23:18:03.964988+00:00",
+   "residual_w": 342.112,
+   "baseline_w": 342.112,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.1138787958988738,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_main_panel_upper_floor_ac",
+   "at": "2026-12-23T23:18:03.964988+00:00",
+   "residual_w": 54.225,
+   "baseline_w": 54.225,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_main_panel_upper_floor_furance",
+   "at": "2026-12-23T23:18:03.964988+00:00",
+   "residual_w": 6.836,
+   "baseline_w": 6.836,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  },
+  {
+   "reader_id": "refoss_sub_panel_bar_fridge_1",
+   "at": "2026-12-23T23:18:03.964988+00:00",
+   "residual_w": 2.761,
+   "baseline_w": 2.761,
+   "dynamic_w": 0.0,
+   "noise_sigma_w": 1.0,
+   "topology_version_id": "topo-225",
+   "basis": "unknown"
+  }
+ ],
+ "note": "A residual is signed: a positive value is unaccounted load, a negative value is measured load that no device explains. Neither is clamped to zero."
+}

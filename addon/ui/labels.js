@@ -269,16 +269,114 @@ function deviceEstimate(d, maps = null) {
   };
 }
 
+// Summarise the Matrix cells that cover one load row, so the Devices list and
+// the device detail explain the absence with the engine's own facts
+// (identifiability, bounds, mapping status, readers) instead of "reason not
+// reported".  A row with no cell reports cell_count 0.  Never invents a value.
+function deviceCellFacts(cells) {
+  const list = Array.isArray(cells) ? cells.filter((c) => c && typeof c === 'object') : [];
+  const facts = {
+    cell_count: list.length,
+    identifiability: null,
+    status: null,
+    bounds: null,
+    group_id: null,
+    mapping_status: null,
+    reader_ids: [],
+    updated_at: null,
+  };
+  if (!list.length) return facts;
+  const identRank = {
+    identifiable: 5,
+    group_identifiable: 4,
+    non_identifiable: 3,
+    insufficient_evidence: 2,
+    unknown: 1,
+  };
+  const statusRank = { measured: 4, estimated: 3, allocated: 3, provisional: 2, unknown: 1 };
+  let bestIdent = null;
+  let bestIdentRank = 0;
+  let bestStatus = null;
+  let bestStatusRank = 0;
+  let lower = null;
+  let upper = null;
+  let basis = null;
+  let hasBounds = false;
+  let conflicted = false;
+  for (const c of list) {
+    const ident = String(c.identifiability || '').toLowerCase();
+    if (identRank[ident] && identRank[ident] > bestIdentRank) {
+      bestIdent = ident;
+      bestIdentRank = identRank[ident];
+    }
+    const power = c.power && typeof c.power === 'object' ? c.power : {};
+    const status = String(power.measurement_status || '').toLowerCase();
+    if (statusRank[status] && statusRank[status] > bestStatusRank) {
+      bestStatus = status;
+      bestStatusRank = statusRank[status];
+    }
+    const b = power.bounds && typeof power.bounds === 'object' ? power.bounds : null;
+    if (b) {
+      hasBounds = true;
+      const lo = b.lower_w;
+      const hi = b.upper_w;
+      if (lo !== null && lo !== undefined && Number.isFinite(Number(lo))) {
+        const v = Number(lo);
+        lower = lower === null ? v : Math.min(lower, v);
+      }
+      if (hi !== null && hi !== undefined && Number.isFinite(Number(hi))) {
+        const v = Number(hi);
+        upper = upper === null ? v : Math.max(upper, v);
+      }
+      if (!basis && b.basis) basis = String(b.basis);
+    }
+    if (!facts.group_id && c.group_id) facts.group_id = String(c.group_id);
+    const mapping = c.mapping && typeof c.mapping === 'object' ? c.mapping : {};
+    const mappingStatus = mapping.mapping_status ? String(mapping.mapping_status) : null;
+    if (mappingStatus === 'conflicted') conflicted = true;
+    else if (!facts.mapping_status && mappingStatus) facts.mapping_status = mappingStatus;
+    if (c.reader_id && !facts.reader_ids.includes(String(c.reader_id))) {
+      facts.reader_ids.push(String(c.reader_id));
+    }
+    const updated = (c.timestamps && c.timestamps.updated_at) || null;
+    if (updated && (!facts.updated_at || String(updated) > facts.updated_at)) {
+      facts.updated_at = String(updated);
+    }
+  }
+  if (conflicted) facts.mapping_status = 'conflicted';
+  facts.identifiability = bestIdent;
+  facts.status = bestStatus;
+  facts.bounds = hasBounds ? { lower_w: lower, upper_w: upper, basis } : null;
+  return facts;
+}
+
+// Cells covering one device row from a v3 MatrixPayload.
+function deviceCellsFor(matrix, deviceId) {
+  if (!matrix || !Array.isArray(matrix.cells) || !deviceId) return [];
+  return matrix.cells.filter((c) => c && typeof c === 'object'
+    && String(c.row_kind || 'device') === 'device'
+    && String(c.row_id || '') === String(deviceId));
+}
+
 // Build one entry per load in the active topology: every device row of the
 // Matrix payload, plus any estimate whose subject has no matrix row yet.  A
 // matrix row with no published estimate is an honest unknown entry (no point
-// value), not a missing device.  Without a matrix payload the devices list is
-// the topology as far as the panel knows.
+// value), not a missing device; when the matrix carries cells for that row its
+// identifiability, bounds, readers and mapping status are attached so the
+// absence is explained.  Duplicate display names get a short id suffix.
+// Without a matrix payload the devices list is the topology as far as the
+// panel knows.
 function deviceEntries(devices, matrix, endpoints) {
   const list = Array.isArray(devices) ? devices : [];
   const maps = {
     devices: deviceLabelMap(matrix, endpoints),
     readers: readerLabelMap(matrix, endpoints),
+  };
+  const counts = labelCounts(maps);
+  const nameFor = (id, fallback) => {
+    const mapped = typeof maps.devices.get === 'function' ? maps.devices.get(String(id)) : null;
+    if (mapped) return displayLabel('device', id, maps, { duplicates: counts });
+    return String(fallback || id);
   };
   const estimatesById = new Map();
   for (const item of list) {
@@ -296,35 +394,64 @@ function deviceEntries(devices, matrix, endpoints) {
     }
   }
   if (!matrixRows.size) {
-    return [...estimatesById.values()];
+    return [...estimatesById.values()].map((estimate) => {
+      const mapped = typeof maps.devices.get === 'function' ? maps.devices.get(estimate.id) : null;
+      return mapped ? { ...estimate, name: nameFor(estimate.id, estimate.name) } : estimate;
+    });
   }
   const entries = [];
   const seen = new Set();
   for (const [id, row] of matrixRows) {
     const estimate = estimatesById.get(id);
+    const cells = deviceCellsFor(matrix, id);
+    const facts = deviceCellFacts(cells);
+    const label = nameFor(id, row.label || id);
     if (estimate) {
-      const label = estimate.name && estimate.name !== id ? estimate.name : String(row.label || id);
-      entries.push({ ...estimate, name: String(label) });
+      entries.push({
+        ...estimate,
+        name: String(label),
+        cell_count: facts.cell_count,
+        identifiability: estimate.identifiability && estimate.identifiability !== 'unknown'
+          ? estimate.identifiability
+          : (facts.identifiability || estimate.identifiability),
+      });
     } else {
       const adapted = deviceEstimate({
         subject_id: id,
-        label: row.label || id,
+        label,
         status: 'unknown',
-        identifiability: 'unknown',
+        identifiability: facts.identifiability || 'unknown',
         point_w: null,
-        bounds: null,
-        source_reader_ids: [],
-        updated_at: null,
-        method: 'none',
+        bounds: facts.bounds,
+        source_reader_ids: facts.reader_ids,
+        updated_at: facts.updated_at,
+        method: facts.cell_count ? 'matrix_cell' : 'none',
         has_estimate: false,
         kind: String(row.kind || 'device'),
+        group_id: facts.group_id,
       }, maps);
-      entries.push({ ...adapted, has_estimate: false });
+      entries.push({
+        ...adapted,
+        name: String(label),
+        has_estimate: false,
+        cell_count: facts.cell_count,
+        cell_status: facts.status,
+        mapping_status: facts.mapping_status,
+        bounds: facts.bounds,
+        identifiability: facts.identifiability || 'unknown',
+        group_id: facts.group_id,
+        source_reader_ids: facts.reader_ids,
+        updated_at: facts.updated_at || null,
+        timestamp: facts.updated_at || null,
+      });
     }
     seen.add(id);
   }
   for (const [id, estimate] of estimatesById) {
-    if (!seen.has(id)) entries.push(estimate);
+    if (!seen.has(id)) {
+      const mapped = typeof maps.devices.get === 'function' ? maps.devices.get(id) : null;
+      entries.push(mapped ? { ...estimate, name: nameFor(id, estimate.name) } : estimate);
+    }
   }
   return entries;
 }
@@ -335,6 +462,8 @@ export {
   displayLabel,
   deviceEstimate,
   deviceEntries,
+  deviceCellFacts,
+  deviceCellsFor,
 };
 
 

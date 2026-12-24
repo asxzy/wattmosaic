@@ -285,6 +285,7 @@ def test_device_cards_show_absent_reasons_and_human_labels() -> None:
         + "console.log(JSON.stringify({\n"
         + "  reason,\n"
         + "  cardText: card.textContent,\n"
+        + "  cardHref: card.attrs.href,\n"
         + "  cardHasReasonClass: __walk(card, (n) => __hasClass(n, 'dc-reason') || __hasClass(n, 'absent-reason')).length > 0,\n"
         + "  heroText: hero.textContent,\n"
         + "  estimateText: estimateCard.textContent,\n"
@@ -302,7 +303,9 @@ def test_device_cards_show_absent_reasons_and_human_labels() -> None:
     assert out["reason"] == expected_reason
     assert expected_reason in out["cardText"]
     assert "Living room TV" in out["cardText"]
-    assert "pd_tv" in out["cardText"]
+    # The raw id stays in the link target, never on the card face.
+    assert "pd_tv" not in out["cardText"]
+    assert out["cardHref"] == "#/device/pd_tv"
     assert out["cardHasReasonClass"] is True
     assert expected_reason in out["heroText"]
     assert expected_reason in out["estimateText"]

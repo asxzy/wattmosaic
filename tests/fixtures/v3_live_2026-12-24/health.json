@@ -1,0 +1,153 @@
+{
+ "status": "ok",
+ "contract_version": "4.2.0",
+ "engine_version": "0.3.0-dev.10",
+ "database": "ok",
+ "ha_connected": true,
+ "ha_last_event_at": null,
+ "uptime_seconds": 89.751,
+ "queue_depth": 0,
+ "inference_last_run_at": null,
+ "learning_active": true,
+ "details": {
+  "inference_backend": "WattMosaicBackend",
+  "inference_error": null,
+  "ha_state": "connected",
+  "topology": {
+   "configured": true,
+   "state": "structural",
+   "structural_edges": 15,
+   "version": "topo-225",
+   "endpoints": 45,
+   "edges": 15,
+   "devices": 34,
+   "edge_states": [
+    {
+     "edge_id": "te-inf::refoss_main_panel_l1::refoss_main_panel_ensuite_in_floor_heating",
+     "source_endpoint_id": "refoss_main_panel_l1",
+     "target_endpoint_id": "refoss_main_panel_ensuite_in_floor_heating",
+     "state": "structural",
+     "strength": 12.452927949293844,
+     "conflict_ratio": 0.0,
+     "pinned": false,
+     "leg_unidentified": false,
+     "evidence_detail": null
+    },
+    {
+     "edge_id": "te-inf::refoss_main_panel_l1::refoss_main_panel_upper_floor_furance",
+     "source_endpoint_id": "refoss_main_panel_l1",
+     "target_endpoint_id": "refoss_main_panel_upper_floor_furance",
+     "state": "structural",
+     "strength": 17.593020106858727,
+     "conflict_ratio": 0.12034883813957012,
+     "pinned": false,
+     "leg_unidentified": false,
+     "evidence_detail": null
+    },
+    {
+     "edge_id": "te-inf::refoss_main_panel_l1::refoss_sub_panel_l2",
+     "source_endpoint_id": "refoss_main_panel_l1",
+     "target_endpoint_id": "refoss_sub_panel_l2",
+     "state": "structural",
+     "strength": 16.009347977030217,
+     "conflict_ratio": 0.19953260114848836,
+     "pinned": false,
+     "leg_unidentified": false,
+     "evidence_detail": null
+    }
+   ],
+   "legs": {}
+  },
+  "learning_status": {
+   "enabled": true,
+   "active": true,
+   "effective_state": "learning",
+   "samples_seen": 0,
+   "samples_accepted": 0,
+   "samples_rejected": 0,
+   "acceptance_rate": null,
+   "rejection_reasons": {},
+   "dominant_rejection_reason": null,
+   "dominant_rejection_count": 0,
+   "blocked_by": null,
+   "topology_quality": null,
+   "summary": "Learning is running; no sample has been offered yet.",
+   "remedy": null,
+   "topology_note": null,
+   "worker": {
+    "dirty_subjects": [
+     "device:dev_auto_master_ensuite_bathroom_master_ensuite_bathroom_strip_lights"
+    ],
+    "jobs_run": 0,
+    "observations_consumed": 0,
+    "running": false,
+    "paused": false,
+    "enabled": true,
+    "last_cycle_at": null,
+    "model_set_id": null
+   }
+  },
+  "raw_capture": {
+   "days": 0,
+   "enabled": false
+  },
+  "samples_ingested": 39,
+  "events_ingested": 0,
+  "queue": {
+   "depth": 0,
+   "maxsize": 5000,
+   "enqueued": 0,
+   "dequeued": 0,
+   "dropped": 0,
+   "replaced": 0,
+   "closed": 0
+  },
+  "aligner": {
+   "channels": 0,
+   "samples": 0,
+   "energy_channels": 0,
+   "energy_samples": 0,
+   "max_samples_per_channel": 600,
+   "max_age_s": 240.0,
+   "added": 0,
+   "energy_added": 0,
+   "dropped": 0,
+   "rejected": 0,
+   "ignored_non_power": 0,
+   "buffer_sizes": {},
+   "energy_buffer_sizes": {}
+  },
+  "components": {
+   "ha_source": {
+    "running": true,
+    "restarts": 0,
+    "last_error": null
+   },
+   "writer": {
+    "running": true,
+    "restarts": 0,
+    "last_error": null
+   },
+   "quality": {
+    "running": true,
+    "restarts": 0,
+    "last_error": null
+   },
+   "event": {
+    "running": true,
+    "restarts": 0,
+    "last_error": null
+   },
+   "steady": {
+    "running": true,
+    "restarts": 0,
+    "last_error": null
+   },
+   "maintenance": {
+    "running": true,
+    "restarts": 0,
+    "last_error": null
+   }
+  }
+ }
+}

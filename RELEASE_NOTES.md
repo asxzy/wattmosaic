@@ -16,6 +16,23 @@ Quality issue rows. Panel-only fixes, no contract or API change.
   for Diagnostics/Matrix/Debug deep links and collapses it on primary tabs.
 - **I — docs** (`addon/README.md`, `docs/user_guide.md`,
   `docs/installation.md`) describe the collapsible Advanced group.
+- **B — device-detail 404s are an expected absence** (`core.js`). `fetchDevice`
+  treats a 404 on `/devices/{id}` and `/models/{id}` as `null` (an honest
+  absence) instead of an unhandled rejection; a genuine 500 still surfaces,
+  `/models` stays best-effort and an abort still propagates.
+- **C — device detail explains the absence from the matrix** (`view-devices.js`,
+  `labels.js`, `app.css`). A load without a published estimate reads its matrix
+  cells' identifiability, bounds and readers instead of `Status Unknown /
+  Bounds — – —`; bounds name an unknown upper/lower bound rather than joining a
+  dash to a unit; the human name replaces the raw-id subtitle; and the detail
+  panes and table wrappers stay inside a 320 px viewport so wide tables scroll
+  internally.
+- **D — Devices cards use the matrix facts** (`labels.js`, `view-devices.js`).
+  Matrix-only loads carry their cells' identifiability, bounds, mapping status,
+  readers and update time so the card gives the engine's reason instead of
+  "reason not reported"; duplicate names (`Plug` ×3, `Soffit South` ×2) are
+  disambiguated with a short-id suffix; and the raw id is no longer printed on
+  the card (it stays in the link target and filter).
 
 
 ## Unreleased — derived-table retention no longer blocks `/health` or the HA heartbeat

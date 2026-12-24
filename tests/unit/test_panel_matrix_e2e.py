@@ -550,3 +550,184 @@ def test_matrix_polls_status_and_refetches_only_on_version_change() -> None:
     assert result["unchanged"] == 1, f"unchanged version refetched: {result}"
     assert result["changed"] == 2, f"version change did not refetch exactly once: {result}"
     assert not result["pageErrors"], result["pageErrors"]
+
+
+# --------------------------------------------------------------------------- #
+# C/D + F + G — bounded layout on the real dev.10 v3 payloads (320px and up)
+# --------------------------------------------------------------------------- #
+
+_LIVE_1224 = REPO_ROOT / "tests" / "fixtures" / "v3_live_2026-12-24"
+
+
+def _live_1224() -> dict:
+    names = ("health", "status", "snapshot", "devices", "matrix", "endpoints",
+             "residuals", "quality", "diagnostics", "topology_tree", "topology_v3")
+    data = {n: json.loads((_LIVE_1224 / f"{n}.json").read_text(encoding="utf-8")) for n in names}
+    # The live engine serves /matrix/rows/{id} for each load row; build those
+    # row details from the captured matrix cells so the detail fetches the
+    # same shapes it did on the live install.
+    for row_id in ("dev_auto_exterior_soffit_east",
+                   "dev_auto_basement_bathroom_basement_bathroom_toilet_pot_lights"):
+        cells = [c for c in data["matrix"]["cells"] if c.get("row_id") == row_id]
+        data[f"/matrix/rows/{row_id}"] = {
+            "row_id": row_id, "kind": "device", "operating_state": None,
+            "observed_readers": sorted({c["reader_id"] for c in cells}),
+            "mapping_history": [], "cells": cells,
+        }
+    return data
+
+
+_LAYOUT_SCRIPT = r"""
+const { chromium } = require('playwright');
+const fs = require('fs');
+const [exe, payloadPath, ingress, hash, width, height] = process.argv.slice(1);
+const bundle = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
+const html = bundle.html;
+const api = bundle.api;
+const modules = bundle.modules;
+(async () => {
+  const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: Number(width), height: Number(height) } });
+  const pageErrors = [];
+  page.on('pageerror', e => pageErrors.push(e.message));
+  const consoleErrors = [];
+  page.on('console', m => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+  await page.route('**/api/v1/**', route => {
+    const pathname = new URL(route.request().url()).pathname;
+    const key = pathname.slice(pathname.lastIndexOf('/api/v1') + '/api/v1'.length);
+    if (!(key in api) || api[key] === null) {
+      return route.fulfill({ status: 404, contentType: 'application/json',
+        body: JSON.stringify({ error: 'not_found', detail: 'Not Found', retryable: false }) });
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(api[key]) });
+  });
+  for (const [name, source] of Object.entries(modules)) {
+    await page.route('http://panel.test' + ingress + 'ui/' + name, route =>
+      route.fulfill({ status: 200, contentType: 'text/javascript', body: source }));
+  }
+  await page.route('http://panel.test' + ingress, route =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: html }));
+  await page.goto('http://panel.test' + ingress + hash, { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(900);
+  const overflow = await page.evaluate(() => {
+    const doc = document.documentElement;
+    const view = document.getElementById('view');
+    const wide = [];
+    for (const el of document.querySelectorAll('#view *')) {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.right > window.innerWidth + 1) {
+        // A table inside a .table-wrap may be wider than the pane by design;
+        // the wrapper must clip/scroll it.
+        const wrap = el.closest('.table-wrap');
+        if (!wrap) {
+          wide.push({ cls: el.className || el.tagName, right: Math.round(r.right), sw: el.scrollWidth });
+        }
+      }
+    }
+    const wraps = [...document.querySelectorAll('.table-wrap')].map((w) => ({
+      cls: w.className,
+      clientW: w.clientWidth,
+      scrollW: w.scrollWidth,
+      right: Math.round(w.getBoundingClientRect().right),
+      overflowX: getComputedStyle(w).overflowX,
+    }));
+    return {
+      docOverflow: doc.scrollWidth > window.innerWidth,
+      bodyOverflow: document.body.scrollWidth > window.innerWidth,
+      viewScrollW: view ? view.scrollWidth : null,
+      viewClientW: view ? view.clientWidth : null,
+      wide,
+      wraps,
+      height: doc.scrollHeight,
+      h1: (document.querySelector('#view h1') || {}).textContent || null,
+    };
+  });
+  const text = await page.locator('#view').innerText();
+  console.log('__RESULT__' + JSON.stringify({
+    ...overflow,
+    text: text.slice(0, 4000),
+    pageErrors,
+    consoleErrors,
+  }));
+  await browser.close();
+})().catch(e => { console.error('SCRIPT_FAIL', e); process.exit(2); });
+"""
+
+
+def _run_layout(api: dict, hash_url: str, *, width: int, height: int = 844) -> dict:
+    node, playwright_dir, exe = _PW
+    index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+    css = (UI_DIR / "app.css").read_text(encoding="utf-8")
+    matrix_css = (UI_DIR / "matrix.css").read_text(encoding="utf-8")
+    ingress = "/api/hassio_ingress/fake-token/"
+    html = (
+        index_html.replace('<link rel="stylesheet" href="ui/app.css">', f"<style>{css}</style>")
+        .replace('<link rel="stylesheet" href="ui/matrix.css">', f"<style>{matrix_css}</style>")
+        .replace('<script type="module" src="ui/main.js"></script>',
+                 f'<script type="module" src="{ingress}ui/main.js"></script>')
+    )
+    modules = {p.name: p.read_text(encoding="utf-8") for p in UI_DIR.glob("*.js")}
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="wm-layout-") as tmp:
+        payload_path = Path(tmp) / "bundle.json"
+        payload_path.write_text(
+            json.dumps({"html": html, "api": api, "modules": modules}),
+            encoding="utf-8",
+        )
+        completed = subprocess.run(
+            [node, "-e", _LAYOUT_SCRIPT, exe, str(payload_path),
+             ingress, hash_url, str(width), str(height)],
+            capture_output=True,
+            text=True,
+            env={"NODE_PATH": playwright_dir, "PATH": "/usr/bin:/bin:/usr/local/bin"},
+            timeout=60,
+        )
+    assert completed.returncode == 0, f"browser script failed: {completed.stderr}"
+    return json.loads(completed.stdout.split("__RESULT__", 1)[1].strip().splitlines()[0])
+
+
+def test_device_detail_is_bounded_at_320px_and_scrolls_tables_internally() -> None:
+    """Defect C/D: the sidebar table (594 px) overflowed a 320 px viewport.
+
+    The detail's table wrappers stay inside the viewport and scroll inside
+    themselves; no element pushes the document wider than the screen.
+    """
+    if _PW is None:
+        pytest.skip("Playwright / Chromium not available; browser e2e is optional")
+    live = _live_1224()
+    api = {
+        "/health": live["health"],
+        "/status": live["status"],
+        "/snapshot": live["snapshot"],
+        "/devices": live["devices"],
+        "/matrix": live["matrix"],
+        "/endpoints": live["endpoints"],
+        "/residuals": live["residuals"],
+        "/diagnostics": live["diagnostics"],
+        "/quality": live["quality"],
+        "/matrix/rows/dev_auto_exterior_soffit_east": live["/matrix/rows/dev_auto_exterior_soffit_east"],
+        "/matrix/rows/dev_auto_basement_bathroom_basement_bathroom_toilet_pot_lights":
+            live["/matrix/rows/dev_auto_basement_bathroom_basement_bathroom_toilet_pot_lights"],
+    }
+    sof = _run_layout(api, "#/device/dev_auto_exterior_soffit_east", width=320)
+    assert not sof["pageErrors"], sof["pageErrors"]
+    assert sof["h1"] == "Soffit East", sof["h1"]
+    assert "dev_auto_exterior_soffit_east" not in sof["text"]
+    assert sof["docOverflow"] is False, sof["wide"][:5]
+    assert sof["bodyOverflow"] is False, sof["wide"][:5]
+    assert sof["wide"] == [], sof["wide"][:5]
+    assert sof["wraps"], "the observed-by-readers / history tables must render"
+    assert all(w["right"] <= 321 for w in sof["wraps"]), sof["wraps"]
+    assert all(w["overflowX"] in ("auto", "scroll") for w in sof["wraps"]), sof["wraps"]
+    assert "upper bound unknown" in sof["text"]
+    assert "not yet an estimate (insufficient evidence)" in sof["text"]
+
+    none = _run_layout(api, "#/device/dev_auto_basement_bathroom_basement_bathroom_toilet_pot_lights", width=320)
+    assert not none["pageErrors"], none["pageErrors"]
+    assert none["docOverflow"] is False, none["wide"][:5]
+    assert none["wide"] == [], none["wide"][:5]
+    assert "No matrix cell for this load yet" in none["text"]
+    assert "reason not reported" not in none["text"]
+    assert "dev_auto_basement_bathroom_basement_bathroom_toilet_pot_lights" not in none["text"]
+    assert none["h1"] == "Master Ensuite Bathroom Toilet Pot Lights", none["h1"]

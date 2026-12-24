@@ -413,7 +413,7 @@ main:focus { outline: none; }
 .kv dt { color: var(--text-mute); }
 .kv dd { margin: 0; color: var(--text); min-width: 0; overflow-wrap: anywhere; }
 
-.table-wrap { overflow-x: auto; }
+.table-wrap { overflow-x: auto; max-width: 100%; }
 table.data {
   width: 100%; border-collapse: collapse; font-size: 13.5px;
 }
@@ -557,6 +557,11 @@ table.data td.num, table.data th.num { text-align: right; font-variant-numeric: 
 }
 
 .detail-layout { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+/* Grid/flex children default to min-width:auto, so one wide table inside the
+   sidebar grew the single mobile column past a 320px viewport instead of
+   letting .table-wrap scroll.  Every pane and the tables' wrapper stay within
+   the column. */
+.detail-layout > *, .detail-side, .detail-side > *, .detail-layout .table-wrap { min-width: 0; max-width: 100%; }
 .detail-side { display: flex; flex-direction: column; gap: 16px; }
 .detail-hero { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 16px 28px; }
 .detail-hero .big { font-size: clamp(2rem, 4vw, 2.8rem); font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.03em; line-height: 1; }
