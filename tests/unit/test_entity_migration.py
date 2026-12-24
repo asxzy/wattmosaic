@@ -210,7 +210,7 @@ class TestPlannedCategoryUpdates:
 
     def test_other_config_entries_and_other_integrations_are_ignored(self) -> None:
         migration = importlib.import_module(f"{PACKAGE_NAME}.entity_migration")
-        other = "01MAEYPT5JX818YPH55TSGE8G7"
+        other = "01HXSYNTHETICENTRYID0000000"
         rows = [
             _registry_row("sensor.other", f"{other}_dev_auto_9c1f00aa_confidence"),
             _registry_row("sensor.foreign", "some_other_integration_unique_id_confidence"),
