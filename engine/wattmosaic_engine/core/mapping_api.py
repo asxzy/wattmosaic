@@ -208,6 +208,9 @@ class MappingApiMixin:
             if isinstance(value, str):
                 with contextlib.suppress(ValueError):
                     data[field] = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        from ..versioning.service import edge_valid_until
+
+        data["valid_until"] = edge_valid_until(data, data.get("evidence"))
         return data
 
     def _matrix_devices(self) -> list[Any]:

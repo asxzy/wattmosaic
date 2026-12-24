@@ -25,7 +25,7 @@ from ..contracts import (
 from ..devices.service import endpoints_from_repo
 from ..electrical.topology_graph import DisplayNode, TopologyGraph
 from ..electrical.topology_placement import apply_user_placements, exclude_readers
-from ..versioning.service import edge_evidence_payload
+from ..versioning.service import edge_evidence_payload, edge_valid_until
 
 log = logging.getLogger("wattmosaic.main")
 
@@ -303,6 +303,10 @@ def _edge_row(row: dict[str, Any]) -> dict[str, Any]:
         val = data.get(field)
         if isinstance(val, str):
             data[field] = datetime.fromisoformat(val.replace("Z", "+00:00"))
+    # A RETIRED row stored without valid_until is still readable: close it from
+    # its own evidence (migration v035 backfills the stored row; older writers
+    # left seven live rows open and every rebuild of them answered 400).
+    data["valid_until"] = edge_valid_until(data, data.get("evidence"))
     return data
 
 

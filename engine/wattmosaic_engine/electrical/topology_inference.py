@@ -2072,6 +2072,7 @@ class TopologyInferenceView:
             pairs=pairs_now,
             leg_report=leg_report if leg_report is not None else self.leg_report,
             current_report=current_report if current_report is not None else self.current_report,
+            stamp=at,
         )
         if pending_health:
             structural_now = {
@@ -2170,6 +2171,7 @@ class TopologyInferenceView:
         pairs: PairAnalysis | None = None,
         leg_report: Any | None = None,
         current_report: Any | None = None,
+        stamp: datetime | None = None,
     ) -> tuple[list[str], dict[str, str], frozenset[str]]:
         """Apply lifecycle transitions in place; return the version-worthy ones.
 
@@ -2187,6 +2189,7 @@ class TopologyInferenceView:
         or demote a transitive grandparent, but never keep an edge STRUCTURAL
         whose evidence is below PROVISIONAL.
         """
+        closed_at = stamp or self.at
         original = [_value(edge.lifecycle) for edge in edges]
         previous = {edge.edge_id: str(_value(edge.lifecycle)) for edge in edges}
         labels: dict[int, str] = {}
@@ -2216,7 +2219,10 @@ class TopologyInferenceView:
                     if edge.lifecycle != TopologyEdgeState.REJECTED:
                         labels[index] = f"{edge.edge_id} (declared_pair)"
                     edges[index] = edge.model_copy(
-                        update={"lifecycle": TopologyEdgeState.REJECTED}
+                        update={
+                            "lifecycle": TopologyEdgeState.REJECTED,
+                            "valid_until": closed_at,
+                        }
                     )
         # A declared SAME_CONDUCTOR alias is the canonical conductor read again:
         # it is never a CONTAINS endpoint.  An inferred edge left over from
@@ -2228,7 +2234,10 @@ class TopologyInferenceView:
                 if {edge.source_endpoint_id, edge.target_endpoint_id} & declared_aliases:
                     labels[index] = f"{edge.edge_id} (declared_alias)"
                     edges[index] = edge.model_copy(
-                        update={"lifecycle": TopologyEdgeState.RETIRED}
+                        update={
+                            "lifecycle": TopologyEdgeState.RETIRED,
+                            "valid_until": closed_at,
+                        }
                     )
 
         # (1) Evidence.
@@ -2665,6 +2674,7 @@ class TopologyInferenceView:
             levels,
             structure=self._structure_source(self.aligned, self.absolute),
             health=self.health,
+            stamp=self.at,
         )
         view = replace(
             self,
