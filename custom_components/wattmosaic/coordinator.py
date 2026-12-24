@@ -32,6 +32,12 @@ from .const import (
     DOMAIN,
 )
 from .entity_values import explicit_device_link, merge_energy_choice
+from .flow_logic import (
+    matrix_device_labels,
+    merge_device_metadata,
+    normalise_device_list,
+    readable_device_name,
+)
 from .state_links import (
     LinkResolution,
     StateLinkSyncOutcome,
@@ -93,7 +99,7 @@ class WattMosaicData:
     def device_name(self, device_id: str) -> str:
         meta = self.devices.get(device_id) or {}
         name = meta.get("name") or meta.get("friendly_name")
-        return str(name) if name else device_id
+        return str(name) if name else readable_device_name(device_id)
 
     def device_area(self, device_id: str) -> str | None:
         meta = self.devices.get(device_id) or {}
@@ -563,15 +569,7 @@ class WattMosaicCoordinator(DataUpdateCoordinator[WattMosaicData]):
         # rather than on every poll, and never let it break an update.
         self._poll_count += 1
         if self._poll_count == 1 or self._poll_count % 20 == 0:
-            try:
-                from .flow_logic import normalise_device_list
-
-                raw_devices = await self.client.devices()
-                self._device_meta = {
-                    item["device_id"]: item for item in normalise_device_list(raw_devices)
-                }
-            except Exception:  # noqa: BLE001 - metadata only
-                _LOGGER.debug("WattMosaic device metadata refresh failed", exc_info=True)
+            await self._async_refresh_device_meta()
 
         # Ongoing state-link sync (DEC-08): declare resolved behavioural-state
         # entities so device links become evidence.  At most once an hour,
@@ -594,6 +592,39 @@ class WattMosaicCoordinator(DataUpdateCoordinator[WattMosaicData]):
         )
 
         return self._last
+
+    async def _async_refresh_device_meta(self) -> None:
+        """Refresh device labels from ``/devices`` and best-effort ``/matrix``.
+
+        ``/devices`` is the primary source (it carries ``display_name`` and the
+        per-device configuration).  A live capture showed the engine serving a
+        single ``/devices`` row whose ``display_name`` was ``"Plug"`` while 33
+        other devices existed only in the snapshot and the matrix, leaving their
+        HA devices named with raw engine ids.  ``/matrix`` labels every device
+        row; it is optional metadata, so an error must degrade to the previous
+        names rather than fail the poll.
+
+        Precedence: an explicit ``/devices`` name (or the matrix label for a
+        device ``/devices`` knows without a label) wins over a matrix label;
+        devices known only to the matrix are added so snapshot devices get a
+        human name.  Existing metadata is never discarded on a failed read.
+        """
+        try:
+            raw_devices = await self.client.devices()
+            devices = {
+                item["device_id"]: item for item in normalise_device_list(raw_devices)
+            }
+        except Exception:  # noqa: BLE001 - metadata only
+            _LOGGER.debug("WattMosaic device metadata refresh failed", exc_info=True)
+            devices = dict(self._device_meta)
+
+        matrix_labels: dict[str, str] = {}
+        try:
+            matrix_labels = matrix_device_labels(await self.client.matrix())
+        except Exception:  # noqa: BLE001 - older engines may lack the route
+            _LOGGER.debug("WattMosaic matrix metadata refresh failed", exc_info=True)
+
+        self._device_meta = merge_device_metadata(devices, matrix_labels)
 
     # -- service plumbing --------------------------------------------------- #
 

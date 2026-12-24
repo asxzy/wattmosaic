@@ -23,6 +23,7 @@ from .const import DOMAIN, MANUFACTURER, NAME, VERSION
 from .coordinator import WattMosaicCoordinator
 from .entity_defs import DEVICE_BINARY_SENSORS, GLOBAL_BINARY_SENSORS
 from .entity_values import device_values, global_values
+from .flow_logic import readable_device_name
 from .hub_device import via_device_for_entry
 from .util import utcnow
 
@@ -206,7 +207,7 @@ class WattMosaicDeviceBinarySensor(_Base):
         self._attr_device_class = _DEVICE_CLASS_MAP.get(definition.get("device_class") or "")
         self._attr_entity_category = _ENTITY_CATEGORY_MAP.get(definition.get("entity_category") or "")
         self._attr_icon = definition.get("icon")
-        name = coordinator.device_names.get(device_id) or device_id
+        name = coordinator.device_names.get(device_id) or readable_device_name(device_id)
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, f"{entry.entry_id}_{device_id}")},
             name=name,
