@@ -213,6 +213,21 @@ def test_assembler_negative_unknown_w_is_absent_not_a_negative_load() -> None:
     assert _assembled_unknown_w(unknowns) is None
 
 
+def test_assembler_floating_point_negligible_unknown_is_a_real_zero() -> None:
+    """Cancelling terms can sum to -1e-13; that is 0 W, not an absent load.
+
+    Regression: HB §17 failed once a negative sum was clamped straight to
+    None, because the zero-valued interval before the fridge's +150 W event
+    disappeared from the trapezoid of the unknown series and the published
+    unknown energy halved.
+    """
+    unknowns = [
+        UnknownEstimate(scope_reader_id="a", point_w=100.0),
+        UnknownEstimate(scope_reader_id="b", delta_w=-100.0 - 1e-13),
+    ]
+    assert _assembled_unknown_w(unknowns) == 0.0
+
+
 def test_reconciliation_balance_error_is_computable_when_all_terms_present() -> None:
     recon = ReconciliationV3(
         main_w=100.0,

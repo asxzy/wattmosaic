@@ -184,7 +184,6 @@ class TestHubDeviceName:
 
     def test_hub_name_is_distinct_from_the_app_name(self) -> None:
         const = importlib.import_module(f"{PACKAGE_NAME}.const")
-        assert const.HUB_DEVICE_NAME != f"{const.NAME} Engine"
         assert const.HUB_DEVICE_NAME != "WattMosaic Engine"
         assert const.NAME in const.HUB_DEVICE_NAME
         assert const.HUB_DEVICE_NAME == "WattMosaic Integration"
