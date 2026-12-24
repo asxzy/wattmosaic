@@ -1,5 +1,28 @@
 # Release Notes
 
+## Unreleased — honest shared lighting CT attribution (contract 4.2.0)
+
+A shared lighting circuit has several candidate-mapped lights and at most one
+confirmed light.  The matrix projection previously derived CONFIRMED/DIRECT
+cells from any DIRECT mapping metadata, so a candidate/provisional mapping
+could show a confirmed watt number for a light the shared CT cannot separate,
+and a lifecycle change never refreshed the cells.
+
+- Matrix projection now treats only a CONFIRMED mapping edge as CONFIRMED /
+  DIRECT; candidate/provisional/conflicted mappings are PROVISIONAL with
+  ``None`` power, retired/rejected mappings are absent from the view's
+  observable pairs and the operator, and ``MatrixUpdater`` refreshes affected
+  cells when a mapping lifecycle changes (candidate→confirmed or
+  confirmed→retired).
+- Inference excludes unconfirmed-mapping subjects from the joint solve and
+  publishes them as UNKNOWN with ``point_w=None`` and
+  ``DeviceEstimate.unavailable_reason = "shared_ct_mapping_unconfirmed"``
+  (contract 4.2.0 adds the optional field).  With no confirmed mapping the
+  unknown split stays ``None`` (never 0 or negative); a confirmed mapping
+  resolves the light's watts and confidence; an event-less group or a group
+  with no measured reader delta publishes no fabricated device, group, unknown
+  or residual value (HB §18).
+
 ## Unreleased — the replay surface now replays real HA evidence
 
 Two defects in the audit replay path (`tools/audit/replay_capture.py`,

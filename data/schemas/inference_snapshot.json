@@ -305,6 +305,18 @@
           "default": false,
           "title": "Provisional",
           "type": "boolean"
+        },
+        "unavailable_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unavailable Reason"
         }
       },
       "required": [
@@ -969,5 +981,5 @@
   "title": "InferenceSnapshot",
   "type": "object",
   "$id": "https://wattmosaic.local/schemas/inference_snapshot.json",
-  "x-contract-version": "4.1.0"
+  "x-contract-version": "4.2.0"
 }

@@ -130,9 +130,43 @@ class MatrixUpdater:
         written = self.store.apply_cells(
             changed, at=at, reason="apply", event_group_id=event_group_id
         )
+        # A mapping lifecycle change (confirmed -> retired/rejected, or a
+        # relocation) removes the projection entry for an existing cell, so
+        # the stale CONFIRMED cell must be retired/cleared through the store
+        # (item 30).  Cells of subjects absent from this result stay untouched.
+        retired = self._retire_stale_cells(result, set(written), at)
         return MatrixDelta(
-            upserted=written, retired=(), reason="apply"
+            upserted=written, retired=tuple(retired), reason="apply"
         )
+
+    def _retire_stale_cells(
+        self,
+        result: JointInferenceResult,
+        written: set[CellKey],
+        at: datetime,
+    ) -> list[CellKey]:
+        """Retire existing device/component cells of result subjects that are
+        no longer produced by the current operator/mapping projection."""
+        subjects = self._subjects_in_result(result)
+        stale: list[CellKey] = []
+        for key in sorted(list(self.store._cells)):
+            row_kind, row_id, _reader = key
+            if row_kind not in ("device", "component"):
+                continue
+            if (str(row_kind), str(row_id)) not in subjects:
+                continue
+            if key in written:
+                continue
+            self.store.set_status(
+                key,
+                MappingStatus.RETIRED.value,
+                at=at,
+                reason="apply",
+                clear_power=True,
+            )
+            self.store.retire(key, reason="apply")
+            stale.append(key)
+        return stale
 
     def reconcile(self, reason: str) -> MatrixDelta:
         """Deterministic, audited reconciliation (delegate to the reconciler)."""

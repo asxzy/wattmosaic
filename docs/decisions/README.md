@@ -2493,3 +2493,16 @@ lost evidence before. Existing DEC-17 wording stays in earlier ADR bodies as
 the historical record; this ADR amends it.
 
 ---
+
+## Shared-CT attribution honesty (contract 4.2.0, item 30)
+
+Only a CONFIRMED mapping edge yields a CONFIRMED/DIRECT matrix cell or a device
+watt value.  Candidate, provisional and conflicted mappings project as
+PROVISIONAL with `None` power; retired/rejected mappings are hidden from the
+observable pairs and the operator.  Inference publishes candidate-mapped lights
+as UNKNOWN with `point_w=None` and `DeviceEstimate.unavailable_reason =
+"shared_ct_mapping_unconfirmed"` (additive contract 4.2.0), never an invented
+number or a zero unknown split; a confirmed mapping resolves watts and
+confidence.  Matrix lifecycle changes refresh affected cells through
+`MatrixUpdater`.  This extends HB §8.4/§18 (DEC-19) without changing topology,
+mapping or model version independence.

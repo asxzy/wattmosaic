@@ -30,7 +30,11 @@ import numpy as np
 from pydantic import Field
 
 from wattmosaic_engine.contracts import (
+    Bounds,
+    ConfidenceVectorV3,
     DeltaPrior,
+    DeviceEstimate,
+    EstimateStatus,
     EventGroup,
     EventGroupStatus,
     HAEvent,
@@ -97,6 +101,37 @@ GROUP_CONSTRAINT_SIGMA_W = 5.0
 
 _NONZERO_TOL = 1e-9
 _SIGN_POS = "pos"
+
+#: Mapping lifecycles that are not a confirmed mapping edge (item 30).  Only a
+#: CONFIRMED mapping may be attributed watts; an unconfirmed one stays an
+#: honest UNKNOWN with ``point_w = None``.
+_UNCONFIRMED_MAPPING_LIFECYCLES = frozenset(
+    {"candidate", "provisional", "conflicted"}
+)
+#: The reason a subject with an unconfirmed mapping has no angle estimate.
+UNCONFIRMED_MAPPING_REASON = "shared_ct_mapping_unconfirmed"
+
+
+def _unconfirmed_mapping_subjects(operator: ObservationOperator) -> set[str]:
+    """Subjects whose operator entries came from an unconfirmed mapping edge.
+
+    T2 records a mapping edge's own lifecycle on its entries; a confirmed
+    mapping (or legacy metadata with no mapping lifecycle) carries no such
+    value.  Any entry naming an unconfirmed lifecycle marks the subject so
+    inference never attributes it watts (HB §18, item 30).
+    """
+    unconfirmed: set[str] = set()
+    subjects = operator.subjects
+    for (_row, column), entry in operator.entries.items():
+        if column >= len(subjects):
+            continue
+        lifecycle = getattr(entry, "edge_lifecycle", None)
+        if lifecycle is None:
+            continue
+        value = str(getattr(lifecycle, "value", lifecycle))
+        if value in _UNCONFIRMED_MAPPING_LIFECYCLES:
+            unconfirmed.add(subjects[column][1])
+    return unconfirmed
 
 
 # --------------------------------------------------------------------------- #
@@ -465,28 +500,84 @@ def infer_group(
     # must never be attributed a number (I2 step 4).
     rejected_ids = {result.candidate_id for result in evidence.values() if result.rejected}
     scored = [candidate for candidate in scored if candidate.candidate_id not in rejected_ids]
+    unconfirmed_subjects = _unconfirmed_mapping_subjects(operator)
+    # An unconfirmed mapping edge is never solved/attributed watts (item 30):
+    # it still appears as an UNKNOWN estimate with an honest reason below, but
+    # its candidate column is excluded from the joint solve.
+    solve_candidates = [
+        candidate
+        for candidate in scored
+        if not (
+            _name(candidate.subject_kind) in ("device", "component")
+            and candidate.subject_id in unconfirmed_subjects
+        )
+    ]
+    solved_candidate_ids = {
+        candidate.subject_id
+        for candidate in solve_candidates
+        if _name(candidate.subject_kind) in ("device", "component")
+    }
+    device_candidates = [
+        candidate
+        for candidate in scored
+        if _name(candidate.subject_kind) in ("device", "component")
+    ]
+    # An event-driven group with only unknown-scope candidates (e.g. a fridge
+    # step with no HA and no mapped device) is still an unknown load: solve
+    # its scopes.  A group with no sub-event evidence and no mapped subject
+    # has nothing to explain, and candidate-mapped devices without a confirmed
+    # mapping must never resolve an unknown split (item 30).
+    solve_unknown_only = not device_candidates and bool(group.sub_events)
     delta_y = {rd.reader_id: rd.delta_w for rd in group.reader_deltas}
     sigma = {rd.reader_id: rd.sigma_w for rd in group.reader_deltas}
+    # Without at least one observed delta with a usable sigma the solve has no
+    # measurement row: its zero vector is not a reading and must never be
+    # published as a 0 W estimate (HB §18; absent is None).
+    has_measured_rows = any(
+        rd.delta_w is not None
+        and rd.sigma_w is not None
+        and float(rd.sigma_w) > 0.0
+        for rd in group.reader_deltas
+    )
+    has_confirmed_solve = (
+        bool(solved_candidate_ids) or solve_unknown_only
+    ) and has_measured_rows
     scopes = [scope for scope, _rows in operator.unknown_scopes]
     scopes.extend(
         candidate.subject_id
-        for candidate in scored
+        for candidate in solve_candidates
         if _name(candidate.subject_kind) == "unknown_scope"
     )
-    solve_report = solve_joint_detailed(
-        operator,
-        delta_y,
-        sigma,
-        scored,
-        _model_priors_delta(models, scored, resolved_attrs),
-        _unknown_priors(residual, scopes, at),
-        mode="delta",
-    )
-    solution = solve_report.solution
-
-    solved_ids = list(solve_report.subject_ids)
-    x_full, cov_full = _align_solution(operator, solved_ids, solution)
-    aligned = _partial_solution(solution, x_full, cov_full)
+    if has_confirmed_solve:
+        solve_report = solve_joint_detailed(
+            operator,
+            delta_y,
+            sigma,
+            solve_candidates,
+            _model_priors_delta(models, solve_candidates, resolved_attrs),
+            _unknown_priors(residual, scopes, at),
+            mode="delta",
+        )
+        solution = solve_report.solution
+        solved_ids = list(solve_report.subject_ids)
+        x_full, cov_full = _align_solution(operator, solved_ids, solution)
+        aligned = _partial_solution(solution, x_full, cov_full)
+    else:
+        # Nothing confirmed entered the solve: never ask the solver to fill
+        # columns (an empty candidate list would select every operator
+        # column) and never publish its arbitrary unknown split.
+        solution = _empty_solution(operator, len(scopes), delta_y)
+        solve_report = _EmptySolveReport(
+            solution=solution,
+            subject_ids=(),
+            unknown_scopes=tuple(scopes),
+            constrained_unknown_scopes=frozenset(),
+            lambda_u_by_scope={},
+            unknown_share_by_reader={},
+        )
+        solved_ids = []
+        x_full = np.full(len(operator.subjects), np.nan, dtype=float)
+        aligned = solution
 
     # -- I4: identifiability from H + injected history ----------------------- #
     # I1 may contribute operator-visible subjects that are not hypotheses for
@@ -500,7 +591,7 @@ def infer_group(
         if any(
             candidate.subject_id == sid
             and _name(candidate.subject_kind) != "unknown_scope"
-            for candidate in scored
+            for candidate in solve_candidates
         )
     }
     analysis_ids = [
@@ -515,7 +606,7 @@ def infer_group(
         # at least one candidate with usable rows beyond itself.
         report = _single_subject_report(operator, analysis_ids[0], aligned)
     else:
-        report = _empty_report(operator)
+        report = _empty_report(operator, subject_ids=())
 
     # -- I5: status table, bounds, provenance -------------------------------- #
     points: dict[str, float | None] = {}
@@ -534,26 +625,40 @@ def infer_group(
     }
     direct = _group_direct_readings(group, operator, declared_single_subject)
     ages_by_reader = _sample_ages(samples_by_reader, at)
-    devices, group_estimates = assemble_status_estimates(
-        EstimateInputs(
-            report=report,
-            operator=operator,
+    if report.subject_ids:
+        devices, group_estimates = assemble_status_estimates(
+            EstimateInputs(
+                report=report,
+                operator=operator,
+                versions=versions,
+                at=at,
+                points=points,
+                models=model_points,
+                method=InferenceMethod.JOINT_DELTA,
+                direct=direct,
+                model_levels=_model_levels(models, report.subject_ids, at),
+                reader_quality=_subject_reader_quality(
+                    report.subject_ids, operator, direct, reader_quality
+                ),
+                ages_s=_subject_ages(
+                    report.subject_ids, operator, direct, ages_by_reader
+                ),
+                events=[
+                    sub.ref for sub in group.sub_events if _name(sub.kind) == "ha_state"
+                ],
+            )
+        )
+    else:
+        devices, group_estimates = [], []
+    # Every subject whose mapping is unconfirmed has a visible mapping but no
+    # attributable watts: an honest UNKNOWN estimate with an explicit reason,
+    # never a number, no matter what the group delta or solver says (item 30).
+    devices.extend(
+        _unconfirmed_mapping_estimates(
+            operator,
+            unconfirmed_subjects,
             versions=versions,
             at=at,
-            points=points,
-            models=model_points,
-            method=InferenceMethod.JOINT_DELTA,
-            direct=direct,
-            model_levels=_model_levels(models, report.subject_ids, at),
-            reader_quality=_subject_reader_quality(
-                report.subject_ids, operator, direct, reader_quality
-            ),
-            ages_s=_subject_ages(
-                report.subject_ids, operator, direct, ages_by_reader
-            ),
-            events=[
-                sub.ref for sub in group.sub_events if _name(sub.kind) == "ha_state"
-            ],
         )
     )
 
@@ -580,14 +685,100 @@ def infer_group(
             scored,
             solve_report.unknown_scopes,
             solution.u,
-            getattr(solve_report, "constrained_unknown_scopes", ()),
+            (
+                getattr(solve_report, "constrained_unknown_scopes", ())
+                if has_confirmed_solve
+                else ()
+            ),
         ),
         candidates=scored,
         matches=_result_matches(matches, match_delta),
-        residual_w_by_reader=_residual_map(operator, group, solution),
+        residual_w_by_reader=_residual_map(
+            operator, group, solution, published=has_confirmed_solve
+        ),
         versions=versions,
         computed_at=at,
     )
+
+
+class _EmptySolveReport:
+    """Minimal solve-report surface when no confirmed subject was solved."""
+
+    def __init__(
+        self,
+        *,
+        solution: Any,
+        subject_ids: tuple[str, ...],
+        unknown_scopes: tuple[str, ...],
+        constrained_unknown_scopes: frozenset[str],
+        lambda_u_by_scope: Mapping[str, float],
+        unknown_share_by_reader: Mapping[str, float | None],
+    ) -> None:
+        self.solution = solution
+        self.subject_ids = subject_ids
+        self.unknown_scopes = unknown_scopes
+        self.constrained_unknown_scopes = constrained_unknown_scopes
+        self.lambda_u_by_scope = lambda_u_by_scope
+        self.unknown_share_by_reader = unknown_share_by_reader
+        self.warnings: tuple[str, ...] = ("no_confirmed_candidate",)
+
+
+def _empty_solution(
+    operator: ObservationOperator,
+    n_unknown: int,
+    delta_y: Mapping[str, float | None],
+) -> Any:
+    """A no-claim solution: no subject value, no unknown value (HB §18)."""
+    from wattmosaic_engine.runtime.interfaces import JointSolution
+
+    return JointSolution(
+        x=np.zeros(0, dtype=float),
+        cov=None,
+        u=np.full(n_unknown, np.nan, dtype=float),
+        active_rows=(),
+        row_residual_w=np.full(len(operator.rows), np.nan, dtype=float),
+        objective=0.0,
+        converged=False,
+        mode="delta",
+    )
+
+
+def _unconfirmed_mapping_estimates(
+    operator: ObservationOperator,
+    unconfirmed_subjects: Collection[str],
+    *,
+    versions: VersionTriple,
+    at: datetime,
+) -> list[DeviceEstimate]:
+    """UNKNOWN, null-power estimates for unconfirmed-mapping subjects."""
+    if not unconfirmed_subjects:
+        return []
+    estimates: list[DeviceEstimate] = []
+    seen: set[str] = set()
+    for kind, subject_id in operator.subjects:
+        if kind not in ("device", "component") or subject_id in seen:
+            continue
+        if subject_id not in unconfirmed_subjects:
+            continue
+        seen.add(subject_id)
+        estimates.append(
+            DeviceEstimate(
+                subject_kind=kind,  # type: ignore[arg-type]
+                subject_id=subject_id,
+                point_w=None,
+                bounds=Bounds(lower_w=0.0, basis="non_negativity"),
+                status=EstimateStatus.UNKNOWN,
+                identifiability=IdentifiabilityStatus.INSUFFICIENT_EVIDENCE,
+                method=InferenceMethod.NONE,
+                confidence=ConfidenceVectorV3(),
+                source_reader_ids=[],
+                evidence_refs=[],
+                versions=versions,
+                updated_at=at,
+                unavailable_reason=UNCONFIRMED_MAPPING_REASON,
+            )
+        )
+    return estimates
 
 
 def _attrs_by_subject(
@@ -768,10 +959,18 @@ def _residual_map(
     operator: ObservationOperator,
     group: EventGroup,
     solution: Any,
+    *,
+    published: bool = True,
 ) -> dict[str, float | None]:
     residuals: dict[str, float | None] = {}
     for index, meta in enumerate(operator.rows):
-        residuals[meta.reader_id] = _finite(solution.row_residual_w[index])
+        if not published:
+            residuals[meta.reader_id] = None
+            continue
+        values = getattr(solution, "row_residual_w", ())
+        residuals[meta.reader_id] = (
+            _finite(values[index]) if index < len(values) else None
+        )
     for rd in group.reader_deltas:
         residuals.setdefault(rd.reader_id, None)
     return dict(sorted(residuals.items()))
@@ -810,9 +1009,17 @@ def _single_subject_report(
     )
 
 
-def _empty_report(operator: ObservationOperator) -> IdentifiabilityReport:
+def _empty_report(
+    operator: ObservationOperator,
+    *,
+    subject_ids: Sequence[str] | None = None,
+) -> IdentifiabilityReport:
     return IdentifiabilityReport(
-        subject_ids=tuple(sid for _kind, sid in operator.subjects),
+        subject_ids=(
+            tuple(subject_ids)
+            if subject_ids is not None
+            else tuple(sid for _kind, sid in operator.subjects)
+        ),
         subjects={},
         groups=(),
         rank=0,

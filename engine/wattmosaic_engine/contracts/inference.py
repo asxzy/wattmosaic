@@ -143,6 +143,10 @@ class DeviceEstimate(Model):
     model_version_id: str | None = None
     updated_at: datetime
     provisional: bool = False
+    #: Why a subject has no point estimate despite a visible mapping/reading
+    #: (e.g. ``shared_ct_mapping_unconfirmed``).  Absent when honest watts were
+    #: published; never a fabricated number (HB §18).
+    unavailable_reason: str | None = None
 
     @model_validator(mode="after")
     def _validate_status_and_identifiability(self) -> DeviceEstimate:
