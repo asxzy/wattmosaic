@@ -416,7 +416,7 @@ def test_devices_and_debug_views_render_the_status_banner_under_the_page_head() 
     for name in ("devices", "debug"):
         assert out[name]["firstClass"] == "page-head", (name, out[name])
         assert out[name]["secondClass"] == "status-banner", (name, out[name])
-        assert "Learning has 0 samples." in out[name]["bannerText"], (name, out[name])
+        assert "Still learning." in out[name]["bannerText"], (name, out[name])
     assert "/health" in out["devices"]["paths"]
     assert "/status" in out["devices"]["paths"]
     # Debug reuses the /health it already fetches; no extra route is added.

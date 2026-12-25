@@ -437,14 +437,15 @@ def test_status_banner_does_not_blame_the_ha_connection_when_ha_is_connected(liv
     )
     out = run_esm(program, shim=EVENT_DOM_SHIM)
     connected = out["connected"]
-    assert connected["tone"] == "warn"
-    assert connected["headline"] == "Learning has 0 samples."
+    assert connected["tone"] == "info"
+    assert connected["headline"] == "Still learning."
     assert "Check the Home Assistant connection" not in connected["detail"]
-    assert connected["detail"] == "Learning is running; no sample has been offered yet."
+    assert connected["detail"] == "No readings yet. Loads appear here once readers report a sample."
     assert len(connected["links"]) <= 3
     # Only an actually disconnected engine gets the connection remedy.
     assert "Check the Home Assistant connection" in out["offline"]["detail"]
-    assert "Check the Home Assistant connection" not in out["offlineConnectedStatus"]["detail"]
+    # health.ha_connected:false wins even when /status still says connected.
+    assert "Check the Home Assistant connection" in out["offlineConnectedStatus"]["detail"]
 
 
 def test_quality_score_caption_distinguishes_snapshot_from_audit(live: dict[str, dict]) -> None:
@@ -1104,3 +1105,144 @@ def test_quality_channel_names_are_humanised_even_without_matrix_cache() -> None
     assert "plug_2b1a" not in out["names"][0]
     assert out["channels"] and not out["channels"][0].startswith("plug_"), out["channels"]
     assert out["channels"][0].startswith("Plug ("), out["channels"]
+
+
+
+# --------------------------------------------------------------------------- #
+# dev.13 user simulation — P0 items 1–2 (HA-down honesty, first banner copy)
+# --------------------------------------------------------------------------- #
+
+
+def _banner_call(health, status, snapshot, quality, diagnostics) -> dict:
+    _require_node()
+    program = (
+        "import { statusBanner } from './reasons.js';\n"
+        f"const m = statusBanner({lit(health)}, {lit(status)}, {lit(snapshot)}, {lit(quality)}, {lit(diagnostics)});\n"
+        "console.log(JSON.stringify(m));\n"
+    )
+    return run_esm(program, shim=EVENT_DOM_SHIM)
+
+
+_LIVE_FETCH_STUB = r"""
+const __requests = [];
+globalThis.fetch = async (url, init) => {
+  const method = (init && init.method) || 'GET';
+  const path = String(url).replace(/^.*\/api\/v1/, '');
+  __requests.push([method, path]);
+  const key = path.split('?')[0];
+  if (method === 'GET' && key in globalThis.__api) {
+    return { ok: true, status: 200, text: async () => JSON.stringify(globalThis.__api[key]) };
+  }
+  return { ok: false, status: 404, text: async () => '{"error":"not_found","detail":"Not Found","retryable":false}' };
+};
+Node.prototype.scrollIntoView = function () {};
+Node.prototype.focus = function () {};
+Node.prototype.querySelectorAll = function () { return []; };
+"""
+
+
+def test_ha_down_health_false_overrides_stale_connected_status() -> None:
+    """Defect 1: ``health.ha_connected:false`` wins over a stale ``/status``.
+
+    The App can serve a health payload that says HA is disconnected while
+    /status still carries the previous ``ha_connected:true``.  The banner must
+    state the disconnection in plain words, never blame an absent sample or
+    call the engine healthy, and must offer the Home Assistant check link.
+    """
+    health = _load("health")
+    status = _load("status")
+    down = {**health, "ha_connected": False, "status": "degraded",
+            "details": {**health.get("details", {}), "ha_state": "disconnected"}}
+    stale = _banner_call(down, status, None, None, None)
+    linked = _banner_call(down, status, None, None,
+                          {"home_assistant": {"connected": False, "state": "disconnected"}})
+    for model in (stale, linked):
+        assert model["tone"] == "warn", model
+        text = f"{model['headline']} {model['detail']}"
+        assert "not connected" in text.lower() or "disconnected" in text.lower(), text
+        assert "Learning has 0 samples" not in text
+        assert "no sample has been offered" not in text
+        links = model["links"]
+        assert len(links) <= 3
+        assert any("Home Assistant" in l["text"] for l in links), links
+        assert links[0]["href"] != "#/debug", links
+        for link in links:
+            assert link["href"].startswith("#/"), link
+
+
+def test_diagnostics_reports_live_ha_disconnection_not_cached_connected() -> None:
+    """Defect 1: Diagnostics must not show stale Connected/OK when HA is down."""
+    _require_node()
+    health = _load("health")
+    down = {**health, "ha_connected": False, "status": "degraded",
+            "details": {**health.get("details", {}), "ha_state": "disconnected"}}
+    report = _load("diagnostics")
+    report = {**report, "home_assistant": {**report.get("home_assistant", {}),
+                                           "connected": True, "state": "connected"}}
+    api = {"/diagnostics": report, "/status": _load("status"), "/health": down}
+    program = (
+        _LIVE_FETCH_STUB
+        + "import { renderDiagnostics } from './view-diagnostics.js';\n"
+        + f"globalThis.__api = {lit(api)};\n"
+        + "const root = document.createElement('div');\n"
+        + "document.body.append(root);\n"
+        + "await renderDiagnostics(root, new AbortController().signal);\n"
+        + "console.log(JSON.stringify({ text: root.textContent }));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    text = out["text"]
+    assert "Home Assistant connection" in text or "not connected" in text.lower(), text
+    assert "Learning has 0 samples" not in text, text
+    assert "HA connectedConnected" not in text, text
+    assert "Connected" not in text or "not connected" in text.lower() or "Disconnected" in text, text
+
+
+def test_first_banner_plain_copy_and_first_run_links_order() -> None:
+    """Defect 2: first banner says "Still learning." and explains 0 of N loads.
+
+    Links lead with Devices -> Data quality -> Diagnostics; Debug is never
+    first and the list is capped at three.  The "Running. 0 of N loads
+    estimated yet" branch stays reachable once some samples exist but no load
+    is valued.
+    """
+    est = lambda sid, point, status, ident: {
+        "subject_id": sid, "point_w": point, "status": status, "identifiability": ident}
+    health = {"status": "ok", "details": {"topology": {"configured": True},
+                                          "learning_status": {"samples_seen": 0}}}
+    snapshot = {
+        "observed_at": "2026-12-25T01:34:00Z",
+        "device_estimates": [
+            est("a", None, "unknown", "insufficient_evidence"),
+            est("b", 0.3, "measured", "identifiable"),
+            est("c", None, "unknown", "insufficient_evidence"),
+        ],
+    }
+    model = _banner_call(health, None, snapshot, {"overall_score": 0.98}, None)
+    assert model["headline"] == "Still learning.", model
+    assert model["detail"] == "No readings yet — 0 of 3 loads estimated.", model
+    hrefs = [l["href"] for l in model["links"]]
+    assert hrefs == ["#/devices", "#/quality", "#/diagnostics"], hrefs
+
+    zero = _banner_call(health, None, {**snapshot, "device_estimates": [
+        est("a", None, "unknown", "insufficient_evidence"),
+        est("b", None, "unknown", "insufficient_evidence"),
+    ]}, {"overall_score": 0.98}, None)
+    assert zero["headline"] == "Still learning."
+    assert zero["detail"] == "No readings yet — 0 of 2 loads estimated.", zero
+    assert [l["href"] for l in zero["links"]] == ["#/devices", "#/quality", "#/diagnostics"]
+
+    # Once samples exist but no load is valued yet, the Running branch shows.
+    running = _banner_call(
+        {"status": "ok", "details": {"topology": {"configured": True},
+                                      "samples_ingested": 120,
+                                      "learning_status": {"samples_seen": 40}}},
+        {"inference": {"backend_status": {"learning_status": {"samples_seen": 40}}}},
+        {**snapshot, "device_estimates": [
+            est("a", None, "unknown", "insufficient_evidence"),
+            est("b", None, "unknown", "insufficient_evidence"),
+        ]},
+        {"overall_score": 0.95},
+        {"models": {"available": True}},
+    )
+    assert running["headline"] == "Running.", running
+    assert "0 of 2 loads estimated" in running["detail"], running
