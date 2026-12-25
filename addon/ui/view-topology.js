@@ -8,6 +8,7 @@
 import { slots } from './slots.js';
 import { STRINGS, ago, badge, card, clear, describeError, el, emptyState, frag, get, label, notice, notify, percent, post, render, sourceTone, statCard, state, statusBadge, toneFor, watts } from './core.js';
 import { suspectedChangesCard, versionHistoryCard } from './view-devices.js';
+import { shortId } from './labels.js';
 import { renderStatusBanner, statusBanner } from './reasons.js';
 
 /* --- Topology --------------------------------------------------------- */
@@ -338,6 +339,60 @@ function readerDisplayLabels(v3) {
   return out;
 }
 
+// Build the one reader_id -> human name map every topology card reads.
+// Precedence: the engine's readable display name (a smart plug keeps its
+// owner-given name); a name derived from the endpoint id when the declared
+// name is symbolic ("l1") or duplicated across endpoints ("lights" x3);
+// the /topology/v3 primary_display_tree label when the endpoint id is not
+// listed.  Duplicate smart-plug names get the same short-id suffix the
+// Devices cards and Quality rows use: "Plug (plug_2b1a…)".
+function _topologyReaderLabels(v3, endpoints, tree) {
+  const out = readerDisplayLabels(v3);
+  const list = Array.isArray(endpoints) ? endpoints : [];
+  const epById = new Map();
+  const candidates = [];
+  for (const ep of list) {
+    if (!ep || _absent(ep.endpoint_id)) continue;
+    const id = String(ep.endpoint_id);
+    epById.set(id, ep);
+    const declared = _edgeText(ep.display_name);
+    const phase = _edgeText((latestRevision(ep) || {}).phase);
+    const kind = _lower(ep.kind);
+    const readable = declared && !_symbolicName(declared, phase, id);
+    const base = readable ? declared : _labelFromId(id);
+    candidates.push({ id, base, readable, kind });
+  }
+  const counts = new Map();
+  for (const c of candidates) counts.set(c.base, (counts.get(c.base) || 0) + 1);
+  for (const c of candidates) {
+    if ((counts.get(c.base) || 0) > 1) {
+      // A shared smart-plug name is the owner's own name: keep it and add the
+      // short id.  A shared CT display name ("lights" x3) says nothing by
+      // itself, so the id-derived panel/circuit name leads instead.
+      out.set(c.id, c.kind === 'smart_plug' || c.kind === 'plug'
+        ? `${c.base} (${shortId(c.id)})`
+        : _labelFromId(c.id));
+    } else {
+      out.set(c.id, c.base);
+    }
+  }
+  // Tree circuits the endpoint list did not carry still get a readable name.
+  const walk = (nodes) => {
+    for (const node of Array.isArray(nodes) ? nodes : []) {
+      if (node && typeof node === 'object') {
+        const id = _edgeText(node.reader_id) || _edgeText(node.ct_id);
+        if (id && !out.has(id)) {
+          const label = _edgeText(node.label);
+          out.set(id, label && !/^l[0-9]$/i.test(label) && label !== id ? label : _labelFromId(id));
+        }
+        walk(node.children);
+      }
+    }
+  };
+  if (tree && Array.isArray(tree.roots)) walk(tree.roots);
+  return out;
+}
+
 // A symbolic phase label ("l1", "l2") or a bare id says nothing to a reader.
 const _symbolicName = (name, phase, id) => {
   const n = String(name || '').trim();
@@ -370,13 +425,10 @@ function endpointChannel(endpoint, parents, hasChildren, readerLabels = null) {
   const scope = _lower(endpoint.scope);
   const phase = _edgeText(rev.phase) || 'unknown';
   const declared = _edgeText(endpoint.display_name);
-  const wanted = _symbolicName(declared, phase, id) && readerLabels && readerLabels.get
-    ? readerLabels.get(id)
-    : null;
+  const map = readerLabels && typeof readerLabels.get === 'function' ? readerLabels : null;
   const kind = _lower(endpoint.kind);
   const readableDeclared = declared && !_symbolicName(declared, phase, id);
-  let displayName = wanted || (readableDeclared ? declared : null)
-    || (readerLabels && readerLabels.get ? readerLabels.get(id) : null) || null;
+  let displayName = (map && map.get(id)) || (readableDeclared ? declared : null) || null;
   if (!displayName && kind !== 'smart_plug' && kind !== 'plug') {
     displayName = _labelFromId(id);
   }
@@ -421,7 +473,7 @@ function topologyModel({ v3 = null, endpoints = null, tree = null, health = null
   const list = endpointList(endpoints);
   const parents = containsParents(edges);
   const hasChildren = new Set(parents.values());
-  const readerLabels = readerDisplayLabels(v3);
+  const readerLabels = _topologyReaderLabels(v3, list, tree);
   const channels = (list || [])
     .filter((ep) => ep && !_absent(ep.endpoint_id))
     .map((ep) => endpointChannel(ep, parents, hasChildren, readerLabels));
@@ -938,8 +990,8 @@ function topologyHierarchyCard(topology, tree) {
     if (String(node.kind || '') === 'circuit' && node.reader_id && readerLabels.get) {
       const human = readerLabels.get(String(node.reader_id));
       if (human) {
-        // Keep the raw reader id as the secondary line when the tree's own
-        // subtitle is missing or repeats the bare label.
+        // Keep the raw reader id as the secondary line (auditing), never as
+        // the primary label or in place of the human name.
         const rawSub = node.subtitle
           && String(node.subtitle) !== String(human)
           && String(node.subtitle) !== String(label)
@@ -1632,7 +1684,9 @@ function _v3EdgeRow(edge, { neutral = false, labels = null } = {}) {
     const human = labels && labels.get ? labels.get(raw) : null;
     return human && human !== raw ? human : raw;
   };
-  const linkLabel = `Matrix columns · ${nameOf(edge.parent_id)} → ${nameOf(edge.child_id)}`;
+  const parentName = nameOf(edge.parent_id);
+  const childName = nameOf(edge.child_id);
+  const linkLabel = `Matrix columns · ${parentName} → ${childName}`;
   return el('div', {
     class: 'topo-v3-edge',
     dataset: {
@@ -1645,12 +1699,12 @@ function _v3EdgeRow(edge, { neutral = false, labels = null } = {}) {
     badge(label(edge.state || edge.lifecycle), stateTone),
     edge.in_version === false ? badge('suggestion', 'info') : null,
     edge.pinned ? badge('Pinned', 'ok') : null,
-    el('span', {}, `${edge.parent_id || '—'} → ${edge.child_id || '—'}`),
+    el('span', {}, `${parentName} → ${childName}`),
     el('span', { class: 'stat-hint' }, `state ${edge.state || edge.lifecycle} · strength ${edge.strength.toFixed(1)} · conflict ${Math.round((edge.conflict_ratio || 0) * 100)}%`),
     el('a', {
       class: 'v3-provenance',
       href: `#${edge.matrix_drill}`,
-      title: `Open the matrix column for ${edge.parent_id || '—'} → ${edge.child_id || '—'}`,
+      title: `Open the matrix column for ${parentName} → ${childName}`,
     }, linkLabel),
     actionable
       ? el('span', { class: 'topo-v3-actions' }, [

@@ -305,8 +305,9 @@ def test_edges_card_renders_suggestions_with_in_version_flag() -> None:
     result = _render(api)
     text = result["text"]
     assert "Typed topology edges (v3)" in text
-    assert "ct_feed → ct_sub" in text
-    assert "ct_feed → ct_oven" in text
+    # P1-7: endpoint display names lead; raw ids stay only in the drill href.
+    assert "Main feed → Sub panel" in text
+    assert "Main feed → Oven" in text
     assert "Pin" in text and "Reject" in text  # the provisional suggestion
     _assert_only_3_0_reads(result["requests"])
 
@@ -568,7 +569,7 @@ def test_edges_card_offers_pin_and_reject_only_on_click() -> None:
     assert "Typed topology edges (v3)" in text
     assert "Pin" in text and "Reject" in text
     assert "Pinned" in text
-    assert "ct_feed → ct_sub" in text
+    assert "Main feed → Sub panel" in text
     assert "Review topology edges" in text  # head action: navigation, not a write
     _assert_only_3_0_reads(result["requests"])
 
@@ -737,7 +738,8 @@ def test_conflicted_edges_collapse_under_a_neutral_show_summary() -> None:
     # Neutral styling: conflicted rows use the mute tone, never warn/bad.
     assert set(out["conflictBadgeTones"]) <= {"mute", "info"}, out["conflictBadgeTones"]
     text = out["text"]
-    assert "ct_feed → ct_sub" in text and "ct_sub → ct_oven" in text
+    # P1-7: endpoint display names lead; raw ids stay only in the drill href.
+    assert "Main feed → Sub panel" in text and "Sub panel → Oven" in text
 
 
 def test_no_conflict_block_when_no_conflicted_edges() -> None:

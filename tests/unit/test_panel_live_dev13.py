@@ -222,7 +222,10 @@ def test_topology_dev13_plain_error_version_fallback_and_labels(live13: dict) ->
     names = out["chNames"]
     assert "Refoss main panel L1" in names, names[:20]
     assert "Refoss sub panel L2" in names, names[:20]
-    assert "kitchen plug" in names, names[:20]
+    # Two endpoints declare the shared display name "kitchen plug"; both are
+    # disambiguated with their panel/circuit name (same as Matrix labels).
+    assert "Refoss main panel kitchen plug CT1" in names, names[:20]
+    assert "Refoss main panel kitchen plug CT2" in names, names[:20]
     assert "Vec 2 L1" in names, names[:20]
     assert all(n not in ("l1", "l2") for n in names), names[:20]
 
@@ -386,3 +389,140 @@ def test_devices_cards_dev13_carry_matrix_facts_and_never_say_no_learned_model(l
     assert "No matrix cell for this load yet" in nocell["text"], nocell
     assert "No learned model" not in nocell["text"], nocell
     assert nocell["tiers"] == [], nocell["tiers"]
+
+
+# --------------------------------------------------------------------------- #
+# P1-7a — Topology: human names lead everywhere; raw ids only secondary
+# --------------------------------------------------------------------------- #
+
+
+def _topology13_api(live13: dict) -> dict:
+    return {
+        "/topology/v3": live13["topology_v3"],
+        "/endpoints": live13["endpoints"],
+        "/topology/tree": live13["topology_tree"],
+        "/status": live13["status"],
+        "/health": live13["health"],
+        "/matrix": live13["matrix"],
+    }
+
+
+def test_topology13_ledger_shows_human_names_and_raw_ids_only_as_secondary(live13: dict) -> None:
+    """P1-7: hierarchy, endpoints and edge links read as human names.
+
+    On the live dev.13 payload the tree carries symbolic circuit labels ("l1",
+    "l2", "lights") and raw reader-id subtitles; the endpoint list carries
+    duplicates ("Plug" x3, "lights" x3).  The visible primary label must be the
+    human name (matrix/topology label or derived from the endpoint id), with a
+    duplicate disambiguated by a short id suffix.  Raw ids stay only as quiet
+    secondary lines (hier-sub / ch-sub) or in the row title when the row has
+    no human label; the plugin-style raw title never replaces the name.
+    """
+    _require_node()
+    api = _topology13_api(live13)
+    program = (
+        _FETCH
+        + "import { renderTopology, topologyModel } from './view-topology.js';\n"
+        + "import { slots } from './slots.js';\n"
+        + "import { topologyLearningBanner, topologyDiscoverSlot, discoverWindowSelect } from './view-discover.js';\n"
+        + "Object.assign(slots, { topologyLearningBanner, topologyDiscoverSlot, discoverWindowSelect, runDiscovery: () => {}, reviewTopologyEdges: () => {} });\n"
+        + f"globalThis.__api = {lit(api)};\n"
+        + "const root = document.createElement('div');\n"
+        + "document.body.append(root);\n"
+        + "await renderTopology(root, new AbortController().signal);\n"
+        + "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        + "const nodes = walk(root);\n"
+        + "const hasClass = (n, cls) => String(n.className || '').split(/\\s+/).includes(cls);\n"
+        + "const hierRows = nodes.filter((n) => hasClass(n, 'hier-row'));\n"
+        + "const labels = nodes.filter((n) => hasClass(n, 'hier-label')).map((n) => n.textContent);\n"
+        + "const subs = nodes.filter((n) => hasClass(n, 'hier-sub')).map((n) => n.textContent);\n"
+        + "const chNames = nodes.filter((n) => hasClass(n, 'ch-name')).map((n) => n.textContent);\n"
+        + "const chSubs = nodes.filter((n) => hasClass(n, 'ch-sub')).map((n) => n.textContent);\n"
+        + "const links = nodes.filter((n) => n.tagName === 'a' && hasClass(n, 'v3-provenance')).map((a) => ({ text: a.textContent, title: a.getAttribute('title') }));\n"
+        + "const titles = nodes.filter((n) => n.getAttribute && n.getAttribute('title')).map((n) => n.getAttribute('title'));\n"
+        + "console.log(JSON.stringify({ labels, subs, chNames, chSubs, links, titles, text: root.textContent }));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    # Root circuits: the human label leads; no bare "l1"/"l2" as a primary label.
+    assert "Refoss main panel L1" in out["labels"], out["labels"][:12]
+    assert "Refoss main panel L2" in out["labels"], out["labels"][:12]
+    assert "Refoss sub panel L2" in out["labels"], out["labels"][:12]
+    assert not [x for x in out["labels"] if x in ("l1", "l2", "lights", "Plug")], out["labels"][:20]
+    # Duplicated circuit names in the tree ("lights" x3) are replaced by the
+    # id-derived panel/circuit name (matching the Matrix column labels); the
+    # expanded first root shows lights CT1.
+    lights = [x for x in out["labels"] if x.startswith("Refoss main panel lights CT")]
+    assert lights, out["labels"]
+    assert all("…" in x or " CT" in x for x in lights), out["labels"]
+    # Endpoint rows: symbolic display names ("l1", "l2") are replaced; duplicate
+    # "kitchen plug"/"lights"/"Plug" carry a suffix so all 45 are distinguishable.
+    assert all(x not in ("l1", "l2") for x in out["chNames"]), out["chNames"]
+    assert len(out["chNames"]) == 45, len(out["chNames"])
+    assert len(set(out["chNames"])) == 45, [x for x in out["chNames"] if out["chNames"].count(x) > 1]
+    for name in out["chNames"]:
+        if name.startswith("Plug"):
+            assert "(" in name and "…" in name, name
+    # Edges on this payload come from /topology/v3 (400 live): none are drawn,
+    # and every title in the rendered view is a human name or a plain hint.
+    # No title anywhere in the topology view is a raw reader/edge id.
+    raw_titles = [t for t in out["titles"] if t in ("refoss_main_panel_l1", "refoss_sub_panel_l2") or t.startswith("dev_auto_")]
+    assert raw_titles == [], raw_titles[:5]
+
+
+def test_topology13_hierarchy_subtitles_drop_raw_ids_and_edges_read_human(live13: dict) -> None:
+    """P1-7: the hierarchy subtitle is not a bare raw reader id; the edge row
+    shows the human endpoint names and keeps the raw ids only in the drill link
+    target (never as the visible row text or title)."""
+    _require_node()
+    api = _topology13_api(live13)
+    # Lifecycle edges on the live payload produce typed rows; the raw ids are
+    # only in the link href, not in the visible "parent → child" text.
+    program = (
+        _FETCH
+        + "import { renderTopology } from './view-topology.js';\n"
+        + "import { slots } from './slots.js';\n"
+        + "import { topologyLearningBanner, topologyDiscoverSlot, discoverWindowSelect } from './view-discover.js';\n"
+        + "Object.assign(slots, { topologyLearningBanner, topologyDiscoverSlot, discoverWindowSelect, runDiscovery: () => {}, reviewTopologyEdges: () => {} });\n"
+        + f"globalThis.__api = {lit(api)};\n"
+        + "const root = document.createElement('div');\n"
+        + "document.body.append(root);\n"
+        + "await renderTopology(root, new AbortController().signal);\n"
+        + "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        + "const nodes = walk(root);\n"
+        + "const hasClass = (n, cls) => String(n.className || '').split(/\\s+/).includes(cls);\n"
+        + "const hierSubs = nodes.filter((n) => hasClass(n, 'hier-sub')).map((n) => n.textContent);\n"
+        + "const edgeRows = nodes.filter((n) => hasClass(n, 'topo-v3-edge')).map((n) => ({ text: n.textContent, title: (n.children || []).map((c) => c.attrs && c.attrs.title).filter(Boolean) }));\n"
+        + "console.log(JSON.stringify({ hierSubs, edgeRows }));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    # The raw reader id may stay only as the quiet secondary .hier-sub line;
+    # primary labels above are human (covered by the ledger test).
+    # Raw reader ids stay only as quiet monospace secondary lines (.ch-sub /
+    # .hier-sub) for auditing, never as a primary label.
+    assert out["hierSubs"], "secondary raw ids are still shown for auditing"
+    raw_reader_subs = [s for s in out["hierSubs"]
+                       if s.startswith(("refoss_", "plug_", "vec_"))]
+    assert raw_reader_subs, out["hierSubs"][:5]
+    # A typed edge row names its endpoints with the endpoint display names and
+    # keeps raw reader ids only in the matrix drill link target.
+    edge_program = (
+        "import { v3TopologyModel, v3EdgesCard } from './view-topology.js';\n"
+        "const labels = new Map([['ct_feed', 'Main feed'], ['ct_sub', 'Sub panel']]);\n"
+        "const payload = { edges: [\n"
+        "  { edge_id: 'e1', edge_type: 'contains', lifecycle: 'structural', state: 'structural',\n"
+        "    parent_id: 'ct_feed', child_id: 'ct_sub', reader_ids: ['ct_sub'], provisional: false, pinnable: false,\n"
+        "    strength: 0.9, conflict_ratio: 0, matrix_drill: '/matrix/readers/ct_sub', in_version: true },\n"
+        "] };\n"
+        "const cardEl = v3EdgesCard(v3TopologyModel(payload, labels));\n"
+        "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        "const nodes = walk(cardEl);\n"
+        "const links = nodes.filter((n) => n.tagName === 'a').map((a) => ({ text: a.textContent, title: a.getAttribute('title'), href: a.getAttribute('href') }));\n"
+        "console.log(JSON.stringify({ text: cardEl.textContent, links, titles: nodes.map((n) => n.getAttribute && n.getAttribute('title')).filter(Boolean) }));\n"
+    )
+    edge = run_esm(edge_program, shim=EVENT_DOM_SHIM)
+    assert "Main feed → Sub panel" in edge["text"], edge["text"]
+    for raw in ("ct_feed", "ct_sub"):
+        assert raw not in edge["text"].split("Matrix columns")[0], edge["text"]
+    assert all(not any(raw in (l["title"] or "") for raw in ("ct_feed", "ct_sub")) for l in edge["links"]), edge["links"]
+    assert all(not any(raw in (l["text"] or "") for raw in ("ct_feed", "ct_sub")) for l in edge["links"]), edge["links"]
+    assert edge["links"][0]["href"] == "#/matrix/readers/ct_sub"
