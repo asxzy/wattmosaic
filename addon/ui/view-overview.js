@@ -490,11 +490,19 @@ async function renderOverview(root, signal) {
       'No reader residuals published for this cycle.',
       6
     ));
+    // The snapshot reconciliation can report unknown_w (the engine's estimate
+    // of unknown load) while /matrix publishes no per-reader unknown-profile
+    // rows (dev.15: unknown_w 102 W, unknown_estimates []).  The card must
+    // agree with Reconciliation instead of saying none was published.
+    const reconView = _reconciliation(recon, snapshot);
+    const unknownEmpty = reconView.unknown !== null && !reconView.legacy
+      ? `The engine reports ${watts(reconView.unknown)} of unknown load this cycle in Reconciliation; no per-reader unknown-load detail was published.`
+      : 'No unknown loads published for this cycle.';
     root.append(_numberCard(
       'Unknown loads',
       model.unknown,
       'An unknown load carries a provisional status and bounds; it is never shown as a confirmed measured device.',
-      'No unknown loads published for this cycle.'
+      unknownEmpty
     ));
   }
 }
@@ -901,10 +909,32 @@ function reconciliationCard(recon, snapshot = null) {
   const explanations = (r.explanation || []).length
     ? r.explanation
     : (r.unknown === null && !r.legacy ? ['no_unknown_load_model'] : []);
+  // The engine publishes identified, group, unknown and residual as separate
+  // figures.  Unknown loads is the solver's estimate of unmodelled load and
+  // the measured residual is the root CT's unexplained remainder; the residual
+  // is not reduced by the unknown load, so the parts need not add up to Main
+  // (dev.15: 0 + 0 + 102 + 4,016 = 4,118 W against a 4,095 W main).  Say so
+  // plainly and never recompute or redistribute a term.
+  const parts = !r.legacy
+    ? [r.identified, r.group, r.unknown, residual]
+    : [];
+  const partsTotal = parts.length === 4 && parts.every((v) => v !== null && Number.isFinite(Number(v)))
+    ? parts.reduce((acc, v) => acc + Number(v), 0)
+    : null;
+  const mismatch = partsTotal !== null && main !== null && Number.isFinite(Number(main))
+    ? partsTotal - Number(main)
+    : null;
+  const arithmeticNote = mismatch !== null && Math.abs(mismatch) >= 0.5
+    ? el('p', { class: 'stat-hint', style: 'margin-top:10px' },
+        `Published parts total ${watts(partsTotal)} against Main ${watts(main)} ` +
+        `(${watts(Math.abs(mismatch))} ${mismatch > 0 ? 'more' : 'less'}). ` +
+        'Each figure is published by the engine on its own; Unknown loads is the solver’s estimate of unmodelled load and is not subtracted from Measured residual, so the parts need not add up to Main.')
+    : null;
   return card(
     'Reconciliation',
     [
       kv(rows),
+      arithmeticNote,
       explanations.length
         ? el(
             'ul',

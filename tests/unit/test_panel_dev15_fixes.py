@@ -175,3 +175,139 @@ def test_overview_first_run_notice_is_suppressed_when_ha_is_down(dev15: dict) ->
     assert out["banner"]["tone"] == "warn", out["banner"]
     assert "not connected" in out["banner"]["headline"], out["banner"]
     assert out["first"] is None, out["first"]
+
+
+# --------------------------------------------------------------------------- #
+# 3. Reconciliation arithmetic + Unknown loads card agreement
+# --------------------------------------------------------------------------- #
+
+
+_FETCH_STUB = r"""
+globalThis.__api = globalThis.__api || {};
+globalThis.fetch = async (url, init) => {
+  const method = (init && init.method) || 'GET';
+  const path = String(url).replace(/^.*\/api\/v1/, '');
+  const key = path.split('?')[0];
+  if (method === 'GET' && key in globalThis.__api) {
+    const value = globalThis.__api[key];
+    if (value === null) return { ok: false, status: 404, text: async () => '{"error":"not_found"}' };
+    return { ok: true, status: 200, text: async () => JSON.stringify(value) };
+  }
+  return { ok: false, status: 404, text: async () => '{"error":"not_found"}' };
+};
+Node.prototype.scrollIntoView = function () {};
+Node.prototype.focus = function () {};
+Node.prototype.querySelectorAll = function () { return []; };
+"""
+
+_WALK_JS = r"""
+const __walk = (n, pred, out = []) => {
+  if (!n) return out;
+  if (pred(n)) out.push(n);
+  for (const c of (n.children || [])) if (c instanceof Node) __walk(c, pred, out);
+  return out;
+};
+const __hasClass = (n, cls) => String((n && n.className) || '').split(/\s+/).includes(cls);
+const __card = (root, title) => {
+  const cards = __walk(root, (n) => n.tagName === 'section' && __hasClass(n, 'card'));
+  for (const c of cards) {
+    const h = __walk(c, (n) => n.tagName === 'h2')[0];
+    if (h && h.textContent === title) return c;
+  }
+  return null;
+};
+"""
+
+
+def _overview_api(dev15: dict, **overrides) -> dict:
+    api = {
+        "/health": dev15["health"],
+        "/status": dev15["status"],
+        "/snapshot": dev15["snapshot"],
+        "/devices": dev15["devices"],
+        "/matrix": dev15["matrix"],
+        "/endpoints": dev15["endpoints"],
+        "/residuals": dev15["residuals"],
+        "/quality": dev15["quality"],
+        "/diagnostics": dev15["diagnostics"],
+    }
+    api.update(overrides)
+    return api
+
+
+def test_reconciliation_explains_components_need_not_sum_to_main(dev15: dict) -> None:
+    """dev.15: 0 + 0 + 102 + 4,016 = 4,118 W sat under a 4,095 W Main.
+
+    The engine publishes the terms independently (unknown loads is not
+    subtracted from the measured residual).  The card must say so in plain
+    words, keep the published numbers verbatim and never invent a balancing
+    term.
+    """
+    _require_node()
+    program = (
+        "import { reconciliationCard } from './view-overview.js';\n"
+        f"const snapshot = {lit(dev15['snapshot'])};\n"
+        "const card = reconciliationCard(snapshot.reconciliation, snapshot);\n"
+        "console.log(JSON.stringify({ text: card.textContent }));\n"
+    )
+    out = run_esm(program, shim=DOM_SHIM)
+    text = out["text"]
+    assert "Main (L1 + L2)" in text and "4,095 W" in text, text
+    assert "Unknown loads" in text and "102 W" in text, text
+    assert "Measured residual" in text and "4,016 W" in text, text
+    assert "Published parts total 4,118 W against Main 4,095 W (23.5 W more)" in text, text
+    assert "not subtracted from Measured residual" in text, text
+    assert "so the parts need not add up to Main" in text, text
+    # No balancing term is invented: the table keeps the five published rows.
+    assert "Unaccounted" not in text and "Balancing" not in text
+
+
+def test_unknown_loads_card_agrees_with_unknown_w(dev15: dict) -> None:
+    """dev.15: Reconciliation said Unknown loads 102 W while the card said none.
+
+    The matrix carries no unknown-profile rows yet ``reconciliation.unknown_w``
+    is 102.197 W.  The card must report that figure and explain that the
+    per-reader detail is absent, never claim nothing was published.
+    """
+    _require_node()
+    program = (
+        _FETCH_STUB
+        + _WALK_JS
+        + "import { renderOverview } from './view-overview.js';\n"
+        "import { slots } from './slots.js';\n"
+        "import { residualDecompositionCard } from './view-devices.js';\n"
+        "slots.residualDecompositionCard = residualDecompositionCard;\n"
+        f"globalThis.__api = {lit(_overview_api(dev15))};\n"
+        "const root = document.createElement('div');\n"
+        "document.body.append(root);\n"
+        "await renderOverview(root, new AbortController().signal);\n"
+        "const unknown = __card(root, 'Unknown loads');\n"
+        "console.log(JSON.stringify({ unknown: unknown ? unknown.textContent : null }));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    text = out["unknown"] or ""
+    assert "102 W" in text, text
+    assert "No unknown loads published" not in text, text
+    assert "unknown load" in text.lower(), text
+    assert "102" not in text or "W" in text
+
+
+def test_unknown_loads_card_keeps_its_empty_state_without_an_unknown_model(dev15: dict) -> None:
+    """An older payload with unknown_w null keeps the honest empty state."""
+    _require_node()
+    snap = {**dev15["snapshot"], "reconciliation": {**dev15["snapshot"]["reconciliation"], "unknown_w": None}}
+    program = (
+        _FETCH_STUB
+        + _WALK_JS
+        + "import { renderOverview } from './view-overview.js';\n"
+        f"globalThis.__api = {lit(_overview_api(dev15, **{'/snapshot': snap, '/residuals': None}))};\n"
+        "const root = document.createElement('div');\n"
+        "document.body.append(root);\n"
+        "await renderOverview(root, new AbortController().signal);\n"
+        "const unknown = __card(root, 'Unknown loads');\n"
+        "console.log(JSON.stringify({ unknown: unknown ? unknown.textContent : null }));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    text = out["unknown"] or ""
+    assert "No unknown loads published for this cycle." in text, text
+    assert "reports" not in text.split("No unknown loads published")[0], text
