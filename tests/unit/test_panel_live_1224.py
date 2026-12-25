@@ -698,7 +698,8 @@ def test_matrix_headers_humanised_and_provenance_skew_flagged(live: dict[str, di
     assert out["l1Label"] == ["Refoss main panel L1"], out
     assert out["l1Raw"] == ["refoss_main_panel_l1"], out
     assert " · " not in (out["l1Text"] or ""), out["l1Text"]
-    assert out["l1Title"] == "refoss_main_panel_l1", out["l1Title"]
+    # P1-7: the header title is the human label; raw id stays the quiet span.
+    assert out["l1Title"] == "Refoss main panel L1", out["l1Title"]
     # All 23 published cells come from older versions than the matrix header.
     assert out["skewCount"] == 1, out["skewCount"]
     skew = out["skewText"]

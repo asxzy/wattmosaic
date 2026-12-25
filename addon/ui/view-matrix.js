@@ -18,6 +18,7 @@ import { applyFilters, cellView, cellProvenanceSkew, leafReaders, matrixObserveV
 import { matrixApplyFilter, matrixCellsCard, matrixCompactCell, matrixHeaderRowEls, matrixHeaderTable, matrixLegend, matrixPivotCard, matrixTraceCard } from './matrix-cell.js';
 import { matrixDrillDrawer, matrixIdentifiabilityCard, matrixReaderDrill, matrixRowDrill, matrixSourceLedgerCard } from './matrix-drill.js';
 import { renderStatusBanner, statusBanner } from './reasons.js';
+import { shortId } from './labels.js';
 
 // The compact default hides the debug trace, raw ids, source ledger and
 // identifiability cards.  They move behind the "Diagnostic" toggle (DEC-29).
@@ -151,6 +152,13 @@ const _KIND_TAG = {
 // Render the v3 matrix grid: one <thead> holding the L0–L4 levels plus the
 // frozen identity and "Now" columns, then the row tree (rooms → devices →
 // components; groups collapsed), the per-reader total rows and the legend.
+function _headerLeafLabel(leaf) {
+  const label = String(leaf && leaf.label || '');
+  const id = leaf && leaf.readerId ? String(leaf.readerId) : '';
+  if (id && /^Plug [0-9a-f]{8,}$/i.test(label)) return `Plug (${shortId(id)})`;
+  return label;
+}
+
 function matrixGridCard(payload, onDrill, context, onRow) {
   const data = payload || {};
   const ctx = {
@@ -164,9 +172,28 @@ function matrixGridCard(payload, onDrill, context, onRow) {
   const columns = Array.isArray(data.columns) ? data.columns : [];
   const tree = rowTree(data.rows);
   const cells = Array.isArray(data.cells) ? data.cells : [];
-  const leaves = leafReaders(columns);
+  const leaves = leafReaders(columns).map((leaf) => ({ ...leaf, label: _headerLeafLabel(leaf) }));
   const totals = (data.reader_totals && typeof data.reader_totals === 'object') ? data.reader_totals : {};
   const stale = _staleReaders(data);
+
+  // Duplicate load names (three "Plug", two "Soffit South") are disambiguated
+  // with the same short-id suffix the Devices cards use, so two rows never
+  // read the same.  The raw id is never a visible label or a title.
+  const rowLabelCounts = new Map();
+  const countRows = (nodes) => {
+    for (const node of Array.isArray(nodes) ? nodes : []) {
+      if (!node || !node.rowId || node.kind === 'room') continue;
+      const key = String(node.label || node.rowId);
+      rowLabelCounts.set(key, (rowLabelCounts.get(key) || 0) + 1);
+      countRows(node.children);
+    }
+  };
+  countRows(tree);
+  const rowLabelFor = (node) => {
+    const base = String(node.label || node.rowId || '');
+    if ((rowLabelCounts.get(base) || 0) > 1 && node.rowId) return `${base} (${shortId(node.rowId)})`;
+    return base;
+  };
 
   const byPair = new Map();
   cells.forEach((cell) => {
@@ -210,11 +237,12 @@ function matrixGridCard(payload, onDrill, context, onRow) {
   const rowEl = (node, depth) => {
     const tag = node.unregistered ? 'not in device registry' : _KIND_TAG[node.kind];
     const rowClickable = Boolean(rowClick && node.kind !== 'room' && node.rowId);
+    const rowHuman = node.kind === 'room' ? String(node.label || '') : rowLabelFor(node);
     const thProps = {
       class: `matrix-grid-identity matrix-row-${node.kind}${rowClickable ? ' matrix-row-clickable' : ''}`,
       scope: 'row',
       dataset: { rowKind: node.kind, rowId: node.rowId || '', depth: String(depth), nodeId: node.nodeId },
-      title: node.rowId && node.rowId !== node.label ? `${node.label} · ${node.rowId}` : node.label,
+      title: rowHuman,
     };
     if (rowClickable) {
       thProps.onclick = (e) => {
@@ -227,7 +255,7 @@ function matrixGridCard(payload, onDrill, context, onRow) {
       thProps.tabindex = '0';
     }
     const th = el('th', thProps, [
-      el('span', { class: 'matrix-row-label' }, `${node.kind === 'room' ? '▾ ' : ''}${node.label}`),
+      el('span', { class: 'matrix-row-label' }, `${node.kind === 'room' ? '▾ ' : ''}${rowHuman}`),
       tag ? el('span', { class: 'matrix-row-tag' }, tag) : null,
     ]);
     const tds = leaves.map((leaf) => {
@@ -235,7 +263,7 @@ function matrixGridCard(payload, onDrill, context, onRow) {
         return el('td', { class: 'matrix-grid-cell matrix-grid-empty' }, '');
       }
       const cell = byPair.get(`${node.rowId}|${leaf.readerId}`);
-      return cell ? _v3Cell(cell, onDrill, data) : _absentCell(node.label, leaf.label);
+      return cell ? _v3Cell(cell, onDrill, data) : _absentCell(rowHuman, leaf.label);
     });
     const now = node.kind === 'room' ? el('td', { class: 'matrix-grid-now' }, '') : _nowCell(node, ctx);
     return el('tr', { dataset: { rowKind: node.kind, rowId: node.rowId || '', depth: String(depth) } }, [th, now, ...tds]);

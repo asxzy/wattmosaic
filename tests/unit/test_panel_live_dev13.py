@@ -526,3 +526,105 @@ def test_topology13_hierarchy_subtitles_drop_raw_ids_and_edges_read_human(live13
     assert all(not any(raw in (l["title"] or "") for raw in ("ct_feed", "ct_sub")) for l in edge["links"]), edge["links"]
     assert all(not any(raw in (l["text"] or "") for raw in ("ct_feed", "ct_sub")) for l in edge["links"]), edge["links"]
     assert edge["links"][0]["href"] == "#/matrix/readers/ct_sub"
+
+
+# --------------------------------------------------------------------------- #
+# P1-7b — Matrix grid: human row/header labels, duplicates disambiguated,
+# human-only titles, raw ids only in the quiet secondary span / data attrs
+# --------------------------------------------------------------------------- #
+
+
+def test_matrix13_grid_and_headers_use_human_disambiguated_names_and_titles(live13: dict) -> None:
+    _require_node()
+    api = {
+        "/matrix": live13["matrix"],
+        "/devices": live13["devices"],
+        "/endpoints": live13["endpoints"],
+        "/snapshot": {},
+        "/status": live13["status"],
+    }
+    program = (
+        _FETCH
+        + "import { renderMatrix } from './view-matrix.js';\n"
+        + f"globalThis.__api = {lit(api)};\n"
+        + "document.querySelector = () => null;\n"
+        + "document.getElementById = () => null;\n"
+        + "const root = document.createElement('div');\n"
+        + "document.body.append(root);\n"
+        + "await renderMatrix(root, new AbortController().signal);\n"
+        + "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        + "const nodes = walk(root);\n"
+        + "const hasClass = (n, cls) => String(n.className || '').split(/\\s+/).includes(cls);\n"
+        + "const rowTh = nodes.filter((n) => n.tagName === 'th' && hasClass(n, 'matrix-grid-identity') && n.dataset && n.dataset.rowKind === 'device');\n"
+        + "const rowLabels = rowTh.map((n) => (walk(n).filter((c) => hasClass(c, 'matrix-row-label'))[0] || {}).textContent);\n"
+        + "const rowTitles = rowTh.map((n) => n.attrs && n.attrs.title);\n"
+        + "const leaves = nodes.filter((n) => n.tagName === 'th' && n.dataset && n.dataset.kind === 'reader');\n"
+        + "const hdrLabel = (th) => (walk(th).filter((n) => hasClass(n, 'matrix-hdr-label'))[0] || {}).textContent;\n"
+        + "const hdrRaw = (th) => (walk(th).filter((n) => hasClass(n, 'matrix-hdr-raw'))[0] || {}).textContent || null;\n"
+        + "const headers = leaves.map((th) => ({ id: th.dataset.reader, label: hdrLabel(th), raw: hdrRaw(th), title: th.attrs && th.attrs.title }));\n"
+        + "const cellTitles = nodes.filter((n) => n.tagName === 'td' && hasClass(n, 'matrix-grid-empty')).map((n) => n.attrs && n.attrs.title).filter(Boolean);\n"
+        + "console.log(JSON.stringify({ rowLabels, rowTitles, headers, cellTitles }));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    # 34 device rows; Plug x3 and Soffit South x2 are distinguishable and never raw ids.
+    assert len(out["rowLabels"]) == 34, len(out["rowLabels"])
+    plugs = [x for x in out["rowLabels"] if x and x.startswith("Plug (")]
+    assert len(plugs) == 3 and len(set(plugs)) == 3, plugs
+    assert all("…" in x and "pd_from_ha_" not in x for x in plugs), plugs
+    south = [x for x in out["rowLabels"] if x and x.startswith("Soffit South (")]
+    assert len(south) == 2 and len(set(south)) == 2, south
+    assert all("…" in x and "dev_auto_" not in x for x in south), south
+    # Row titles never carry a raw row id.
+    for title in out["rowTitles"]:
+        assert "pd_from_ha_" not in title and "dev_auto_" not in title, title
+    # Reader headers: human label, duplicate Plug names disambiguated, raw id
+    # only in the quiet secondary span, title human (no id).
+    assert len(out["headers"]) == 45, len(out["headers"])
+    plug_hdrs = [h for h in out["headers"] if h["id"].startswith("plug_")]
+    assert len(plug_hdrs) == 5, plug_hdrs
+    plug3 = [h for h in plug_hdrs if h["raw"] in (
+        "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf",
+        "plug_8ccaa2b1f8ee3875fe3a48c3ff222030",
+        "plug_f644debde0893800614ce25a2876a514",
+    )]
+    assert len(plug3) == 3, plug3
+    assert all(h["label"].startswith("Plug (") and "…" in h["label"] for h in plug3), plug3
+    assert len(set(h["label"] for h in plug3)) == 3, plug3
+    assert all(h["raw"] == h["id"] for h in out["headers"]), "raw reader id stays secondary"
+    for h in out["headers"]:
+        assert h["title"] and h["title"] not in (h["id"],), h
+        assert "refoss_" not in h["title"] and not h["title"].startswith("plug_"), h
+        assert "refoss_" not in h["label"] and not h["label"].startswith("plug_"), h
+    # Empty-cell titles use the human labels only.
+    assert out["cellTitles"], "absent cells render titles"
+    for title in out["cellTitles"]:
+        assert "pd_from_ha_" not in title and "dev_auto_" not in title
+        # Full raw ids never lead a title; a short-id suffix ("plug_2b1a…") is
+        # the same human disambiguation the Devices cards and Quality rows use.
+        assert "refoss_main_panel" not in title, title[:160]
+        assert "plug_2b1a8126" not in title and "plug_f644debd" not in title, title[:160]
+
+
+def test_matrix_grid_card_humanises_without_endpoints(live13: dict) -> None:
+    """Direct matrixGridCard(matrix) with no context still humanises plug headers."""
+    _require_node()
+    program = (
+        "import { matrixGridCard } from './view-matrix.js';\n"
+        + f"const card = matrixGridCard({lit(live13['matrix'])}, null, {{}}, null);\n"
+        + "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        + "const hasClass = (n, cls) => String(n.className || '').split(/\\s+/).includes(cls);\n"
+        + "const leaves = walk(card).filter((n) => n.tagName === 'th' && n.dataset && n.dataset.kind === 'reader');\n"
+        + "const label = (th) => (walk(th).filter((n) => hasClass(n, 'matrix-hdr-label'))[0] || {}).textContent;\n"
+        + "const rows = walk(card).filter((n) => n.tagName === 'th' && n.dataset && n.dataset.rowKind === 'device');\n"
+        + "const rowLabel = (th) => (walk(th).filter((n) => hasClass(n, 'matrix-row-label'))[0] || {}).textContent;\n"
+        + "console.log(JSON.stringify({ headers: leaves.map((th) => [th.dataset.reader, label(th)]), rows: rows.map(rowLabel) }));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    plug3 = [l for i, l in out["headers"] if i in (
+        "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf",
+        "plug_8ccaa2b1f8ee3875fe3a48c3ff222030",
+        "plug_f644debde0893800614ce25a2876a514",
+    )]
+    assert len(plug3) == 3 and len(set(plug3)) == 3, plug3
+    assert all(l.startswith("Plug (") and "…" in l for l in plug3), plug3
+    assert sum(1 for l in out["rows"] if l.startswith("Plug (")) == 3, out["rows"]
