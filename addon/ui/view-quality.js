@@ -47,7 +47,8 @@ function _issueLabel(parts) {
     return age ? `Stale sample (last seen ${age})` : 'Stale sample';
   }
   if (code === 'missing_sample') return 'No sample in the window';
-  if (code === 'phase_unknown') return 'Phase unknown';
+  // P1-13: plain words instead of the terse jargon code label.
+  if (code === 'phase_unknown') return 'Phase could not be determined';
   if (code === 'sensor_unavailable') return 'Sensor unavailable';
   if (code === 'no_channels_available') return 'No channels available';
   return titleCase(code.replace(/_/g, ' '));
@@ -181,9 +182,15 @@ function _channelLookup(maps) {
 // "Show codes" is on.  Raw codes never appear in a title attribute.
 function _issueRow(group, showCodes, nameOf) {
   const channels = Array.isArray(group.channels) ? group.channels : [];
-  const countText = group.count > 1
-    ? (channels.length > 1 ? ` · ${channels.length} channels` : ` · ${group.count} reports`)
-    : '';
+  // P1-13: one channel is named with its count too ("· 1 channel"), so a
+  // single-channel group such as Sensor unavailable never reads as if the
+  // channel name were part of the label.
+  let countText = '';
+  if (group.count > 1) {
+    countText = channels.length > 1 ? ` · ${channels.length} channels` : ` · ${group.count} reports`;
+  } else if (channels.length === 1) {
+    countText = ' · 1 channel';
+  }
   const labelText = `${group.label}${countText}`;
   const names = channels.map((id) => nameOf(id));
   const unique = [...new Set(names)];

@@ -63,11 +63,11 @@ def test_issue_counts_are_computed_from_the_payload_not_hardcoded() -> None:
     )
     out = _run(program)
     assert "6 reported issues grouped into 3 types" in out["synthetic"], out["synthetic"]
-    assert "Phase unknown · 2 channels" in out["synthetic"], out["synthetic"]
+    assert "Phase could not be determined · 2 channels" in out["synthetic"], out["synthetic"]
     # One channel reported the missing_sample issue three times: the row says
     # 3 reports, not a fake "3 channels".
     assert "No sample in the window · 3 reports" in out["synthetic"], out["synthetic"]
-    assert "Sensor unavailable" in out["synthetic"], out["synthetic"]
+    assert "Sensor unavailable · 1 channel" in out["synthetic"], out["synthetic"]
     assert "1 reported issue grouped into 1 type" in out["single"], out["single"]
     assert "no data-quality issues" in out["empty"].lower(), out["empty"]
 
@@ -91,9 +91,9 @@ def test_live_issue_groups_match_the_real_41_issues_in_3_types() -> None:
     )
     out = _run(program)
     assert len(out["labels"]) == 3, out["labels"]
-    assert any(lbl.startswith("Phase unknown · 27 channels") for lbl in out["labels"]), out["labels"]
+    assert any(lbl == "Phase could not be determined · 27 channels" for lbl in out["labels"]), out["labels"]
     assert any(lbl.startswith("No sample in the window · 13 channels") for lbl in out["labels"]), out["labels"]
-    assert any(lbl == "Sensor unavailable" for lbl in out["labels"]), out["labels"]
+    assert any(lbl == "Sensor unavailable · 1 channel" for lbl in out["labels"]), out["labels"]
     assert "41 reported issues grouped into 3 types" in out["text"], out["text"]
     # Human names primary: raw plug_/refoss_ ids do not lead the chips (the
     # duplicate-disambiguated short id "Plug (plug_2b1a…)" is the display name).

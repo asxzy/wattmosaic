@@ -69,7 +69,7 @@ def test_humanise_issue_known_codes() -> None:
     assert labels[1] == "Stale sample (last seen 30s ago)"
     assert labels[2] == "Stale sample (last seen 2h ago)"
     assert labels[3] == "No sample in the window"
-    assert labels[4] == "Phase unknown"
+    assert labels[4] == "Phase could not be determined"
     assert labels[5] == "Noise Spike"
     assert labels[6] == "plain text without a shape"
     assert codes[:5] == ["stale_sample", "stale_sample", "stale_sample", "missing_sample", "phase_unknown"]
@@ -101,7 +101,7 @@ def test_issues_card_humanises_and_keeps_raw_code_in_title(report: dict) -> None
     # Visible text uses plain language, never the raw code as the only label.
     assert "Stale sample (last seen" in off
     assert "No sample in the window" in off
-    assert "Phase unknown" in off
+    assert "Phase could not be determined" in off
     assert "stale_sample" not in off
     assert "missing_sample" not in off
     assert "phase_unknown" not in off
@@ -177,7 +177,7 @@ def test_channel_row_humanises_issues_and_respects_show_codes() -> None:
     )
     off = result["off"]
     assert "Stale sample (last seen 4 min ago)" in off
-    assert "Phase unknown" in off
+    assert "Phase could not be determined" in off
     assert "stale_sample" not in off and "phase_unknown" not in off
     # P1-7: no raw strings in titles; Show codes reveals them as <code>.
     assert result["titles"] == [None, None], result["titles"]
@@ -210,4 +210,4 @@ def test_issues_group_by_humanised_type_even_with_per_channel_ages() -> None:
     assert result["rows"] == 3, result["labels"]
     assert any(label.startswith("Stale sample (last seen 4 min ago)") for label in result["labels"]), result["labels"]
     assert any(label.startswith("No sample in the window") for label in result["labels"]), result["labels"]
-    assert any(label.startswith("Phase unknown") for label in result["labels"]), result["labels"]
+    assert any(label.startswith("Phase could not be determined") for label in result["labels"]), result["labels"]
