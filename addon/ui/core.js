@@ -600,6 +600,7 @@ const state = {
     debug: false,
     showRawIds: false,
     filter: '',
+    drill: null,           // one-shot route drill {kind, readerId/rowId}
     lastSignature: null,   // signature of the last-rendered matrix payload
     lastChangedAt: null,   // Date.now() of the last observed matrix change
     changeCount: 0,        // how many distinct matrices observed this session
@@ -694,11 +695,43 @@ const tierDescription = (tier) => {
 
 function parseHash() {
   const raw = (location.hash || '#/overview').replace(/^#\/?/, '');
-  const [section, arg] = raw.split('/');
+  const q = raw.indexOf('?');
+  const pathPart = q >= 0 ? raw.slice(0, q) : raw;
+  const queryPart = q >= 0 ? raw.slice(q + 1) : '';
+  const [section, arg, arg2, arg3] = pathPart.split('/');
   if (section === 'device' && arg) return { view: 'device', deviceId: decodeURIComponent(arg) };
   const known = ['overview', 'devices', 'topology', 'quality', 'diagnostics', 'matrix', 'debug'];
-  if (known.includes(section)) return { view: section, deviceId: null };
-  return { view: 'overview', deviceId: null };
+  if (!known.includes(section)) return { view: 'overview', deviceId: null };
+  const route = { view: section, deviceId: null };
+  // P1-10: deep links into Matrix keep their query and drill sub-route:
+  //   #/matrix?filter=Plug
+  //   #/matrix/readers/<readerId>
+  //   #/matrix/rows/<rowId>
+  //   #/matrix/cells/<rowId>/<readerId>
+  // The plain #/matrix route keeps its pinned shape exactly.
+  if (section === 'matrix') {
+    if (queryPart) {
+      for (const pair of queryPart.split('&')) {
+        const eq = pair.indexOf('=');
+        const key = decodeURIComponent((eq >= 0 ? pair.slice(0, eq) : pair).replace(/\+/g, ' '));
+        if (key !== 'filter' || eq < 0) continue;
+        const value = decodeURIComponent(pair.slice(eq + 1).replace(/\+/g, ' '));
+        if (value) route.filter = value;
+      }
+    }
+    if (arg === 'readers' && arg2) {
+      route.drill = { kind: 'reader', readerId: decodeURIComponent(arg2) };
+    } else if (arg === 'rows' && arg2) {
+      route.drill = { kind: 'row', rowId: decodeURIComponent(arg2) };
+    } else if (arg === 'cells' && arg2 && arg3) {
+      route.drill = {
+        kind: 'cell',
+        rowId: decodeURIComponent(arg2),
+        readerId: decodeURIComponent(arg3),
+      };
+    }
+  }
+  return route;
 }
 
 // Diagnostics, Matrix and Debug live behind the "Advanced" nav disclosure.
@@ -721,6 +754,15 @@ function applyRoute() {
   slots.discoveryGeneration += 1;
   state.view = route.view;
   state.deviceId = route.deviceId;
+  // Route-driven Matrix state: a filter query and a one-shot drill request.
+  // Editing the filter in the box does not touch the hash, so this only runs
+  // on navigation (or a deep link arriving).
+  if (route.view === 'matrix') {
+    state.matrix.filter = typeof route.filter === 'string' ? route.filter : '';
+    state.matrix.drill = route.drill || null;
+  } else {
+    state.matrix.drill = null;
+  }
   syncAdvancedNav(state.view);
   for (const link of document.querySelectorAll('[data-nav]')) {
     const target = link.getAttribute('data-nav');

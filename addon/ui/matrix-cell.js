@@ -39,6 +39,32 @@ function matrixTraceCard(trace, mapping) {
 // when none of its cells or its own label match.
 function matrixApplyFilter() {
   const query = String(state.matrix.filter || '').trim().toLowerCase();
+  // P1-10: the user-facing v3 grid filters too.  A structured token uses the
+  // data-driven applyFilters path in the view; here plain words hide whichever
+  // load/summary rows do not mention the query in a label, id or cell.
+  const grid = document.querySelector('table.matrix-grid');
+  if (grid) {
+    const gridRows = [...grid.querySelectorAll('tbody tr')];
+    const loadRows = gridRows.filter((row) => row.dataset && row.dataset.rowKind !== 'total');
+    const matches = (row) => {
+      if (!query) return true;
+      const words = query.split(/\s+/).filter((w) => w && !/^[a-z_]+:/i.test(w));
+      if (!words.length) return true;
+      const text = `${row.textContent || ''} ${(row.dataset && row.dataset.rowId) || ''}`.toLowerCase();
+      return words.every((word) => text.includes(word));
+    };
+    gridRows.forEach((row) => { row.hidden = !matches(row); });
+    const counter = document.getElementById('matrix-filter-count');
+    if (counter) {
+      const shown = gridRows.filter((row) => !row.hidden
+        && row.dataset && (row.dataset.rowKind === 'device' || row.dataset.rowKind === 'group'
+          || row.dataset.rowKind === 'component' || row.dataset.rowKind === 'unknown_profile')).length;
+      counter.textContent = query
+        ? `${shown} of ${loadRows.length} rows match “${state.matrix.filter}”`
+        : `${loadRows.length} loads shown`;
+    }
+    return;
+  }
   const table = document.querySelector('table.matrix-pivot');
   if (!table) return;
   const bodyRows = [...table.querySelectorAll('tbody tr')];

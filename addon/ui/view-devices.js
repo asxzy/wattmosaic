@@ -1006,17 +1006,23 @@ function residualDecompositionCard(payload, maps = null) {
   const countLine = isBasisShape && components.length > rows.length
     ? `Showing latest ${rows.length} of ${total}`
     : (isBasisShape ? `Showing all ${rows.length} of ${total}` : null);
+  // P1-10: the decomposition history is a long table (25 rows on the live
+  // payload, 500 in the window).  It starts behind a closed native disclosure
+  // so the overview and device pages stay short; the rows are still in the
+  // DOM for find-in-page once opened.  The class is ``decomp-more`` (not
+  // ``more-rows``) so it never collides with the reader-residual disclosure.
+  const table = el('div', { class: 'table-wrap' }, [
+    el('table', { class: 'data residual-decomposition' }, [
+      el('thead', {}, el('tr', {}, headings)),
+      el('tbody', {},
+        rows.map((cells) => el('tr', {}, cells.map((value) => el('td', {}, value))))),
+    ]),
+  ]);
   const body = rows.length
     ? el('div', {}, [
-        countLine
-          ? el('p', { class: 'stat-hint', style: 'margin-bottom:10px' }, countLine)
-          : null,
-        el('div', { class: 'table-wrap' }, [
-          el('table', { class: 'data residual-decomposition' }, [
-            el('thead', {}, el('tr', {}, headings)),
-            el('tbody', {},
-              rows.map((cells) => el('tr', {}, cells.map((value) => el('td', {}, value))))),
-          ]),
+        el('details', { class: 'decomp-more' }, [
+          el('summary', {}, countLine || `Show ${rows.length} residual observations`),
+          el('div', { class: 'decomp-more-body' }, [table]),
         ]),
       ])
     : emptyState(

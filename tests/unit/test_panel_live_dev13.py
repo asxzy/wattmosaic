@@ -958,3 +958,256 @@ def test_device_detail_unknown_estimate_uses_unavailable_reason_without_nan(live
     assert "100%" in text, text
     assert "Freshness" not in text, text
     assert "Measurement quality" not in text, text
+
+
+# --------------------------------------------------------------------------- #
+# P1-10 — Navigation: matrix filter/drill routes, cell drill scroll,
+# residual decomposition bounded behind a closed disclosure
+# --------------------------------------------------------------------------- #
+
+
+_MATRIX_ROUTE_FETCH = r"""
+const __requests = [];
+globalThis.__api = globalThis.__api || {};
+globalThis.fetch = async (url, init) => {
+  const method = (init && init.method) || 'GET';
+  const path = String(url).replace(/^.*\/api\/v1/, '');
+  __requests.push([method, path]);
+  const key = path.split('?')[0];
+  if (method === 'GET' && key in globalThis.__api) {
+    return { ok: true, status: 200, text: async () => JSON.stringify(globalThis.__api[key]) };
+  }
+  return { ok: false, status: 404, text: async () => '{"error":"not_found"}' };
+};
+"""
+
+
+def _matrix_route_api(live13: dict) -> dict:
+    return {
+        "/matrix": live13["matrix"],
+        "/devices": live13["devices"],
+        "/endpoints": live13["endpoints"],
+        "/snapshot": {},
+        "/status": live13["status"],
+    }
+
+
+def test_router_parses_matrix_filter_and_subroute_drills() -> None:
+    """P1-10: #/matrix?filter=Plug and #/matrix/{readers,rows,cells}/… route
+    to Matrix with the filter / matching drill, and plain #/matrix stays
+    exactly ``{view:'matrix', deviceId:null}`` for the pinned debug test."""
+    _require_node()
+    hashes = (
+        "#/matrix",
+        "#/matrix?filter=Plug",
+        "#/matrix/readers/plug_2b1a8126a74b6d8e4baab1d4ac93c8bf",
+        "#/matrix/rows/dev_auto_exterior_soffit_east",
+        "#/matrix/cells/dev_auto_exterior_soffit_east/refoss_main_panel_l2",
+    )
+    program = (
+        "document.querySelector = () => null;\n"
+        "document.querySelectorAll = () => [];\n"
+        "import { applyRoute, parseHash, state } from './core.js';\n"
+        "const out = {};\n"
+        "for (const hash of " + lit(hashes) + ") {\n"
+        "  globalThis.location.hash = hash;\n"
+        "  out[hash] = parseHash();\n"
+        "}\n"
+        "globalThis.location.hash = '#/matrix?filter=Plug';\n"
+        "applyRoute();\n"
+        "const appliedFilter = { view: state.view, filter: state.matrix.filter, drill: state.matrix.drill };\n"
+        "globalThis.location.hash = '#/matrix/readers/refoss_main_panel_l1';\n"
+        "applyRoute();\n"
+        "const appliedReader = { view: state.view, filter: state.matrix.filter, drill: state.matrix.drill };\n"
+        "globalThis.location.hash = '#/overview';\n"
+        "applyRoute();\n"
+        "const leftMatrix = { view: state.view, drill: state.matrix.drill };\n"
+        "console.log(JSON.stringify({ routes: out, appliedFilter, appliedReader, leftMatrix }));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    routes = out["routes"]
+    assert routes["#/matrix"] == {"view": "matrix", "deviceId": None}, routes["#/matrix"]
+    assert routes["#/matrix?filter=Plug"]["view"] == "matrix", routes["#/matrix?filter=Plug"]
+    assert routes["#/matrix?filter=Plug"]["deviceId"] is None
+    assert routes["#/matrix?filter=Plug"].get("filter") == "Plug", routes["#/matrix?filter=Plug"]
+    reader = routes["#/matrix/readers/plug_2b1a8126a74b6d8e4baab1d4ac93c8bf"]
+    assert reader["view"] == "matrix" and reader["deviceId"] is None, reader
+    assert reader.get("drill") == {
+        "kind": "reader",
+        "readerId": "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf",
+    }, reader
+    row = routes["#/matrix/rows/dev_auto_exterior_soffit_east"]
+    assert row.get("drill") == {"kind": "row", "rowId": "dev_auto_exterior_soffit_east"}, row
+    cell = routes["#/matrix/cells/dev_auto_exterior_soffit_east/refoss_main_panel_l2"]
+    assert cell.get("drill") == {
+        "kind": "cell",
+        "rowId": "dev_auto_exterior_soffit_east",
+        "readerId": "refoss_main_panel_l2",
+    }, cell
+    # applyRoute pushes the parsed filter and drill into the matrix state.
+    assert out["appliedFilter"] == {
+        "view": "matrix",
+        "filter": "Plug",
+        "drill": None,
+    }, out["appliedFilter"]
+    assert out["appliedReader"] == {
+        "view": "matrix",
+        "filter": "",
+        "drill": {"kind": "reader", "readerId": "refoss_main_panel_l1"},
+    }, out["appliedReader"]
+    assert out["leftMatrix"] == {"view": "overview", "drill": None}, out["leftMatrix"]
+
+
+def _matrix_route_program(api: dict, state_js: str) -> str:
+    return (
+        _MATRIX_ROUTE_FETCH
+        + "import { state } from './core.js';\n"
+        + "import { renderMatrix } from './view-matrix.js';\n"
+        + "const scrolls = [];\n"
+        + "Node.prototype.scrollIntoView = function () { scrolls.push(this.id || this.className || this.tagName); };\n"
+        + "Node.prototype.focus = function () {};\n"
+        + "document.querySelector = () => null;\n"
+        + "document.getElementById = () => null;\n"
+        + f"globalThis.__api = {lit(api)};\n"
+        + state_js
+        + "const root = document.createElement('div');\n"
+        + "document.body.append(root);\n"
+        + "await renderMatrix(root, new AbortController().signal);\n"
+        + "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        + "const nodes = walk(root);\n"
+        + "const hasClass = (n, cls) => String(n.className || '').split(/\\s+/).includes(cls);\n"
+        + "const grid = nodes.find((n) => n.tagName === 'table' && hasClass(n, 'matrix-grid'));\n"
+        + "const gridRows = grid ? (grid.children || []).flatMap((c) => c.tagName === 'tbody' ? walk(c).filter((n) => n.tagName === 'tr') : []) : [];\n"
+        + "const deviceRows = gridRows.filter((r) => r.dataset && r.dataset.rowKind === 'device');\n"
+        + "const rowLabels = deviceRows.map((r) => (walk(r).filter((n) => hasClass(n, 'matrix-row-label'))[0] || {}).textContent);\n"
+        + "const headers = nodes.filter((n) => n.tagName === 'th' && n.dataset && n.dataset.kind === 'reader').length;\n"
+        + "const filterInput = nodes.find((n) => n.tagName === 'input' && hasClass(n, 'matrix-filter'));\n"
+        + "const host = nodes.find((n) => n.id === 'matrix-drill-host');\n"
+        + "const cellButton = nodes.find((n) => n.tagName === 'button' && hasClass(n, 'matrix-cell-btn'));\n"
+        + "console.log(JSON.stringify({\n"
+        + "  deviceRows: deviceRows.length, rowLabels, headers, filterValue: filterInput ? filterInput.value : null,\n"
+        + "  hostHidden: host ? host.hidden : null, hostText: host ? host.textContent : null, scrolls,\n"
+        + "  cellButton: Boolean(cellButton), hostId: host ? host.id : null,\n"
+        + "  decomp: null,\n"
+        + "}));\n"
+    )
+
+
+def test_matrix_route_filter_applies_to_the_v3_grid(live13: dict) -> None:
+    """P1-10: #/matrix?filter=Plug lands on Matrix with the plain-text filter
+    applied to the v3 grid rows and kept in the filter input."""
+    _require_node()
+    program = _matrix_route_program(
+        _matrix_route_api(live13),
+        "state.view = 'matrix'; state.matrix.filter = 'Plug'; state.matrix.drill = null;\n",
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    assert out["filterValue"] == "Plug", out
+    assert out["headers"] == 45, out["headers"]
+    # The filtered grid keeps the three "Plug" load rows (disambiguated) and
+    # drops unrelated loads such as "Soffit East"; it never shows all 34.
+    plug_rows = [lbl for lbl in out["rowLabels"] if (lbl or "").startswith("Plug (")]
+    assert len(plug_rows) == 3 and len(set(plug_rows)) == 3, plug_rows
+    assert "Soffit East" not in out["rowLabels"], out["rowLabels"]
+    assert 3 <= out["deviceRows"] < 34, (out["deviceRows"], out["rowLabels"][:5])
+
+
+def test_matrix_route_subroute_opens_reader_row_and_cell_drills_and_scrolls(live13: dict) -> None:
+    """P1-10: reader/row/cell sub-routes open the matching drill on arrival,
+    and clicking a cell mounts its drill and scrolls it into view."""
+    _require_node()
+    api = _matrix_route_api(live13)
+    reader = run_esm(_matrix_route_program(
+        api,
+        "state.view = 'matrix'; state.matrix.filter = ''; state.matrix.drill = { kind: 'reader', readerId: 'refoss_main_panel_l1' };\n",
+    ), shim=EVENT_DOM_SHIM)
+    assert reader["hostHidden"] is False, reader
+    assert "Reader drill-down" in (reader["hostText"] or ""), (reader["hostText"] or "")[:200]
+    assert "Main panel L1" in (reader["hostText"] or "") or "Refoss main panel L1" in (reader["hostText"] or ""), (
+        reader["hostText"] or ""
+    )[:300]
+    assert "matrix-drill-host" in reader["scrolls"], reader["scrolls"]
+
+    row = run_esm(_matrix_route_program(
+        api,
+        "state.view = 'matrix'; state.matrix.filter = ''; state.matrix.drill = { kind: 'row', rowId: 'dev_auto_exterior_soffit_east' };\n",
+    ), shim=EVENT_DOM_SHIM)
+    assert row["hostHidden"] is False, row
+    assert "Row drill-down" in (row["hostText"] or ""), (row["hostText"] or "")[:200]
+    assert "Soffit East" in (row["hostText"] or ""), (row["hostText"] or "")[:300]
+
+    cell = run_esm(_matrix_route_program(
+        api,
+        "state.view = 'matrix'; state.matrix.filter = ''; state.matrix.drill = { kind: 'cell', rowId: 'dev_auto_exterior_soffit_east', readerId: 'refoss_main_panel_l2' };\n",
+    ), shim=EVENT_DOM_SHIM)
+    assert cell["hostHidden"] is False, cell
+    assert "Cell · Soffit East" in (cell["hostText"] or ""), (cell["hostText"] or "")[:200]
+
+    # Clicking a cell mounts its drill and asks the host to scroll into view.
+    click_program = (
+        _MATRIX_ROUTE_FETCH
+        + "import { state } from './core.js';\n"
+        + "import { renderMatrix } from './view-matrix.js';\n"
+        + "const scrolls = [];\n"
+        + "Node.prototype.scrollIntoView = function () { scrolls.push(this.id || this.className || this.tagName); };\n"
+        + "Node.prototype.focus = function () {};\n"
+        + "document.querySelector = () => null;\n"
+        + "document.getElementById = () => null;\n"
+        + f"globalThis.__api = {lit(api)};\n"
+        + "state.view = 'matrix'; state.matrix.filter = ''; state.matrix.drill = null;\n"
+        + "const root = document.createElement('div');\n"
+        + "document.body.append(root);\n"
+        + "await renderMatrix(root, new AbortController().signal);\n"
+        + "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        + "const nodes = walk(root);\n"
+        + "const hasClass = (n, cls) => String(n.className || '').split(/\\s+/).includes(cls);\n"
+        + "const host = nodes.find((n) => n.id === 'matrix-drill-host');\n"
+        + "const scrollsBefore = scrolls.length;\n"
+        + "const btn = nodes.find((n) => n.tagName === 'button' && hasClass(n, 'matrix-cell-btn'));\n"
+        + "if (btn) btn.fire('click', { target: btn, currentTarget: btn });\n"
+        + "console.log(JSON.stringify({ clicked: Boolean(btn), hostHidden: host.hidden, text: host.textContent, scrollsBefore, scrolls }));\n"
+    )
+    clicked = run_esm(click_program, shim=EVENT_DOM_SHIM)
+    assert clicked["clicked"] is True, clicked
+    assert clicked["hostHidden"] is False, clicked
+    assert "Cell · " in clicked["text"], clicked["text"][:200]
+    assert clicked["scrolls"][-1] == "matrix-drill-host", clicked["scrolls"]
+
+
+def test_residual_decomposition_is_bounded_behind_a_closed_disclosure(live13: dict) -> None:
+    """P1-10: the 25-row/500-row residual decomposition table starts behind a
+    closed disclosure (its rows stay in the DOM when opened, never unbounded
+    on the page)."""
+    _require_node()
+    program = (
+        "import { residualDecompositionCard } from './view-devices.js';\n"
+        f"const payload = {lit(live13['residuals'])};\n"
+        "const maps = { readers: new Map([['plug_2b1a8126a74b6d8e4baab1d4ac93c8bf', 'Plug']]) };\n"
+        "const card = residualDecompositionCard(payload, maps);\n"
+        "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        "const nodes = walk(card);\n"
+        "const hasClass = (n, cls) => String(n.className || '').split(/\\s+/).includes(cls);\n"
+        "const details = nodes.filter((n) => n.tagName === 'details');\n"
+        "const summary = details.length ? (details[0].children || []).find((c) => c.tagName === 'summary') : null;\n"
+        "const tables = nodes.filter((n) => n.tagName === 'table');\n"
+        "const tableInDetails = tables.length ? (() => { let cur = tables[0]._parent; while (cur) { if (cur.tagName === 'details') return true; cur = cur._parent; } return false; })() : false;\n"
+        "const rows = walk(card).filter((n) => n.tagName === 'tbody')[0];\n"
+        "const rowCount = rows ? (rows.children || []).filter((c) => c.tagName === 'tr').length : 0;\n"
+        "console.log(JSON.stringify({\n"
+        "  detailsCount: details.length, open: details.length ? details[0].open === true : null,\n"
+        "  className: details.length ? details[0].className : null,\n"
+        "  summary: summary ? summary.textContent : null, tables: tables.length, tableInDetails, rowCount,\n"
+        "  text: card.textContent,\n"
+        "}));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    assert out["tables"] == 1, out
+    assert out["detailsCount"] == 1, out
+    assert out["open"] is False, out
+    assert out["tableInDetails"] is True, out
+    assert out["summary"] == "Showing latest 25 of 500", out["summary"]
+    assert out["rowCount"] == 25, out["rowCount"]
+    # The class must not collide with the reader-residual list's
+    # details.more-rows selector used by the overview height test.
+    assert "more-rows" not in (out["className"] or "").split(), out["className"]
+    assert "Plug" in out["text"] and "Basis: unknown — no residual model yet" in out["text"]

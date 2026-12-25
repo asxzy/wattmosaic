@@ -942,6 +942,19 @@ table.data td.num, table.data th.num { text-align: right; font-variant-numeric: 
 
 /* A long list inside a card stays bounded: the first rows paint inline and the
    remainder sit behind a native closed disclosure. */
+details.decomp-more { border-top: 1px solid var(--line); }
+details.decomp-more > summary {
+  cursor: pointer; padding: 10px 18px; font-size: 12.5px; color: var(--text-dim);
+  list-style: none; display: flex; align-items: center; gap: 8px;
+}
+details.decomp-more > summary::-webkit-details-marker { display: none; }
+details.decomp-more > summary::before { content: "▸"; font-size: 10px; color: var(--text-mute); }
+details.decomp-more[open] > summary::before { content: "▾"; }
+details.decomp-more > summary:hover { color: var(--text); background: var(--bg-elev-2); }
+details.decomp-more:not([open]) .decomp-more-body { display: none; }
+details.decomp-more .decomp-more-body { padding: 10px 18px 14px; border-top: 1px solid var(--line); }
+details.decomp-more .decomp-more-body .table-wrap { max-height: 50vh; overflow: auto; }
+
 details.more-rows { border-top: 1px solid var(--line); }
 details.more-rows > summary {
   cursor: pointer; padding: 10px 18px; font-size: 12.5px; color: var(--text-dim);
