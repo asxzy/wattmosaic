@@ -1,5 +1,34 @@
 # Release Notes
 
+## Unreleased — panel dev.17 live-review leftovers (dev.16 persona confirmation)
+
+The dev.16 persona confirmation on the live install left a short list of
+panel-only defects. No contract, API, engine or integration change.
+
+- **Health-driven banners** (`view-matrix.js`, `view-quality.js`). Matrix and
+  Data quality now fetch `/health` and feed `statusBanner`, so an HA-down
+  state shows the disconnected banner instead of the engine-unreachable shell.
+- **Single Overview still-learning notice** (`reasons.js`, `view-overview.js`).
+  The zero-samples banner counts measured progress (excluding
+  `insufficient_evidence`, on the topology universe) and the first-run detail
+  is merged into that one status banner instead of stacking a second notice.
+- **Matrix cell drill for cell-only rows** (`matrix-drill.js`). When no
+  device-level estimate is published the drill shows "Not yet estimated — cell
+  evidence only", per-reader bounds as evidence text, and no device grade;
+  Diagnostics reads "Report generated" rather than "Report OK" beside
+  Degraded.
+- **Measured zero and confidence component explanation** (`view-devices.js`).
+  Device detail explains a measured 0.00 W as a real zero and the 0%
+  Identifiability component as an engineering score separate from the
+  Identifiability grade; lone-pairing grammar fixed.
+- **Matrix stale cells and copy** (`view-matrix.js`). Stale cells read "Older
+  version" with raw ids kept in the title; the filter placeholder is shortened;
+  the Overview matrix-summary footnote no longer names the endpoint.
+- **Show-more controls and 44 px tap targets** (`app.css`). The hidden
+  show-more buttons now actually disappear after expansion (`.btn` override
+  fixed, regression from dev.16) and the footer, skip, Help and hierarchy links
+  reach 44 px tap targets.
+
 ## Unreleased — panel dev.15 persona review: trust, numbers and phone layout/a11y
 
 The dev.15 live UI review (persona walk-through on the live install) found a
