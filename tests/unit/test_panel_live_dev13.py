@@ -258,3 +258,70 @@ def test_topology_version_history_is_bounded_with_active_first(live13: dict) -> 
     assert out["directRows"] <= 12, out
     assert out["details"] >= 1, out
     assert "older version" in " ".join(out["detailsText"]).lower(), out["detailsText"]
+
+
+def test_device_detail_makes_no_404_requests_for_plug_or_soffit_east(live13: dict) -> None:
+    """P1-5: device detail derives from /devices and never probes missing routes.
+
+    On the live dev.13 engine /devices/{id} answers 404 for the Soffit East
+    topology load and /models/{id} answers 404 for every load (80 of 80 in
+    the capture).  The detail must read the estimate from /devices, the model
+    hub only when the estimate publishes a model_version_id, and the real
+    detail routes (/devices/{id}/records, /matrix/rows/{id}, /endpoints).
+    """
+    _require_node()
+    api = {
+        "/devices": live13["devices"],
+        "/matrix": live13["matrix"],
+        "/endpoints": live13["endpoints"],
+        "/health": live13["health"],
+        "/status": live13["status"],
+    }
+    # Every /devices/{id} without /records is a 404 on the live engine; so is
+    # every /models/{id}.  Only the routes the fixture answers 200 are served.
+    device_ids = [
+        "pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf",
+        "dev_auto_exterior_soffit_east",
+        "dev_auto_soffit_south",
+    ]
+    for d in device_ids:
+        api[f"/devices/{d}/records"] = []
+        row = next((r for r in live13["matrix"]["rows"] if r.get("row_id") == d), None)
+        api[f"/matrix/rows/{d}"] = row if row is not None else []
+    program = (
+        _FETCH
+        + "import { state } from './core.js';\n"
+        + "import { renderDevice } from './view-devices.js';\n"
+        + f"globalThis.__api = {lit(api)};\n"
+        + "const run = async (id) => {\n"
+        + "  __requests.length = 0;\n"
+        + "  state.deviceId = id;\n"
+        + "  const root = document.createElement('div');\n"
+        + "  await renderDevice(root, new AbortController().signal);\n"
+        + "  return { text: root.textContent, requests: __requests.map(([, p]) => p) };\n"
+        + "};\n"
+        + f"const plug = await run({lit(device_ids[0])});\n"
+        + f"const east = await run({lit(device_ids[1])});\n"
+        + f"const south = await run({lit(device_ids[2])});\n"
+        + "console.log(JSON.stringify({ plug, east, south }));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    plug = out["plug"]
+    assert "0.3" in plug["text"], plug["text"][:600]
+    assert "Measured" in plug["text"]
+    assert "Plug" in plug["text"]
+    for name, res in (("plug", plug), ("east", out["east"]), ("south", out["south"])):
+        paths = res["requests"]
+        assert any(p == "/devices" for p in paths), (name, paths)
+        bad = [
+            p for p in paths
+            if (p.startswith("/devices/") and not p.endswith("/records"))
+            or p.startswith("/models/")
+        ]
+        assert bad == [], (name, paths)
+    # Soffit East still renders its honest no-estimate explanation.
+    assert "No estimate yet for this device" in out["east"]["text"]
+    assert "Soffit East" in out["east"]["text"]
+    # The real detail endpoints still load.
+    assert f"/devices/{device_ids[1]}/records" in out["east"]["requests"]
+    assert f"/matrix/rows/{device_ids[1]}" in out["east"]["requests"]

@@ -165,7 +165,10 @@ def test_extraction_sees_the_panel_requests() -> None:
         ("GET", "/topology/tree"),
         ("GET", "/endpoints"),
         ("GET", "/matrix"),
-        ("GET", "/devices/{param}"),
+        # P1-5: the detail reads the /devices collection, never /devices/{id}.
+        ("GET", "/devices"),
+        ("GET", "/devices/{param}/records"),
+        ("GET", "/models/{param}"),
         ("GET", "/discover/placements/{param}"),
         ("POST", "/discover/placements"),
         ("POST", "/topology/edges/{param}/pin"),

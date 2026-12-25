@@ -470,6 +470,11 @@ def test_render_device_v3_estimate_and_missing_estimate(live: dict[str, dict]) -
     est_paths = [path for _, path in est["requests"]]
     assert f"/devices/{LIVE_DEVICE_ID}/records" in est_paths
     assert f"/matrix/rows/{LIVE_DEVICE_ID}" in est_paths
+    # P1-5: the estimate is read from the /devices list, not /devices/{id};
+    # a model-less estimate never asks /models/{id} (it 404s on the engine).
+    assert f"/devices/{LIVE_DEVICE_ID}" not in est_paths
+    assert f"/models/{LIVE_DEVICE_ID}" not in est_paths
+    assert "/devices" in est_paths
 
     missing = result["missing"]
     assert "No estimate yet for this device" in missing["text"]
@@ -478,6 +483,8 @@ def test_render_device_v3_estimate_and_missing_estimate(live: dict[str, dict]) -
     assert "Device not found" not in missing["text"]
     missing_paths = [path for _, path in missing["requests"]]
     assert f"/matrix/rows/{NO_ESTIMATE_DEVICE_ID}" in missing_paths
+    assert f"/devices/{NO_ESTIMATE_DEVICE_ID}" not in missing_paths
+    assert f"/models/{NO_ESTIMATE_DEVICE_ID}" not in missing_paths
 
 
 # --------------------------------------------------------------------------- #

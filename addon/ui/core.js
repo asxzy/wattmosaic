@@ -767,27 +767,30 @@ async function fetchOverviewLive(signal) {
   return { health, status, snapshot, devices };
 }
 
-// Device detail looks up a legacy/v3 estimate and its learned model.  Both
-// routes answer 404 for a topology load that simply has no estimate or model
-// yet (the engine only publishes estimates for identifiable loads), which is
-// an honest absence, not a failed load: return null so the detail renders its
-// "No estimate yet" state without a rejected promise or console error.  A
-// genuine failure on the device lookup still surfaces; /models stays
-// best-effort (any failure except an abort is a missing model).
+// Device detail looks up a legacy/v3 estimate from the /devices collection
+// the snapshot publishes, instead of probing /devices/{id} and /models/{id}.
+// Those two routes answer 404 for a topology load with no estimate or no
+// learned model (the live engine 404s /models/{id} for every model-less load),
+// which is an honest absence, not a failed load: no request is made for the
+// absent device, and /models/{id} is only read when the estimate carries a
+// model_version_id.  A genuine failure on the list still propagates; /models
+// stays best-effort (any failure except an abort is a missing model).
 async function fetchDevice(deviceId, signal) {
-  const absentOn404 = (err) => {
-    if (err && err.name === 'AbortError') throw err;
-    if (err && err.status === 404) return null;
-    throw err;
-  };
-  const modelsOrNull = (err) => {
-    if (err && err.name === 'AbortError') throw err;
-    return null;
-  };
-  const [device, models] = await Promise.all([
-    get(`/devices/${encodeURIComponent(deviceId)}`, signal).catch(absentOn404),
-    get(`/models/${encodeURIComponent(deviceId)}`, signal).catch(modelsOrNull),
-  ]);
+  const id = String(deviceId || '');
+  const list = await get('/devices', signal);
+  const items = Array.isArray(list)
+    ? list
+    : (list && Array.isArray(list.devices) ? list.devices : []);
+  const device = items.find((item) => item && typeof item === 'object'
+    && String(item.subject_id ?? item.device_id ?? '') === id) || null;
+  const hasModel = Boolean(device && device.model_version_id);
+  let models = null;
+  if (hasModel) {
+    models = await get(`/models/${encodeURIComponent(id)}`, signal).catch((err) => {
+      if (err && err.name === 'AbortError') throw err;
+      return null;
+    });
+  }
   return { device, models };
 }
 

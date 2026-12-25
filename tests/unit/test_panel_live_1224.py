@@ -47,15 +47,19 @@ def live() -> dict[str, dict]:
 # --------------------------------------------------------------------------- #
 
 
-def test_fetch_device_treats_404_on_device_and_models_as_absent(live: dict[str, dict]) -> None:
-    """A topology load with no estimate/model answers 404 on both endpoints.
+def test_fetch_device_derives_from_devices_list_without_missing_subject_gets(live: dict[str, dict]) -> None:
+    """P1-5: the detail is derived from the /devices list instead of probing
+    /devices/{id} and /models/{id} for subjects the snapshot does not carry.
 
-    ``fetchDevice`` must resolve to ``{device: null, models: null}`` instead of
-    rejecting, so no unhandled rejection reaches the console on every non-Plug
-    detail view, while a 500 and an abort still propagate.
+    The engine's /devices list is the same v3 DeviceEstimate collection that
+    /devices/{id} looks up (snapshot.device_v3 iterates devices_v3()), and
+    /models/{subject_id} answers 404 for every load with no learned model.
+    So ``fetchDevice`` reads the list, resolves the subject locally, and only
+    asks /models/{id} when the estimate publishes a model_version_id.  No
+    request may 404 for an absent device or a model-less one; /devices 500
+    still propagates, /models failures stay tolerated, and abort propagates.
     """
     _require_node()
-    # Both live 404 bodies are the engine's ``not_found`` envelope.
     assert live["mapping_404"] == live["versions_404"] == {
         "error": "not_found", "detail": "Not Found", "retryable": False,
     }
@@ -64,34 +68,67 @@ def test_fetch_device_treats_404_on_device_and_models_as_absent(live: dict[str, 
         "const notFound = { error: 'not_found', detail: 'Not Found', retryable: false };\n"
         "const calls = [];\n"
         "const respond = (status, body) => ({ ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(body) });\n"
-        "let mode = 'both404';\n"
+        "const devices = [\n"
+        "  { subject_id: 'pd_x', display_name: 'Plug', status: 'measured', point_w: 0.3, model_version_id: null },\n"
+        "  { device_id: 'legacy_y', name: 'Legacy lamp', latest_result: { power_w: 12 } },\n"
+        "];\n"
+        "let mode = 'list';\n"
         "globalThis.fetch = async (url) => {\n"
-        "  calls.push(String(url));\n"
+        "  calls.push(String(url).replace(/^.*\\/api\\/v1/, ''));\n"
         "  if (mode === 'abort') { const e = new Error('aborted'); e.name = 'AbortError'; throw e; }\n"
+        "  if (mode === 'list500') return respond(500, { error: 'boom' });\n"
         "  if (mode === 'models500' && String(url).includes('/models/')) return respond(500, { error: 'boom' });\n"
-        "  if (mode === 'dev500' && !String(url).includes('/models/')) return respond(500, { error: 'boom' });\n"
-        "  if (mode === 'plug' && !String(url).includes('/models/')) return respond(200, { subject_id: 'pd_x', status: 'measured', point_w: 0 });\n"
+        "  if (mode === 'models404' && String(url).includes('/models/')) return respond(404, notFound);\n"
+        "  if (String(url).includes('/models/')) return respond(200, { subject_id: 'pd_x', active: { version: 1, model_type: 'fixed' }, versions: [] });\n"
+        "  if (mode === 'list' || mode === 'models500' || mode === 'models404' || mode === 'has_model') {\n"
+        "    const body = mode === 'has_model'\n"
+        "      ? [{ subject_id: 'pd_x', display_name: 'Plug', status: 'measured', point_w: 0.3, model_version_id: 'mv_1' }]\n"
+        "      : devices;\n"
+        "    return respond(200, body);\n"
+        "  }\n"
         "  return respond(404, notFound);\n"
         "};\n"
         "const signal = new AbortController().signal;\n"
-        "const both = await fetchDevice('dev_auto_x', signal);\n"
-        "mode = 'plug';\n"
         "const plug = await fetchDevice('pd_x', signal);\n"
-        "mode = 'dev500';\n"
-        "let devErr = null; try { await fetchDevice('pd_x', signal); } catch (e) { devErr = e.status; }\n"
+        "const plugCalls = calls.slice(); calls.length = 0;\n"
+        "const legacy = await fetchDevice('legacy_y', signal);\n"
+        "const legacyCalls = calls.slice(); calls.length = 0;\n"
+        "const missing = await fetchDevice('dev_auto_x', signal);\n"
+        "const missingCalls = calls.slice(); calls.length = 0;\n"
+        "mode = 'list500';\n"
+        "let listErr = null; try { await fetchDevice('pd_x', signal); } catch (e) { listErr = e.status; }\n"
+        "mode = 'has_model';\n"
+        "calls.length = 0;\n"
+        "const withModel = await fetchDevice('pd_x', signal);\n"
+        "const withModelCalls = calls.slice(); calls.length = 0;\n"
         "mode = 'models500';\n"
-        "let modelsErr = null; try { const r = await fetchDevice('pd_x', signal); modelsErr = r; } catch (e) { modelsErr = 'threw:' + e.status; }\n"
+        "const models500 = await fetchDevice('pd_x', signal);\n"
+        "mode = 'models404';\n"
+        "const models404 = await fetchDevice('pd_x', signal);\n"
         "mode = 'abort';\n"
         "let abortName = null; try { await fetchDevice('pd_x', signal); } catch (e) { abortName = e.name; }\n"
-        "console.log(JSON.stringify({ both, plug, devErr, modelsErr: modelsErr && modelsErr.models, calls: calls.length, abortName }));\n"
+        "console.log(JSON.stringify({ plug, plugCalls, legacy, legacyCalls, missing, missingCalls, listErr,\n"
+        "  withModel, withModelCalls, models500Models: models500.models, models404Models: models404.models, abortName }));\n"
     )
     result = run_esm(program, shim=DOM_SHIM)
-    assert result["both"] == {"device": None, "models": None}
+    # No model_version_id: derived from the list, models never asked.
     assert result["plug"]["device"]["subject_id"] == "pd_x"
     assert result["plug"]["models"] is None
-    assert result["devErr"] == 500
-    # /models failures other than 404 stay tolerated (the detail still renders).
-    assert result["modelsErr"] is None
+    assert result["plugCalls"] == ["/devices"]
+    # A legacy list entry (device_id + name) resolves the same way.
+    assert result["legacy"]["device"]["name"] == "Legacy lamp"
+    assert result["legacy"]["models"] is None
+    assert result["legacyCalls"] == ["/devices"]
+    # A subject absent from the list: one list read, no /devices/{id} or /models/{id}.
+    assert result["missing"] == {"device": None, "models": None}
+    assert result["missingCalls"] == ["/devices"]
+    assert result["listErr"] == 500
+    # A published model_version_id is the only time /models/{id} is asked.
+    assert result["withModel"]["models"]["active"]["version"] == 1
+    assert result["withModelCalls"] == ["/devices", "/models/pd_x"]
+    # /models failures stay tolerated (the detail still renders without it).
+    assert result["models500Models"] is None
+    assert result["models404Models"] is None
     assert result["abortName"] == "AbortError"
 
 
@@ -134,6 +171,12 @@ def test_render_device_with_both_404_responses_renders_no_estimate(live: dict[st
     assert result["rejections"] == []
     assert "Device not found" not in result["text"]
     assert "No estimate yet for this device" in result["text"]
+    # P1-5: a load absent from the /devices list is never probed with
+    # /devices/{id} or /models/{id} (both 404 on the live engine).
+    assert not any(p.startswith("/devices/") and not p.endswith("/records")
+                   for p in result["requests"]), result["requests"]
+    assert not any(p.startswith("/models/") for p in result["requests"]), result["requests"]
+    assert "/devices" in result["requests"]
 
 
 # --------------------------------------------------------------------------- #
