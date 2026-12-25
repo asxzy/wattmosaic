@@ -542,6 +542,13 @@ table.data td.num, table.data th.num { text-align: right; font-variant-numeric: 
 .device-card .dc-reason { margin-top: 6px; }
 .absent-reason { font-size: 12px; color: var(--text-mute); }
 .raw-id { display: block; font-family: var(--mono); font-size: 11px; color: var(--text-mute); overflow-wrap: anywhere; }
+.v3-number-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 9px 18px; border-bottom: 1px solid var(--line); }
+.v3-number-row:last-child { border-bottom: none; }
+.v3-number-id { display: flex; flex-direction: column; min-width: 0; flex: 0 1 auto; font-weight: 600; font-size: 13px; overflow-wrap: anywhere; }
+.v3-number-id .raw-id { font-weight: 400; }
+.v3-number-value { font-variant-numeric: tabular-nums; font-size: 13.5px; }
+.v3-number-row .v3-provenance { margin-left: auto; font-size: 12px; }
+.device-observer-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 0; }
 .device-mini .sub .raw-id { display: inline; margin-left: 2px; }
 .chip .raw-id { display: inline; margin-left: 6px; }
 .device-card .dc-body { padding: 10px 16px 16px; display: flex; flex-direction: column; gap: 10px; flex: 1 1 auto; }

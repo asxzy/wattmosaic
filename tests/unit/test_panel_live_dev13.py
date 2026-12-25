@@ -9,6 +9,7 @@ payload shapes.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -676,3 +677,153 @@ def test_quality13_groups_real_issue_types_and_hides_raw_codes_from_titles(live1
     raw_codes = ("stale_sample", "missing_sample", "phase_unknown", "sensor_unavailable")
     assert not any(any(code in t for code in raw_codes) for t in out["allTitles"]), out["allTitles"][:10]
     assert "sensor_unavailable" not in out["text"]
+
+
+# --------------------------------------------------------------------------- #
+# P1-7d — Overview/residual: duplicate-aware reader names, raw ids secondary
+# only, readable decomposition and non-glued number rows
+# --------------------------------------------------------------------------- #
+
+
+def _overview_detail_program() -> str:
+    return (
+        _FETCH
+        + "import { slots } from './slots.js';\n"
+        + "import { residualDecompositionCard } from './view-devices.js';\n"
+        + "slots.residualDecompositionCard = residualDecompositionCard;\n"
+        + "import { renderOverview } from './view-overview.js';\n"
+        + "const root = document.createElement('div');\n"
+        + "document.body.append(root);\n"
+        + "await renderOverview(root, new AbortController().signal);\n"
+        + "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        + "const hasClass = (n, cls) => String(n.className || '').split(/\\s+/).includes(cls);\n"
+        + "const nodes = walk(root);\n"
+        + "const cardByTitle = (title) => nodes.find((n) => hasClass(n, 'card') && walk(n).some((c) => c.tagName === 'h2' && c.textContent === title));\n"
+        + "const residual = cardByTitle('Residual by reader');\n"
+        + "const rows = residual ? walk(residual).filter((n) => hasClass(n, 'v3-number-row')) : [];\n"
+        + "const rowInfo = rows.map((r) => {\n"
+        + "  const idNode = (r.children || []).find((c) => hasClass(c, 'v3-number-id'));\n"
+        + "  const rawNode = idNode ? (idNode.children || []).find((c) => hasClass(c, 'raw-id')) : null;\n"
+        + "  const primary = idNode ? [idNode.textContent.slice(0, idNode.textContent.length - (rawNode ? rawNode.textContent.length : 0))].concat(rawNode ? [] : [idNode.textContent])[0] : '';\n"
+        + "  return { primary, raw: rawNode ? rawNode.textContent : null, childClasses: (r.children || []).map((c) => c.className) };\n"
+        + "});\n"
+        + "const decomp = cardByTitle('Residual decomposition');\n"
+        + "const decompRows = decomp ? walk(decomp).filter((n) => n.tagName === 'tr').slice(1) : [];\n"
+        + "const decompReaders = decompRows.map((tr) => {\n"
+        + "  const tds = (tr.children || []).filter((c) => c.tagName === 'td');\n"
+        + "  const cell = tds[1];\n"
+        + "  const raw = cell ? walk(cell).filter((n) => hasClass(n, 'raw-id')) : [];\n"
+        + "  return { text: cell ? cell.textContent : '', primary: cell ? cell.textContent.slice(0, cell.textContent.length - (raw[0] ? raw[0].textContent.length : 0)) : '', raw: raw[0] ? raw[0].textContent : null };\n"
+        + "});\n"
+        + "const top = cardByTitle('Top consumers');\n"
+        + "const miniNames = top ? walk(top).filter((n) => hasClass(n, 'nm')).map((n) => n.textContent) : [];\n"
+        + "const decompRawCount = decomp ? walk(decomp).filter((n) => hasClass(n, 'raw-id')).length : 0;\n"
+        + "console.log(JSON.stringify({ rowInfo, decompReaders, miniNames, decompRawCount, text: root.textContent }));\n"
+    )
+
+
+def test_overview13_residual_rows_and_decomposition_use_disambiguated_human_names(live13: dict) -> None:
+    _require_node()
+    api = {
+        "/health": live13["health"],
+        "/status": live13["status"],
+        "/snapshot": live13["snapshot"],
+        "/devices": live13["devices"],
+        "/matrix": live13["matrix"],
+        "/endpoints": live13["endpoints"],
+        "/residuals": live13["residuals"],
+        "/quality": live13["quality"],
+        "/diagnostics": live13["diagnostics"],
+    }
+    program = _overview_detail_program().replace(
+        "globalThis.__api = globalThis.__api || {};",
+        f"globalThis.__api = {lit(api)};",
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    rows = out["rowInfo"]
+    # /matrix reader_totals carries a residual for 27 of 43 readers here.
+    assert len(rows) == 27, len(rows)
+    plug = next((r for r in rows if r["raw"] == "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf"), None)
+    assert plug is not None, rows[:4]
+    # Same names as Devices cards / Topology / Quality: the owner's "Plug"
+    # with the reader short id, never the matrix leaf hex ("Plug 2b1a81…").
+    assert plug["primary"].startswith("Plug (plug_2b1a"), plug
+    assert "Plug 2b1a8126" not in plug["primary"], plug
+    # Raw id stays a quiet secondary span.
+    assert plug["raw"] == "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf"
+    # Every row keeps separate value/provenance elements (never one glued run).
+    for r in rows:
+        assert "v3-number-value" in r["childClasses"], r
+        assert "v3-provenance" in r["childClasses"], r
+    # Residual decomposition: Plug names match, raw ids stay secondary, and
+    # no reader cell leads with a raw token.
+    assert out["decompRawCount"] >= 25
+    dro = out["decompReaders"]
+    assert len(dro) == 25, len(dro)
+    plug_cell = next((c for c in dro if c["raw"] == "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf"), None)
+    assert plug_cell is not None, dro[:3]
+    assert plug_cell["primary"].startswith("Plug (plug_2b1a"), plug_cell
+    assert "Plug 2b1a8126" not in plug_cell["primary"], plug_cell
+    for cell in dro:
+        assert not cell["primary"].startswith(("plug_", "refoss_", "Plug 2b1a", "Plug 8cca", "Plug f644")), cell
+    # Top consumers list uses the same disambiguated device names.
+    assert any(n.startswith("Plug (2b1a") for n in out["miniNames"]), out["miniNames"]
+    assert not any("Plug 2b1a" in n for n in out["miniNames"]), out["miniNames"]
+
+
+def test_overview13_observed_by_and_history_cards_disambiguate_plug_readers(live13: dict) -> None:
+    _require_node()
+    api = {
+        "/devices": live13["devices"],
+        "/matrix": live13["matrix"],
+        "/endpoints": live13["endpoints"],
+    }
+    program = (
+        _FETCH
+        + "import { buildLabelMaps } from './labels.js';\n"
+        + "import { observedByReadersCard, v3HistoryCard } from './view-devices.js';\n"
+        + f"globalThis.__api = {lit(api)};\n"
+        + f"const matrix = {lit(live13['matrix'])};\n"
+        + f"const endpoints = {lit(live13['endpoints'])};\n"
+        + "const maps = buildLabelMaps(matrix, endpoints);\n"
+        + "const plugReader = 'plug_2b1a8126a74b6d8e4baab1d4ac93c8bf';\n"
+        + "const model = { observed_by: [{ reader_id: plugReader, status: 'confirmed', observability: 'direct', drill: '/matrix/cells/x/y' }], records: [], models: [] };\n"
+        + "const obs = observedByReadersCard(model, maps);\n"
+        + "const hist = v3HistoryCard(model, maps);\n"
+        + "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        + "const chip = walk(obs).find((n) => String(n.className || '').split(/\\s+/).includes('chip-ct'));\n"
+        + "const chipRaw = chip ? walk(chip).find((n) => String(n.className || '').split(/\\s+/).includes('raw-id')) : null;\n"
+        + "console.log(JSON.stringify({ obsText: obs.textContent, chipText: chip ? chip.textContent : '', chipRaw: chipRaw ? chipRaw.textContent : null, histText: hist.textContent }));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    assert "Plug (plug_2b1a…" in out["chipText"], out["chipText"]
+    assert "Plug 2b1a8126" not in out["obsText"], out["obsText"]
+    assert out["chipRaw"] == "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf", out
+    assert "Plug (plug_2b1a…" in out["histText"], out["histText"][:400]
+    assert "Plug 2b1a8126" not in out["histText"], out["histText"][:400]
+
+
+def test_panel_css_styles_v3_number_rows_and_observer_chips_with_gaps() -> None:
+    """P1-7: the overview number rows and reader chips need real layout rules.
+
+    Without them every child of a ``.v3-number-row``/``.device-observer-row``
+    paints as one glued run ("-0.20 WWhy?") at every width.
+    """
+    css = (REPO_ROOT / "addon" / "ui" / "app.css").read_text(encoding="utf-8")
+
+    def rule(selector: str) -> str:
+        match = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", css)
+        assert match, f"missing CSS rule {selector}"
+        return match.group(1)
+
+    row = rule(".v3-number-row")
+    assert "display: flex" in row and "gap:" in row, row
+    assert "flex-wrap: wrap" in row, row
+    ident = rule(".v3-number-id")
+    assert "flex-direction: column" in ident or "display: flex" in ident, ident
+    value = rule(".v3-number-value")
+    assert "tabular-nums" in value, value
+    prov = rule(".v3-number-row .v3-provenance")
+    assert "margin-left: auto" in prov, prov
+    observer = rule(".device-observer-row")
+    assert "display: flex" in observer and "gap:" in observer and "flex-wrap: wrap" in observer, observer

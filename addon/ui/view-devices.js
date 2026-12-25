@@ -7,7 +7,7 @@
 
 import { absentReason, renderStatusBanner, statusBanner } from './reasons.js';
 import { TIER_ORDER, ago, badge, card, clear, clock, describeError, duration, el, emptyState, fetchDevice, get, kWh, kv, label, notify, num, percent, post, sourceTone, statCard, state, statusBadge, tierBadge, tierInfo, titleCase, toneFor, watts } from './core.js';
-import { buildLabelMaps, deviceCellFacts, deviceCellsFor, deviceEntries, deviceEstimate, deviceLabelMap, displayLabel, readerLabelMap } from './labels.js';
+import { buildLabelMaps, deviceCellFacts, deviceCellsFor, deviceEntries, deviceEstimate, deviceLabelMap, displayLabel, labelCounts, readerLabelMap } from './labels.js';
 
 /* --- Devices ---------------------------------------------------------- */
 
@@ -814,15 +814,15 @@ function residualDecompositionCard(payload, maps = null) {
   const components = Array.isArray(data.components) ? data.components : [];
   const total = _absent(data.count) ? components.length : Number(data.count);
   const isBasisShape = components.some((c) => c && c.basis !== undefined);
-  const readers = maps && maps.readers ? maps.readers : null;
+  const hasReaders = Boolean(maps && maps.readers);
+  const counts = hasReaders ? (maps.counts || labelCounts(maps)) : null;
   const readerLabel = (id) => {
     if (_absent(id)) return '—';
     const raw = String(id);
-    if (readers && typeof readers.get === 'function') {
-      const hit = readers.get(raw);
-      if (hit) {
-        const text = String(hit);
-        return text === raw ? raw : el('span', {}, [text, el('span', { class: 'raw-id' }, raw)]);
+    if (hasReaders) {
+      const text = displayLabel('reader', raw, maps, { duplicates: counts });
+      if (text && text !== raw) {
+        return el('span', {}, [text, el('span', { class: 'raw-id' }, raw)]);
       }
     }
     return raw;
@@ -1423,7 +1423,7 @@ function observedByReadersCard(model, maps = null) {
   const readerCell = (id) => {
     const raw = _absent(id) ? '—' : String(id);
     if (!maps || raw === '—') return raw;
-    const text = displayLabel('reader', raw, maps);
+    const text = displayLabel('reader', raw, maps, { duplicates: maps.counts || labelCounts(maps) });
     if (!text || text === raw) return raw;
     return el('span', {}, [text, el('span', { class: 'raw-id' }, raw)]);
   };
@@ -1471,7 +1471,7 @@ function v3HistoryCard(model, maps = null) {
   const readerCell = (id) => {
     const raw = _absent(id) ? '—' : String(id);
     if (!maps || raw === '—') return raw;
-    const text = displayLabel('reader', raw, maps);
+    const text = displayLabel('reader', raw, maps, { duplicates: maps.counts || labelCounts(maps) });
     if (!text || text === raw) return raw;
     return el('span', {}, [text, el('span', { class: 'raw-id' }, raw)]);
   };

@@ -8,7 +8,7 @@
 import { slots } from './slots.js';
 import { SOURCE_SWATCH, ago, badge, card, duration, el, emptyState, get, kv, label, notice, num, percent, render, setConnection, setFooter, sourceTone, statCard, state, statusBadge, tierBadge, titleCase, toneFor, watts } from './core.js';
 import { cellView } from './matrix-model.js';
-import { deviceEntries, deviceEstimate, deviceLabelMap, readerLabelMap } from './labels.js';
+import { buildLabelMaps, deviceEntries, deviceEstimate, displayLabel, labelCounts } from './labels.js';
 import { absentReason, renderStatusBanner, statusBanner } from './reasons.js';
 
 /* ====================================================================== *
@@ -401,10 +401,7 @@ async function renderOverview(root, signal) {
   state.lastDevices = devices;
   state.lastMatrix = matrix;
   state.lastEndpoints = null;
-  const maps = {
-    devices: deviceLabelMap(matrix, null),
-    readers: readerLabelMap(matrix, null),
-  };
+  const maps = buildLabelMaps(matrix, null);
   setConnection(health);
   setFooter(health);
   root.append(overviewHeader());
@@ -506,8 +503,10 @@ async function renderOverview(root, signal) {
 // available in the link target and title.
 function displayReader(id, maps) {
   if (_absent(id)) return '—';
-  const labelText = maps && maps.readers ? maps.readers.get(String(id)) : null;
-  return labelText || String(id);
+  const raw = String(id);
+  if (!maps || !maps.readers) return raw;
+  const counts = maps.counts || labelCounts(maps);
+  return displayLabel('reader', raw, maps, { duplicates: counts });
 }
 
 // Plain whole-home state for the first run (dev.13): "Still learning — 1 of
@@ -942,10 +941,7 @@ function systemCard(health, status, snapshot = null) {
 
 function overviewDevices(devices, snapshot, matrix = null, maps = null) {
   const list = Array.isArray(devices) ? devices : [];
-  const labelMaps = maps || {
-    devices: deviceLabelMap(matrix, null),
-    readers: readerLabelMap(matrix, null),
-  };
+  const labelMaps = maps || buildLabelMaps(matrix, null);
   const entries = deviceEntries(list, matrix, null).map((e) => ({ ...e, name: e.name || displayName(e, labelMaps) }));
   const withPower = entries
     .filter((e) => e.has_estimate && e.has_power)

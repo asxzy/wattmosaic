@@ -81,14 +81,17 @@ function readerLabelMap(matrix, endpoints, extra = null) {
     const id = endpoint && (endpoint.endpoint_id || endpoint.reader_id || endpoint.id);
     if (!id || !endpoint.display_name) continue;
     const kind = String(endpoint.kind || endpoint.endpoint_type || '');
-    if (kind === 'smart_plug' || kind === 'plug') map.set(String(id), String(endpoint.display_name));
+    if (kind === 'smart_plug' || kind === 'plug') map.set(String(id), plugBaseName(endpoint.display_name));
     else endpointNames.set(String(id), String(endpoint.display_name));
   }
   if (matrix && Array.isArray(matrix.columns)) {
     for (const node of _treeNodes(matrix.columns)) {
       if (String(node.kind || '') === 'reader' && node.reader_id && node.label) {
         const id = String(node.reader_id);
-        if (!map.has(id)) map.set(id, String(node.label));
+        const label = String(node.label);
+        if (!map.has(id)) {
+          map.set(id, /^plug_/i.test(id) ? plugBaseName(label) : label);
+        }
       }
     }
   }
@@ -101,6 +104,14 @@ function readerLabelMap(matrix, endpoints, extra = null) {
     }
   }
   return map;
+}
+
+// Collapse the engine's smart-plug matrix leaf label ("Plug 2b1a8126…")
+// to the owner's plain name ("Plug") so the same duplicate-name rule as the
+// Devices cards and Topology applies.  Other names pass through untouched.
+function plugBaseName(label) {
+  const text = String(label ?? '');
+  return /^Plug\s+[0-9a-f]{8,}$/i.test(text) ? 'Plug' : text;
 }
 
 // Resolve one label from ``{ devices, readers }`` maps (Map or plain object).
@@ -530,4 +541,4 @@ function buildLabelMaps(matrix, endpoints) {
   return { devices, readers, counts: labelCounts({ devices, readers }) };
 }
 
-export { labelCounts, shortId, buildLabelMaps };
+export { labelCounts, shortId, buildLabelMaps, plugBaseName };
