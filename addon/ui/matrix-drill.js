@@ -194,7 +194,31 @@ function _boundsWords(low, high) {
 
 // Cell drill: power, mapping, identifiability, event groups, evidence refs,
 // confidence components and uncertainty/contradiction reasons.
-function matrixCellDrill(cell, payload) {
+function _publishedDeviceEstimate(devices, snapshot, rowId) {
+  const id = rowId === null || rowId === undefined ? '' : String(rowId);
+  if (!id) return false;
+  const published = (e) => {
+    if (!e || typeof e !== 'object') return false;
+    if (e.subject_kind !== undefined && e.subject_kind !== null && String(e.subject_kind) !== 'device') return false;
+    const subject = e.subject_id !== undefined && e.subject_id !== null ? e.subject_id : e.device_id;
+    if (String(subject || '') !== id) return false;
+    if (e.point_w === null || e.point_w === undefined || e.point_w === '') return false;
+    if (typeof e.point_w !== 'number' || !Number.isFinite(e.point_w)) return false;
+    const status = String(e.status || '').toLowerCase();
+    if (!status || status === 'unknown') return false;
+    const ident = String(e.identifiability || '').toLowerCase();
+    if (ident === 'insufficient_evidence' || ident === 'non_identifiable' || ident === 'group_identifiable') return false;
+    return true;
+  };
+  const list = Array.isArray(devices) ? devices : (devices && Array.isArray(devices.devices) ? devices.devices : []);
+  if (list.some(published)) return true;
+  const snap = snapshot && typeof snapshot === 'object' ? snapshot : null;
+  const estimates = snap && Array.isArray(snap.device_estimates) ? snap.device_estimates : [];
+  return estimates.some(published);
+}
+
+// The published estimate the engine actually produced for a measured load.
+function matrixCellDrill(cell, payload, context = null) {
   const c = cell || {};
   const view = cellView(c);
   const power = c.power || {};
@@ -205,6 +229,90 @@ function matrixCellDrill(cell, payload) {
   const low = bounds.lower_w !== undefined ? bounds.lower_w : bounds.low;
   const high = bounds.upper_w !== undefined ? bounds.upper_w : bounds.high;
   const interval = _boundsWords(low, high);
+  // A per-reader cell is evidence, not a device-level estimate.  When the
+  // engine has published no device estimate for this load yet (dev.17: Soffit
+  // East read "Identifiable" beside 0.00 W – 0.00 W), the drill must not grade
+  // the row as a device or print cell bounds as device bounds.
+  const noDeviceEstimate = Boolean(context) && typeof context === 'object'
+    && String(c.row_kind || '') === 'device'
+    && !_publishedDeviceEstimate(context.devices, context.snapshot, c.row_id);
+  if (noDeviceEstimate) {
+    let intervalNote = 'Per-reader cell bounds are evidence only and are not a device-level bound.';
+    if (low !== null && low !== undefined && (high === null || high === undefined)) {
+      intervalNote = `Per-reader cell bounds are evidence only: ${watts(low)} – upper bound unknown.`;
+    } else if ((low === null || low === undefined) && high !== null && high !== undefined) {
+      intervalNote = `Per-reader cell bounds are evidence only: lower bound unknown – ${watts(high)}.`;
+    }
+    const maps = _drillLabels(payload);
+    const row = _oneLabel('device', c.row_id, maps);
+    const reader = _oneLabel('reader', c.reader_id, maps);
+    const rawParts = [];
+    if (row.isRaw || row.label !== row.raw) rawParts.push(row.raw);
+    if (reader.isRaw || reader.label !== reader.raw) rawParts.push(reader.raw);
+    const title = `Cell · ${row.label} × ${reader.label}`;
+    const skew = cellProvenanceSkew(c, payload);
+    const versions = matrixVersions(payload);
+    const reasons = [];
+    if (String(mapping.observability || '').toLowerCase() === 'not_observable') {
+      reasons.push('No measurement or mapping edge observes this load at this reader.');
+    }
+    if (String(mapping.mapping_status || '').toLowerCase() === 'conflicted') {
+      reasons.push('Competing mapping evidence conflicts; the estimate is withheld.');
+    }
+    if (String(mapping.mapping_status || '').toLowerCase() === 'suspected_change') {
+      reasons.push('A recent configuration change makes this mapping suspect.');
+    }
+    return _drillShell(_titleWithRaw(title, rawParts), [
+      el('div', { class: 'matrix-drill-summary matrix-cat-' + view.category }, [
+        el('span', { class: 'matrix-cell-glyph' }, view.glyph),
+        el('span', {}, 'Not yet estimated — cell evidence only'),
+        el('strong', {}, '—'),
+        el('span', { class: 'stat-hint' }, '—'),
+      ]),
+      el('div', { class: 'stat-label' }, 'Mapping & power'),
+      kv([
+        ['Mapping status', label(mapping.mapping_status || 'unknown')],
+        ['Observability', label(mapping.observability || 'unknown')],
+        ['Relation', mapping.relation_type ? label(mapping.relation_type) : '—'],
+        ['Measurement status', label(power.measurement_status || 'unknown')],
+        ['Estimate', '—'],
+        ['Bounds', '—'],
+        ['Identifiability', 'Per-reader matrix cells only'],
+        ['Group', c.group_id ? String(c.group_id) : '—'],
+      ]),
+      el('div', { class: 'stat-label', style: 'margin-top:10px' }, 'Event groups'),
+      kv([
+        ['Matched events', events.matched_event_count === undefined ? '—' : String(events.matched_event_count)],
+        ['Confirmed matches', events.confirmed_match_count === undefined ? '—' : String(events.confirmed_match_count)],
+        ['Provisional matches', events.provisional_match_count === undefined ? '—' : String(events.provisional_match_count)],
+        ['Avg response delay', events.avg_response_delay_ms === undefined || events.avg_response_delay_ms === null
+          ? '—' : `${events.avg_response_delay_ms} ms`],
+        ['Last matched', events.last_matched_at ? String(events.last_matched_at) : '—'],
+      ]),
+      el('div', { class: 'stat-label', style: 'margin-top:10px' }, 'Provenance & evidence'),
+      kv([
+        ['Sources used', (Array.isArray(prov.sources_used) ? prov.sources_used : []).map(label).join(', ') || '—'],
+        ['Topology version', prov.topology_version_id ? String(prov.topology_version_id) : '—'],
+        ['Model version', prov.model_version_id ? String(prov.model_version_id) : '—'],
+        ['Mapping version', prov.mapping_version_id ? String(prov.mapping_version_id) : '—'],
+        ['Matrix header', versions.topo || versions.map
+          ? `topology ${versions.topo || '—'} / mapping ${versions.map || '—'}` : '—'],
+      ]),
+      skew.skewed
+        ? el('p', { class: 'stat-hint matrix-cell-skew-note' },
+            `This cell was computed on older versions (topology ${skew.cellTopo || '—'} / mapping ${skew.cellMap || '—'}) than the matrix header now serves (topology ${skew.topo || '—'} / mapping ${skew.map || '—'}).`)
+        : null,
+      el('p', { class: 'stat-hint matrix-cell-no-estimate', style: 'margin-top:10px' },
+        `No device-level estimate has been published for this load yet; this cell is per-reader evidence only, so no device grade or bounds are shown here. ${intervalNote}`),
+      _evidenceRefs(prov.evidence_refs),
+      el('div', { class: 'stat-label', style: 'margin-top:10px' }, 'Confidence components'),
+      _confidenceComponents(c.confidence),
+      el('div', { class: 'stat-label', style: 'margin-top:10px' }, 'Reasons for uncertainty / contradictions'),
+      reasons.length
+        ? el('ul', { class: 'matrix-reasons' }, reasons.map((r) => el('li', {}, r)))
+        : el('p', { class: 'stat-hint' }, 'No uncertainty or contradiction reason published.'),
+    ]);
+  }
   const maps = _drillLabels(payload);
   const row = _oneLabel('device', c.row_id, maps);
   const reader = _oneLabel('reader', c.reader_id, maps);
@@ -413,7 +521,7 @@ function matrixRowDrill(payload, rowId) {
 // Append a cell drill drawer to the DOM root.  Kept as a function (not a card
 // in the grid) so clicking a cell opens it on demand without a full re-render.
 function matrixDrillDrawer(kind, context) {
-  if (kind === 'cell') return matrixCellDrill(context.cell, context.payload);
+  if (kind === 'cell') return matrixCellDrill(context.cell, context.payload, context);
   if (kind === 'reader') return matrixReaderDrill(context.payload, context.readerId);
   if (kind === 'row') return matrixRowDrill(context.payload, context.rowId);
   return _drillShell('Detail', el('p', { class: 'stat-hint' }, 'No detail available.'));
