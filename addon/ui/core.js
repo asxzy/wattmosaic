@@ -805,11 +805,12 @@ function parseHash() {
   return route;
 }
 
-// Diagnostics, Matrix and Debug live behind the "Advanced" nav disclosure.
-// Keep it open while the active route is one of them, and close it again when
-// the user navigates back to a primary tab, so the three links never crowd the
-// primary tabs.  A click on <summary> still toggles the native <details> state.
-const ADVANCED_VIEWS = new Set(['diagnostics', 'matrix', 'debug']);
+// Diagnostics and Debug live behind the "Advanced" nav disclosure; Matrix is
+// a primary tab like Overview and Devices.  Keep Advanced open while the
+// active route is one of its views, and close it again when the user
+// navigates back to a primary tab.  A click on <summary> still toggles the
+// native <details> state.
+const ADVANCED_VIEWS = new Set(['diagnostics', 'debug']);
 
 function syncAdvancedNav(view) {
   const details = document.querySelector('details.nav-advanced');

@@ -222,6 +222,7 @@ function matrixGridCard(payload, onDrill, context, onRow) {
   const readerClick = context && typeof context.onReader === 'function' ? context.onReader : null;
   const rowClick = (context && typeof context.onRow === 'function' ? context.onRow : null)
     || (typeof onRow === 'function' ? onRow : null);
+  const showRawIds = Boolean(context && typeof context.showRawIds === 'boolean' ? context.showRawIds : state.matrix.showRawIds);
   const columns = Array.isArray(data.columns) ? data.columns : [];
   const tree = rowTree(data.rows);
   const cells = Array.isArray(data.cells) ? data.cells : [];
@@ -382,7 +383,7 @@ function matrixGridCard(payload, onDrill, context, onRow) {
   const skew = provenanceSkewSummary(data);
   const skewBadge = skew
     ? badge(
-        `${skew.count} of ${skew.total} cells from older versions (cells: topology ${skew.cellTopos.join(', ') || '—'} / mapping ${skew.cellMaps.join(', ') || '—'}; header: topology ${skew.topo || '—'} / mapping ${skew.map || '—'})`,
+        `${skew.count} of ${skew.total} cells from older versions — header: topology ${skew.topo || '—'} / mapping ${skew.map || '—'}`,
         'warn',
         {
           title: [
@@ -393,16 +394,29 @@ function matrixGridCard(payload, onDrill, context, onRow) {
         },
       )
     : null;
+  // The per-version dump is auditing detail: keep it in a closed disclosure so
+  // the banner line stays a short summary instead of a multi-line id wall.
+  const skewDetails = skew
+    ? el('details', { class: 'matrix-skew-details' }, [
+        el('summary', {}, 'Which versions?'),
+        el('p', {},
+          `Cells: topology ${skew.cellTopos.join(', ') || '—'} / mapping ${skew.cellMaps.join(', ') || '—'}. `
+          + `Header: topology ${skew.topo || '—'} / mapping ${skew.map || '—'}.`),
+      ])
+    : null;
   return card('Mapping matrix', [
     el('div', { class: 'matrix-filter-count', id: 'matrix-filter-count' },
       `${loadRows} load row${loadRows === 1 ? '' : 's'} · ${leaves.length} reader${leaves.length === 1 ? '' : 's'} · ${cells.length} cell${cells.length === 1 ? '' : 's'}`),
-    skewBadge ? el('div', { class: 'matrix-provenance-skew' }, [skewBadge]) : null,
+    skewBadge ? el('div', { class: 'matrix-provenance-skew' }, [skewBadge, skewDetails]) : null,
     notice,
     matrixLegend(),
     el('div', { class: 'table-wrap matrix-grid-wrap' }, [
-      el('table', { class: 'data matrix-grid', style: `--matrix-readers:${leaves.length}` }, [
+      el('table', {
+        class: `data matrix-grid${showRawIds ? ' raw-ids-on' : ''}`,
+        style: `--matrix-readers:${leaves.length}`,
+      }, [
         colgroup,
-        el('thead', {}, matrixHeaderRowEls(columns, lead, readerClick, state.matrix.showRawIds === true)),
+        el('thead', {}, matrixHeaderRowEls(columns, lead, readerClick, showRawIds)),
         el('tbody', {}, [
           ...top.map((s) => _totalsRow(s, leaves, totals, stale)),
           ...body,
@@ -419,7 +433,7 @@ function matrixGridCard(payload, onDrill, context, onRow) {
       statCard('Residual', fmt(total.residual_w), { hint: 'Residual at the main reader(s)' }),
     ]),
   ], {
-    foot: 'Columns come from the topology (domain → panel → subpanel → circuit → reader). "Now" is each load’s current published estimate. A cell shows its contribution (or interval), its mapping status and observability, matched events and evidence age; "·" means this reader does not observe the load. Group members never get a share of the group value. Select any cell for its evidence.',
+    foot: 'Columns come from the topology (domain → panel → subpanel → circuit → reader). "Now" is each load’s current published estimate (hidden on phones to keep a reader column readable). A cell shows its contribution (or interval) and confidence; select a cell for its mapping status, observability, matched events and evidence age. Select a reader column header for that reader’s totals, or a row name for that row’s readers. "·" means this reader does not observe the load. Group members never get a share of the group value.',
   });
 }
 
@@ -474,7 +488,7 @@ async function renderMatrix(root, signal) {
       el('div', {}, [
         el('h1', {}, 'Matrix'),
         el('p', { class: 'lede' },
-          'Where each reader sees each load, with its evidence. Select a cell, column or row for the full detail.'),
+          'Where each reader sees each load, with its evidence. Select a cell, a reader column header, or a row name for the full detail.'),
       ]),
       el('div', { class: 'head-actions' }, [
         filterInput,
@@ -522,7 +536,12 @@ async function renderMatrix(root, signal) {
   const onReader = (readerId) => _mountDrill(drillHost, matrixReaderDrill(payload, readerId));
   const onRow = (rowId) => _mountDrill(drillHost, matrixRowDrill(payload, rowId));
 
-  root.append(matrixGridCard(v3, onDrill, { ...ctx, onReader, onRow }));
+  root.append(matrixGridCard(v3, onDrill, {
+    ...ctx,
+    onReader,
+    onRow,
+    showRawIds: Boolean(dbg.showRawIds),
+  }));
   root.append(drillHost);
 
   // A deep link such as #/matrix/readers/<id> or #/matrix/rows/<id> opens the
@@ -596,9 +615,18 @@ function _mountDrill(host, node) {
   host.append(node);
   host.hidden = false;
   try {
-    // Bring the drill into view near the click (or the top when a deep link
-    // arrives) instead of rendering ~900 px below the grid.
-    if (typeof host.scrollIntoView === 'function') host.scrollIntoView({ block: 'nearest' });
+    // P10: align the drill's top just below the sticky topbar.  The topbar
+    // height varies with wrapping, so measure it when the DOM is available
+    // and fall back to the CSS scroll-margin-top when it is not.
+    if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+      const bar = document.querySelector('.topbar');
+      const bottom = bar && typeof bar.getBoundingClientRect === 'function'
+        ? Math.ceil(bar.getBoundingClientRect().bottom) : 0;
+      if (bottom > 0 && host.style) host.style.scrollMarginTop = `${bottom + 10}px`;
+    }
+    // Bring the drill's heading into view below the bar instead of rendering
+    // it under the header or ~900 px below the grid.
+    if (typeof host.scrollIntoView === 'function') host.scrollIntoView({ block: 'start' });
   } catch {
     // Scrolling is best-effort: an environment without layout still shows it.
   }

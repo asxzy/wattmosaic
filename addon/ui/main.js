@@ -22,29 +22,7 @@ import { matrixContext } from './matrix-model.js';
  * Wiring
  * ---------------------------------------------------------------------- */
 
-// The static shell's <nav> is not part of this task's scope, so the Matrix
-// entry is added here at boot.  It reuses the same [data-nav] contract the
-// router already understands, so active-state handling needs no change.  If
-// the shell later gains the link itself, this is a no-op.
-function addMatrixNav() {
-  const nav = document.querySelector('nav.nav');
-  if (!nav || nav.querySelector('[data-nav="matrix"]')) return;
-  const link = el('a', { href: '#/matrix', 'data-nav': 'matrix' }, 'Matrix');
-  const diagnostics = nav.querySelector('[data-nav="diagnostics"]');
-  if (diagnostics && typeof diagnostics.insertAdjacentElement === 'function') {
-    diagnostics.insertAdjacentElement('afterend', link);
-  } else if (diagnostics && diagnostics.parentNode && typeof diagnostics.parentNode.append === 'function') {
-    diagnostics.parentNode.append(link);
-  } else {
-    const details = nav.querySelector('details.nav-advanced');
-    const links = details && details.querySelector('.nav-advanced-links');
-    if (links) links.append(link);
-    else nav.append(link);
-  }
-}
-
 function wire() {
-  addMatrixNav();
   window.addEventListener('hashchange', () => {
     applyRoute();
     if (state.view === 'overview') startPolling();
@@ -140,7 +118,6 @@ window.WattMosaicUI = Object.freeze({
 });
 
 export {
-  addMatrixNav,
   wire,
   boot
 };

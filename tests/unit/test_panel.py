@@ -122,22 +122,27 @@ async def test_panel_nav_includes_matrix_link(trusted: TestClient) -> None:
         and re.search(r'data-nav\s*=\s*["\']matrix["\']', link)
     ]
     assert len(matrix) == 1, f"expected exactly one static Matrix nav link, got {matrix}"
-    # It must sit alongside (after) the five existing links, not replace one.
-    for name in ("overview", "devices", "topology", "quality", "diagnostics"):
+    # It must sit alongside the other links, not replace one, and be outside
+    # the Advanced disclosure so it is visible on first paint.
+    for name in ("overview", "devices", "topology", "quality", "diagnostics", "debug"):
         assert any(f'data-nav="{name}"' in link for link in links), (
             f"nav lost its {name} link"
         )
+    details = re.search(r'<details\s+class="nav-advanced">.*?</details>', nav.group(1), re.DOTALL)
+    assert details is not None
+    assert 'data-nav="matrix"' not in details.group(0)
 
 
-async def test_panel_nav_groups_advanced_views_behind_a_disclosure(
+async def test_panel_nav_keeps_matrix_primary_and_diagnostics_debug_in_advanced(
     trusted: TestClient,
 ) -> None:
-    """P1-5: primary tabs stay direct; Diagnostics/Matrix/Debug sit in Advanced.
+    """dev.16 P1-5: Matrix is a primary tab; only Diagnostics/Debug sit in Advanced.
 
-    The routes are unchanged (deep links keep working); only the nav grouping is
-    different.  All seven links remain inside <nav>, and the Advanced group is
-    closed by default so the three advanced links do not crowd the primary tabs
-    (it opens on click and when a deep link lands on an advanced view).
+    The simulator could not discover Matrix behind "Advanced", so Matrix is now
+    a direct primary link in the listed order Overview, Devices, Topology,
+    Matrix, Data quality, Help.  Advanced keeps Diagnostics and Debug and still
+    starts closed (it opens on click and when a deep link lands on one of its
+    views).  All links remain inside <nav>.
     """
     response = await trusted.get("/", headers=INGRESS_USER)
     assert response.status == 200
@@ -154,18 +159,28 @@ async def test_panel_nav_groups_advanced_views_behind_a_disclosure(
         re.DOTALL,
     )
     assert details is not None, "nav has no closed <details class=\"nav-advanced\">"
-    before, after = nav_html.split(details.group(0), 1)
-    # Primary tabs are direct links before the Advanced group.
-    for name in ("overview", "devices", "topology", "quality"):
-        assert f'data-nav="{name}"' in before, f"{name} must be a primary tab"
-    # Advanced views are inside the disclosure, in order, and not duplicated.
+    without_advanced = nav_html.replace(details.group(0), "")
+    # Primary tabs are direct links in the listed order; Matrix is one of them.
+    primary = (
+        "overview", "devices", "topology", "matrix", "quality", "help",
+    )
+    positions = [without_advanced.index(f'data-nav="{name}"') for name in primary]
+    assert positions == sorted(positions), "primary tabs must keep their order"
+    for name in primary:
+        assert without_advanced.count(f'data-nav="{name}"') == 1, (
+            f"{name} must be exactly one direct primary tab"
+        )
+    # Advanced keeps only Diagnostics and Debug, in order, never duplicated.
     advanced = details.group(1)
-    for name in ("diagnostics", "matrix", "debug"):
+    for name in ("diagnostics", "debug"):
         assert advanced.count(f'data-nav="{name}"') == 1, f"{name} not in Advanced"
-        assert f'data-nav="{name}"' not in before + after
-    assert advanced.index('data-nav="diagnostics"') < advanced.index('data-nav="matrix"')
-    assert advanced.index('data-nav="matrix"') < advanced.index('data-nav="debug"')
+        assert f'data-nav="{name}"' not in without_advanced
+    assert 'data-nav="matrix"' not in advanced
+    assert advanced.index('data-nav="diagnostics"') < advanced.index('data-nav="debug"')
     assert "<summary>Advanced</summary>" in advanced
+    # The matrix link is static markup; main.js no longer injects a nav entry.
+    main_js = (REPO_ROOT / "addon" / "ui" / "main.js").read_text(encoding="utf-8")
+    assert "addMatrixNav" not in main_js
     # The group label is styled in the one stylesheet (no inline style).
     css = (REPO_ROOT / "addon" / "ui" / "app.css").read_text(encoding="utf-8")
     assert ".nav-advanced" in css and ".nav-advanced-links" in css
@@ -197,10 +212,11 @@ async def test_nav_advanced_starts_closed_with_links_hidden_until_opened(
 
 
 def test_router_opens_advanced_disclosure_only_for_advanced_views() -> None:
-    """Deep links to Diagnostics/Matrix/Debug open Advanced; primary tabs close it."""
+    """Deep links to Diagnostics/Debug open Advanced; Matrix and primary tabs close it."""
     core = (REPO_ROOT / "addon" / "ui" / "core.js").read_text(encoding="utf-8")
     assert "function syncAdvancedNav(" in core
-    assert "'diagnostics', 'matrix', 'debug'" in core
+    assert "'diagnostics', 'debug'" in core
+    assert "'matrix'" not in core.split("const ADVANCED_VIEWS", 1)[1].split(";", 1)[0]
     assert "syncAdvancedNav(state.view);" in core
 
 

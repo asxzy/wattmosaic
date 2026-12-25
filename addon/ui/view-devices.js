@@ -25,6 +25,7 @@ async function renderDevices(root, signal) {
   if (signal.aborted) return;
   const entries = deviceEntries(devices, matrix, endpoints);
   state.lastDevices = entries;
+  devicesExpanded = false;
 
   root.append(
     el('div', { class: 'page-head' }, [
@@ -142,9 +143,18 @@ function deviceToolbar(devices) {
   ]);
 }
 
+// On a phone the single-column card grid is 38 cards tall (12,336 px on the
+// live dev.15 payload).  The first DEVICE_BATCH cards paint visible; the rest
+// stay in the DOM behind one 44 px reveal button (CSS hides only the extra
+// cards on a phone, so the desktop grid is unchanged and find-in-page still
+// reaches every card).  Filtering/sorting always runs over the full list.
+const DEVICE_BATCH = 10;
+let devicesExpanded = false;
+
 function paintDeviceGrid(container, devices) {
   if (!container) return;
   clear(container);
+  container.className = devicesExpanded ? 'device-grid' : 'device-grid device-grid-collapsed';
   const adapted = (Array.isArray(devices) ? devices : []).map((d) =>
     (d && d.adapted ? d : deviceEstimate(d)));
 
@@ -171,7 +181,22 @@ function paintDeviceGrid(container, devices) {
     );
     return;
   }
+  const hiddenCount = devicesExpanded ? 0 : Math.max(0, list.length - DEVICE_BATCH);
   for (const device of list) container.append(deviceCard(device));
+  if (hiddenCount) {
+    const more = el('button', {
+      class: 'btn device-more-btn',
+      type: 'button',
+      'aria-expanded': 'false',
+      onclick: (event) => {
+        devicesExpanded = true;
+        container.className = 'device-grid';
+        event.currentTarget.setAttribute('aria-expanded', 'true');
+        event.currentTarget.hidden = true;
+      },
+    }, `Show ${hiddenCount} more device${hiddenCount === 1 ? '' : 's'}`);
+    container.append(more);
+  }
 }
 
 function _estimateAbsentReason(d) {

@@ -29,7 +29,7 @@ table.data.matrix-pivot th.matrix-pivot-reader { top: 30px; z-index: 3; font-siz
 table.data.matrix-pivot th.matrix-pivot-device { left: 0; z-index: 4; font-weight: 600; }
 .matrix-pivot-cell { position: relative; white-space: nowrap; }
 .matrix-filter-count { color: var(--text-mute); font-size: 12px; min-height: 16px; }
-.matrix-filter { min-width: 240px; }
+.matrix-filter { min-width: 240px; min-height: 44px; box-sizing: border-box; }
 .matrix-trace { display: flex; flex-direction: column; gap: 3px; margin-top: 10px; }
 .matrix-trace-row {
   display: flex; gap: 12px; padding: 5px 8px;
@@ -240,10 +240,18 @@ table.data.matrix-grid thead th {
   overflow-wrap: anywhere;
 }
 table.data.matrix-grid thead th.matrix-hdr-l4 { vertical-align: top; }
-.matrix-hdr-label { display: block; color: var(--text); }
-.matrix-hdr-raw[hidden] { display: none; }
-.matrix-hdr-raw {
+.matrix-hdr-label {
   display: block;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* P11: "Raw IDs: off" (the default) must not print the raw id under every
+   reader header.  The quiet span stays in the DOM for AT-12 and auditing;
+   turning Raw IDs on reveals it again (P0: independent of Diagnostic). */
+.matrix-hdr-raw {
+  display: none;
   margin-top: 2px;
   font-size: 9.5px;
   font-family: var(--mono);
@@ -252,6 +260,8 @@ table.data.matrix-grid thead th.matrix-hdr-l4 { vertical-align: top; }
   overflow-wrap: anywhere;
   word-break: break-all;
 }
+.matrix-hdr-raw[hidden] { display: none; }
+table.data.matrix-grid.raw-ids-on .matrix-hdr-raw:not([hidden]) { display: block; }
 table.data.matrix-grid th.matrix-grid-identity {
   max-width: var(--mg-id);
   white-space: normal;
@@ -259,8 +269,14 @@ table.data.matrix-grid th.matrix-grid-identity {
   background: var(--bg-elev);
   box-shadow: 1px 0 0 var(--line);
 }
+table.data.matrix-grid th.matrix-grid-identity {
+  padding: 6px 7px;
+}
 table.data.matrix-grid th.matrix-grid-identity .matrix-row-label {
-  white-space: normal;
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 table.data.matrix-grid th.matrix-grid-now-head,
 table.data.matrix-grid td.matrix-grid-now {
@@ -276,21 +292,51 @@ table.data.matrix-grid thead th.matrix-grid-identity { z-index: 5; }
 table.data.matrix-grid th.matrix-grid-identity[data-depth="1"] { padding-left: 18px; }
 table.data.matrix-grid th.matrix-grid-identity[data-depth="2"] { padding-left: 28px; }
 table.data.matrix-grid th.matrix-grid-identity[data-depth="3"] { padding-left: 38px; }
-.matrix-grid-cell { max-width: 128px; overflow: hidden; vertical-align: top; }
-.matrix-cell-compact { min-width: 0; white-space: normal; padding: 4px 7px; }
-.matrix-cell-line { flex-wrap: wrap; white-space: normal; }
-.matrix-cell-meta { white-space: normal; overflow-wrap: anywhere; }
-.matrix-cell-reason { white-space: normal; overflow-wrap: anywhere; }
+.matrix-grid-cell { max-width: 128px; overflow: hidden; vertical-align: middle; }
+table.data.matrix-grid td.matrix-grid-cell { padding: 0; }
+/* Compact desktop cells: one readable value line (glyph + value/interval +
+   confidence) plus the per-cell skew marker; the long prose lines stay in the
+   tooltip and the cell drill-down, so rows are ~48 px instead of ~200-255 px. */
+.matrix-cell-compact { min-width: 0; white-space: nowrap; padding: 4px 7px; }
+.matrix-cell-line {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.matrix-cell-glyph { flex: none; }
+.matrix-cell-value { flex: none; }
+.matrix-cell-confidence { flex: none; margin-left: auto; }
+.matrix-cell-interval { overflow: hidden; text-overflow: ellipsis; }
+table.data.matrix-grid .matrix-cell-text,
+table.data.matrix-grid .matrix-cell-reason,
+table.data.matrix-grid .matrix-cell-meta,
+table.data.matrix-grid .matrix-cell-age { display: none; }
 .matrix-cell-skew {
   display: block;
-  margin-top: 3px;
-  font-size: 9.5px;
+  margin-top: 1px;
+  font-size: 9px;
+  line-height: 1.25;
   font-family: var(--mono);
   color: var(--warn);
-  white-space: normal;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.matrix-cell-btn { white-space: normal; }
+.matrix-cell-btn {
+  white-space: normal;
+  min-height: 44px;
+  padding: 4px 7px;
+  align-items: center;
+  box-sizing: border-box;
+}
+table.data.matrix-grid thead th.matrix-hdr-clickable {
+  padding-top: 11px; padding-bottom: 11px; height: 44px; box-sizing: border-box;
+}
+table.data.matrix-grid tbody th.matrix-grid-identity {
+  height: 44px; box-sizing: border-box;
+}
 .matrix-grid-now { max-width: var(--mg-now); white-space: normal; }
 .matrix-now-value { white-space: nowrap; }
 .matrix-provenance-skew { margin: 6px 0; }
@@ -302,8 +348,20 @@ table.data.matrix-grid th.matrix-grid-identity[data-depth="3"] { padding-left: 3
   line-height: 1.35;
   text-align: left;
 }
+.matrix-skew-details { margin-top: 4px; font-size: 12px; color: var(--text-dim); }
+.matrix-skew-details > summary {
+  cursor: pointer; color: var(--text-dim);
+  padding: 4px 2px; min-height: 44px; display: flex; align-items: center;
+}
+.matrix-skew-details p { margin: 4px 0 0; overflow-wrap: anywhere; line-height: 1.45; }
 
-.matrix-drill-title { display: flex; flex-direction: column; gap: 2px; }
+/* Drill headings are human labels, never uppercase stat captions; the raw id
+   is a quiet secondary line, not the primary title. */
+.matrix-drill-title {
+  display: flex; flex-direction: column; gap: 2px;
+  text-transform: none; letter-spacing: normal;
+  font-size: 13.5px; font-weight: 600; color: var(--text); line-height: 1.3;
+}
 .matrix-drill-title-main { font-weight: 600; overflow-wrap: anywhere; }
 .matrix-drill-title-raw {
   font-family: var(--mono);
@@ -321,6 +379,17 @@ table.data.matrix-grid th.matrix-grid-identity[data-depth="3"] { padding-left: 3
 }
 .matrix-drill-labelled { display: flex; flex-direction: column; gap: 1px; }
 .matrix-cell-skew-note { color: var(--warn); }
+/* Drill tables keep header case and do not stick under the sticky topbar. */
+#matrix-drill-host table.data th {
+  text-transform: none;
+  letter-spacing: normal;
+  position: static;
+  font-size: 11.5px;
+}
+#matrix-drill-host { scroll-margin-top: 168px; }
+@media (min-width: 900px) {
+  #matrix-drill-host { scroll-margin-top: 84px; }
+}
 
 /* --- P1-9: narrow screens get a useful first reader column -------------- *
  * At 390 the pane is 320 px; a 216 px identity + 88 px Now left ~16 px of
@@ -328,16 +397,45 @@ table.data.matrix-grid th.matrix-grid-identity[data-depth="3"] { padding-left: 3
  * is visible beside them; the grid still scrolls inside the bounded pane. */
 @media (max-width: 480px) {
   table.data.matrix-grid {
-    --mg-id: 116px;
-    --mg-now: 64px;
+    --mg-id: 96px;
+    --mg-now: 0px;
     --mg-reader: 120px;
   }
   .table-wrap.matrix-grid-wrap { max-height: 62vh; }
-  table.data.matrix-grid thead th { font-size: 11px; padding: 5px 5px; }
+  table.data.matrix-grid thead th { font-size: 11px; padding: 5px 4px; }
+  table.data.matrix-grid thead th.matrix-hdr-clickable { height: 44px; padding-top: 5px; padding-bottom: 5px; }
   table.data.matrix-grid tbody th { font-size: 12px; }
-  table.data.matrix-grid th.matrix-grid-identity[data-depth="1"] { padding-left: 12px; }
-  table.data.matrix-grid th.matrix-grid-identity[data-depth="2"] { padding-left: 18px; }
-  table.data.matrix-grid th.matrix-grid-identity[data-depth="3"] { padding-left: 24px; }
+  table.data.matrix-grid tbody th.matrix-grid-identity { padding: 6px 6px; }
+  table.data.matrix-grid th.matrix-grid-identity[data-depth="1"] { padding-left: 8px; }
+  table.data.matrix-grid th.matrix-grid-identity[data-depth="2"] { padding-left: 12px; }
+  table.data.matrix-grid th.matrix-grid-identity[data-depth="3"] { padding-left: 16px; }
+  /* Phones drop the "Now" column so the pinned row name plus a full reader
+     column fit the pane.  The cells stay in the table (a fixed-layout table
+     would shift every reader cell left if they were display:none) at zero
+     width and hidden. */
+  table.data.matrix-grid col.matrix-col-now { width: 0; }
+  table.data.matrix-grid thead th.matrix-grid-now-head,
+  table.data.matrix-grid tbody td.matrix-grid-now {
+    width: 0;
+    max-width: 0;
+    padding: 0;
+    border: 0;
+    overflow: hidden;
+    visibility: hidden;
+    font-size: 0;
+    line-height: 0;
+  }
+  table.data.matrix-grid thead th.matrix-grid-now-head *,
+  table.data.matrix-grid tbody td.matrix-grid-now * { display: none; }
+  table.data.matrix-grid th.matrix-grid-identity .matrix-row-label {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   .matrix-grid-cell { max-width: var(--mg-reader); }
   .matrix-cell-compact { padding: 4px 5px; }
+  .matrix-cell-btn { padding: 4px 5px; }
 }
