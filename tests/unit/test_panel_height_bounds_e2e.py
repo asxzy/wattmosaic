@@ -337,6 +337,8 @@ def test_phone_devices_height_is_bounded_and_every_device_stays_reachable() -> N
     assert expanded, "the reveal button must expand the device grid"
     assert expanded["visibleCards"] == before["totalCards"], expanded["visibleCards"]
     assert expanded["more"]["expanded"] == "true", expanded["more"]
+    # The button is hidden for real once expanded: .btn must not override [hidden].
+    assert expanded["more"]["visible"] is False, expanded["more"]
 
     # Search finds a card that was hidden in the initial batch, and a query
     # with no matches still shows the empty state rather than an empty grid.
@@ -395,6 +397,8 @@ def test_phone_quality_height_is_bounded_with_channel_rows_reachable() -> None:
     assert expanded, "the reveal button must expand the channel list"
     assert expanded["visibleRows"] == before["totalRows"], expanded["visibleRows"]
     assert expanded["more"]["expanded"] == "true", expanded["more"]
+    # The button is hidden for real once expanded: .btn must not override [hidden].
+    assert expanded["more"]["visible"] is False, expanded["more"]
     # The quality filter still filters the real dataset after batching.
     filtered = result["filtered"]
     assert filtered, result

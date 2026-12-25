@@ -57,7 +57,7 @@ function _v3Cell(cell, onDrill, payload) {
     matrixCompactCell(cell),
     skew.skewed
       ? el('span', { class: 'matrix-cell-skew', title: skewText },
-          `older: ${skew.cellTopo || '—'} / ${skew.cellMap || '—'}`)
+          'Older version')
       : null,
   ]);
   return el('td', { class: 'matrix-grid-cell', dataset: { category: view.category } }, btn);
@@ -441,11 +441,12 @@ function matrixGridCard(payload, onDrill, context, onRow) {
 // renders the explicit unavailable state.  Polling /status is cheap and only
 // refetches the matrix when mapping_version_id changes.
 async function renderMatrix(root, signal) {
-  const [payload, devices, snapshot, status] = await Promise.all([
+  const [payload, devices, snapshot, status, health] = await Promise.all([
     fetchMatrix(signal),
     get('/devices', signal).catch(() => []),
     get('/snapshot', signal).catch(() => null),
     get('/status', signal).catch(() => null),
+    get('/health', signal).catch(() => null),
   ]);
   if (signal.aborted) return;
 
@@ -474,7 +475,7 @@ async function renderMatrix(root, signal) {
   const filterInput = el('input', {
     class: 'input matrix-filter',
     type: 'search',
-    placeholder: 'Filter panel, circuit, reader, device, status…',
+    placeholder: 'Filter the matrix…',
     value: dbg.filter,
     'aria-label': 'Filter the matrix',
     oninput: (e) => {
@@ -499,7 +500,7 @@ async function renderMatrix(root, signal) {
     ])
   );
 
-  const banner = renderStatusBanner(statusBanner(null, status, snapshot, null, null));
+  const banner = renderStatusBanner(statusBanner(health, status, snapshot, null, null));
   if (banner) root.append(banner);
 
   if (!payload) {

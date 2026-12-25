@@ -299,7 +299,7 @@ def test_real_live_payload_states_and_link_caps() -> None:
     assert overview["headline"] == "Still learning."
     # The live dev.10 health publishes 28 topology devices, so the banner counts
     # devices (the topology universe), not the single snapshot estimate row.
-    assert overview["detail"] == "No readings yet — 0 of 28 devices estimated."
+    assert overview["detail"] == "1 of 28 devices estimated so far; learning has not accepted a sample yet."
     assert [link["href"] for link in overview["links"]] == ["#/devices", "#/quality", "#/diagnostics"]
     _assert_links(overview["links"])
 

@@ -108,7 +108,7 @@ async function renderDiagnostics(root, signal) {
           ['Last successful cycle', ago(report.last_successful_processing_at)],
           ['Raw CT capture', rawCaptureText(engineHealth.raw_capture)],
           ['Generated', ago(report.generated_at)],
-          ['Report OK', report.ok ? badge('Yes', 'ok') : badge('No', 'bad')],
+          ['Report generated', report.ok ? badge('Yes', 'ok') : badge('No', 'bad')],
         ]),
       ]),
       card('Home Assistant and storage', [

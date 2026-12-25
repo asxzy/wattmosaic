@@ -506,10 +506,14 @@ async function renderDevice(root, signal) {
     // P1-8: the absence is explained in plain words, with the technical term
     // kept as a secondary hint and a concrete "What to do" line that names the
     // place to act.  The matrix cell is explained as one load × one reader.
+    const pairings = cellFacts.cell_count;
+    const pairingVerb = pairings === 1 ? 'observes' : 'observe';
+    const pairingReport = pairings === 1 ? 'reports' : 'report';
+    const pairingCover = pairings === 1 ? 'covers' : 'cover';
     const cellDetail = cellFacts.cell_count
       ? (cellFacts.identifiability === 'identifiable'
-        ? `A matrix cell is one pairing of one load with one reader; ${cellFacts.cell_count} such pairing${cellFacts.cell_count === 1 ? '' : 's'} cover this load with per-reader estimates, but they are cell evidence and no device-level estimate has been published yet.`
-        : `A matrix cell is one pairing of one load with one reader; ${cellFacts.cell_count} such pairing${cellFacts.cell_count === 1 ? '' : 's'} observe this load and report ${label(cellFacts.identifiability || 'unknown')} / ${label(cellFacts.status || 'unknown')}, so ${String(reason).replace(/^not yet/, 'not yet')}.`)
+        ? `A matrix cell is one pairing of one load with one reader; ${cellFacts.cell_count} such pairing${pairings === 1 ? '' : 's'} ${pairingCover} this load with per-reader estimates, but they are cell evidence and no device-level estimate has been published yet.`
+        : `A matrix cell is one pairing of one load with one reader; ${cellFacts.cell_count} such pairing${pairings === 1 ? '' : 's'} ${pairingVerb} this load and ${pairingReport} ${label(cellFacts.identifiability || 'unknown')} / ${label(cellFacts.status || 'unknown')}, so ${String(reason).replace(/^not yet/, 'not yet')}.`)
       : `${reason.charAt(0).toUpperCase()}${reason.slice(1)}. A matrix cell is one pairing of one load with one reader.`;
     const parts = [];
     if (entry && entry.operating_state) {
@@ -885,6 +889,14 @@ function deviceSourceCard(result, model = null) {
     rows.push(['Calibrated', 'No — engineering score, not a probability']);
   } else if (m && m.confidence_is_calibrated !== undefined) {
     rows.push(['Calibrated', m.confidence_is_calibrated ? 'Yes' : 'No — engineering score']);
+  }
+  const confidenceIdent = m && m.confidence && typeof m.confidence === 'object'
+    && typeof m.confidence.identifiability === 'number' ? m.confidence.identifiability : null;
+  const noteConfidenceIdent = confidenceIdent === 0
+    && m.v3 === true
+    && String(m.status || '').toLowerCase() === 'measured';
+  if (noteConfidenceIdent) {
+    rows.push(['Identifiability score', 'The Identifiability 0% above is the engineering confidence score component for this reader association — separate from the categorical identifiability grade ("Identifiable"), which says the load can be told apart on the circuit.']);
   }
   // Legacy result fields are shown only when the payload actually carries
   // them: a v3 estimate publishes no sample count or measurement age, and an
@@ -1733,6 +1745,13 @@ function v3DeviceEstimateCard(model) {
     cellOnly
       ? el('p', { class: 'stat-hint', style: 'margin-top:10px' },
           'The matrix cells behind this load carry per-reader estimates only. No device-level estimate has been published yet, so there is no device status, identifiability grade or bounds to show.')
+      : null,
+    !cellOnly && m.has_estimate === true
+      && String(m.status || '').toLowerCase() === 'measured'
+      && String(m.identifiability || '').toLowerCase() === 'identifiable'
+      && typeof m.point_w === 'number' && m.point_w === 0
+      ? el('p', { class: 'stat-hint', style: 'margin-top:10px' },
+          'A measured 0.00 W is a real zero reading (the load is idle or nothing is plugged in), not a missing value.')
       : null,
     el('p', { class: 'stat-hint', style: 'margin-top:10px' },
       'Identifiability means whether the engine can tell this load’s power apart from other loads on the same circuit. Bounds are the lowest and highest watts it can honestly give.'),

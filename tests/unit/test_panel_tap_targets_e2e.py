@@ -11,13 +11,15 @@ Selector rule (documented so the exclusion is explicit, not a silent skip):
   ``input:not([type=hidden])``, ``[role="button"]``, clickable table header
   (``th[tabindex]``), clickable matrix row header (``th.matrix-row-clickable``),
   draggable hierarchy row (``.hier-row[draggable="true"]``) and matrix cell
-  button (``.matrix-cell-btn``) inside the topbar, the status/error banner and
-  ``#view``;
+  button (``.matrix-cell-btn``) inside the topbar, the status/error banner,
+  ``#view``, the footer and the skip link;
 * EXCLUDE an inline text link that sits inside running prose (``p``, ``li``,
   ``dd``) with no adjacent control (no sibling/child ``button``, ``input``,
   ``select``, ``summary`` or ``.btn``) and no explicit control class
-  (``.btn``, ``.status-banner-link``, ``.v3-provenance``).  Those are sentence
-  links, not standalone controls.
+  (``.btn``, ``.status-banner-link``, ``.v3-provenance``, ``.help-link``).
+  Those are sentence links, not standalone controls;
+* after the six-view pass, expand the Topology hierarchy and measure every
+  ``.hier-link`` device link, which is a control in its own right.
 
 Playwright and Chromium are development-only; the test skips when missing.
 """
@@ -100,7 +102,7 @@ const { html, api, modules } = bundle;
   await page.waitForTimeout(900);
 
   const views = ['overview', 'devices', 'topology', 'matrix', 'quality', 'help'];
-  const out = { views: {}, rawProseExcluded: [], pageErrors };
+  const out = { views: {}, rawProseExcluded: [], expandedTopology: null, chrome: null, pageErrors };
   for (const view of views) {
     await page.evaluate((v) => { location.hash = '#/' + v; }, view);
     await page.waitForTimeout(700);
@@ -108,7 +110,7 @@ const { html, api, modules } = bundle;
       const isProseInlineLink = (el) => {
         if (el.tagName !== 'A') return false;
         const cls = String(el.className || '');
-        if (/\b(btn|status-banner-link|v3-provenance)\b/.test(cls)) return false;
+        if (/\b(btn|status-banner-link|v3-provenance|help-link)\b/.test(cls)) return false;
         const block = el.closest('p, li, dd');
         if (!block) return false;
         const hasAdjacentControl = Boolean(block.querySelector('button, input, select, summary, .btn, [role="button"]'));
@@ -116,7 +118,7 @@ const { html, api, modules } = bundle;
       };
       const visible = (el) => el.checkVisibility({ visibilityProperty: true })
         && (el.getClientRects().length > 0);
-      const inScope = (el) => Boolean(el.closest('.topbar, #banner, #view, .status-banner'));
+      const inScope = (el) => Boolean(el.closest('.topbar, #banner, #view, .status-banner, .footer, .skip-link'));
       const selector = [
         'a[href]', 'button', 'summary', 'select', 'input:not([type="hidden"])',
         '[role="button"]', 'th[tabindex]', 'th.matrix-row-clickable',
@@ -143,6 +145,45 @@ const { html, api, modules } = bundle;
       return { measured, offenders };
     });
   }
+  out.chrome = await page.evaluate(() => {
+    const rect = (el) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { w: Math.round(r.width * 10) / 10, h: Math.round(r.height * 10) / 10 };
+    };
+    return {
+      helpLinks: [...document.querySelectorAll('#view .help-link')].map(rect),
+      footerHelp: rect(document.querySelector('.footer a')),
+      skipLink: rect(document.querySelector('.skip-link')),
+    };
+  });
+  // Expanded Topology: 21 device hierarchy links were 21 px tall after Expand all.
+  await page.evaluate(() => { location.hash = '#/topology'; });
+  await page.waitForTimeout(700);
+  const expandAll = page.locator('#view button:has-text("Expand all")');
+  await expandAll.first().click();
+  await page.waitForTimeout(300);
+  out.expandedTopology = await page.evaluate(() => {
+    const visible = (el) => el.checkVisibility({ visibilityProperty: true })
+      && (el.getClientRects().length > 0);
+    const links = [...document.querySelectorAll('#view .hier-link')].filter(visible);
+    const offenders = [];
+    let minH = null;
+    for (const el of links) {
+      const r = el.getBoundingClientRect();
+      const h = Math.round(r.height * 10) / 10;
+      minH = minH === null ? h : Math.min(minH, h);
+      if (r.width < 44 - 0.5 || r.height < 44 - 0.5) {
+        offenders.push({
+          cls: String(el.className || '').slice(0, 48),
+          text: (el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 32),
+          w: Math.round(r.width * 10) / 10,
+          h,
+        });
+      }
+    }
+    return { count: links.length, minH, offenders };
+  });
   console.log('__RESULT__' + JSON.stringify(out));
   await browser.close();
 })().catch(e => { console.error('SCRIPT_FAIL', e); process.exit(2); });
@@ -209,3 +250,12 @@ def test_phone_tap_targets_are_at_least_44px_across_primary_views() -> None:
     for view, report in out["views"].items():
         assert report["measured"] >= 8, (view, report)
         assert not report["offenders"], (view, report["offenders"][:12])
+    # Footer Help and the skip link are 44x44, every Help link is 44 wide/tall.
+    assert out["chrome"]["footerHelp"] and out["chrome"]["footerHelp"]["w"] >= 44 - 0.5 and out["chrome"]["footerHelp"]["h"] >= 44 - 0.5, out["chrome"]
+    assert out["chrome"]["skipLink"] and out["chrome"]["skipLink"]["w"] >= 44 - 0.5 and out["chrome"]["skipLink"]["h"] >= 44 - 0.5, out["chrome"]
+    assert out["chrome"]["helpLinks"], out["chrome"]
+    assert all(r["w"] >= 44 - 0.5 and r["h"] >= 44 - 0.5 for r in out["chrome"]["helpLinks"]), out["chrome"]
+    # After Expand all, the device hierarchy links are 44 px tall, none short.
+    expanded = out["expandedTopology"]
+    assert expanded and expanded["count"] > 0, expanded
+    assert not expanded["offenders"], expanded["offenders"][:12]
