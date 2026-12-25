@@ -85,6 +85,8 @@ __all__ = [
     "DEFAULT_PERSIST_MAX_INTERVAL_S",
     "DEFAULT_QUIET_S",
     "DEFAULT_TOLERANCE_S",
+    "DEFAULT_SIMULTANEITY_S",
+    "DEFAULT_STEP_COINCIDENCE_S",
     "AMBIGUOUS_REASON",
     "CADENCE_LAG_REASON",
     "GroupConfig",
@@ -105,6 +107,18 @@ __all__ = [
 STRUCTURAL_LIFECYCLES = (TopologyEdgeState.STRUCTURAL, TopologyEdgeState.PROVISIONAL)
 
 DEFAULT_CONTEXT_MAX_SPREAD_S = 60.0
+#: Physical simultaneity bound (seconds) for grouping two HA changes while the
+#: cadence-aware matcher is active.  Observed 2026-12-25 owner light-off: one
+#: coordinated five-light cluster fired within 0.19 s, while the fastest
+#: sequential manual toggle pair was 1.51 s apart.  1.0 s sits between them and
+#: well below the ~15.7 s CT cadence, so sequential switches are never merged by
+#: a fixed interval -- they merge only when the CT cannot resolve them.
+DEFAULT_SIMULTANEITY_S = 1.0
+#: HA <-> reader-step coincidence bound (seconds) while the matcher is active:
+#: a confirmed step's physical onset is associated with the change it coincides
+#: with (within a couple of CT/HA reporting jitter) before the broader
+#: cadence-aware window is consulted.
+DEFAULT_STEP_COINCIDENCE_S = 2.0
 DEFAULT_TOLERANCE_S = 5.0
 DEFAULT_QUIET_S = 60.0
 #: How long a closed (CONFIRMED/UNRESOLVED/terminal) group stays in memory.
@@ -156,6 +170,8 @@ class GroupConfig:
     """
 
     context_max_spread_s: float = DEFAULT_CONTEXT_MAX_SPREAD_S
+    simultaneity_s: float = DEFAULT_SIMULTANEITY_S
+    step_coincidence_s: float = DEFAULT_STEP_COINCIDENCE_S
     tolerance_s: float = DEFAULT_TOLERANCE_S
     quiet_s: float = DEFAULT_QUIET_S
     retain_closed_s: float = DEFAULT_RETAIN_CLOSED_S
@@ -168,6 +184,14 @@ class GroupConfig:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "context_max_spread_s", _seconds(self.context_max_spread_s, "context_max_spread_s"))
+        object.__setattr__(
+            self, "simultaneity_s", _seconds(self.simultaneity_s, "simultaneity_s")
+        )
+        object.__setattr__(
+            self,
+            "step_coincidence_s",
+            _seconds(self.step_coincidence_s, "step_coincidence_s"),
+        )
         object.__setattr__(self, "tolerance_s", _seconds(self.tolerance_s, "tolerance_s"))
         object.__setattr__(self, "quiet_s", _seconds(self.quiet_s, "quiet_s"))
         object.__setattr__(self, "retain_closed_s", _seconds(self.retain_closed_s, "retain_closed_s"))
@@ -1048,6 +1072,8 @@ class GroupingEngine:
         HA sub-events.
         """
         spread = self.config.context_max_spread_s
+        if self.step_matcher is not None:
+            spread = min(spread, self.config.simultaneity_s)
         window = timedelta(seconds=spread)
         at = _aware(event.observed_at)
         low, high = at - window, at + window
@@ -1082,6 +1108,41 @@ class GroupingEngine:
         Exactly :func:`ha_temporal_reason`: an HA event is a point interval and
         a reader step is ``[onset_lo, onset_hi]``, widened by ``tolerance_s``.
         """
+        if self.step_matcher is not None:
+            # With cadence-aware matching active, direct temporal overlap is
+            # physical simultaneity only: a reader step's confirmation-length
+            # evidence window ([onset_lo, onset_hi] can span minutes) must never
+            # chain sequential manual toggles into one ambiguous group.
+            at = _aware(event.observed_at)
+            sim = timedelta(seconds=self.config.simultaneity_s)
+            times = entry.ha_times
+            if times:
+                pos = bisect_left(times, at - sim)
+                if pos < len(times) and times[pos] <= at + sim:
+                    return True
+                # Two rapid transitions of the *same* entity (rocker bounce, a
+                # script turning one light off then on) keep the pre-existing
+                # widened-overlap grouping; distinct entities 3+ s apart are
+                # separate physical switches (owner light-off 2026-12-25).
+                tol2 = timedelta(seconds=2.0 * self.config.tolerance_s)
+                for known in entry.ha_events:
+                    if (
+                        known.entity_id == event.entity_id
+                        and abs(_aware(known.observed_at) - at) <= tol2
+                    ):
+                        return True
+            if entry.step_los:
+                # A reader step has a conservative confirmation envelope
+                # [onset_lo, onset_hi] (tens of seconds); its *onset_lo* is the
+                # aligned onset time, within ``step_coincidence_s`` of the HA
+                # change that caused it.  Require that proximity instead of an
+                # overlap of the wide envelope, which is what chained sequential
+                # toggles (owner light-off 2026-12-25).
+                step_pad = timedelta(seconds=self.config.step_coincidence_s)
+                pos = bisect_left(entry.step_los, at - step_pad)
+                if pos < len(entry.step_los) and entry.step_los[pos] <= at + step_pad:
+                    return True
+            return False
         tol = timedelta(seconds=self.config.tolerance_s)
         tol2 = tol + tol
         at = _aware(event.observed_at)
@@ -1111,6 +1172,15 @@ class GroupingEngine:
         """
         if not entry.step_los:
             return False
+        if self.step_matcher is not None:
+            # With cadence-aware matching active, a step joins an entry that
+            # already holds steps only when it is physically coincident with
+            # one of them (nested CTs of one switch, HB §17); the broad
+            # confirmation envelope must not chain sequential switches.
+            co = timedelta(seconds=self.config.step_coincidence_s)
+            low, high = step_lo - co, step_lo + co
+            pos = bisect_left(entry.step_los, low)
+            return pos < len(entry.step_los) and entry.step_los[pos] <= high
         low, high = step_lo - pad, step_hi + pad
         pos = bisect_right(entry.step_los, high) - 1
         return pos >= 0 and entry.step_hi_prefix[pos] >= low
@@ -1340,6 +1410,26 @@ class GroupingEngine:
         entry.group = entry.group.model_copy(update={"grouping_reasons": sorted(reasons)})
         return wrapped
 
+    def _claimed_by_coincident_group(self, candidate: Any, at: datetime) -> bool:
+        """Whether ``candidate`` was already claimed by a group near its step."""
+        matcher = self.step_matcher
+        if matcher is None or candidate.entry.evidence_id is None:
+            return False
+        owner = matcher.owner(candidate.entry.evidence_id)
+        if owner is None:
+            return False
+        other = self._entries.get(owner)
+        if other is None:
+            return False
+        if not other.ha_times:
+            # A reader-only group already owns this step (its HA change, if
+            # any, joins via ``_reader_only_targets``); an unrelated sequential
+            # change must not contend for it.
+            return True
+        co = timedelta(seconds=self.config.step_coincidence_s)
+        onset = candidate.entry.aligned_onset()[0]
+        return any(abs(onset - t) <= co for t in other.ha_times)
+
     def _attach_candidates(self, entry: _Entry, at: datetime) -> None:
         """Attach every journal step whose cadence-aware window reaches ``at``.
 
@@ -1359,6 +1449,19 @@ class GroupingEngine:
             pending = [c for c in candidates if not self._entry_has_journal_step(entry, c.entry)]
             if not pending:
                 continue
+            if self.step_matcher is not None:
+                co = timedelta(seconds=self.config.step_coincidence_s)
+                # A step already owned by a resolved group (its HA change
+                # coincides with the step) or by a reader-only group belongs
+                # there; a sequential change must not contend for it.
+                pending = [
+                    c for c in pending if not self._claimed_by_coincident_group(c, at)
+                ]
+                if not pending:
+                    continue
+                near = [c for c in pending if abs(c.entry.aligned_onset()[0] - at) <= co]
+                if near:
+                    pending = near
             evidence_ids = [c.entry.evidence_id for c in pending if c.entry.evidence_id]
             conflicts: list[_Entry] = []
             contended = False
@@ -1505,6 +1608,20 @@ class GroupingEngine:
                 if matcher.window_for(reader, at).contains(step_lo, step_hi):
                     targets.append(entry)
                     break
+        if len(targets) > 1:
+            # Several open groups' cadence windows reach this step, e.g. a
+            # sequential HA change 60 s after the switch.  A group whose HA
+            # change falls inside the step's own physical onset window is the
+            # coincident one; when none does, every candidate stays ambiguous
+            # (never the nearest pick, HB §18 / competing-HA test).
+            co = timedelta(seconds=self.config.step_coincidence_s)
+            near = [
+                entry
+                for entry in targets
+                if self._entry_has_ha_in_window(entry, step_lo - co, step_hi + co)
+            ]
+            if near:
+                targets = near
         return targets
 
     def _reader_only_targets(self, at: datetime) -> list[_Entry]:
@@ -1521,6 +1638,8 @@ class GroupingEngine:
         if matcher is None:
             return []
         targets: list[_Entry] = []
+        near_targets: list[_Entry] = []
+        co = timedelta(seconds=self.config.step_coincidence_s)
         for entry in self._entries.values():
             if not self._joinable(entry) or not self._within_span(entry, at):
                 continue
@@ -1534,10 +1653,19 @@ class GroupingEngine:
                 if journal is None:
                     continue
                 lo, hi = journal.aligned_onset()
+                if abs(lo - at) <= co:
+                    near_targets.append(entry)
+                    break
                 if matcher.window_for(journal.reader_id, at).contains(lo, hi):
                     targets.append(entry)
                     break
-        return targets
+        if near_targets:
+            return near_targets
+        # A single cadence-window match joins (the step was delivered first);
+        # several unrelated reader-only groups in one broad window are not a
+        # unique match, so the new HA change forms its own group and the true
+        # coincident step joins it by proximity later.
+        return targets if len(targets) == 1 else []
 
     def _closed_cadence_targets(
         self, step: MeasurementEvent, journal: StepEntry | None
@@ -1630,7 +1758,14 @@ class GroupingEngine:
                 )
                 if not (self._joinable(entry) or reopenable) or not self._within_span(entry, step.onset_lo):
                     continue
-                if self._entry_has_ha_in_window(entry, step_lo - overlap_pad, step_hi + overlap_pad):
+                if self.step_matcher is not None:
+                    co = timedelta(seconds=self.config.step_coincidence_s)
+                    ha_match = self._entry_has_ha_in_window(entry, step_lo - co, step_lo + co)
+                else:
+                    ha_match = self._entry_has_ha_in_window(
+                        entry, step_lo - overlap_pad, step_hi + overlap_pad
+                    )
+                if ha_match:
                     target = entry
                     ha_reason = "temporal_overlap"
                     break
@@ -1723,7 +1858,12 @@ class GroupingEngine:
                     ],
                 )
             else:
-                self._append_delta(entry, wrapped)
+                # A reader that was already marked ambiguous (two candidates
+                # contended when the HA change arrived) stays a justified
+                # absence; a later step must not silently add a numeric pick
+                # back (HB §18).
+                if step.reader_id not in entry.ambiguous_readers:
+                    self._append_delta(entry, wrapped)
 
         # Transition DETECTED -> MATCHING when the group has numeric evidence.
         if entry.group.status == EventGroupStatus.DETECTED and self._has_watts(entry.group):
