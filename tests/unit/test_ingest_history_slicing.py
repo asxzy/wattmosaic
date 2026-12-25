@@ -28,9 +28,16 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from wattmosaic_engine.api.timeouts import (
+    DISCOVERY_FIT_OVERHEAD_S,
+    discovery_request_timeout_s,
+    history_timeout_s,
+)
 from wattmosaic_engine.ingestion.correlation import parse_history_payload
 from wattmosaic_engine.ingestion.ha_source import (
     HISTORY_SLICE_HOURS,
+    HISTORY_SLICE_MAX_TIMEOUT_S,
+    HISTORY_SLICE_MIN_TIMEOUT_S,
     HISTORY_SLICE_THRESHOLD_HOURS,
     ConnectionState,
     HASource,
@@ -63,31 +70,67 @@ class _FakeRecorder:
         self,
         rows: dict[str, list[tuple[float, str]]],
         *,
-        fail_at: int | None = None,
+        fail_slice: int | None = None,
+        fail_times: int = 1,
+        fail_error: BaseException | None = None,
+        durations: dict[int, list[float | None] | float | None] | None = None,
         inclusive: bool = False,
     ) -> None:
         self.rows = {entity: sorted(values) for entity, values in rows.items()}
-        self.fail_at = fail_at
+        #: 1-based logical slice index that fails.  ``fail_times`` is how many
+        #: attempts of *that* slice raise before it succeeds; use a large count
+        #: for a persistent failure and 1 for a transient timeout that a retry
+        #: recovers from.
+        self.fail_slice = fail_slice
+        self.fail_times = fail_times
+        self.fail_error = fail_error or TimeoutError(
+            "recorder query exceeded its slice budget"
+        )
+        #: Modeled per-slice duration in seconds, compared with the real
+        #: ``_timeout_s`` HASource computed for that attempt.  A dict value is
+        #: either one duration or a per-attempt list (the last entry repeats);
+        #: ``None`` means the modeled duration is absent (the slice answers
+        #: immediately, like a normal fast slice).
+        self.durations = durations or {}
         #: Emit the boundary row in *both* neighbours, the defect a naive
         #: inclusive-both-ends implementation would produce.
         self.inclusive = inclusive
         self.requests: list[dict[str, Any]] = []
+        self._slice_ends: list[str] = []
+        self.attempts_by_slice: dict[int, int] = {}
 
     async def __call__(self, msg_type: str, *, _timeout_s: float | None = None, **kwargs: Any):
         assert msg_type == "history/history_during_period"
         start = datetime.fromisoformat(kwargs["start_time"]).timestamp()
         end = datetime.fromisoformat(kwargs["end_time"]).timestamp()
+        end_key = kwargs["end_time"]
+        if end_key not in self._slice_ends:
+            self._slice_ends.append(end_key)
+        index = self._slice_ends.index(end_key) + 1
+        attempt = self.attempts_by_slice.get(index, 0) + 1
+        self.attempts_by_slice[index] = attempt
         self.requests.append(
             {
                 "start": start,
                 "end": end,
+                "slice": index,
+                "attempt": attempt,
                 "include_start_time_state": kwargs.get("include_start_time_state"),
                 "no_attributes": kwargs.get("no_attributes"),
                 "timeout_s": _timeout_s,
             }
         )
-        if self.fail_at is not None and len(self.requests) == self.fail_at:
-            raise TimeoutError("recorder query exceeded its slice budget")
+        if self.fail_slice == index and attempt <= self.fail_times:
+            raise self.fail_error
+        modeled = self.durations.get(index)
+        duration = modeled[min(attempt - 1, len(modeled) - 1)] if isinstance(modeled, list) else modeled
+        if duration is not None:
+            if _timeout_s is None:
+                raise AssertionError("a modeled slow slice needs a real computed timeout")
+            if duration > float(_timeout_s):
+                raise TimeoutError(
+                    f"modeled {duration:.1f} s slice exceeded {float(_timeout_s):.1f} s budget"
+                )
         out: dict[str, list[dict[str, Any]]] = {}
         for entity, values in self.rows.items():
             selected: list[dict[str, Any]] = []
@@ -108,11 +151,14 @@ class _FakeRecorder:
         return out
 
 
-def _source(recorder: _FakeRecorder) -> HASource:
+def _source(recorder: _FakeRecorder, *, clock: Any = None) -> HASource:
     """A connected source whose transport is the fake recorder."""
-    source = HASource("http://ha.local:8123", "token")
+    source = HASource("http://ha.local:8123", "token", clock=clock)
     source._state = ConnectionState.CONNECTED
     source._request = recorder  # type: ignore[method-assign]
+    # Unit tests model durations against the real timeout math; the retry
+    # backoff itself is a production pause and has no place in a unit run.
+    source.history_retry_backoff_s = 0.0
     return source
 
 
@@ -308,6 +354,170 @@ def test_merging_keeps_distinct_observations_inside_one_slice() -> None:
     assert merged["light.fixture"][-1]["s"] == "on"
 
 
+
+# --------------------------------------------------------------------------- #
+# Slice budget, bounded retry and elapsed-time diagnostics (item 37)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_a_week_gives_every_slice_the_60s_floor_inside_the_total_budget() -> None:
+    """168 h must not leave each 12 h slice with only 420/14 = 30 s.
+
+    Live dev.11 failed at slices 2, 4, 6, 9 and 13 of 14 with TimeoutError on a
+    fresh connection.  The policy is 60 s per slice (the ``HISTORY_SLICE_MIN_TIMEOUT_S``
+    floor) with a bounded wall-clock history budget of ``max(60, 5 s/h)`` =
+    840 s at 168 h, which is also 14 * 60 s.  A slice modeled at 45 s -- over
+    the old 30 s cap, under the new one -- now succeeds.
+    """
+    recorder = _FakeRecorder(_rows_hours(168), durations={7: 45.0})
+    source = _source(recorder)
+
+    payload = await source.history(
+        [CT_ENTITY, SWITCH_ENTITY],
+        start=START,
+        end=START + timedelta(hours=168),
+        include_attributes=True,
+        timeout_s=history_timeout_s(168.0),
+    )
+
+    assert payload, "a 45 s slice must fit the 60 s per-slice budget"
+    assert len(recorder.requests) == 14
+    assert all(r["timeout_s"] == 60.0 for r in recorder.requests)
+    assert source.last_history_error is None
+    # 168 h = 14 slices * 60 s cap = 840 s budget at 5.0 s/h, so even every
+    # slice at its cap fits the wall-clock deadline (was 420 s / 30 s split).
+    assert HISTORY_SLICE_MAX_TIMEOUT_S == 60.0
+    assert history_timeout_s(168.0) == 840.0
+    assert discovery_request_timeout_s(168.0) == 840.0 + DISCOVERY_FIT_OVERHEAD_S
+
+
+@pytest.mark.asyncio
+async def test_a_retry_recovers_one_transient_slice_failure() -> None:
+    """A dropped socket or one slow slice gets exactly one retry, then success."""
+    recorder = _FakeRecorder(
+        _rows_hours(168),
+        fail_slice=4,
+        fail_times=1,
+        fail_error=ConnectionError("connection lost"),
+    )
+    source = _source(recorder)
+
+    payload = await source.history(
+        [CT_ENTITY],
+        start=START,
+        end=START + timedelta(hours=168),
+        timeout_s=history_timeout_s(168.0),
+    )
+
+    assert payload
+    assert len(recorder.requests) == 15, "14 slices plus the one retried attempt"
+    slice4 = [r for r in recorder.requests if r["slice"] == 4]
+    assert [r["attempt"] for r in slice4] == [1, 2]
+    assert source.last_history_error is None
+    # The retry immediately repeats only the failed slice; no other slice is
+    # fetched twice and the remaining slices follow in order.
+    assert [r["slice"] for r in recorder.requests[:6]] == [1, 2, 3, 4, 4, 5]
+
+
+@pytest.mark.asyncio
+async def test_retry_is_bounded_and_names_elapsed_time_when_exhausted() -> None:
+    """The second failure is final; the detail locates the slice and its cost."""
+    recorder = _FakeRecorder(
+        _rows_hours(168),
+        fail_slice=9,
+        fail_times=99,
+        fail_error=TimeoutError("recorder timed out"),
+    )
+    source = _source(recorder)
+
+    payload = await source.history(
+        [CT_ENTITY],
+        start=START,
+        end=START + timedelta(hours=168),
+        timeout_s=history_timeout_s(168.0),
+    )
+
+    assert payload == {}
+    # Sequential slices: 1-8 succeed, slice 9 is attempted twice, and the
+    # call stops there -- no slice after 9 ever reaches the recorder.
+    assert len(recorder.requests) == 10, "slices 1-8 succeed; slice 9 is tried twice"
+    assert [r["attempt"] for r in recorder.requests if r["slice"] == 9] == [1, 2]
+    assert all(r["slice"] <= 9 for r in recorder.requests)
+    error = source.last_history_error or ""
+    assert "slice 9 of 14" in error
+    assert "after 2 attempts" in error
+    assert "TimeoutError" in error
+    assert "recorder timed out" in error
+    # ``elapsed`` is real time on the receiving clock (modeled durations do not
+    # sleep in a unit test), but the unit is always seconds.
+    assert "in 0." in error and " s:" in error
+
+
+@pytest.mark.asyncio
+async def test_exact_boundaries_keep_one_slice_at_24h_and_three_at_25h() -> None:
+    """The 24 h seam and the 25 h split are exact, including the timeout floor."""
+    for hours, expected_slices in ((24, 1), (25, 3), (72, 6), (168, 14)):
+        recorder = _FakeRecorder(_rows_hours(hours))
+        source = _source(recorder)
+        payload = await source.history(
+            [CT_ENTITY],
+            start=START,
+            end=START + timedelta(hours=hours),
+            timeout_s=history_timeout_s(float(hours)),
+        )
+        assert payload
+        assert len(recorder.requests) == expected_slices, hours
+        # Every slice gets up to the 60 s cap (not an even share of the
+        # window budget), bounded by the remaining wall-clock deadline.
+        expected_timeout = min(
+            HISTORY_SLICE_MAX_TIMEOUT_S,
+            max(HISTORY_SLICE_MIN_TIMEOUT_S, history_timeout_s(float(hours))),
+        )
+        assert expected_timeout == 60.0, hours
+        assert all(
+            r["timeout_s"] == pytest.approx(expected_timeout)
+            for r in recorder.requests
+        ), hours
+        assert source.last_history_error is None
+
+
+@pytest.mark.asyncio
+async def test_a_slice_with_no_modeled_duration_answers_immediately() -> None:
+    """Absent modeled durations mean fast slices; they never invent a timeout."""
+    recorder = _FakeRecorder(_rows_hours(72), durations={})
+    source = _source(recorder)
+
+    payload = await source.history(
+        [CT_ENTITY],
+        start=START,
+        end=START + timedelta(hours=72),
+        timeout_s=history_timeout_s(72.0),
+    )
+
+    assert payload
+    assert len(recorder.requests) == 6
+    assert all(r["timeout_s"] == 60.0 for r in recorder.requests)
+
+
+@pytest.mark.asyncio
+async def test_a_successful_call_after_exhausted_retry_clears_the_error() -> None:
+    """A stale exhausted-retry error must not survive the next good call."""
+    failing = _source(
+        _FakeRecorder(_rows_hours(72), fail_slice=2, fail_times=99)
+    )
+    assert await failing.history(
+        [CT_ENTITY], start=START, end=START + timedelta(hours=72)
+    ) == {}
+    assert "slice 2 of 6" in (failing.last_history_error or "")
+
+    failing._request = _FakeRecorder(_rows_hours(72))  # type: ignore[method-assign]
+    payload = await failing.history(
+        [CT_ENTITY], start=START, end=START + timedelta(hours=72)
+    )
+    assert payload
+    assert failing.last_history_error is None
+
 # --------------------------------------------------------------------------- #
 # Partial failure is a failure
 # --------------------------------------------------------------------------- #
@@ -321,7 +531,7 @@ async def test_a_failed_slice_returns_no_partial_window() -> None:
     contract is therefore all-or-nothing, and the error names which slice failed
     so the user can see how much of the window could not be read.
     """
-    recorder = _FakeRecorder(_rows_hours(36), fail_at=2)
+    recorder = _FakeRecorder(_rows_hours(36), fail_slice=2, fail_times=99)
     source = _source(recorder)
 
     payload = await source.history(
@@ -329,10 +539,17 @@ async def test_a_failed_slice_returns_no_partial_window() -> None:
     )
 
     assert payload == {}, "a partial answer must never be returned as the window"
-    assert len(recorder.requests) == 2, "the call must stop at the failed slice"
+    assert len(recorder.requests) == 3, (
+        "slice 1 succeeds, then slice 2 is attempted twice (one bounded retry) "
+        "and the call stops there -- later slices are never requested"
+    )
     assert source.last_history_error is not None
     assert "slice 2 of 3" in source.last_history_error
     assert "TimeoutError" in source.last_history_error
+    # The diagnostic carries how long the failed slice consumed, so a user can
+    # tell a 60 s timeout from an immediate connection drop.
+    assert "after 2 attempts" in source.last_history_error
+    assert "in " in source.last_history_error and " s:" in source.last_history_error
 
 
 @pytest.mark.asyncio
@@ -352,7 +569,7 @@ async def test_a_successful_multi_slice_fetch_clears_the_error() -> None:
 @pytest.mark.asyncio
 async def test_a_real_timeout_error_is_cleared_by_the_next_successful_call() -> None:
     """The error from a real failed call must not outlive that call."""
-    failing = _source(_FakeRecorder(_rows_hours(24), fail_at=1))
+    failing = _source(_FakeRecorder(_rows_hours(24), fail_slice=1, fail_times=99))
     assert await failing.history(
         [CT_ENTITY], start=START, end=START + timedelta(hours=24)
     ) == {}
@@ -404,6 +621,32 @@ async def test_an_empty_request_clears_a_stale_error() -> None:
     assert source.last_history_error is None
 
 
+@pytest.mark.asyncio
+async def test_a_tiny_caller_timeout_still_bounds_every_split_slice() -> None:
+    """The 60 s cap never overrides the caller's wall-clock deadline.
+
+    A caller that explicitly asks for a 5 s window budget keeps that bound even
+    though the per-slice cap and the 15 s floor are larger: the deadline wins,
+    so a split query can never outlive its caller's budget.
+    """
+    recorder = _FakeRecorder(_rows_hours(48))
+    source = _source(recorder)
+
+    payload = await source.history(
+        [CT_ENTITY],
+        start=START,
+        end=START + timedelta(hours=48),
+        timeout_s=5.0,
+    )
+
+    assert payload
+    assert len(recorder.requests) == 4
+    assert all(
+        0.0 < r["timeout_s"] <= 5.0 for r in recorder.requests
+    )
+    assert HISTORY_SLICE_MIN_TIMEOUT_S == 15.0
+
+
 def test_an_absent_error_starts_as_none() -> None:
     """A fresh source has no history error to report."""
     assert HASource("http://ha.local:8123", "token").last_history_error is None
@@ -412,7 +655,7 @@ def test_an_absent_error_starts_as_none() -> None:
 @pytest.mark.asyncio
 async def test_a_failing_call_still_reports_its_own_error() -> None:
     """Clearing at the start must never swallow the failure of this call."""
-    source = _source(_FakeRecorder(_rows_hours(24), fail_at=1))
+    source = _source(_FakeRecorder(_rows_hours(24), fail_slice=1, fail_times=99))
     source.last_history_error = "ConnectionError: stale"
 
     payload = await source.history(
@@ -433,7 +676,7 @@ async def test_a_failed_slice_is_reported_with_its_window() -> None:
     tells a user which part of the week could not be read; a bare
     ``TimeoutError`` says nothing about how much of the window is missing.
     """
-    recorder = _FakeRecorder(_rows_hours(48), fail_at=3)
+    recorder = _FakeRecorder(_rows_hours(48), fail_slice=3, fail_times=99)
     source = _source(recorder)
 
     await source.history([CT_ENTITY], start=START, end=START + timedelta(hours=48))
@@ -454,7 +697,7 @@ async def test_an_unsliced_failure_names_the_whole_window() -> None:
     The slicing is an implementation detail; what the caller asked for is one
     window, so that is what the diagnostic must describe.
     """
-    recorder = _FakeRecorder(_rows_hours(24), fail_at=1)
+    recorder = _FakeRecorder(_rows_hours(24), fail_slice=1, fail_times=99)
     source = _source(recorder)
 
     await source.history([CT_ENTITY], start=START, end=START + timedelta(hours=24))

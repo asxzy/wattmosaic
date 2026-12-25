@@ -277,7 +277,7 @@ class TestApiClient:
         """The client must not cut a 72 h discovery short before the engine can.
 
         The engine and the ingress gateway both grant placement discovery a
-        budget derived from the requested window (``max(60, 2.5 s/h) + 1200``).
+        budget derived from the requested window (``max(60, 5.0 s/h) + 1200``).
         With the client's 10 s default, a 72 h run -- which answers in tens of
         seconds -- failed with a timeout long before either could finish.
         """
@@ -286,7 +286,7 @@ class TestApiClient:
         )
         run(client.command("discover_placements", parameters={"lookback_hours": 72}))
         budget = session.calls[0]["timeout"]
-        assert budget == 2.5 * 72 + 1200
+        assert budget == 5.0 * 72 + 1200
         assert budget > 10
 
     def test_discovery_without_parameters_uses_the_engine_default_window(self) -> None:
@@ -295,7 +295,7 @@ class TestApiClient:
         )
         run(client.command("discover_placements"))
         # The engine assumes 24 h when the caller omits the window.
-        assert session.calls[0]["timeout"] == max(60.0, 2.5 * 24) + 1200
+        assert session.calls[0]["timeout"] == max(60.0, 5.0 * 24) + 1200
 
     def test_an_absurd_lookback_is_clamped_to_the_api_maximum(self) -> None:
         """A huge window must not become an unbounded client timeout."""
@@ -303,7 +303,7 @@ class TestApiClient:
             json_response({"ok": True, "command": "discover_placements"})
         )
         run(client.command("discover_placements", parameters={"lookback_hours": 10**9}))
-        assert session.calls[0]["timeout"] == 2.5 * 2160 + 1200
+        assert session.calls[0]["timeout"] == 5.0 * 2160 + 1200
 
     def test_401_raises_auth_error_without_token(self) -> None:
         client, _ = self._client(

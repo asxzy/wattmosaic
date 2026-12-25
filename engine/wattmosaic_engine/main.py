@@ -130,9 +130,11 @@ SUPERVISION_BACKOFF_MAX_S = 60.0
 #: reference install (485 entities) it took 7 s at 24 h and 17 s at 72 h, so the
 #: connection's 30 s default covered three days but not seven.  A timeout there
 #: used to surface as "no recorded history", which blamed the recorder for a
-#: query that had not finished.  ``per_hour=2.5`` gives 7 days (168 h) a 420 s
+#: query that had not finished.  ``per_hour=5.0`` gives 7 days (168 h) an 840 s
 #: budget -- 25x the measured 17 s at 72 h -- while the base keeps a short
-#: window from ever waiting longer than a stalled connection would.
+#: window from ever waiting longer than a stalled connection would.  Item 37
+#: raised ``per_hour`` to 5.0 after slicing gave each 12 h slice a 60 s cap:
+#: 168 h = 14 slices * 60 s = 840 s worst case.
 
 #: Discovery's CPU half moved with the rest of the discovery facade to
 #: :mod:`wattmosaic_engine.core.discovery_api`.  It is still a nested function

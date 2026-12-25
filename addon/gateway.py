@@ -115,13 +115,13 @@ MAX_BODY = 8 * 1024 * 1024
 
 #: The engine's own budget for the placement-discovery history query, mirrored
 #: from ``engine/wattmosaic_engine/main.py`` (``HISTORY_TIMEOUT_BASE_S`` and
-#: ``HISTORY_TIMEOUT_PER_HOUR_S``): ``max(60, 2.5 * lookback_hours)``.  The two
+#: ``HISTORY_TIMEOUT_PER_HOUR_S``): ``max(60, 5.0 * lookback_hours)``.  The two
 #: constants are duplicated rather than imported because the gateway is deployed
 #: as a single file beside the engine, not as part of its package;
 #: ``test_analysis_budget_covers_every_allowed_lookback`` imports the engine's
 #: real constants and fails if they ever exceed what the proxy allows.
 ENGINE_HISTORY_BASE_S = 60.0
-ENGINE_HISTORY_PER_HOUR_S = 2.5
+ENGINE_HISTORY_PER_HOUR_S = 5.0
 #: The API refuses a window longer than 90 days (``main.py`` rejects
 #: ``lookback_hours > 2160``), so 2160 h is the largest history query a caller
 #: can legitimately ask for.
@@ -145,11 +145,11 @@ ANALYSIS_FIT_OVERHEAD_S = 1200.0
 #: reachable" 502.
 #:
 #: The proxy budget therefore covers the engine's *own* budget for the longest
-#: window the API accepts -- 2160 h * 2.5 s/h = 5400 s of history -- plus the
-#: fitting that follows it: 6600 s.  That is 15.7x the 420 s the engine grants a
-#: 168 h query and 220x the 30 s that used to fail, and it is still a real
+#: window the API accepts -- 2160 h * 5.0 s/h = 10800 s of history -- plus the
+#: fitting that follows it: 12000 s.  That is 14.3x the 840 s the engine grants
+#: a 168 h query and 400x the 30 s that used to fail, and it is still a real
 #: bound: a hung engine cannot pin a panel request forever.
-ANALYSIS_TIMEOUT_S = MAX_LOOKBACK_HOURS * ENGINE_HISTORY_PER_HOUR_S + ANALYSIS_FIT_OVERHEAD_S  # 6600 s
+ANALYSIS_TIMEOUT_S = MAX_LOOKBACK_HOURS * ENGINE_HISTORY_PER_HOUR_S + ANALYSIS_FIT_OVERHEAD_S  # 12000 s
 
 ANALYSIS_TIMEOUT = ClientTimeout(
     # ``total`` bounds the whole exchange (connect + upload + every read), so it

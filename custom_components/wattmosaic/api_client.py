@@ -465,7 +465,7 @@ class EngineClient:
     def _command_timeout(self, command: str, parameters: Mapping[str, Any]) -> float:
         """Budget for one command: the analysis window for discovery, else default.
 
-        Mirrors the engine's own formula (``max(60, 2.5 s/h) + 1200``) so the
+        Mirrors the engine's own formula (``max(60, 5.0 s/h) + 1200``) so the
         client never times out on work the engine and gateway still allow.  The
         constants are duplicated here rather than imported because the custom
         component must not depend on the engine package.

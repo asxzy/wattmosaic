@@ -769,7 +769,7 @@ def test_discovery_budget_exceeds_history_budget_for_every_allowed_lookback() ->
     (the gateway's ``sock_read=30`` was the first).  Through ingress, 24 h
     answered HTTP 200 in 9.8 s while 48 h, 72 h and 168 h were killed at
     30.02 s, 30.02 s and 30.05 s respectively -- by this middleware, even though
-    the engine itself granted 168 h a 420 s history budget.
+    the engine itself granted 168 h a 420 s history budget (now 840 s after item 37).
 
     The numbers are not chosen here: both budgets are derived from
     ``api/timeouts.py``, which is the single source of truth that ``main.py``
@@ -792,7 +792,7 @@ def test_discovery_budget_exceeds_history_budget_for_every_allowed_lookback() ->
 
     # ``main`` re-exports the shared constants rather than owning copies.
     assert MAIN_BASE_S == HISTORY_TIMEOUT_BASE_S == 60.0
-    assert MAIN_PER_HOUR_S == HISTORY_TIMEOUT_PER_HOUR_S == 2.5
+    assert MAIN_PER_HOUR_S == HISTORY_TIMEOUT_PER_HOUR_S == 5.0
     assert MAX_LOOKBACK_HOURS == 2160.0
 
     # The 30 s default is unchanged and still exported: the fix must not become
@@ -804,11 +804,12 @@ def test_discovery_budget_exceeds_history_budget_for_every_allowed_lookback() ->
     }
 
     budget = server_mod.DISCOVERY_REQUEST_TIMEOUT_S
-    # 2160 h * 2.5 s/h = 5400 s of history + 1200 s of fitting = 6600 s, the
-    # same bound the gateway uses for its socket-read budget.
-    assert budget == 6600.0
+    # 2160 h * 5.0 s/h = 10800 s of history + 1200 s of fitting = 12000 s, the
+    # same bound the gateway uses for its socket-read budget.  (Was 6600 s at
+    # 2.5 s/h; item 37 raised per_hour so 168 h = 14 slices * 60 s cap = 840 s.)
+    assert budget == 12000.0
     assert budget == MAX_LOOKBACK_HOURS * HISTORY_TIMEOUT_PER_HOUR_S + DISCOVERY_FIT_OVERHEAD_S
-    assert budget >= 6600.0
+    assert budget >= 12000.0
     assert discovery_request_timeout_s() == budget
 
     for hours in (24, 48, 72, 168, 720, 2160):
