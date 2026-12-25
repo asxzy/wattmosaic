@@ -151,6 +151,20 @@ function _humanChannelId(id) {
     .join(' ');
 }
 
+// P1-13: quality rows audit raw reader values.  A value that rounds to zero
+// at the panel's 0.01 W precision is shown as below resolution instead of a
+// misleading exact "0.00 W" beside a device card reading "0.30 W".
+function _qualityWatts(value, ch = null) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '—';
+  const resolution = Number(ch && ch.resolution_w);
+  if (Math.abs(n) < 0.005) {
+    const floor = Number.isFinite(resolution) && resolution > 0 ? resolution : 0.01;
+    return `<${floor < 0.01 ? floor : 0.01} W`;
+  }
+  return watts(n, 2);
+}
+
 function _channelLookup(maps) {
   return (id) => {
     const raw = String(id);
@@ -358,7 +372,7 @@ function qualityChannelRow(name, ch, maps = null) {
     ch.value_kwh !== null && ch.value_kwh !== undefined
       ? kWh(ch.value_kwh)
       : ch.value_w !== null && ch.value_w !== undefined
-        ? watts(ch.value_w)
+        ? _qualityWatts(ch.value_w, ch)
         : '—';
   const detail = issues.length
     ? el('div', { class: 'qc-detail' }, issues.map((text) => {
