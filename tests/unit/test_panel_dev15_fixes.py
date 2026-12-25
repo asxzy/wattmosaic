@@ -311,3 +311,77 @@ def test_unknown_loads_card_keeps_its_empty_state_without_an_unknown_model(dev15
     text = out["unknown"] or ""
     assert "No unknown loads published for this cycle." in text, text
     assert "reports" not in text.split("No unknown loads published")[0], text
+
+
+# --------------------------------------------------------------------------- #
+# 5. Circular "confirm placements in Devices" next step (Dana T6)
+# --------------------------------------------------------------------------- #
+
+
+def test_absent_next_step_never_sends_the_owner_to_a_control_devices_lacks() -> None:
+    """dev.15: "confirm placements in Devices" pointed at a page with no control.
+
+    Devices has only search, sort and Refresh; placement review lives in
+    Topology's Discover preview.  Every branch stays honest about the missing
+    control and links a real in-panel route.
+    """
+    _require_node()
+    cases = {
+        "group": {"identifiability": "non_identifiable", "group_id": "grp_1"},
+        "conflicted": {"mapping_status": "conflicted"},
+        "nocell": {"cell_count": 0},
+    }
+    program = (
+        "import { absentNextStep } from './reasons.js';\n"
+        f"const cases = {lit(cases)};\n"
+        "const out = {};\n"
+        "for (const [key, ctx] of Object.entries(cases)) out[key] = absentNextStep(ctx);\n"
+        "console.log(JSON.stringify(out));\n"
+    )
+    out = run_esm(program, shim=DOM_SHIM)
+    for key, step in out.items():
+        text = step["text"].lower()
+        assert "confirm placements in devices" not in text, (key, step)
+        assert "no control" in text, (key, step)
+        assert step["href"] == "#/topology", (key, step)
+        assert step["linkText"] == "Topology", (key, step)
+
+
+def test_help_does_not_repeat_the_confirm_placements_dead_end() -> None:
+    """dev.15: Help repeated "Confirm placements in Devices" without a control."""
+    _require_node()
+    program = (
+        "import { renderHelp } from './view-help.js';\n"
+        "const root = document.createElement('div');\n"
+        "await renderHelp(root, new AbortController().signal);\n"
+        "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        "const links = walk(root).filter((n) => n.tagName === 'a').map((n) => n.attrs.href);\n"
+        "console.log(JSON.stringify({ text: root.textContent, links }));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    lower = out["text"].lower()
+    assert "confirm placements in devices" not in lower, out["text"][:1500]
+    assert "no place or confirm control on devices" in lower, out["text"][:1500]
+    assert "#/topology" in out["links"], out["links"]
+
+
+def test_dev15_devices_page_next_steps_never_mention_the_dead_end(dev15: dict) -> None:
+    """Every "What to do" line on the real dev.15 Devices page is actionable."""
+    _require_node()
+    program = (
+        _FETCH_STUB
+        + "import { renderDevices } from './view-devices.js';\n"
+        f"globalThis.__api = {lit(_overview_api(dev15))};\n"
+        "const root = document.createElement('div');\n"
+        "document.body.append(root);\n"
+        "await renderDevices(root, new AbortController().signal);\n"
+        "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        "const steps = walk(root).filter((n) => String(n.className || '').split(' ').includes('next-step')).map((n) => n.textContent);\n"
+        "console.log(JSON.stringify({ steps }));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    steps = out["steps"]
+    assert steps, "expected unknown load cards to carry a next step"
+    for step in steps:
+        assert "confirm placements in devices" not in step.lower(), step
+        assert "matrix cell has no matched reader" not in step.lower(), step

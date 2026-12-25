@@ -89,8 +89,8 @@ function renderHelpBody() {
         '#/topology', 'Open Topology'
       ),
       _step(
-        'Confirm placements in Devices — if a load shares a circuit or has no matrix cell, verify which device sits on which circuit.',
-        '#/devices', 'Open Devices'
+        'Review Topology — if a load shares a circuit or has no matrix cell yet, Topology and its Discover preview show the circuits the engine has found. There is no place or confirm control on Devices.',
+        '#/topology', 'Open Topology'
       ),
       _step(
         'Look at the Matrix for the evidence behind one load and one reader.',

@@ -151,10 +151,13 @@ def test_help_view_explains_jargon_with_plain_words_and_working_links() -> None:
     assert "what to do" in lower
     assert "wait for learning" in lower
     assert "check readers in topology" in lower
-    assert "confirm placements in devices" in lower
+    # dev.15: the old "Confirm placements in Devices" step led to a page with
+    # no place/confirm control; Help now says so and points at Topology.
+    assert "confirm placements in devices" not in lower
+    assert "no place or confirm control" in lower
     # Real in-panel links, never dead '#' or an external URL.
     hrefs = [link["href"] for link in out["links"] if link["href"] is not None]
-    assert "#/topology" in hrefs and "#/devices" in hrefs and "#/quality" in hrefs
+    assert "#/topology" in hrefs and "#/quality" in hrefs
     assert "#/matrix" in hrefs and "#/overview" in hrefs
     assert all(href != "#" and href.startswith("#/") for href in hrefs), hrefs
     assert not re.search(r"https?://", text)
@@ -184,11 +187,18 @@ def test_absent_next_step_helper_maps_engine_facts_to_plain_steps() -> None:
         "console.log(JSON.stringify(out));\n"
     )
     out = _run(program)
-    assert "confirm placements in devices" in out["group"]["text"].lower(), out["group"]
+    # dev.15: every branch that used to say "confirm placements in Devices"
+    # (no such control exists) now says so plainly and links to Topology.
+    for key in ("group", "conflicted", "nocell"):
+        text = out[key]["text"].lower()
+        assert "confirm placements in devices" not in text, out[key]
+        assert "no control" in text, out[key]
+        assert out[key]["href"] == "#/topology", out[key]
+    assert "shares a circuit" in out["group"]["text"].lower(), out["group"]
+    assert "conflicted" in out["conflicted"]["text"].lower(), out["conflicted"]
+    assert "no reader has been matched" in out["nocell"]["text"].lower(), out["nocell"]
     assert "wait for learning" in out["insufficient"]["text"].lower(), out["insufficient"]
     assert "check readers in topology" in out["stale"]["text"].lower(), out["stale"]
-    assert "confirm placements in devices" in out["conflicted"]["text"].lower(), out["conflicted"]
-    assert "confirm placements in devices" in out["nocell"]["text"].lower(), out["nocell"]
     # Silence never crashes or invents a cause; it points to the Help view.
     for key in ("silent", "nullish"):
         assert out[key]["text"] and out[key]["href"] == "#/help", (key, out[key])
@@ -230,7 +240,7 @@ def test_unknown_device_card_carries_a_plain_what_to_do_step() -> None:
 
     nocell = out["nocell"]
     assert nocell["next"], nocell
-    assert any("confirm placements in devices" in step.lower() for step in nocell["next"]), nocell["next"]
+    assert any("no control" in step.lower() and "topology" in step.lower() for step in nocell["next"]), nocell["next"]
     assert "No matrix cell for this load yet" in nocell["text"], nocell["text"]
 
     plug = out["plug"]
@@ -336,7 +346,7 @@ def test_device_detail_unconfirmed_mapping_next_step_mentions_confirming_placeme
     text = _run(program)["text"]
     lower = text.lower()
     assert "what to do" in lower, text[:1600]
-    assert "confirm placements in devices" in lower or "confirm placements" in lower, text[:2000]
+    assert "no control" in lower and "place" in lower, text[:2000]
     assert "shared CT mapping" in text or "shared CT mapping is not confirmed" in lower.lower() or "shares a circuit" in lower
     assert "Shared CT mapping unconfirmed" in text, "the plain reason must stay visible"
     assert "shared_ct_mapping_unconfirmed" not in text
