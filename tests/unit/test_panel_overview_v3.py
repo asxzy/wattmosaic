@@ -320,6 +320,11 @@ def test_labels_maps_and_device_estimate_adapter(live: dict[str, dict]) -> None:
     assert v3["method"] == "direct_reading"
     assert v3["source"] == "direct_measured"
 
+    # P1-6: a v3 estimate carries no confidence_tier; the adapter derives the
+    # measured/inferred tier so the card never draws an "Unknown" tier badge.
+    assert v3["confidence_tier"] == "tier_3_measured"
+    assert result["v3_plain"]["confidence_tier"] == "tier_3_measured"
+
     # Without a label map, the id is the honest fallback (never "undefined").
     assert result["v3_plain"]["id"] == LIVE_DEVICE_ID
     assert result["v3_plain"]["name"] == LIVE_DEVICE_ID

@@ -325,3 +325,64 @@ def test_device_detail_makes_no_404_requests_for_plug_or_soffit_east(live13: dic
     # The real detail endpoints still load.
     assert f"/devices/{device_ids[1]}/records" in out["east"]["requests"]
     assert f"/matrix/rows/{device_ids[1]}" in out["east"]["requests"]
+
+
+def test_devices_cards_dev13_carry_matrix_facts_and_never_say_no_learned_model(live13: dict) -> None:
+    """P1-6: device cards show the published facts instead of "No learned model".
+
+    The live Plug is directly measured (0.30 W, identifiable, posterior bounds
+    0.30-0.30, mapping confirmed, one reader) so its card must read as measured
+    and carry a real evidence tier, never the "Unknown" tier a null
+    confidence_tier produced.  A model-less unknown card reports its
+    identifiability / bounds / mapping status / readers / update time; the
+    blanket "No learned model" footer is gone everywhere.
+    """
+    _require_node()
+    api = {
+        "/devices": live13["devices"],
+        "/matrix": live13["matrix"],
+        "/endpoints": live13["endpoints"],
+    }
+    program = (
+        _FETCH
+        + "import { deviceEntries } from './labels.js';\n"
+        + "import { deviceCard, renderDevices } from './view-devices.js';\n"
+        + f"globalThis.__api = {lit(api)};\n"
+        + "const entries = deviceEntries(globalThis.__api['/devices'], globalThis.__api['/matrix'], globalThis.__api['/endpoints']);\n"
+        + "const plug = entries.find((e) => e.id === 'pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf');\n"
+        + "const east = entries.find((e) => e.id === 'dev_auto_exterior_soffit_east');\n"
+        + "const nocell = entries.find((e) => e.id === 'dev_auto_basement_bathroom_basement_bathroom_toilet_pot_lights');\n"
+        + "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        + "const card = (e) => deviceCard(e);\n"
+        + "const tiers = (node) => walk(node).filter((n) => String(n.className || '').split(' ').includes('tier')).map((n) => n.textContent);\n"
+        + "console.log(JSON.stringify({\n"
+        + "  plug: { text: card(plug).textContent, tiers: tiers(card(plug)), tier: plug.confidence_tier, bounds: plug.bounds, readers: plug.reader_labels, cell_status: plug.cell_status, mapping: plug.mapping_status },\n"
+        + "  east: { text: card(east).textContent, tiers: tiers(card(east)), readers: east.reader_labels },\n"
+        + "  nocell: { text: card(nocell).textContent, tiers: tiers(card(nocell)) },\n"
+        + "}));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    plug = out["plug"]
+    assert "0.3" in plug["text"], plug
+    assert "Direct measured" in plug["text"], plug
+    assert "Confirmed" in plug["text"], plug
+    assert "Reader Plug" in plug["text"], plug
+    assert "Bounds 0.30 W" in plug["text"], plug
+    assert plug["tier"] == "tier_3_measured", plug
+    assert any("Measured" in t for t in plug["tiers"]), plug["tiers"]
+    assert "Unknown" not in plug["text"], plug
+    assert "No learned model" not in plug["text"], plug
+
+    east = out["east"]
+    assert "Insufficient Evidence" in east["text"], east
+    assert "0.00 W" in east["text"] and "upper bound unknown" in east["text"], east
+    assert "Confirmed" in east["text"], east
+    assert "Refoss main panel L2" in east["text"], east
+    assert "No learned model" not in east["text"], east
+    # An unknown card does not wear a bogus evidence tier.
+    assert east["tiers"] == [], east["tiers"]
+
+    nocell = out["nocell"]
+    assert "No matrix cell for this load yet" in nocell["text"], nocell
+    assert "No learned model" not in nocell["text"], nocell
+    assert nocell["tiers"] == [], nocell["tiers"]

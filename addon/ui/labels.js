@@ -179,7 +179,18 @@ function deviceEstimate(d, maps = null) {
       : null;
     const hasPower = numericPoint !== null
       && identifiability !== 'non_identifiable'
-      && identifiability !== 'insufficient_evidence';
+      && identifiability !== 'insufficient_evidence'
+      && identifiability !== 'group_identifiable';
+    // A v3 estimate carries no confidence_tier.  Never render it as "Unknown":
+    // a directly measured, identifiable load is a measured reading; a solved
+    // identifiable estimate is inferred; an absent/non-identifiable value has
+    // no grade at all (null), so no tier badge is drawn.
+    const confidenceTier = hasPower
+      ? (String(status || '').toLowerCase() === 'measured'
+        ? 'tier_3_measured'
+        : (String(status || '').toLowerCase() === 'estimated' || String(status || '').toLowerCase() === 'allocated'
+          ? 'tier_2_inferred' : null))
+      : null;
     return {
       adapted: true,
       is_v3: true,
@@ -201,7 +212,7 @@ function deviceEstimate(d, maps = null) {
       versions: raw.versions || null,
       // legacy-compatible vocabulary
       source: _sourceForStatus(status, raw.method),
-      confidence_tier: null,
+      confidence_tier: confidenceTier,
       operating_stage: null,
       quality_status: null,
       power_w_is_placeholder: false,
@@ -406,11 +417,25 @@ function deviceEntries(devices, matrix, endpoints) {
     const cells = deviceCellsFor(matrix, id);
     const facts = deviceCellFacts(cells);
     const label = nameFor(id, row.label || id);
+    const readerLabels = facts.reader_ids.map((rid) =>
+      displayLabel('reader', rid, maps, { duplicates: counts }));
     if (estimate) {
+      const readers = Array.isArray(estimate.source_reader_ids) && estimate.source_reader_ids.length
+        ? estimate.source_reader_ids
+        : facts.reader_ids;
       entries.push({
         ...estimate,
         name: String(label),
         cell_count: facts.cell_count,
+        cell_status: facts.status,
+        mapping_status: facts.mapping_status,
+        bounds: estimate.bounds || facts.bounds || null,
+        group_id: estimate.group_id || facts.group_id || null,
+        source_reader_ids: readers,
+        reader_labels: facts.reader_ids.map((rid) =>
+          displayLabel('reader', rid, maps, { duplicates: counts })),
+        updated_at: estimate.updated_at || facts.updated_at || null,
+        timestamp: estimate.updated_at || facts.updated_at || null,
         identifiability: estimate.identifiability && estimate.identifiability !== 'unknown'
           ? estimate.identifiability
           : (facts.identifiability || estimate.identifiability),
@@ -441,6 +466,7 @@ function deviceEntries(devices, matrix, endpoints) {
         identifiability: facts.identifiability || 'unknown',
         group_id: facts.group_id,
         source_reader_ids: facts.reader_ids,
+        reader_labels: readerLabels,
         updated_at: facts.updated_at || null,
         timestamp: facts.updated_at || null,
       });

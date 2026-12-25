@@ -267,10 +267,15 @@ def test_devices_cards_use_matrix_facts_disambiguate_duplicates_and_hide_raw_ids
     assert east["hasRawIdLine"] is False
     assert east["href"] == f"#/device/{SOFFIT_EAST_ID}"
     assert "reason not reported" not in east["text"]
-    # Every one of the 34 cells-covered rows reports the matrix's own facts.
-    assert "insufficient evidence" in east["text"]
-    # A card with no published model still says so plainly (no model exists).
-    assert "No learned model" in east["text"]
+    # P1-6: a model-less card no longer repeats a blanket "No learned model"
+    # footer; it reports the matrix facts (identifiability, bounds, readers,
+    # mapping status, update) with a plain next step.
+    assert "No learned model" not in east["text"]
+    assert "Insufficient Evidence" in east["text"]
+    assert "0.00 W" in east["text"] and "upper bound unknown" in east["text"]
+    assert "Refoss main panel L2" in east["text"] and "Refoss main panel lights CT2" in east["text"]
+    assert "Confirmed" in east["text"]
+    assert "12/23/2026" in east["text"]
 
     nocell = result["named"]["no_cell"][0]
     assert "Master Ensuite Bathroom Toilet Pot Lights" in nocell["name"]
@@ -278,6 +283,24 @@ def test_devices_cards_use_matrix_facts_disambiguate_duplicates_and_hide_raw_ids
     assert nocell["hasRawIdLine"] is False
     assert "No matrix cell for this load yet" in nocell["text"]
     assert "reason not reported" not in nocell["text"]
+    assert "No learned model" not in nocell["text"]
+    assert "Has no estimate yet" not in nocell["text"]
+
+    # P1-6: the measured Plug reads as measured (tier, watts, bounds, mapped
+    # status, its reader and update), not "Unknown / No learned model".
+    plug = result["named"]["plug_2b1a"][0]
+    assert "Direct measured" in plug["text"]
+    assert "Measured" in plug["text"]
+    assert "No learned model" not in plug["text"]
+    assert "Confirmed" in plug["text"]
+    assert "Reader Plug" in plug["text"]
+    assert "Bounds 0.00 W" in plug["text"]
+    # A null confidence_tier used to render an "Unknown" tier badge; the
+    # measured card now shows no Unknown anywhere and wears the measured tier.
+    assert "Unknown" not in plug["text"]
+    assert "Measured" in plug["text"]
+    # a model-less unknown card carries no "No learned model" anywhere in the grid
+    assert not any("No learned model" in t for t in result["named"]["soffit_south"])
 
     # Duplicate labels carry a short-id disambiguation and no raw id line.
     south = result["named"]["soffit_south"]

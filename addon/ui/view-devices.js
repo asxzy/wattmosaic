@@ -208,7 +208,8 @@ function _estimateAbsentReason(d) {
 
 function deviceCard(device) {
   const d = device && device.adapted ? device : deviceEstimate(device);
-  const result = d.has_estimate === false ? null : d;
+  const hasEstimate = d.has_estimate !== false;
+  const result = hasEstimate ? d : null;
   const hasPower = d.has_power
     && d.point_w !== null && d.point_w !== undefined
     && Number.isFinite(Number(d.point_w));
@@ -223,6 +224,11 @@ function deviceCard(device) {
   // "Plug" plugs, two "Soffit South" rows) are already disambiguated by
   // deviceEntries() with a short-id suffix; the raw device id stays in the
   // link target and the search filter, never as a visible subtitle.
+  //
+  // P1-6: every card carries the matrix facts the engine published for the
+  // load (identifiability, bounds, mapping status, observing readers, update)
+  // instead of a blanket "No learned model" footer.  The footer names the
+  // model only when one exists and otherwise gives the next step.
 
   const powerNode = hasPower
     ? el('div', { class: 'dc-power' }, [
@@ -233,13 +239,47 @@ function deviceCard(device) {
         el('span', { class: 'n' }, 'Unknown'),
       ]);
 
+  const ident = String(d.identifiability || '').toLowerCase();
+  const identLabel = ident && ident !== 'unknown' ? label(ident) : null;
+  const mapping = d.mapping_status ? label(d.mapping_status) : null;
   const tags = el('div', { class: 'dc-tags' }, [
     result ? badge(label(source), sourceTone(source)) : badge('No value', 'mute'),
-    result ? tierBadge(tier) : null,
+    result && tier ? tierBadge(tier) : null,
+    identLabel && !(hasPower && ident === 'identifiable')
+      ? badge(identLabel, ident === 'identifiable' ? 'ok' : 'warn')
+      : null,
+    mapping ? badge(mapping, toneFor(String(d.mapping_status || '').toLowerCase())) : null,
     d.quality_status && d.quality_status !== 'good'
       ? statusBadge(d.quality_status)
       : null,
   ]);
+
+  const facts = [];
+  const bounds = d.bounds && (d.bounds.lower_w !== null && d.bounds.lower_w !== undefined
+    || d.bounds.upper_w !== null && d.bounds.upper_w !== undefined)
+    ? boundsText(d.bounds)
+    : null;
+  if (bounds) facts.push(el('div', { class: 'dc-fact' }, [el('span', { class: 'k' }, 'Bounds '), bounds]));
+  const readers = Array.isArray(d.reader_labels) && d.reader_labels.length
+    ? d.reader_labels
+    : [];
+  if (readers.length) {
+    facts.push(el('div', { class: 'dc-fact' }, [
+      el('span', { class: 'k' }, readers.length > 1 ? 'Readers ' : 'Reader '),
+      readers.join(', '),
+    ]));
+  } else if (Array.isArray(d.source_reader_ids) && d.source_reader_ids.length) {
+    facts.push(el('div', { class: 'dc-fact' }, [
+      el('span', { class: 'k' }, 'Readers '),
+      d.source_reader_ids.join(', '),
+    ]));
+  }
+
+  const footText = [];
+  if (model) footText.push(`Model v${model.version} · ${label(model.status)}`);
+  else if (d.cell_count === 0 || d.cell_count === undefined) footText.push('Not placed on a circuit yet');
+  else if (d.cell_count > 0) footText.push(`${d.cell_count} matrix cell${d.cell_count === 1 ? '' : 's'}`);
+  if (d.updated_at) footText.push(ago(d.updated_at));
 
   return el(
     'a',
@@ -258,6 +298,7 @@ function deviceCard(device) {
       el('div', { class: 'dc-body' }, [
         powerNode,
         tags,
+        facts.length ? el('div', { class: 'dc-facts' }, facts) : null,
         reason
           ? el('div', { class: 'dc-reason absent-reason stat-hint' }, reason)
           : null,
@@ -266,8 +307,8 @@ function deviceCard(device) {
           : null,
       ]),
       el('div', { class: 'dc-foot' }, [
-        el('span', {}, model ? `Model v${model.version} · ${label(model.status)}` : 'No learned model'),
-        el('span', {}, d.updated_at ? ago(d.updated_at) : '—'),
+        el('span', {}, footText.join(' · ') || 'No model yet'),
+        el('span', {}, d.updated_at ? '' : 'No update yet'),
       ]),
     ]
   );
