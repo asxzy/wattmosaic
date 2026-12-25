@@ -81,14 +81,17 @@ function readerLabelMap(matrix, endpoints, extra = null) {
     const id = endpoint && (endpoint.endpoint_id || endpoint.reader_id || endpoint.id);
     if (!id || !endpoint.display_name) continue;
     const kind = String(endpoint.kind || endpoint.endpoint_type || '');
-    if (kind === 'smart_plug' || kind === 'plug') map.set(String(id), String(endpoint.display_name));
+    if (kind === 'smart_plug' || kind === 'plug') map.set(String(id), plugBaseName(endpoint.display_name));
     else endpointNames.set(String(id), String(endpoint.display_name));
   }
   if (matrix && Array.isArray(matrix.columns)) {
     for (const node of _treeNodes(matrix.columns)) {
       if (String(node.kind || '') === 'reader' && node.reader_id && node.label) {
         const id = String(node.reader_id);
-        if (!map.has(id)) map.set(id, String(node.label));
+        const label = String(node.label);
+        if (!map.has(id)) {
+          map.set(id, /^plug_/i.test(id) ? plugBaseName(label) : label);
+        }
       }
     }
   }
@@ -101,6 +104,14 @@ function readerLabelMap(matrix, endpoints, extra = null) {
     }
   }
   return map;
+}
+
+// Collapse the engine's smart-plug matrix leaf label ("Plug 2b1a8126…")
+// to the owner's plain name ("Plug") so the same duplicate-name rule as the
+// Devices cards and Topology applies.  Other names pass through untouched.
+function plugBaseName(label) {
+  const text = String(label ?? '');
+  return /^Plug\s+[0-9a-f]{8,}$/i.test(text) ? 'Plug' : text;
 }
 
 // Resolve one label from ``{ devices, readers }`` maps (Map or plain object).
@@ -179,7 +190,18 @@ function deviceEstimate(d, maps = null) {
       : null;
     const hasPower = numericPoint !== null
       && identifiability !== 'non_identifiable'
-      && identifiability !== 'insufficient_evidence';
+      && identifiability !== 'insufficient_evidence'
+      && identifiability !== 'group_identifiable';
+    // A v3 estimate carries no confidence_tier.  Never render it as "Unknown":
+    // a directly measured, identifiable load is a measured reading; a solved
+    // identifiable estimate is inferred; an absent/non-identifiable value has
+    // no grade at all (null), so no tier badge is drawn.
+    const confidenceTier = hasPower
+      ? (String(status || '').toLowerCase() === 'measured'
+        ? 'tier_3_measured'
+        : (String(status || '').toLowerCase() === 'estimated' || String(status || '').toLowerCase() === 'allocated'
+          ? 'tier_2_inferred' : null))
+      : null;
     return {
       adapted: true,
       is_v3: true,
@@ -195,13 +217,18 @@ function deviceEstimate(d, maps = null) {
       source_reader_ids: Array.isArray(raw.source_reader_ids) ? raw.source_reader_ids.slice() : [],
       updated_at: raw.updated_at || null,
       method: raw.method || null,
+      allocation_rule: raw.allocation_rule || null,
       group_id: raw.group_id ?? null,
+      level: raw.level ?? null,
       provisional: raw.provisional === true,
       confidence: raw.confidence || null,
       versions: raw.versions || null,
+      model_version_id: raw.model_version_id || null,
+      unavailable_reason: raw.unavailable_reason || null,
+      evidence_refs: Array.isArray(raw.evidence_refs) ? raw.evidence_refs.slice() : [],
       // legacy-compatible vocabulary
       source: _sourceForStatus(status, raw.method),
-      confidence_tier: null,
+      confidence_tier: confidenceTier,
       operating_stage: null,
       quality_status: null,
       power_w_is_placeholder: false,
@@ -250,7 +277,12 @@ function deviceEstimate(d, maps = null) {
       ? result.supporting_ct_channels.slice() : [],
     updated_at: (result && result.timestamp) || raw.updated_at || null,
     method: (result && result.method) || null,
+    allocation_rule: null,
     group_id: (result && result.group_id) || null,
+    level: null,
+    model_version_id: raw.model_version_id || null,
+    unavailable_reason: null,
+    evidence_refs: [],
     provisional: Boolean(result && result.provisional),
     confidence: (result && result.confidence) ?? null,
     versions: null,
@@ -406,11 +438,25 @@ function deviceEntries(devices, matrix, endpoints) {
     const cells = deviceCellsFor(matrix, id);
     const facts = deviceCellFacts(cells);
     const label = nameFor(id, row.label || id);
+    const readerLabels = facts.reader_ids.map((rid) =>
+      displayLabel('reader', rid, maps, { duplicates: counts }));
     if (estimate) {
+      const readers = Array.isArray(estimate.source_reader_ids) && estimate.source_reader_ids.length
+        ? estimate.source_reader_ids
+        : facts.reader_ids;
       entries.push({
         ...estimate,
         name: String(label),
         cell_count: facts.cell_count,
+        cell_status: facts.status,
+        mapping_status: facts.mapping_status,
+        bounds: estimate.bounds || facts.bounds || null,
+        group_id: estimate.group_id || facts.group_id || null,
+        source_reader_ids: readers,
+        reader_labels: facts.reader_ids.map((rid) =>
+          displayLabel('reader', rid, maps, { duplicates: counts })),
+        updated_at: estimate.updated_at || facts.updated_at || null,
+        timestamp: estimate.updated_at || facts.updated_at || null,
         identifiability: estimate.identifiability && estimate.identifiability !== 'unknown'
           ? estimate.identifiability
           : (facts.identifiability || estimate.identifiability),
@@ -441,6 +487,7 @@ function deviceEntries(devices, matrix, endpoints) {
         identifiability: facts.identifiability || 'unknown',
         group_id: facts.group_id,
         source_reader_ids: facts.reader_ids,
+        reader_labels: readerLabels,
         updated_at: facts.updated_at || null,
         timestamp: facts.updated_at || null,
       });
@@ -504,4 +551,4 @@ function buildLabelMaps(matrix, endpoints) {
   return { devices, readers, counts: labelCounts({ devices, readers }) };
 }
 
-export { labelCounts, shortId, buildLabelMaps };
+export { labelCounts, shortId, buildLabelMaps, plugBaseName };

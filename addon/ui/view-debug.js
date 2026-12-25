@@ -11,7 +11,7 @@
    rendered as an em dash when the engine reports it as absent (null).
    ========================================================================== */
 
-import { badge, card, clear, clock, describeError, el, emptyState, get, kv, label, notice, notify, num, rawCaptureText, render, state, statusBadge, watts } from './core.js';
+import { badge, card, clear, clock, copyWithFallback, describeError, el, emptyState, get, kv, label, notice, notify, num, rawCaptureText, render, state, statusBadge, watts } from './core.js';
 import { buildLabelMaps, displayLabel, labelCounts } from './labels.js';
 import { renderStatusBanner, statusBanner } from './reasons.js';
 
@@ -475,18 +475,13 @@ function debugSelectedEventCard(model) {
 
 async function copyDebugGroupId(groupId) {
   const text = _text(groupId, '');
-  if (!text) return;
-  const clipboard = typeof navigator !== 'undefined' && navigator ? navigator.clipboard : null;
-  if (!clipboard || typeof clipboard.writeText !== 'function') {
-    _debugNotify('Could not copy group id', 'Clipboard access is not available in this browser.', 'warn');
-    return;
-  }
-  try {
-    await clipboard.writeText(text);
-    _debugNotify('Copied group id', text, 'ok');
-  } catch (err) {
-    _debugNotify('Could not copy group id', describeError(err), 'bad');
-  }
+  if (!text) return false;
+  return copyWithFallback(text, {
+    label: 'Group id',
+    successTitle: 'Copied group id',
+    sub: text,
+    fallbackLabel: 'Group id',
+  });
 }
 
 function _debugNotify(title, sub, tone) {

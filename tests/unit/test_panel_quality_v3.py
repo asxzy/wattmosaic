@@ -69,7 +69,7 @@ def test_humanise_issue_known_codes() -> None:
     assert labels[1] == "Stale sample (last seen 30s ago)"
     assert labels[2] == "Stale sample (last seen 2h ago)"
     assert labels[3] == "No sample in the window"
-    assert labels[4] == "Phase unknown"
+    assert labels[4] == "Phase could not be determined"
     assert labels[5] == "Noise Spike"
     assert labels[6] == "plain text without a shape"
     assert codes[:5] == ["stale_sample", "stale_sample", "stale_sample", "missing_sample", "phase_unknown"]
@@ -101,15 +101,14 @@ def test_issues_card_humanises_and_keeps_raw_code_in_title(report: dict) -> None
     # Visible text uses plain language, never the raw code as the only label.
     assert "Stale sample (last seen" in off
     assert "No sample in the window" in off
-    assert "Phase unknown" in off
+    assert "Phase could not be determined" in off
     assert "stale_sample" not in off
     assert "missing_sample" not in off
     assert "phase_unknown" not in off
-    # Every label carries the raw issue string in its title attribute.
+    # P1-7: raw issue codes/strings never live in a title attribute; they
+    # stay behind the Show codes toggle (checked below).
     assert result["labels"], "issue rows should have labels"
-    assert all(item["title"] and ":" in item["title"] for item in result["labels"])
-    stale = next(item for item in result["labels"] if item["text"].startswith("Stale sample"))
-    assert "stale_sample (age=" in stale["title"]
+    assert all(not item["title"] for item in result["labels"]), result["labels"]
     # Show codes off: no <code> elements.  On: raw strings appear.
     assert result["codesOff"] == 0
     assert result["codesOn"] and "stale_sample" in result["onText"]
@@ -178,12 +177,10 @@ def test_channel_row_humanises_issues_and_respects_show_codes() -> None:
     )
     off = result["off"]
     assert "Stale sample (last seen 4 min ago)" in off
-    assert "Phase unknown" in off
+    assert "Phase could not be determined" in off
     assert "stale_sample" not in off and "phase_unknown" not in off
-    assert result["titles"] == [
-        "plug_x: stale_sample (age=237.7s)",
-        "plug_x: phase_unknown (topology phase unconfirmed)",
-    ]
+    # P1-7: no raw strings in titles; Show codes reveals them as <code>.
+    assert result["titles"] == [None, None], result["titles"]
     assert "stale_sample" in result["on"]
     assert "phase_unknown" in result["on"]
 
@@ -213,4 +210,4 @@ def test_issues_group_by_humanised_type_even_with_per_channel_ages() -> None:
     assert result["rows"] == 3, result["labels"]
     assert any(label.startswith("Stale sample (last seen 4 min ago)") for label in result["labels"]), result["labels"]
     assert any(label.startswith("No sample in the window") for label in result["labels"]), result["labels"]
-    assert any(label.startswith("Phase unknown") for label in result["labels"]), result["labels"]
+    assert any(label.startswith("Phase could not be determined") for label in result["labels"]), result["labels"]

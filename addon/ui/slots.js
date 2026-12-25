@@ -17,6 +17,7 @@ export const slots = {
   renderDiagnostics: null,
   renderMatrix: null,
   renderDebug: null,
+  renderHelp: null,
   residualDecompositionCard: null,
   mappingMatrixCard: null,
   groupRangesCard: null,

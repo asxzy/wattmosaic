@@ -15,6 +15,7 @@ import { renderQuality } from './view-quality.js';
 import { renderDiagnostics } from './view-diagnostics.js';
 import { renderMatrix } from './view-matrix.js';
 import { renderDebug } from './view-debug.js';
+import { renderHelp } from './view-help.js';
 import { matrixContext } from './matrix-model.js';
 
 /* ---------------------------------------------------------------------- *
@@ -91,6 +92,7 @@ Object.assign(slots, {
   renderDiagnostics,
   renderMatrix,
   renderDebug,
+  renderHelp,
   residualDecompositionCard,
   mappingMatrixCard,
   groupRangesCard,

@@ -47,15 +47,19 @@ def live() -> dict[str, dict]:
 # --------------------------------------------------------------------------- #
 
 
-def test_fetch_device_treats_404_on_device_and_models_as_absent(live: dict[str, dict]) -> None:
-    """A topology load with no estimate/model answers 404 on both endpoints.
+def test_fetch_device_derives_from_devices_list_without_missing_subject_gets(live: dict[str, dict]) -> None:
+    """P1-5: the detail is derived from the /devices list instead of probing
+    /devices/{id} and /models/{id} for subjects the snapshot does not carry.
 
-    ``fetchDevice`` must resolve to ``{device: null, models: null}`` instead of
-    rejecting, so no unhandled rejection reaches the console on every non-Plug
-    detail view, while a 500 and an abort still propagate.
+    The engine's /devices list is the same v3 DeviceEstimate collection that
+    /devices/{id} looks up (snapshot.device_v3 iterates devices_v3()), and
+    /models/{subject_id} answers 404 for every load with no learned model.
+    So ``fetchDevice`` reads the list, resolves the subject locally, and only
+    asks /models/{id} when the estimate publishes a model_version_id.  No
+    request may 404 for an absent device or a model-less one; /devices 500
+    still propagates, /models failures stay tolerated, and abort propagates.
     """
     _require_node()
-    # Both live 404 bodies are the engine's ``not_found`` envelope.
     assert live["mapping_404"] == live["versions_404"] == {
         "error": "not_found", "detail": "Not Found", "retryable": False,
     }
@@ -64,34 +68,67 @@ def test_fetch_device_treats_404_on_device_and_models_as_absent(live: dict[str, 
         "const notFound = { error: 'not_found', detail: 'Not Found', retryable: false };\n"
         "const calls = [];\n"
         "const respond = (status, body) => ({ ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(body) });\n"
-        "let mode = 'both404';\n"
+        "const devices = [\n"
+        "  { subject_id: 'pd_x', display_name: 'Plug', status: 'measured', point_w: 0.3, model_version_id: null },\n"
+        "  { device_id: 'legacy_y', name: 'Legacy lamp', latest_result: { power_w: 12 } },\n"
+        "];\n"
+        "let mode = 'list';\n"
         "globalThis.fetch = async (url) => {\n"
-        "  calls.push(String(url));\n"
+        "  calls.push(String(url).replace(/^.*\\/api\\/v1/, ''));\n"
         "  if (mode === 'abort') { const e = new Error('aborted'); e.name = 'AbortError'; throw e; }\n"
+        "  if (mode === 'list500') return respond(500, { error: 'boom' });\n"
         "  if (mode === 'models500' && String(url).includes('/models/')) return respond(500, { error: 'boom' });\n"
-        "  if (mode === 'dev500' && !String(url).includes('/models/')) return respond(500, { error: 'boom' });\n"
-        "  if (mode === 'plug' && !String(url).includes('/models/')) return respond(200, { subject_id: 'pd_x', status: 'measured', point_w: 0 });\n"
+        "  if (mode === 'models404' && String(url).includes('/models/')) return respond(404, notFound);\n"
+        "  if (String(url).includes('/models/')) return respond(200, { subject_id: 'pd_x', active: { version: 1, model_type: 'fixed' }, versions: [] });\n"
+        "  if (mode === 'list' || mode === 'models500' || mode === 'models404' || mode === 'has_model') {\n"
+        "    const body = mode === 'has_model'\n"
+        "      ? [{ subject_id: 'pd_x', display_name: 'Plug', status: 'measured', point_w: 0.3, model_version_id: 'mv_1' }]\n"
+        "      : devices;\n"
+        "    return respond(200, body);\n"
+        "  }\n"
         "  return respond(404, notFound);\n"
         "};\n"
         "const signal = new AbortController().signal;\n"
-        "const both = await fetchDevice('dev_auto_x', signal);\n"
-        "mode = 'plug';\n"
         "const plug = await fetchDevice('pd_x', signal);\n"
-        "mode = 'dev500';\n"
-        "let devErr = null; try { await fetchDevice('pd_x', signal); } catch (e) { devErr = e.status; }\n"
+        "const plugCalls = calls.slice(); calls.length = 0;\n"
+        "const legacy = await fetchDevice('legacy_y', signal);\n"
+        "const legacyCalls = calls.slice(); calls.length = 0;\n"
+        "const missing = await fetchDevice('dev_auto_x', signal);\n"
+        "const missingCalls = calls.slice(); calls.length = 0;\n"
+        "mode = 'list500';\n"
+        "let listErr = null; try { await fetchDevice('pd_x', signal); } catch (e) { listErr = e.status; }\n"
+        "mode = 'has_model';\n"
+        "calls.length = 0;\n"
+        "const withModel = await fetchDevice('pd_x', signal);\n"
+        "const withModelCalls = calls.slice(); calls.length = 0;\n"
         "mode = 'models500';\n"
-        "let modelsErr = null; try { const r = await fetchDevice('pd_x', signal); modelsErr = r; } catch (e) { modelsErr = 'threw:' + e.status; }\n"
+        "const models500 = await fetchDevice('pd_x', signal);\n"
+        "mode = 'models404';\n"
+        "const models404 = await fetchDevice('pd_x', signal);\n"
         "mode = 'abort';\n"
         "let abortName = null; try { await fetchDevice('pd_x', signal); } catch (e) { abortName = e.name; }\n"
-        "console.log(JSON.stringify({ both, plug, devErr, modelsErr: modelsErr && modelsErr.models, calls: calls.length, abortName }));\n"
+        "console.log(JSON.stringify({ plug, plugCalls, legacy, legacyCalls, missing, missingCalls, listErr,\n"
+        "  withModel, withModelCalls, models500Models: models500.models, models404Models: models404.models, abortName }));\n"
     )
     result = run_esm(program, shim=DOM_SHIM)
-    assert result["both"] == {"device": None, "models": None}
+    # No model_version_id: derived from the list, models never asked.
     assert result["plug"]["device"]["subject_id"] == "pd_x"
     assert result["plug"]["models"] is None
-    assert result["devErr"] == 500
-    # /models failures other than 404 stay tolerated (the detail still renders).
-    assert result["modelsErr"] is None
+    assert result["plugCalls"] == ["/devices"]
+    # A legacy list entry (device_id + name) resolves the same way.
+    assert result["legacy"]["device"]["name"] == "Legacy lamp"
+    assert result["legacy"]["models"] is None
+    assert result["legacyCalls"] == ["/devices"]
+    # A subject absent from the list: one list read, no /devices/{id} or /models/{id}.
+    assert result["missing"] == {"device": None, "models": None}
+    assert result["missingCalls"] == ["/devices"]
+    assert result["listErr"] == 500
+    # A published model_version_id is the only time /models/{id} is asked.
+    assert result["withModel"]["models"]["active"]["version"] == 1
+    assert result["withModelCalls"] == ["/devices", "/models/pd_x"]
+    # /models failures stay tolerated (the detail still renders without it).
+    assert result["models500Models"] is None
+    assert result["models404Models"] is None
     assert result["abortName"] == "AbortError"
 
 
@@ -134,6 +171,12 @@ def test_render_device_with_both_404_responses_renders_no_estimate(live: dict[st
     assert result["rejections"] == []
     assert "Device not found" not in result["text"]
     assert "No estimate yet for this device" in result["text"]
+    # P1-5: a load absent from the /devices list is never probed with
+    # /devices/{id} or /models/{id} (both 404 on the live engine).
+    assert not any(p.startswith("/devices/") and not p.endswith("/records")
+                   for p in result["requests"]), result["requests"]
+    assert not any(p.startswith("/models/") for p in result["requests"]), result["requests"]
+    assert "/devices" in result["requests"]
 
 
 # --------------------------------------------------------------------------- #
@@ -224,10 +267,15 @@ def test_devices_cards_use_matrix_facts_disambiguate_duplicates_and_hide_raw_ids
     assert east["hasRawIdLine"] is False
     assert east["href"] == f"#/device/{SOFFIT_EAST_ID}"
     assert "reason not reported" not in east["text"]
-    # Every one of the 34 cells-covered rows reports the matrix's own facts.
-    assert "insufficient evidence" in east["text"]
-    # A card with no published model still says so plainly (no model exists).
-    assert "No learned model" in east["text"]
+    # P1-6: a model-less card no longer repeats a blanket "No learned model"
+    # footer; it reports the matrix facts (identifiability, bounds, readers,
+    # mapping status, update) with a plain next step.
+    assert "No learned model" not in east["text"]
+    assert "Insufficient Evidence" in east["text"]
+    assert "0.00 W" in east["text"] and "upper bound unknown" in east["text"]
+    assert "Refoss main panel L2" in east["text"] and "Refoss main panel lights CT2" in east["text"]
+    assert "Confirmed" in east["text"]
+    assert "12/23/2026" in east["text"]
 
     nocell = result["named"]["no_cell"][0]
     assert "Master Ensuite Bathroom Toilet Pot Lights" in nocell["name"]
@@ -235,6 +283,24 @@ def test_devices_cards_use_matrix_facts_disambiguate_duplicates_and_hide_raw_ids
     assert nocell["hasRawIdLine"] is False
     assert "No matrix cell for this load yet" in nocell["text"]
     assert "reason not reported" not in nocell["text"]
+    assert "No learned model" not in nocell["text"]
+    assert "Has no estimate yet" not in nocell["text"]
+
+    # P1-6: the measured Plug reads as measured (tier, watts, bounds, mapped
+    # status, its reader and update), not "Unknown / No learned model".
+    plug = result["named"]["plug_2b1a"][0]
+    assert "Direct measured" in plug["text"]
+    assert "Measured" in plug["text"]
+    assert "No learned model" not in plug["text"]
+    assert "Confirmed" in plug["text"]
+    assert "Reader Plug" in plug["text"]
+    assert "Bounds 0.00 W" in plug["text"]
+    # A null confidence_tier used to render an "Unknown" tier badge; the
+    # measured card now shows no Unknown anywhere and wears the measured tier.
+    assert "Unknown" not in plug["text"]
+    assert "Measured" in plug["text"]
+    # a model-less unknown card carries no "No learned model" anywhere in the grid
+    assert not any("No learned model" in t for t in result["named"]["soffit_south"])
 
     # Duplicate labels carry a short-id disambiguation and no raw id line.
     south = result["named"]["soffit_south"]
@@ -437,14 +503,15 @@ def test_status_banner_does_not_blame_the_ha_connection_when_ha_is_connected(liv
     )
     out = run_esm(program, shim=EVENT_DOM_SHIM)
     connected = out["connected"]
-    assert connected["tone"] == "warn"
-    assert connected["headline"] == "Learning has 0 samples."
+    assert connected["tone"] == "info"
+    assert connected["headline"] == "Still learning."
     assert "Check the Home Assistant connection" not in connected["detail"]
-    assert connected["detail"] == "Learning is running; no sample has been offered yet."
+    assert connected["detail"] == "No readings yet. Loads appear here once readers report a sample."
     assert len(connected["links"]) <= 3
     # Only an actually disconnected engine gets the connection remedy.
     assert "Check the Home Assistant connection" in out["offline"]["detail"]
-    assert "Check the Home Assistant connection" not in out["offlineConnectedStatus"]["detail"]
+    # health.ha_connected:false wins even when /status still says connected.
+    assert "Check the Home Assistant connection" in out["offlineConnectedStatus"]["detail"]
 
 
 def test_quality_score_caption_distinguishes_snapshot_from_audit(live: dict[str, dict]) -> None:
@@ -631,7 +698,8 @@ def test_matrix_headers_humanised_and_provenance_skew_flagged(live: dict[str, di
     assert out["l1Label"] == ["Refoss main panel L1"], out
     assert out["l1Raw"] == ["refoss_main_panel_l1"], out
     assert " · " not in (out["l1Text"] or ""), out["l1Text"]
-    assert out["l1Title"] == "refoss_main_panel_l1", out["l1Title"]
+    # P1-7: the header title is the human label; raw id stays the quiet span.
+    assert out["l1Title"] == "Refoss main panel L1", out["l1Title"]
     # All 23 published cells come from older versions than the matrix header.
     assert out["skewCount"] == 1, out["skewCount"]
     skew = out["skewText"]
@@ -838,13 +906,16 @@ def test_topology_endpoint_names_are_human_and_counts_are_split_honestly(live: d
     assert "Refoss main panel L1" in l1["name"] or "refoss_main_panel_l1" in l1["name"], l1
     assert any("refoss_main_panel_l1" in s for s in l1["subs"]), l1
     assert any("sensor.server_room_refoss_main_panel_ct1_power" in s for s in l1["subs"]), l1
-    # The 10 endpoints shown directly all have a readable name, never a bare phase.
-    assert out["directChannelCount"] == 10, out["directChannelCount"]
+    # P1-12: the direct endpoint rows all have a readable name, never a bare
+    # phase.  Five stay visible on first paint; the rest are behind the
+    # disclosure (a phone row is ~120 px tall).
+    assert out["directChannelCount"] == 5, out["directChannelCount"]
     assert all(name and name not in ("l1", "l2") for name in out["directNames"]), out["directNames"]
-    # The Devices tile no longer claims 10 unplaced measurements as devices.
+    # P1-12: the Devices tile states the split in the payload's own terms.
     summary = out["summaryText"]
     assert "12 unplaced" not in summary, summary
-    assert "2 unplaced devices" in summary and "10 unplaced measurements" in summary, summary
+    assert "2 devices / 10 measurements unplaced" in summary, summary
+    assert "10 unplaced measurements" not in summary, summary
     # Both unplaced groups are still listed in the hierarchy.
     assert any("UNPLACED MEASUREMENTS" in g for g in out["groups"]), out["groups"]
     assert any("UNPLACED DEVICES" in g for g in out["groups"]), out["groups"]
@@ -896,9 +967,12 @@ def test_topology_summary_labels_unplaced_split_in_summary_card(live: dict[str, 
         "console.log(JSON.stringify({ text: out.textContent }));\n"
     )
     text = run_esm(program, shim=EVENT_DOM_SHIM)["text"]
-    assert "2 unplaced devices" in text, text
-    assert "10 unplaced measurements" in text, text
+    # P1-12: same split wording as a live dev.13 payload with zero unplaced
+    # devices; "2 unplaced devices · 10 unplaced measurements" read as two
+    # separate callouts instead of one honest statement under DEVICES 23.
+    assert "2 devices / 10 measurements unplaced" in text, text
     assert "12 unplaced" not in text, text
+    assert "10 unplaced measurements" not in text, text
     # Panels, circuits and devices still report the tree's numbers.
     assert "23" in text and "41" in text
 
@@ -1104,3 +1178,144 @@ def test_quality_channel_names_are_humanised_even_without_matrix_cache() -> None
     assert "plug_2b1a" not in out["names"][0]
     assert out["channels"] and not out["channels"][0].startswith("plug_"), out["channels"]
     assert out["channels"][0].startswith("Plug ("), out["channels"]
+
+
+
+# --------------------------------------------------------------------------- #
+# dev.13 user simulation — P0 items 1–2 (HA-down honesty, first banner copy)
+# --------------------------------------------------------------------------- #
+
+
+def _banner_call(health, status, snapshot, quality, diagnostics) -> dict:
+    _require_node()
+    program = (
+        "import { statusBanner } from './reasons.js';\n"
+        f"const m = statusBanner({lit(health)}, {lit(status)}, {lit(snapshot)}, {lit(quality)}, {lit(diagnostics)});\n"
+        "console.log(JSON.stringify(m));\n"
+    )
+    return run_esm(program, shim=EVENT_DOM_SHIM)
+
+
+_LIVE_FETCH_STUB = r"""
+const __requests = [];
+globalThis.fetch = async (url, init) => {
+  const method = (init && init.method) || 'GET';
+  const path = String(url).replace(/^.*\/api\/v1/, '');
+  __requests.push([method, path]);
+  const key = path.split('?')[0];
+  if (method === 'GET' && key in globalThis.__api) {
+    return { ok: true, status: 200, text: async () => JSON.stringify(globalThis.__api[key]) };
+  }
+  return { ok: false, status: 404, text: async () => '{"error":"not_found","detail":"Not Found","retryable":false}' };
+};
+Node.prototype.scrollIntoView = function () {};
+Node.prototype.focus = function () {};
+Node.prototype.querySelectorAll = function () { return []; };
+"""
+
+
+def test_ha_down_health_false_overrides_stale_connected_status() -> None:
+    """Defect 1: ``health.ha_connected:false`` wins over a stale ``/status``.
+
+    The App can serve a health payload that says HA is disconnected while
+    /status still carries the previous ``ha_connected:true``.  The banner must
+    state the disconnection in plain words, never blame an absent sample or
+    call the engine healthy, and must offer the Home Assistant check link.
+    """
+    health = _load("health")
+    status = _load("status")
+    down = {**health, "ha_connected": False, "status": "degraded",
+            "details": {**health.get("details", {}), "ha_state": "disconnected"}}
+    stale = _banner_call(down, status, None, None, None)
+    linked = _banner_call(down, status, None, None,
+                          {"home_assistant": {"connected": False, "state": "disconnected"}})
+    for model in (stale, linked):
+        assert model["tone"] == "warn", model
+        text = f"{model['headline']} {model['detail']}"
+        assert "not connected" in text.lower() or "disconnected" in text.lower(), text
+        assert "Learning has 0 samples" not in text
+        assert "no sample has been offered" not in text
+        links = model["links"]
+        assert len(links) <= 3
+        assert any("Home Assistant" in link["text"] for link in links), links
+        assert links[0]["href"] != "#/debug", links
+        for link in links:
+            assert link["href"].startswith("#/"), link
+
+
+def test_diagnostics_reports_live_ha_disconnection_not_cached_connected() -> None:
+    """Defect 1: Diagnostics must not show stale Connected/OK when HA is down."""
+    _require_node()
+    health = _load("health")
+    down = {**health, "ha_connected": False, "status": "degraded",
+            "details": {**health.get("details", {}), "ha_state": "disconnected"}}
+    report = _load("diagnostics")
+    report = {**report, "home_assistant": {**report.get("home_assistant", {}),
+                                           "connected": True, "state": "connected"}}
+    api = {"/diagnostics": report, "/status": _load("status"), "/health": down}
+    program = (
+        _LIVE_FETCH_STUB
+        + "import { renderDiagnostics } from './view-diagnostics.js';\n"
+        + f"globalThis.__api = {lit(api)};\n"
+        + "const root = document.createElement('div');\n"
+        + "document.body.append(root);\n"
+        + "await renderDiagnostics(root, new AbortController().signal);\n"
+        + "console.log(JSON.stringify({ text: root.textContent }));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    text = out["text"]
+    assert "Home Assistant connection" in text or "not connected" in text.lower(), text
+    assert "Learning has 0 samples" not in text, text
+    assert "HA connectedConnected" not in text, text
+    assert "Connected" not in text or "not connected" in text.lower() or "Disconnected" in text, text
+
+
+def test_first_banner_plain_copy_and_first_run_links_order() -> None:
+    """Defect 2: first banner says "Still learning." and explains 0 of N loads.
+
+    Links lead with Devices -> Data quality -> Diagnostics; Debug is never
+    first and the list is capped at three.  The "Running. 0 of N loads
+    estimated yet" branch stays reachable once some samples exist but no load
+    is valued.
+    """
+    def est(sid, point, status, ident):
+        return {"subject_id": sid, "point_w": point, "status": status, "identifiability": ident}
+    health = {"status": "ok", "details": {"topology": {"configured": True},
+                                          "learning_status": {"samples_seen": 0}}}
+    snapshot = {
+        "observed_at": "2026-12-25T01:34:00Z",
+        "device_estimates": [
+            est("a", None, "unknown", "insufficient_evidence"),
+            est("b", 0.3, "measured", "identifiable"),
+            est("c", None, "unknown", "insufficient_evidence"),
+        ],
+    }
+    model = _banner_call(health, None, snapshot, {"overall_score": 0.98}, None)
+    assert model["headline"] == "Still learning.", model
+    assert model["detail"] == "No readings yet — 0 of 3 loads estimated.", model
+    hrefs = [link["href"] for link in model["links"]]
+    assert hrefs == ["#/devices", "#/quality", "#/diagnostics"], hrefs
+
+    zero = _banner_call(health, None, {**snapshot, "device_estimates": [
+        est("a", None, "unknown", "insufficient_evidence"),
+        est("b", None, "unknown", "insufficient_evidence"),
+    ]}, {"overall_score": 0.98}, None)
+    assert zero["headline"] == "Still learning."
+    assert zero["detail"] == "No readings yet — 0 of 2 loads estimated.", zero
+    assert [link["href"] for link in zero["links"]] == ["#/devices", "#/quality", "#/diagnostics"]
+
+    # Once samples exist but no load is valued yet, the Running branch shows.
+    running = _banner_call(
+        {"status": "ok", "details": {"topology": {"configured": True},
+                                      "samples_ingested": 120,
+                                      "learning_status": {"samples_seen": 40}}},
+        {"inference": {"backend_status": {"learning_status": {"samples_seen": 40}}}},
+        {**snapshot, "device_estimates": [
+            est("a", None, "unknown", "insufficient_evidence"),
+            est("b", None, "unknown", "insufficient_evidence"),
+        ]},
+        {"overall_score": 0.95},
+        {"models": {"available": True}},
+    )
+    assert running["headline"] == "Running.", running
+    assert "0 of 2 loads estimated" in running["detail"], running

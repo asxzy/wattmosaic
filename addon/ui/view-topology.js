@@ -8,6 +8,7 @@
 import { slots } from './slots.js';
 import { STRINGS, ago, badge, card, clear, describeError, el, emptyState, frag, get, label, notice, notify, percent, post, render, sourceTone, statCard, state, statusBadge, toneFor, watts } from './core.js';
 import { suspectedChangesCard, versionHistoryCard } from './view-devices.js';
+import { shortId } from './labels.js';
 import { renderStatusBanner, statusBanner } from './reasons.js';
 
 /* --- Topology --------------------------------------------------------- */
@@ -31,7 +32,27 @@ import { renderStatusBanner, statusBanner } from './reasons.js';
 
 const TREE_PATH = '/topology/tree';
 const V3_PATH = '/topology/v3';
+const VERSIONS_PATH = '/topology/versions';
 const ENDPOINTS_PATH = '/endpoints';
+
+// A technical error detail sanitised for the closed disclosure: never a URL,
+// never a multi-line pydantic dump, bounded to one short line.
+function technicalDetail(err) {
+  const raw = err && err.detail ? String(err.detail) : (err && err.message ? String(err.message) : '');
+  const first = raw.split(/\r?\n/)[0] || '';
+  let text = first.replace(/https?:\/\/\S+/g, '').replace(/\s+/g, ' ').trim();
+  const model = /validation error for (\w+)/i.exec(raw);
+  const code = err && err.code ? String(err.code) : 'error';
+  if (/validation error/i.test(raw)) {
+    text = `${model ? model[1] : 'Payload'}: rejected by the engine's schema check (${code}).`;
+  }
+  if (!text) text = `${err && err.status ? `HTTP ${err.status} ` : ''}${code}`;
+  if (text.length > 280) text = `${text.slice(0, 277)}…`;
+  return el('details', { class: 'error-detail' }, [
+    el('summary', {}, 'Technical details'),
+    el('p', { class: 'stat-hint' }, text),
+  ]);
+}
 
 // ADR-0046: the reader currently being dragged.  Set on dragstart, cleared on
 // dragend; module-level so the drop handlers on every row can read it without
@@ -116,16 +137,22 @@ async function renderTopology(root, signal) {
     get('/status', signal).catch(() => null),
     get('/health', signal).catch(() => null),
   ]);
+  // P0 (dev.13): when /topology/v3 fails the version may still be read from
+  // /topology/versions, so the Version tile and history are real rather than
+  // a placeholder.  Only requested on the failure path.
+  const versionsResult = v3Result.ok ? null : await settle(get(VERSIONS_PATH, signal));
   if (signal.aborted) return;
 
   const tree = treeResult.ok && treeResult.data && Array.isArray(treeResult.data.roots)
     ? treeResult.data
     : null;
+  const versionsPayload = versionsResult && versionsResult.ok ? versionsResult.data : null;
   const topology = topologyModel({
     v3: v3Result.ok ? v3Result.data : null,
     endpoints: endpointsResult.ok ? endpointsResult.data : null,
     tree,
     health,
+    versions: versionsPayload,
   });
 
   clear(root);
@@ -178,7 +205,7 @@ async function renderTopology(root, signal) {
   // only when they actually carry data (P1-5): an empty version table or a
   // stack of "No suspected changes" cards just buries the hierarchy.
   if (topologyHasVersionData(topology)) {
-    const versionCard = versionHistoryCard(topology, null, null);
+    const versionCard = versionHistoryCard(topology, null, versionsPayload);
     if (versionCard) root.append(versionCard);
   }
   if (topologyHasSuspectedChanges(status)) {
@@ -198,9 +225,9 @@ async function renderTopology(root, signal) {
       topologyChannelsCard(topology, endpointsResult.ok ? null : endpointsResult.err),
       v3Result.ok
         ? v3EdgesCard(v3TopologyModel(v3Result.data, topology.reader_labels))
-        : card('Typed topology edges (v3)', [
-          el('p', { class: 'stat-hint' },
-            `GET /api/v1/topology/v3 failed (${describeError(v3Result.err)}). The hierarchy above is still usable; no edge is promoted or written in the meantime.`),
+        : card('Topology edges unavailable', [
+          el('p', {}, 'Some topology edges could not be read right now. The hierarchy, circuits and devices above are still usable; no edge is promoted or written in the meantime.'),
+          technicalDetail(v3Result.err),
         ], { id: 'topology-edges' }),
     ])
   );
@@ -312,6 +339,60 @@ function readerDisplayLabels(v3) {
   return out;
 }
 
+// Build the one reader_id -> human name map every topology card reads.
+// Precedence: the engine's readable display name (a smart plug keeps its
+// owner-given name); a name derived from the endpoint id when the declared
+// name is symbolic ("l1") or duplicated across endpoints ("lights" x3);
+// the /topology/v3 primary_display_tree label when the endpoint id is not
+// listed.  Duplicate smart-plug names get the same short-id suffix the
+// Devices cards and Quality rows use: "Plug (plug_2b1a…)".
+function _topologyReaderLabels(v3, endpoints, tree) {
+  const out = readerDisplayLabels(v3);
+  const list = Array.isArray(endpoints) ? endpoints : [];
+  const epById = new Map();
+  const candidates = [];
+  for (const ep of list) {
+    if (!ep || _absent(ep.endpoint_id)) continue;
+    const id = String(ep.endpoint_id);
+    epById.set(id, ep);
+    const declared = _edgeText(ep.display_name);
+    const phase = _edgeText((latestRevision(ep) || {}).phase);
+    const kind = _lower(ep.kind);
+    const readable = declared && !_symbolicName(declared, phase, id);
+    const base = readable ? declared : _labelFromId(id);
+    candidates.push({ id, base, readable, kind });
+  }
+  const counts = new Map();
+  for (const c of candidates) counts.set(c.base, (counts.get(c.base) || 0) + 1);
+  for (const c of candidates) {
+    if ((counts.get(c.base) || 0) > 1) {
+      // A shared smart-plug name is the owner's own name: keep it and add the
+      // short id.  A shared CT display name ("lights" x3) says nothing by
+      // itself, so the id-derived panel/circuit name leads instead.
+      out.set(c.id, c.kind === 'smart_plug' || c.kind === 'plug'
+        ? `${c.base} (${shortId(c.id)})`
+        : _labelFromId(c.id));
+    } else {
+      out.set(c.id, c.base);
+    }
+  }
+  // Tree circuits the endpoint list did not carry still get a readable name.
+  const walk = (nodes) => {
+    for (const node of Array.isArray(nodes) ? nodes : []) {
+      if (node && typeof node === 'object') {
+        const id = _edgeText(node.reader_id) || _edgeText(node.ct_id);
+        if (id && !out.has(id)) {
+          const label = _edgeText(node.label);
+          out.set(id, label && !/^l[0-9]$/i.test(label) && label !== id ? label : _labelFromId(id));
+        }
+        walk(node.children);
+      }
+    }
+  };
+  if (tree && Array.isArray(tree.roots)) walk(tree.roots);
+  return out;
+}
+
 // A symbolic phase label ("l1", "l2") or a bare id says nothing to a reader.
 const _symbolicName = (name, phase, id) => {
   const n = String(name || '').trim();
@@ -324,6 +405,19 @@ const _symbolicName = (name, phase, id) => {
 // One measurement endpoint as the channel row the cards render.  The CT role
 // is read from the declared scope and the structural CONTAINS edges; it is
 // never guessed from a name or an id.
+// "refoss_main_panel_kitchen_plug_ct1" -> "Refoss main panel kitchen plug CT1".
+// Only used when the engine's display labels (/topology/v3) are unavailable;
+// a smart plug keeps its owner-given display name.
+function _labelFromId(id) {
+  const parts = String(id || '').split('_').filter(Boolean);
+  if (!parts.length) return String(id || '');
+  return parts.map((part, index) => {
+    if (index === 0) return part.charAt(0).toUpperCase() + part.slice(1);
+    if (/[0-9]/.test(part) || part.length <= 2) return part.toUpperCase();
+    return part;
+  }).join(' ');
+}
+
 function endpointChannel(endpoint, parents, hasChildren, readerLabels = null) {
   const id = String(endpoint.endpoint_id);
   const rev = latestRevision(endpoint) || {};
@@ -331,10 +425,13 @@ function endpointChannel(endpoint, parents, hasChildren, readerLabels = null) {
   const scope = _lower(endpoint.scope);
   const phase = _edgeText(rev.phase) || 'unknown';
   const declared = _edgeText(endpoint.display_name);
-  const wanted = _symbolicName(declared, phase, id) && readerLabels && readerLabels.get
-    ? readerLabels.get(id)
-    : null;
-  const displayName = wanted || declared || (readerLabels && readerLabels.get ? readerLabels.get(id) : null) || null;
+  const map = readerLabels && typeof readerLabels.get === 'function' ? readerLabels : null;
+  const kind = _lower(endpoint.kind);
+  const readableDeclared = declared && !_symbolicName(declared, phase, id);
+  let displayName = (map && map.get(id)) || (readableDeclared ? declared : null) || null;
+  if (!displayName && kind !== 'smart_plug' && kind !== 'plug') {
+    displayName = _labelFromId(id);
+  }
   const ctType = scope === 'panel_feed' || (!parent && hasChildren.has(id))
     ? 'main'
     : parent || scope === 'circuit'
@@ -370,31 +467,47 @@ function topologyConfigured(health, endpoints) {
  * ``v3`` is GET /topology/v3, ``endpoints`` GET /endpoints, ``tree`` GET
  * /topology/tree and ``health`` GET /health; any of them may be null.
  */
-function topologyModel({ v3 = null, endpoints = null, tree = null, health = null } = {}) {
+function topologyModel({ v3 = null, endpoints = null, tree = null, health = null, versions = null } = {}) {
   const edges = v3 && Array.isArray(v3.edges) ? v3.edges : [];
+  const v3Ok = Boolean(v3 && Array.isArray(v3.edges));
   const list = endpointList(endpoints);
   const parents = containsParents(edges);
   const hasChildren = new Set(parents.values());
-  const readerLabels = readerDisplayLabels(v3);
+  const readerLabels = _topologyReaderLabels(v3, list, tree);
   const channels = (list || [])
     .filter((ep) => ep && !_absent(ep.endpoint_id))
     .map((ep) => endpointChannel(ep, parents, hasChildren, readerLabels));
   const healthTopology = (health && health.details && health.details.topology) || {};
   const stats = (tree && tree.stats) || {};
+  // Active version record from /topology/versions (failure fallback only).
+  const versionRecords = (Array.isArray(versions) ? versions : (versions && Array.isArray(versions.versions) ? versions.versions : []))
+    .filter((r) => r && typeof r === 'object');
+  const activeVersion = versionRecords.find((r) => String(r.status || '').toLowerCase() === 'active') || null;
+  const healthState = _edgeText(healthTopology.state) || _edgeText(healthTopology.status);
+  // When /topology/v3 is unavailable the health state is the engine's own
+  // published lifecycle: never downgrade a structural topology to "candidate".
+  const status = v3Ok ? topologyStatusFromEdges(edges) : (healthState || topologyStatusFromEdges(edges));
+  const healthStructural = Number.isFinite(Number(healthTopology.structural_edges))
+    ? Number(healthTopology.structural_edges) : null;
   return {
     configured: topologyConfigured(health, list),
-    status: topologyStatusFromEdges(edges),
+    status,
     version: v3 && !_absent(v3.version) ? v3.version : null,
-    version_id: (v3 && _edgeText(v3.version_id)) || _edgeText(healthTopology.version),
-    created_at: null,
+    version_id: (v3 && _edgeText(v3.version_id)) || _edgeText(healthTopology.version)
+      || (activeVersion ? _edgeText(activeVersion.version_id) : null),
+    created_at: activeVersion && activeVersion.created_at ? activeVersion.created_at : null,
     channels,
     endpoint_count: list ? list.length : (Number(healthTopology.endpoints) || 0),
     edges,
     edge_count: edges.length,
     active_edge_count: edges.filter(edgeInForce).length,
-    structural_edge_count: edges.filter(edgeStructural).length,
+    structural_edge_count: v3Ok ? edges.filter(edgeStructural).length : (healthStructural !== null ? healthStructural : 0),
     device_count: !_absent(stats.devices) ? Number(stats.devices)
       : (!_absent(healthTopology.devices) ? Number(healthTopology.devices) : null),
+    // P1-12: the number of devices Home Assistant knows (health) versus the
+    // number placed on a circuit in this topology (tree stats) and the number
+    // of measurement endpoints shown below.  Three different sets, explained.
+    ha_device_count: _absent(healthTopology.devices) ? null : Number(healthTopology.devices),
     primary_display_tree: v3 && Array.isArray(v3.primary_display_tree) ? v3.primary_display_tree : [],
     reader_labels: readerLabels,
   };
@@ -452,16 +565,35 @@ function topologySummary(topology, tree) {
   const unplacedDevices = stats ? (Number(stats.unplaced_devices) || 0) : 0;
   const unplacedCircuits = stats ? (Number(stats.unplaced_circuits) || 0) : 0;
   const unplaced = unplacedDevices + unplacedCircuits;
-  const unplacedParts = [];
-  if (unplacedDevices) {
-    unplacedParts.push(`${unplacedDevices} unplaced device${unplacedDevices === 1 ? '' : 's'}`);
-  }
-  if (unplacedCircuits) {
-    unplacedParts.push(`${unplacedCircuits} unplaced measurement${unplacedCircuits === 1 ? '' : 's'}`);
-  }
-  const unplacedHint = unplacedParts.length
-    ? `${unplacedParts.join(' · ')} — shown, never dropped`
+  // P1-12: state the split in the payload's own terms — "0 devices /
+  // 15 measurements unplaced" — so an unplaced measurement is never read as
+  // another missing device under the Devices tile.  Only claim a zero when the
+  // engine actually published tree stats.
+  const unplacedHint = stats
+    ? `${unplacedDevices} device${unplacedDevices === 1 ? '' : 's'} / ${unplacedCircuits} measurement${unplacedCircuits === 1 ? '' : 's'} unplaced${unplaced ? ' — shown, never dropped' : ''}`
     : 'each placed once';
+
+  // P1-12: one line relating the three numbers a reader sees across tabs:
+  // devices Home Assistant knows, devices placed on a circuit here, and the
+  // measurement endpoints listed below.  Tokens the payload does not carry
+  // stay absent rather than guessed.
+  const haDevices = topology.ha_device_count;
+  const endpoints = topology.endpoint_count || channels.length;
+  const placed = stats && stats.devices !== undefined ? Number(stats.devices) : null;
+  const countPairs = [];
+  if (haDevices !== null && haDevices !== undefined && !Number.isNaN(haDevices)) {
+    countPairs.push(`${haDevices} devices in Home Assistant`);
+  }
+  if (placed !== null && !Number.isNaN(placed)) {
+    countPairs.push(`${placed} placed on circuits`);
+  }
+  if (endpoints) {
+    countPairs.push(`${endpoints} measurement endpoints`);
+  }
+  const countsNote = countPairs.length
+    ? el('p', { class: 'stat-hint topo-counts-note' },
+        `${countPairs.join(' · ')} (endpoints are the CTs and smart plugs).`)
+    : null;
 
   // OD-51: a candidate topology is dynamic and authoritative for inference
   // and learning — never a gate.  Show its published confidence as status,
@@ -477,7 +609,7 @@ function topologySummary(topology, tree) {
 
   return frag([
     configured,
-    el('div', { class: 'grid cols-5', style: 'margin-bottom:16px' }, [
+    el('div', { class: 'grid cols-5 topo-stats', style: 'margin-bottom:16px' }, [
       statCard('Panels', panels, { hint: panels === '1' ? 'distribution board' : 'distribution boards' }),
       statCard('Circuits', circuits, {
         hint: `${counts.main} feed · ${counts.branch} branch · ${counts.unknown} unknown`,
@@ -487,10 +619,14 @@ function topologySummary(topology, tree) {
         tone: unplaced ? 'warn' : null,
       }),
       statCard('Status', label(topology.status), { tone: toneFor(topology.status) }),
-      statCard('Version', String(topology.version ?? '—'), {
-        hint: topology.created_at ? ago(topology.created_at) : (topology.version_id || ''),
+      statCard('Version', topology.version !== null && topology.version !== undefined
+        ? String(topology.version)
+        : String(topology.version_id || '—'), {
+        hint: topology.created_at ? ago(topology.created_at)
+          : (topology.version !== null && topology.version !== undefined ? (topology.version_id || '') : ''),
       }),
     ]),
+    countsNote,
   ]);
 }
 
@@ -722,19 +858,16 @@ function legacyRoots(topology) {
     .filter(Boolean);
 }
 
-// Default: the first panel is open to depth 2 — the panel, its group nodes
-// and the circuits inside them are visible, while every deeper branch starts
-// collapsed.  Other panels start collapsed.
+// Default: the first panel is open to depth 1 — the panel row and its direct
+// circuits are visible, while every nested panel/branch and device list starts
+// collapsed.  Other panels start collapsed.  P1-12: opening to depth 2 put all
+// 24 hierarchy rows on the first phone paint; Expand all is one tap away and
+// the filter searches the whole tree.
 function defaultOpenSet(nodes) {
   const ids = new Set();
   const first = nodes[0];
   if (!first) return ids;
-  const walk = (node, depth) => {
-    if (depth >= 2) return;
-    if ((node.children || []).length) ids.add(nodeKey(node));
-    for (const child of node.children || []) walk(child, depth + 1);
-  };
-  walk(first, 0);
+  if ((first.children || []).length) ids.add(nodeKey(first));
   return ids;
 }
 
@@ -862,6 +995,8 @@ function topologyHierarchyCard(topology, tree) {
   });
 
   // One short announcement per user action, instead of the whole tree.
+  // P1-12: the row count is visible (a quiet line above the tree) rather than
+  // clipped to a 1 px screen-reader box, where it looked like cut-off text.
   const status = el('p', { class: 'hier-status', role: 'status' });
   const announce = (text) => { status.textContent = text; };
 
@@ -878,8 +1013,8 @@ function topologyHierarchyCard(topology, tree) {
     if (String(node.kind || '') === 'circuit' && node.reader_id && readerLabels.get) {
       const human = readerLabels.get(String(node.reader_id));
       if (human) {
-        // Keep the raw reader id as the secondary line when the tree's own
-        // subtitle is missing or repeats the bare label.
+        // Keep the raw reader id as the secondary line (auditing), never as
+        // the primary label or in place of the human name.
         const rawSub = node.subtitle
           && String(node.subtitle) !== String(human)
           && String(node.subtitle) !== String(label)
@@ -1365,10 +1500,11 @@ function _channelRow(ch) {
       // the entity id stay as quiet monospace lines for auditing.
       el('div', { class: 'ch-name' }, humanName),
       showRaw ? el('div', { class: 'ch-sub' }, ch.ct_id) : null,
-      el('div', { class: 'ch-sub' }, ch.entity_id || ch.ct_id),
-      ch.parent_ct_id
-        ? el('div', { class: 'ch-sub' }, `parent: ${ch.parent_ct_id}`)
-        : null,
+      // P1-12: the entity id (and circuit parent) share one quiet secondary
+      // line so a phone row is ~70 px, not three wrapped monospace lines.
+      el('div', { class: 'ch-sub ch-ids' },
+        [ch.entity_id || (showRaw ? null : ch.ct_id), ch.parent_ct_id ? `parent: ${ch.parent_ct_id}` : null]
+          .filter(Boolean).join(' · ')),
     ]),
     el('div', { class: 'ch-tags' }, [
       badge(label(ch.ct_type), ctTone(ch.ct_type)),
@@ -1404,12 +1540,18 @@ function topologyChannelsCard(topology, err = null) {
     return (order[a.ct_type] ?? 9) - (order[b.ct_type] ?? 9) || String(a.ct_id).localeCompare(String(b.ct_id));
   });
   const empty = err
-    ? emptyState('Endpoints unavailable', `GET /api/v1/endpoints failed (${describeError(err)}).`)
+    ? card('Endpoints unavailable', [
+        el('p', {}, 'The measurement endpoints could not be read right now. Nothing was changed; try again in a moment.'),
+        technicalDetail(err),
+      ])
     : emptyState('No measurement endpoints', 'The engine has no measurement endpoints yet.');
+  // P1-12: on a phone each endpoint row is ~120 px tall, so ten direct rows
+  // push the page far past a reasonable height.  Five stay visible and the
+  // rest sit behind the disclosure (which stays >= 44 px tall to tap).
   const rows = channels.length
     ? _boundedList(
         channels,
-        10,
+        5,
         'topo-more-channels',
         (more) => `Show ${more} more endpoint${more === 1 ? '' : 's'} (${channels.length} total)`,
         _channelRow
@@ -1569,7 +1711,9 @@ function _v3EdgeRow(edge, { neutral = false, labels = null } = {}) {
     const human = labels && labels.get ? labels.get(raw) : null;
     return human && human !== raw ? human : raw;
   };
-  const linkLabel = `Matrix columns · ${nameOf(edge.parent_id)} → ${nameOf(edge.child_id)}`;
+  const parentName = nameOf(edge.parent_id);
+  const childName = nameOf(edge.child_id);
+  const linkLabel = `Matrix columns · ${parentName} → ${childName}`;
   return el('div', {
     class: 'topo-v3-edge',
     dataset: {
@@ -1582,12 +1726,12 @@ function _v3EdgeRow(edge, { neutral = false, labels = null } = {}) {
     badge(label(edge.state || edge.lifecycle), stateTone),
     edge.in_version === false ? badge('suggestion', 'info') : null,
     edge.pinned ? badge('Pinned', 'ok') : null,
-    el('span', {}, `${edge.parent_id || '—'} → ${edge.child_id || '—'}`),
+    el('span', {}, `${parentName} → ${childName}`),
     el('span', { class: 'stat-hint' }, `state ${edge.state || edge.lifecycle} · strength ${edge.strength.toFixed(1)} · conflict ${Math.round((edge.conflict_ratio || 0) * 100)}%`),
     el('a', {
       class: 'v3-provenance',
       href: `#${edge.matrix_drill}`,
-      title: `Open the matrix column for ${edge.parent_id || '—'} → ${edge.child_id || '—'}`,
+      title: `Open the matrix column for ${parentName} → ${childName}`,
     }, linkLabel),
     actionable
       ? el('span', { class: 'topo-v3-actions' }, [
@@ -1671,6 +1815,7 @@ export {
   endpointChannel,
   topologyConfigured,
   topologyModel,
+  technicalDetail,
   noConfirmedEdgesNotice,
   reviewTopologyEdges,
   CT_TONES,

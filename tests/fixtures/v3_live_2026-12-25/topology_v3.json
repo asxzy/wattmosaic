@@ -1,0 +1,1 @@
+{"error": "bad_request", "detail": "1 validation error for TopologyEdgeV3\n  Value error, a RETIRED edge must carry a valid_until [type=value_error, input_value={'edge_id': 'te-inf::refo...525, 'conflict_w': 0.0}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.14/v/value_error", "retryable": false}

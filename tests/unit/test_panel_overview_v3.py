@@ -320,6 +320,11 @@ def test_labels_maps_and_device_estimate_adapter(live: dict[str, dict]) -> None:
     assert v3["method"] == "direct_reading"
     assert v3["source"] == "direct_measured"
 
+    # P1-6: a v3 estimate carries no confidence_tier; the adapter derives the
+    # measured/inferred tier so the card never draws an "Unknown" tier badge.
+    assert v3["confidence_tier"] == "tier_3_measured"
+    assert result["v3_plain"]["confidence_tier"] == "tier_3_measured"
+
     # Without a label map, the id is the honest fallback (never "undefined").
     assert result["v3_plain"]["id"] == LIVE_DEVICE_ID
     assert result["v3_plain"]["name"] == LIVE_DEVICE_ID
@@ -470,6 +475,11 @@ def test_render_device_v3_estimate_and_missing_estimate(live: dict[str, dict]) -
     est_paths = [path for _, path in est["requests"]]
     assert f"/devices/{LIVE_DEVICE_ID}/records" in est_paths
     assert f"/matrix/rows/{LIVE_DEVICE_ID}" in est_paths
+    # P1-5: the estimate is read from the /devices list, not /devices/{id};
+    # a model-less estimate never asks /models/{id} (it 404s on the engine).
+    assert f"/devices/{LIVE_DEVICE_ID}" not in est_paths
+    assert f"/models/{LIVE_DEVICE_ID}" not in est_paths
+    assert "/devices" in est_paths
 
     missing = result["missing"]
     assert "No estimate yet for this device" in missing["text"]
@@ -478,6 +488,8 @@ def test_render_device_v3_estimate_and_missing_estimate(live: dict[str, dict]) -
     assert "Device not found" not in missing["text"]
     missing_paths = [path for _, path in missing["requests"]]
     assert f"/matrix/rows/{NO_ESTIMATE_DEVICE_ID}" in missing_paths
+    assert f"/devices/{NO_ESTIMATE_DEVICE_ID}" not in missing_paths
+    assert f"/models/{NO_ESTIMATE_DEVICE_ID}" not in missing_paths
 
 
 # --------------------------------------------------------------------------- #

@@ -14,7 +14,7 @@ import { buildLabelMaps, displayLabel } from './labels.js';
 // One raw issue string from /quality is shaped like
 //   "<channel>: <code> (<detail>)"
 // e.g. "plug_2b1a...: stale_sample (age=237.7s)".  Split it so the code can
-// stay available (title / Show codes) while the owner sees plain language.
+// stay available behind Show codes while the owner sees plain language.
 const _ISSUE_RE = /^\s*([^:\s]+):\s*([a-z0-9_]+)\s*(?:\(([^)]*)\))?\s*$/i;
 // Engine-wide issues carry no leading channel: "no_channels_available (39 requested)".
 const _ENGINE_ISSUE_RE = /^\s*([a-z0-9_]+)\s*(?:\(([^)]*)\))?\s*$/i;
@@ -47,7 +47,9 @@ function _issueLabel(parts) {
     return age ? `Stale sample (last seen ${age})` : 'Stale sample';
   }
   if (code === 'missing_sample') return 'No sample in the window';
-  if (code === 'phase_unknown') return 'Phase unknown';
+  // P1-13: plain words instead of the terse jargon code label.
+  if (code === 'phase_unknown') return 'Phase could not be determined';
+  if (code === 'sensor_unavailable') return 'Sensor unavailable';
   if (code === 'no_channels_available') return 'No channels available';
   return titleCase(code.replace(/_/g, ' '));
 }
@@ -150,6 +152,20 @@ function _humanChannelId(id) {
     .join(' ');
 }
 
+// P1-13: quality rows audit raw reader values.  A value that rounds to zero
+// at the panel's 0.01 W precision is shown as below resolution instead of a
+// misleading exact "0.00 W" beside a device card reading "0.30 W".
+function _qualityWatts(value, ch = null) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '—';
+  const resolution = Number(ch && ch.resolution_w);
+  if (Math.abs(n) < 0.005) {
+    const floor = Number.isFinite(resolution) && resolution > 0 ? resolution : 0.01;
+    return `<${floor < 0.01 ? floor : 0.01} W`;
+  }
+  return watts(n, 2);
+}
+
 function _channelLookup(maps) {
   return (id) => {
     const raw = String(id);
@@ -161,14 +177,42 @@ function _channelLookup(maps) {
   };
 }
 
-// One grouped issue row: humanised label, raw code in the title attribute, the
-// affected channels (humanised, bounded), and the representative raw string as
-// secondary <code> text when "Show codes" is on.
+// P1-8: a plain next step beside each issue type, saying who or what can
+// resolve it.  Unknown codes fall back to the generic Help hint.
+function _issueNextStep(code) {
+  const c = String(code || '').toLowerCase();
+  if (c === 'phase_unknown') {
+    return 'What to do: ask your electrician which electrical leg (phase) this circuit is on, then update Topology.';
+  }
+  if (c === 'missing_sample') {
+    return 'What to do: check readers in Topology — no sample arrived from this reader in the window.';
+  }
+  if (c === 'sensor_unavailable') {
+    return 'What to do: check the sensor is powered and connected, then open Topology to confirm the reader.';
+  }
+  if (c === 'stale_sample') {
+    return 'What to do: check the reader is online in Topology so it sends a fresh reading.';
+  }
+  if (c === 'no_channels_available') {
+    return 'What to do: check the reader is online in Topology; none of the requested channels reported a value.';
+  }
+  return 'What to do: open Help for the plain-language guide to this value.';
+}
+
+// One grouped issue row: humanised label, the affected channels (humanised,
+// bounded), and the representative raw string as secondary <code> text when
+// "Show codes" is on.  Raw codes never appear in a title attribute.
 function _issueRow(group, showCodes, nameOf) {
   const channels = Array.isArray(group.channels) ? group.channels : [];
-  const countText = group.count > 1
-    ? (channels.length > 1 ? ` · ${channels.length} channels` : ` · ${group.count} reports`)
-    : '';
+  // P1-13: one channel is named with its count too ("· 1 channel"), so a
+  // single-channel group such as Sensor unavailable never reads as if the
+  // channel name were part of the label.
+  let countText = '';
+  if (group.count > 1) {
+    countText = channels.length > 1 ? ` · ${channels.length} channels` : ` · ${group.count} reports`;
+  } else if (channels.length === 1) {
+    countText = ' · 1 channel';
+  }
   const labelText = `${group.label}${countText}`;
   const names = channels.map((id) => nameOf(id));
   const unique = [...new Set(names)];
@@ -189,10 +233,11 @@ function _issueRow(group, showCodes, nameOf) {
   return el('div', { class: 'issue' }, [
     el('span', { class: 'sev', 'aria-hidden': 'true' }),
     el('div', { class: 'txt' }, [
-      el('span', { class: 'issue-label', title: group.raw }, labelText),
+      el('span', { class: 'issue-label' }, labelText),
+      el('span', { class: 'next-step issue-next' }, _issueNextStep(group.code)),
       channelList,
       showCodes
-        ? el('code', { class: 'issue-code', title: group.raw }, group.raw)
+        ? el('code', { class: 'issue-code' }, group.raw)
         : null,
     ]),
   ]);
@@ -292,8 +337,14 @@ async function renderQuality(root, signal) {
         el('h1', {}, 'Data quality'),
         el('p', { class: 'lede' },
           'Per-channel health and the concrete problems the engine found. A low score is information, not a failure.'),
+        el('p', { class: 'stat-hint' }, [
+          'Each issue names what to do next; ',
+          el('a', { class: 'help-link', href: '#/help' }, 'Help'),
+          ' explains the terms in plain words.',
+        ]),
       ]),
       el('div', { class: 'head-actions' }, [
+        el('a', { class: 'btn btn-sm btn-ghost', href: '#/help' }, 'Help'),
         el('button', { class: 'btn', type: 'button', onclick: () => render() }, 'Re-evaluate view'),
       ]),
     ])
@@ -357,12 +408,12 @@ function qualityChannelRow(name, ch, maps = null) {
     ch.value_kwh !== null && ch.value_kwh !== undefined
       ? kWh(ch.value_kwh)
       : ch.value_w !== null && ch.value_w !== undefined
-        ? watts(ch.value_w)
+        ? _qualityWatts(ch.value_w, ch)
         : '—';
   const detail = issues.length
     ? el('div', { class: 'qc-detail' }, issues.map((text) => {
         const parts = issueParts(text);
-        return el('span', { class: 'qc-issue', title: parts.raw }, [
+        return el('span', { class: 'qc-issue' }, [
           parts.label,
           show ? el('code', { class: 'issue-code' }, parts.raw) : null,
         ]);

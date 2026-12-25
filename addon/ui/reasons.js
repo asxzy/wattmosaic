@@ -52,6 +52,29 @@ const _learning = (health, status) =>
   _obj(_obj(status)?.learning) ||
   null;
 
+// Whether Home Assistant is connected, with the most direct evidence winning.
+// ``health.ha_connected:false`` is authoritative even when a stale ``/status``
+// still says true; the diagnostics report is the next best fact, and
+// ``/status`` is only a fallback when health is silent.  Returns true, false
+// or null (unknown) so an absent field never becomes a claim.
+function haConnected(health, status, diagnostics) {
+  const h = _obj(health);
+  if (h && typeof h.ha_connected === 'boolean') {
+    const state = String(_obj(h.details)?.ha_state || '').toLowerCase();
+    if (h.ha_connected === false) return false;
+    if (state && state !== 'connected' && state !== 'running' && state !== 'ok') return false;
+    return true;
+  }
+  const hState = String(h?.ha_state || _obj(h?.details)?.ha_state || '').toLowerCase();
+  if (hState) return hState === 'connected' || hState === 'running' || hState === 'ok';
+  const diag = _obj(diagnostics);
+  const diagHa = _obj(diag?.home_assistant);
+  if (diagHa && typeof diagHa.connected === 'boolean') return diagHa.connected;
+  const st = _obj(status);
+  if (st && typeof st.ha_connected === 'boolean') return st.ha_connected;
+  return null;
+}
+
 function _modelsUnavailable(health, diagnostics) {
   const diag = _obj(diagnostics);
   if (!diag) return false;
@@ -129,6 +152,22 @@ function statusBanner(health, status, snapshot, quality, diagnostics) {
     return { tone: 'quiet', headline: '', detail: '', links: [] };
   }
 
+  // 0. Home Assistant disconnected: plain words, an explicit check link and
+  //    no guessing about samples.  ``health`` wins over a stale status truthy
+  //    (dev.13 App).  This runs before every other learning branch because
+  //    nothing can be ingested while Home Assistant is down.
+  if (haConnected(h, st, diag) === false) {
+    return {
+      tone: 'warn',
+      headline: 'Home Assistant is not connected.',
+      detail: 'WattMosaic cannot see live readings until Home Assistant reconnects. Check the Home Assistant connection, then wait for readers to report.',
+      links: [
+        { href: '#/diagnostics', text: 'Check the Home Assistant connection' },
+        ..._links('devices', 'quality'),
+      ].slice(0, 3),
+    };
+  }
+
   // 1. Topology not configured: only when the engine actually says so.
   if (topo && topo.configured === false) {
     return {
@@ -177,18 +216,19 @@ function statusBanner(health, status, snapshot, quality, diagnostics) {
   const ingestedRaw = _obj(_obj(h)?.details)?.samples_ingested;
   const ingested = ingestedRaw !== undefined && ingestedRaw !== null ? Number(ingestedRaw) : null;
   if ((samplesSeen !== null && samplesSeen === 0) || (ingested !== null && ingested === 0)) {
-    // Do not blame the Home Assistant connection when the engine itself
-    // reports it is connected (health.ha_connected / status.ha_connected).
-    // The honest detail is the engine's own "no sample offered yet" state.
-    const haConnected = _obj(h)?.ha_connected === true || _obj(st)?.ha_connected === true
-      || String(_obj(h)?.ha_state || '').toLowerCase() === 'connected';
+    // First-run banner in plain words.  The Home Assistant disconnection case
+    // already returned above, so the engine is connected (or silent) here; the
+    // counts come from the snapshot when one exists, never invented.
+    const firstCounts = _estimateCounts(snapshot);
+    const loads = firstCounts.loads;
+    const detail = loads !== null && loads > 0
+      ? `No readings yet — 0 of ${loads} loads estimated.`
+      : 'No readings yet. Loads appear here once readers report a sample.';
     return {
-      tone: 'warn',
-      headline: 'Learning has 0 samples.',
-      detail: haConnected
-        ? 'Learning is running; no sample has been offered yet.'
-        : 'Check the Home Assistant connection and wait for readers to report.',
-      links: _links('diagnostics', 'devices', 'debug'),
+      tone: 'info',
+      headline: 'Still learning.',
+      detail,
+      links: _links('devices', 'quality', 'diagnostics'),
     };
   }
 
@@ -324,9 +364,66 @@ function absentReason(kind, context) {
   return ABSENT_FALLBACK;
 }
 
+// P1-8: a plain "what to do" next step for an unknown / unavailable value,
+// derived from the engine facts.  Each branch names one concrete place in the
+// panel where the owner can act; a silent payload never invents a cause and
+// points at Help instead.  The technical term stays visible elsewhere on the
+// device/Quality card as a secondary hint.
+function absentNextStep(context) {
+  const ctx = _obj(context) || {};
+  const ident = String(ctx.identifiability || '').toLowerCase();
+  const mapping = String(ctx.mapping_status || '').toLowerCase();
+  const status = String(ctx.cell_status || '').toLowerCase();
+  const hasCells = ctx.cell_count !== undefined && ctx.cell_count !== null
+    ? Number(ctx.cell_count) > 0 : null;
+  const stale = ctx.stale === true || ctx.stale === 'true' || Boolean(ctx.stale_reason) || Boolean(ctx.stale_sample);
+  if (ident === 'non_identifiable' || ident === 'group_identifiable' || ctx.group_id) {
+    return {
+      text: 'What to do: confirm placements in Devices so the engine knows which load sits on which circuit.',
+      href: '#/devices',
+      linkText: 'Devices',
+    };
+  }
+  if (ident === 'insufficient_evidence' || String(ctx.reason || '') === 'insufficient_evidence' || String(ctx.unavailable_reason || '') === 'insufficient_evidence') {
+    return {
+      text: 'What to do: wait for learning — more readings let the engine tell this load apart.',
+      href: '#/quality',
+      linkText: 'Check Data quality',
+    };
+  }
+  if (stale) {
+    return {
+      text: 'What to do: check readers in Topology — a stale reader cannot feed an estimate.',
+      href: '#/topology',
+      linkText: 'Topology',
+    };
+  }
+  if (mapping === 'conflicted' || status === 'conflicted') {
+    return {
+      text: 'What to do: confirm placements in Devices — the mapping is conflicted between readers.',
+      href: '#/devices',
+      linkText: 'Devices',
+    };
+  }
+  if (hasCells === false) {
+    return {
+      text: 'What to do: confirm placements in Devices — a load with no mapping cell has no matched reader yet.',
+      href: '#/devices',
+      linkText: 'Devices',
+    };
+  }
+  return {
+    text: 'What to do: open Help for the plain-language guide to this value.',
+    href: '#/help',
+    linkText: 'Help',
+  };
+}
+
 export {
   statusBanner,
   renderStatusBanner,
+  haConnected,
   absentReason,
+  absentNextStep,
   ABSENT_FALLBACK,
 };

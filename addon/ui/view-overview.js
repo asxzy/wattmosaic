@@ -8,7 +8,7 @@
 import { slots } from './slots.js';
 import { SOURCE_SWATCH, ago, badge, card, duration, el, emptyState, get, kv, label, notice, num, percent, render, setConnection, setFooter, sourceTone, statCard, state, statusBadge, tierBadge, titleCase, toneFor, watts } from './core.js';
 import { cellView } from './matrix-model.js';
-import { deviceEntries, deviceEstimate, deviceLabelMap, readerLabelMap } from './labels.js';
+import { buildLabelMaps, deviceEntries, deviceEstimate, displayLabel, labelCounts } from './labels.js';
 import { absentReason, renderStatusBanner, statusBanner } from './reasons.js';
 
 /* ====================================================================== *
@@ -232,22 +232,38 @@ function _numberRow(item) {
 // payload carries physical_total and reader_totals; when that request was
 // unavailable the overview derives a payload from the snapshot and must not
 // claim it came from GET /api/v1/matrix (P0-6).
-function matrixSummaryCard(model, { fromMatrix = true } = {}) {
+function matrixSummaryCard(model, { fromMatrix = true, snapshot = null } = {}) {
   const s = model.summary || {};
+  // P0 (dev.13): the headline figures are the SAME source as Reconciliation
+  // (snapshot.reconciliation) and use the same labels.  The matrix payload's
+  // physical_total counts a measured load under ``measured_w`` while the
+  // reconciliation counts it under ``identified_w``; reading the two
+  // independently made "Identified —" sit beside "Identified 0.30 W".
+  const recon = snapshot && snapshot.reconciliation ? _reconciliation(snapshot.reconciliation, snapshot) : null;
+  let identified = s.identified_w !== null && s.identified_w !== undefined ? s.identified_w : s.measured_w;
+  let group = s.group_w;
+  let unknown = s.unknown_w;
+  let residual = s.residual_w;
+  if (recon && !recon.legacy) {
+    identified = recon.identified;
+    group = recon.group;
+    unknown = recon.unknown;
+    residual = recon.residual;
+  }
+  const unknownText = unknown === null || unknown === undefined ? UNKNOWN_NOT_KNOWN : watts(unknown);
   const foot = fromMatrix
-    ? 'From GET /api/v1/matrix. Columns are never summed across readers.'
+    ? 'From GET /api/v1/matrix, reconciled with the snapshot. Columns are never summed across readers.'
     : 'Derived from the snapshot; GET /api/v1/matrix was not available. Columns are never summed across readers.';
   return card('Matrix summary', [
     kv([
-      ['Measured', watts(s.measured_w)],
-      ['Identified', watts(s.identified_w)],
-      ['Group', watts(s.group_w)],
-      ['Unknown', watts(s.unknown_w)],
-      ['Residual', watts(s.residual_w)],
+      ['Identified', watts(identified)],
+      ['Group', watts(group)],
+      ['Unknown loads', unknownText],
+      ['Measured residual', watts(residual)],
       ['Mapping version', s.mapping_version_id || '—'],
     ]),
     el('div', { class: 'stat-hint', style: 'margin-top:10px' },
-      'Each number carries its own status and provenance in the cell drill-down.'),
+      'Same figures as Reconciliation. Each number carries its own status and provenance in the cell drill-down.'),
   ], { foot });
 }
 
@@ -385,10 +401,7 @@ async function renderOverview(root, signal) {
   state.lastDevices = devices;
   state.lastMatrix = matrix;
   state.lastEndpoints = null;
-  const maps = {
-    devices: deviceLabelMap(matrix, null),
-    readers: readerLabelMap(matrix, null),
-  };
+  const maps = buildLabelMaps(matrix, null);
   setConnection(health);
   setFooter(health);
   root.append(overviewHeader());
@@ -421,6 +434,8 @@ async function renderOverview(root, signal) {
   const banner = renderStatusBanner(statusBanner(health, status, snapshot, null, null));
   if (banner) root.append(banner);
 
+  const firstRun = overviewFirstRunState(health, status, recon, snapshot);
+  if (firstRun) root.append(firstRun);
   root.append(overviewStats(health, status, recon, snapshot));
   root.append(overviewHero(recon, health, snapshot));
 
@@ -446,7 +461,7 @@ async function renderOverview(root, signal) {
     ));
   } else {
     const fromMatrix = Boolean(matrix && Array.isArray(matrix.cells));
-    root.append(matrixSummaryCard(model, { fromMatrix }));
+    root.append(matrixSummaryCard(model, { fromMatrix, snapshot }));
     root.append(_numberCard(
       'Group estimates',
       model.groups,
@@ -488,8 +503,53 @@ async function renderOverview(root, signal) {
 // available in the link target and title.
 function displayReader(id, maps) {
   if (_absent(id)) return '—';
-  const labelText = maps && maps.readers ? maps.readers.get(String(id)) : null;
-  return labelText || String(id);
+  const raw = String(id);
+  if (!maps || !maps.readers) return raw;
+  const counts = maps.counts || labelCounts(maps);
+  return displayLabel('reader', raw, maps, { duplicates: counts });
+}
+
+// Plain whole-home state for the first run (dev.13): "Still learning — 1 of
+// 34 devices measured yet", and one sentence explaining why Snapshot quality
+// can read 98% while Accounted for reads 0%: the snapshot score is reader
+// freshness/reading quality, not the share of power explained.
+function overviewFirstRunState(health, status, recon, snapshot) {
+  const snap = snapshot || {};
+  const r = _reconciliation(recon, snap);
+  const topo = (health && health.details && health.details.topology) || {};
+  const estimates = Array.isArray(snap.device_estimates) ? snap.device_estimates : null;
+  const deviceTotal = Number.isFinite(Number(topo.devices)) && Number(topo.devices) > 0
+    ? Number(topo.devices)
+    : (estimates ? estimates.length : null);
+  if (!deviceTotal) return null;
+  const measured = estimates
+    ? estimates.filter((e) => {
+        if (!e || e.point_w === null || e.point_w === undefined) return false;
+        const ident = String(e.identifiability || '').toLowerCase();
+        if (ident === 'non_identifiable' || ident === 'group_identifiable' || ident === 'insufficient_evidence') return false;
+        return String(e.status || '').toLowerCase() !== 'unknown' && Number.isFinite(Number(e.point_w));
+      }).length
+    : 0;
+  const main = r.main;
+  const accounted = r.accounted;
+  // Only the first-run state: fewer than half the measured mains explained.
+  if (!(accounted === null || accounted === undefined || accounted < 0.5)) return null;
+  const quality = _snapshotQuality(snap);
+  const qualityText = quality.score !== null ? `Snapshot quality ${percent(quality.score, 0)} is how fresh and clean the reader readings are — not how much power is explained.` : '';
+  const parts = [
+    `Still learning — ${measured} of ${deviceTotal} device${deviceTotal === 1 ? '' : 's'} measured yet.`,
+  ];
+  if (r.identified !== null || r.group !== null) {
+    const explained = (Number(r.identified) || 0) + (Number(r.group) || 0);
+    if (main !== null && main > 0) {
+      parts.push(`Accounted for says ${accounted === null ? '—' : percent(accounted, 0)} because only ${watts(explained)} of ${watts(main)} is attributed to a device.`);
+    }
+  }
+  if (qualityText) parts.push(qualityText);
+  parts.push(status && status.learning && status.learning.active
+    ? 'Nothing to do — results appear here as readers report and the engine learns.'
+    : 'Results appear here as readers report.');
+  return notice('Still learning', parts.join(' '), 'info');
 }
 
 function overviewHeader() {
@@ -630,18 +690,22 @@ function overviewStats(health, status, recon, snapshot = null) {
     : _unknownText(r.unknown !== null ? r.unknown : r.residual);
   const unknownUnit = unknownAbsent ? null : 'W';
   const qualityHint = qualityScore === null || qualityScore === undefined
-    ? 'No snapshot score yet — the channel audit is under Data quality'
+    ? 'No snapshot score yet — reader freshness, not explained power; the channel audit is under Data quality'
     : (quality.timestamp
-        ? `Snapshot ${ago(quality.timestamp)} — the channel audit is under Data quality`
-        : 'Latest snapshot score — the channel audit is under Data quality');
+        ? `Snapshot ${ago(quality.timestamp)} — reader freshness, not explained power; the channel audit is under Data quality`
+        : 'Latest snapshot score — reader freshness, not explained power; the channel audit is under Data quality');
   return el('div', { class: 'grid cols-5', style: 'margin-bottom:16px' }, [
     statCard('Main power', r.main === null ? '—' : num(r.main, 0), {
       unit: r.main === null ? null : 'W',
       hint: 'Sum of confirmed main CTs',
       tone: 'accent',
     }),
-    statCard('Accounted for', r.accounted === null ? '—' : percent(r.accounted, 0), {
-      hint: 'Attributed to a device',
+    statCard('Accounted for', r.accounted === null ? '—' : (r.accounted > 0 && r.accounted < 0.005 ? '<1%' : percent(r.accounted, 0)), {
+      hint: r.accounted === null
+        ? 'Attributed to a device'
+        : (r.accounted < 0.005 && !r.legacy
+            ? 'Under 0.5% of main power is attributed to a device yet'
+            : 'Attributed to a device'),
       tone: r.accounted === null ? null : r.accounted >= 0.8 ? 'ok' : r.accounted >= 0.4 ? 'warn' : null,
     }),
     statCard('Unknown residual', unknownValue, {
@@ -877,10 +941,7 @@ function systemCard(health, status, snapshot = null) {
 
 function overviewDevices(devices, snapshot, matrix = null, maps = null) {
   const list = Array.isArray(devices) ? devices : [];
-  const labelMaps = maps || {
-    devices: deviceLabelMap(matrix, null),
-    readers: readerLabelMap(matrix, null),
-  };
+  const labelMaps = maps || buildLabelMaps(matrix, null);
   const entries = deviceEntries(list, matrix, null).map((e) => ({ ...e, name: e.name || displayName(e, labelMaps) }));
   const withPower = entries
     .filter((e) => e.has_estimate && e.has_power)
@@ -954,6 +1015,7 @@ export {
   fetchOverviewV3,
   renderOverview,
   overviewHeader,
+  overviewFirstRunState,
   overviewStats,
   overviewHero,
   phasePill,

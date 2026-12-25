@@ -305,8 +305,9 @@ def test_edges_card_renders_suggestions_with_in_version_flag() -> None:
     result = _render(api)
     text = result["text"]
     assert "Typed topology edges (v3)" in text
-    assert "ct_feed → ct_sub" in text
-    assert "ct_feed → ct_oven" in text
+    # P1-7: endpoint display names lead; raw ids stay only in the drill href.
+    assert "Main feed → Sub panel" in text
+    assert "Main feed → Oven" in text
     assert "Pin" in text and "Reject" in text  # the provisional suggestion
     _assert_only_3_0_reads(result["requests"])
 
@@ -455,18 +456,32 @@ def test_hierarchy_shows_devices_and_move_controls() -> None:
     )
     result = run_esm(program, shim=EVENT_DOM_SHIM + _FETCH_STUB)
     text = result["text"]
+    # P1-12: the first panel opens only to its direct circuits (depth 1); the
+    # nested Oven circuit and its devices are behind one tap on the Oven row's
+    # toggle.  Expand Oven, then the devices appear and are not draggable.
+    assert "Oven fixture" not in text and "Lamp" not in text
+    assert "Main feed" in text and "Oven" in text
+    assert "2 devices" in text
+    expand_program = program.replace(
+        "const rows = [];",
+        "const oven = [...root.children].length >= 0 ? (() => { const find = (n) => { for (const c of n.children || []) { if (String(c.className || '').includes('hier-toggle') && String(c.attrs['aria-label'] || '').includes('Oven')) return c; const hit = find(c); if (hit) return hit; } return null; }; return find(root); })() : null;\n"
+        "if (oven) oven.fire('click', { target: oven, currentTarget: oven });\n"
+        "const rows = [];",
+    )
+    expanded = run_esm(expand_program, shim=EVENT_DOM_SHIM + _FETCH_STUB)
+    text = expanded["text"]
     assert "Oven fixture" in text and "Lamp" in text
     assert "2 devices" in text
-    rows = result["rows"]
+    rows = expanded["rows"]
     circuits = [r for r in rows if r["kind"] == "circuit"]
     devices = [r for r in rows if r["kind"] == "device"]
     assert circuits and devices
     assert all(r["draggable"] == "true" and r["reader"] for r in circuits)
     assert all(r["draggable"] is None for r in devices)
     # Drag-and-drop is the only way to move a circuit: no Move… button.
-    assert result["moves"] == []
+    assert expanded["moves"] == []
     assert "Move…" not in text
-    assert result["dropzone"] is True
+    assert expanded["dropzone"] is True
     assert result["dragHint"] is True
     # The engine tree carries no CT role: no "Unknown" badge on every row.
     assert all("Unknown" not in r["text"] for r in circuits)
@@ -568,7 +583,7 @@ def test_edges_card_offers_pin_and_reject_only_on_click() -> None:
     assert "Typed topology edges (v3)" in text
     assert "Pin" in text and "Reject" in text
     assert "Pinned" in text
-    assert "ct_feed → ct_sub" in text
+    assert "Main feed → Sub panel" in text
     assert "Review topology edges" in text  # head action: navigation, not a write
     _assert_only_3_0_reads(result["requests"])
 
@@ -737,7 +752,8 @@ def test_conflicted_edges_collapse_under_a_neutral_show_summary() -> None:
     # Neutral styling: conflicted rows use the mute tone, never warn/bad.
     assert set(out["conflictBadgeTones"]) <= {"mute", "info"}, out["conflictBadgeTones"]
     text = out["text"]
-    assert "ct_feed → ct_sub" in text and "ct_sub → ct_oven" in text
+    # P1-7: endpoint display names lead; raw ids stay only in the drill href.
+    assert "Main feed → Sub panel" in text and "Sub panel → Oven" in text
 
 
 def test_no_conflict_block_when_no_conflicted_edges() -> None:

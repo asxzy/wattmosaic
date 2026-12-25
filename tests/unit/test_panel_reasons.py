@@ -136,9 +136,10 @@ def test_zero_samples_banner() -> None:
         None,
         None,
     )
-    assert model["tone"] == "warn"
-    assert model["headline"] == "Learning has 0 samples."
-    assert model["detail"] == "Check the Home Assistant connection and wait for readers to report."
+    assert model["tone"] == "info"
+    assert model["headline"] == "Still learning."
+    assert model["detail"] == "No readings yet. Loads appear here once readers report a sample."
+    assert [link["href"] for link in model["links"]] == ["#/devices", "#/quality", "#/diagnostics"]
     _assert_links(model["links"])
 
     # ``samples_ingested`` 0 is equally honest when learning_status is absent.
@@ -149,7 +150,7 @@ def test_zero_samples_banner() -> None:
         None,
         None,
     )
-    assert by_ingested["headline"] == "Learning has 0 samples."
+    assert by_ingested["headline"] == "Still learning."
 
 
 def test_models_unavailable_banner_never_leaks_raw_reason() -> None:
@@ -294,16 +295,18 @@ def test_real_live_payload_states_and_link_caps() -> None:
     diagnostics = _live("diagnostics")
 
     overview = _banner(health, status, snapshot, None, None)
-    assert overview["tone"] == "warn"
-    assert overview["headline"] == "Learning has 0 samples."
+    assert overview["tone"] == "info"
+    assert overview["headline"] == "Still learning."
+    assert overview["detail"] == "No readings yet — 0 of 1 loads estimated."
+    assert [link["href"] for link in overview["links"]] == ["#/devices", "#/quality", "#/diagnostics"]
     _assert_links(overview["links"])
 
     topology = _banner(health, status, None, None, None)
-    assert topology["headline"] == "Learning has 0 samples."
+    assert topology["headline"] == "Still learning."
     _assert_links(topology["links"])
 
     matrix = _banner(None, status, snapshot, None, None)
-    assert matrix["headline"] == "Learning has 0 samples."
+    assert matrix["headline"] == "Still learning."
     _assert_links(matrix["links"])
 
     quality_view = _banner(None, None, None, quality, None)
@@ -311,7 +314,7 @@ def test_real_live_payload_states_and_link_caps() -> None:
     _assert_links(quality_view["links"])
 
     diagnostics_view = _banner(None, status, None, None, diagnostics)
-    assert diagnostics_view["headline"] == "Learning has 0 samples."
+    assert diagnostics_view["headline"] == "Still learning."
     _assert_links(diagnostics_view["links"])
 
     # The live status quality block is the low-quality fact without health.
@@ -434,7 +437,7 @@ def test_matrix_places_banner_after_page_head_and_keeps_matrix_first() -> None:
     assert out["firstText"].startswith("Matrix")
     assert out["bannerIdx"] == 1
     assert out["bannerText"] is not None
-    assert "Learning has 0 samples." in out["bannerText"]
+    assert "Still learning." in out["bannerText"]
 
 
 def test_quality_and_diagnostics_place_the_banner_under_the_page_head() -> None:
@@ -514,7 +517,7 @@ def test_topology_places_banner_under_page_head_with_live_status() -> None:
     assert out["headText"].startswith("Topology")
     assert out["bannerIdx"] >= 1
     assert out["bannerText"] is not None
-    assert "Learning has 0 samples." in out["bannerText"]
+    assert "Still learning." in out["bannerText"]
 
 
 # --------------------------------------------------------------------------- #

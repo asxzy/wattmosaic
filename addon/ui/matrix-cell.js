@@ -8,7 +8,7 @@
 import { badge, card, clock, el, emptyState, get, kv, label, num, state, statusBadge, watts } from './core.js';
 import { CATEGORIES, cellView, headerRows, mappingSummary, matrixConfidence, matrixContext } from './matrix-model.js';
 import { absentReason } from './reasons.js';
-import { displayLabel, labelCounts } from './labels.js';
+import { displayLabel, labelCounts, shortId } from './labels.js';
 
 function matrixTraceCard(trace, mapping) {
   const dbg = state.matrix;
@@ -39,6 +39,32 @@ function matrixTraceCard(trace, mapping) {
 // when none of its cells or its own label match.
 function matrixApplyFilter() {
   const query = String(state.matrix.filter || '').trim().toLowerCase();
+  // P1-10: the user-facing v3 grid filters too.  A structured token uses the
+  // data-driven applyFilters path in the view; here plain words hide whichever
+  // load/summary rows do not mention the query in a label, id or cell.
+  const grid = document.querySelector('table.matrix-grid');
+  if (grid) {
+    const gridRows = [...grid.querySelectorAll('tbody tr')];
+    const loadRows = gridRows.filter((row) => row.dataset && row.dataset.rowKind !== 'total');
+    const matches = (row) => {
+      if (!query) return true;
+      const words = query.split(/\s+/).filter((w) => w && !/^[a-z_]+:/i.test(w));
+      if (!words.length) return true;
+      const text = `${row.textContent || ''} ${(row.dataset && row.dataset.rowId) || ''}`.toLowerCase();
+      return words.every((word) => text.includes(word));
+    };
+    gridRows.forEach((row) => { row.hidden = !matches(row); });
+    const counter = document.getElementById('matrix-filter-count');
+    if (counter) {
+      const shown = gridRows.filter((row) => !row.hidden
+        && row.dataset && (row.dataset.rowKind === 'device' || row.dataset.rowKind === 'group'
+          || row.dataset.rowKind === 'component' || row.dataset.rowKind === 'unknown_profile')).length;
+      counter.textContent = query
+        ? `${shown} of ${loadRows.length} rows match “${state.matrix.filter}”`
+        : `${loadRows.length} loads shown`;
+    }
+    return;
+  }
   const table = document.querySelector('table.matrix-pivot');
   if (!table) return;
   const bodyRows = [...table.querySelectorAll('tbody tr')];
@@ -428,8 +454,14 @@ function matrixHeaderRowEls(columns, lead, onReaderClick) {
           title: String((a && (a.kind || a.label)) || 'secondary relation'),
         }, String((a && a.label) || (a && a.kind) || '')));
       // HB §19.1: a leaf shows its readable name and, when different, its id.
+      // Two smart-plug leaves publish the owner's name plus the device hex
+      // ("Plug 2b1a…"); the header reads like the Devices cards instead:
+      // "Plug (plug_2b1a…)" with the full raw id only in the quiet span.
       const isReader = cell.kind === 'reader' && cell.readerId;
-      const showId = isReader && cell.readerId !== cell.label;
+      const humanLabel = isReader && /^Plug [0-9a-f]{8,}$/i.test(String(cell.label || ''))
+        ? `Plug (${shortId(cell.readerId)})`
+        : cell.label;
+      const showId = isReader && cell.readerId !== humanLabel;
       const clickable = Boolean(isReader && clickableReader);
       const props = {
         class: `matrix-hdr-${row.level.toLowerCase()}${cell.synthetic ? ' matrix-hdr-span' : ''}${clickable ? ' matrix-hdr-clickable' : ''}`,
@@ -441,7 +473,8 @@ function matrixHeaderRowEls(columns, lead, onReaderClick) {
           nodeId: cell.nodeId,
           reader: cell.readerId || '',
         },
-        title: isReader ? String(cell.readerId) : cell.label,
+        // A human title only; the raw id stays the quiet secondary span.
+        title: String(humanLabel),
       };
       if (clickable) {
         props.onclick = () => onReaderClick(String(cell.readerId));
@@ -454,7 +487,7 @@ function matrixHeaderRowEls(columns, lead, onReaderClick) {
         // The readable label is the visible header; the raw id is a separate,
         // secondary line (never a "LABEL · RAW_ID" run-on and never uppercase;
         // in-page matching and AT-12 still find the id here).
-        el('span', { class: 'matrix-hdr-label' }, cell.synthetic ? '' : cell.label),
+        el('span', { class: 'matrix-hdr-label' }, cell.synthetic ? '' : humanLabel),
         showId ? el('span', { class: 'matrix-hdr-raw' }, cell.readerId) : null,
         ...chips,
       ]);

@@ -5,9 +5,9 @@
    under /api/hassio_ingress/<token>/.  No build step, no network beyond origin.
    ========================================================================== */
 
-import { ago, api, badge, card, clear, describeError, duration, el, get, kv, label, notice, notify, num, percent, post, rawCaptureText, render, state, statusBadge, titleCase } from './core.js';
+import { ago, api, badge, card, clear, copyWithFallback, describeError, duration, el, get, kv, label, notice, notify, num, percent, post, rawCaptureText, render, state, statusBadge, titleCase } from './core.js';
 import { eventEvidenceCard, suspectedChangesCard } from './view-devices.js';
-import { renderStatusBanner, statusBanner } from './reasons.js';
+import { haConnected, renderStatusBanner, statusBanner } from './reasons.js';
 
 /* --- Diagnostics ------------------------------------------------------ */
 
@@ -20,9 +20,10 @@ async function renderDiagnostics(root, signal) {
   // gets the full diagnostics view.  Contract 3.0 removed the legacy
   // isolation-verdict route with no replacement, so the event-evidence card
   // reads the diagnostics event log only.
-  const [report, status] = await Promise.all([
+  const [report, status, health] = await Promise.all([
     get('/diagnostics', signal),
     get('/status', signal).catch(() => null),
+    get('/health', signal).catch(() => null),
   ]);
   if (signal.aborted) return;
 
@@ -40,37 +41,46 @@ async function renderDiagnostics(root, signal) {
     ])
   );
 
-  const banner = renderStatusBanner(statusBanner(null, status, null, null, report));
+  const banner = renderStatusBanner(statusBanner(health, status, null, null, report));
   if (banner) root.append(banner);
 
-  const health = report.engine_health || {};
+  const engineHealth = report.engine_health || {};
   const db = report.database || {};
-  const ha = report.home_assistant || {};
+  const cachedHa = report.home_assistant || {};
   const runtime = report.runtime || {};
   const models = report.models || {};
+  // The diagnostics support bundle is generated on demand and can carry a
+  // cached ``home_assistant.connected:true`` while /health already reports the
+  // live disconnection (dev.13 App).  ``haConnected`` gives live health/status
+  // precedence over the cached bundle so the badge never contradicts the banner.
+  const liveConnected = haConnected(health, status, report);
+  const haConnectedNow = liveConnected === null ? Boolean(cachedHa.connected) : liveConnected;
+  const haStateNow = liveConnected === false
+    ? (String((status && status.ha_connected === false ? cachedHa.state : null) || 'disconnected'))
+    : cachedHa.state;
 
   root.append(
     el('div', { class: 'grid cols-2', style: 'margin-bottom:16px' }, [
       card('Engine', [
         kv([
-          ['Status', statusBadge(health.status)],
-          ['Version', health.engine_version || '—'],
-          ['Contract', health.contract_version || report.contract_version || '—'],
-          ['Uptime', duration(health.uptime_seconds)],
-          ['Learning', health.learning_active ? badge('Active', 'ok', { dot: true }) : badge('Paused', 'mute', { dot: true })],
-          ['Last inference', ago(health.inference_last_run_at)],
+          ['Status', statusBadge(engineHealth.status)],
+          ['Version', engineHealth.engine_version || '—'],
+          ['Contract', (health && health.contract_version) || report.contract_version || '—'],
+          ['Uptime', duration(engineHealth.uptime_seconds)],
+          ['Learning', engineHealth.learning_active ? badge('Active', 'ok', { dot: true }) : badge('Paused', 'mute', { dot: true })],
+          ['Last inference', ago(engineHealth.inference_last_run_at)],
           ['Last successful cycle', ago(report.last_successful_processing_at)],
-          ['Raw CT capture', rawCaptureText(health.raw_capture)],
+          ['Raw CT capture', rawCaptureText(engineHealth.raw_capture)],
           ['Generated', ago(report.generated_at)],
           ['Report OK', report.ok ? badge('Yes', 'ok') : badge('No', 'bad')],
         ]),
       ]),
       card('Home Assistant and storage', [
         kv([
-          ['HA connected', ha.connected ? badge('Connected', 'ok', { dot: true }) : badge('Disconnected', 'warn', { dot: true })],
-          ['HA state', label(ha.state)],
-          ['Last event', ago(ha.last_event_at)],
-          ['Reconnect attempt', String(ha.reconnect_attempt ?? '—')],
+          ['HA connected', haConnectedNow ? badge('Connected', 'ok', { dot: true }) : badge('Disconnected', 'warn', { dot: true })],
+          ['HA state', label(haStateNow)],
+          ['Last event', ago(cachedHa.last_event_at)],
+          ['Reconnect attempt', String(cachedHa.reconnect_attempt ?? '—')],
           ['Database', !db.available
             ? badge('Not configured', 'mute')
             : db.healthy === true
@@ -374,12 +384,10 @@ async function downloadDiagnostics(report) {
 }
 
 async function copyDiagnostics(report) {
-  try {
-    await navigator.clipboard.writeText(JSON.stringify(report, null, 2));
-    notify('Diagnostics copied', 'The redacted bundle is on the clipboard.');
-  } catch (err) {
-    notify('Copy failed', describeError(err), 'bad');
-  }
+  return copyWithFallback(JSON.stringify(report, null, 2), {
+    label: 'Diagnostics',
+    sub: 'The redacted bundle is on the clipboard.',
+  });
 }
 
 export {

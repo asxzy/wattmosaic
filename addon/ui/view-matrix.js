@@ -18,6 +18,7 @@ import { applyFilters, cellView, cellProvenanceSkew, leafReaders, matrixObserveV
 import { matrixApplyFilter, matrixCellsCard, matrixCompactCell, matrixHeaderRowEls, matrixHeaderTable, matrixLegend, matrixPivotCard, matrixTraceCard } from './matrix-cell.js';
 import { matrixDrillDrawer, matrixIdentifiabilityCard, matrixReaderDrill, matrixRowDrill, matrixSourceLedgerCard } from './matrix-drill.js';
 import { renderStatusBanner, statusBanner } from './reasons.js';
+import { shortId } from './labels.js';
 
 // The compact default hides the debug trace, raw ids, source ledger and
 // identifiability cards.  They move behind the "Diagnostic" toggle (DEC-29).
@@ -151,6 +152,66 @@ const _KIND_TAG = {
 // Render the v3 matrix grid: one <thead> holding the L0–L4 levels plus the
 // frozen identity and "Now" columns, then the row tree (rooms → devices →
 // components; groups collapsed), the per-reader total rows and the legend.
+// P1-10: plain-word filtering for the v3 grid.  Structured tokens (panel:,
+// status:, reader: …) go through matrix-model applyFilters; plain words narrow
+// the visible row tree by human label, raw id, or a reader label on the row's
+// cells, so "#/matrix?filter=Plug" lands on Matrix already filtered.
+function _hasStructuredToken(text) {
+  return String(text || '').split(/\s+/).some((token) => /^[a-z_]+:/i.test(token));
+}
+
+function _plainQueryText(text) {
+  return String(text || '')
+    .split(/\s+/)
+    .filter((token) => token && !/^[a-z_]+:/i.test(token))
+    .map((token) => token.toLowerCase());
+}
+
+function _filterV3RowsByText(payload, words, readerName) {
+  if (!words.length) return payload;
+  const data = payload || {};
+  const rows = Array.isArray(data.rows) ? data.rows : [];
+  const cells = Array.isArray(data.cells) ? data.cells : [];
+  const readerById = readerName || new Map();
+  const rowHits = new Map();
+  const rowText = (id) => String(rowHits.get(id) || '').toLowerCase();
+  cells.forEach((cell) => {
+    if (!cell) return;
+    const rowId = String(cell.row_id || '');
+    if (!rowId) return;
+    const reader = String(readerById.get(String(cell.reader_id || '')) || cell.reader_id || '');
+    rowHits.set(rowId, `${rowHits.get(rowId) || ''} ${reader} ${cell.reader_id || ''} ${cell.row_kind || ''}`);
+  });
+  const matches = (node) => {
+    const label = String(node.label || '').toLowerCase();
+    const id = String(node.rowId || node.row_id || '').toLowerCase();
+    const text = `${label} ${id} ${rowText(node.rowId || node.row_id)}`;
+    return words.every((word) => text.includes(word));
+  };
+  const filterTree = (nodes) => {
+    const out = [];
+    (Array.isArray(nodes) ? nodes : []).forEach((node) => {
+      if (!node) return;
+      const children = filterTree(node.children || []);
+      if (matches(node)) {
+        // A matching room keeps its children; a matching load row stays.
+        out.push({ ...node, children });
+      } else if (children.length) {
+        out.push({ ...node, children });
+      }
+    });
+    return out;
+  };
+  return { ...data, rows: filterTree(rows) };
+}
+
+function _headerLeafLabel(leaf) {
+  const label = String(leaf && leaf.label || '');
+  const id = leaf && leaf.readerId ? String(leaf.readerId) : '';
+  if (id && /^Plug [0-9a-f]{8,}$/i.test(label)) return `Plug (${shortId(id)})`;
+  return label;
+}
+
 function matrixGridCard(payload, onDrill, context, onRow) {
   const data = payload || {};
   const ctx = {
@@ -164,9 +225,28 @@ function matrixGridCard(payload, onDrill, context, onRow) {
   const columns = Array.isArray(data.columns) ? data.columns : [];
   const tree = rowTree(data.rows);
   const cells = Array.isArray(data.cells) ? data.cells : [];
-  const leaves = leafReaders(columns);
+  const leaves = leafReaders(columns).map((leaf) => ({ ...leaf, label: _headerLeafLabel(leaf) }));
   const totals = (data.reader_totals && typeof data.reader_totals === 'object') ? data.reader_totals : {};
   const stale = _staleReaders(data);
+
+  // Duplicate load names (three "Plug", two "Soffit South") are disambiguated
+  // with the same short-id suffix the Devices cards use, so two rows never
+  // read the same.  The raw id is never a visible label or a title.
+  const rowLabelCounts = new Map();
+  const countRows = (nodes) => {
+    for (const node of Array.isArray(nodes) ? nodes : []) {
+      if (!node || !node.rowId || node.kind === 'room') continue;
+      const key = String(node.label || node.rowId);
+      rowLabelCounts.set(key, (rowLabelCounts.get(key) || 0) + 1);
+      countRows(node.children);
+    }
+  };
+  countRows(tree);
+  const rowLabelFor = (node) => {
+    const base = String(node.label || node.rowId || '');
+    if ((rowLabelCounts.get(base) || 0) > 1 && node.rowId) return `${base} (${shortId(node.rowId)})`;
+    return base;
+  };
 
   const byPair = new Map();
   cells.forEach((cell) => {
@@ -196,11 +276,11 @@ function matrixGridCard(payload, onDrill, context, onRow) {
   });
   ctx.nowById.forEach((_, id) => addExtra(id, 'device'));
 
-  // Column widths are fixed so 41 readers never stretch the table to the
-  // 17k px the free-form headers used to produce; the grid scrolls inside its
-  // wrapper with the identity column pinned (matrix.css).
-  const WIDTHS = { identity: 216, now: 88, reader: 128 };
-  const tableWidth = WIDTHS.identity + WIDTHS.now + leaves.length * WIDTHS.reader;
+  // Column widths are fixed (matrix.css custom properties) so 41 readers
+  // never stretch the table to the 17k px the free-form headers used to
+  // produce; the grid scrolls inside its wrapper with the identity column
+  // pinned.  The reader count feeds the table width via --matrix-readers, so
+  // the narrow-screen media query can shrink the pinned columns.
   const colgroup = el('colgroup', {}, [
     el('col', { class: 'matrix-col-identity' }),
     el('col', { class: 'matrix-col-now' }),
@@ -210,11 +290,12 @@ function matrixGridCard(payload, onDrill, context, onRow) {
   const rowEl = (node, depth) => {
     const tag = node.unregistered ? 'not in device registry' : _KIND_TAG[node.kind];
     const rowClickable = Boolean(rowClick && node.kind !== 'room' && node.rowId);
+    const rowHuman = node.kind === 'room' ? String(node.label || '') : rowLabelFor(node);
     const thProps = {
       class: `matrix-grid-identity matrix-row-${node.kind}${rowClickable ? ' matrix-row-clickable' : ''}`,
       scope: 'row',
       dataset: { rowKind: node.kind, rowId: node.rowId || '', depth: String(depth), nodeId: node.nodeId },
-      title: node.rowId && node.rowId !== node.label ? `${node.label} · ${node.rowId}` : node.label,
+      title: rowHuman,
     };
     if (rowClickable) {
       thProps.onclick = (e) => {
@@ -227,7 +308,7 @@ function matrixGridCard(payload, onDrill, context, onRow) {
       thProps.tabindex = '0';
     }
     const th = el('th', thProps, [
-      el('span', { class: 'matrix-row-label' }, `${node.kind === 'room' ? '▾ ' : ''}${node.label}`),
+      el('span', { class: 'matrix-row-label' }, `${node.kind === 'room' ? '▾ ' : ''}${rowHuman}`),
       tag ? el('span', { class: 'matrix-row-tag' }, tag) : null,
     ]);
     const tds = leaves.map((leaf) => {
@@ -235,7 +316,7 @@ function matrixGridCard(payload, onDrill, context, onRow) {
         return el('td', { class: 'matrix-grid-cell matrix-grid-empty' }, '');
       }
       const cell = byPair.get(`${node.rowId}|${leaf.readerId}`);
-      return cell ? _v3Cell(cell, onDrill, data) : _absentCell(node.label, leaf.label);
+      return cell ? _v3Cell(cell, onDrill, data) : _absentCell(rowHuman, leaf.label);
     });
     const now = node.kind === 'room' ? el('td', { class: 'matrix-grid-now' }, '') : _nowCell(node, ctx);
     return el('tr', { dataset: { rowKind: node.kind, rowId: node.rowId || '', depth: String(depth) } }, [th, now, ...tds]);
@@ -319,7 +400,7 @@ function matrixGridCard(payload, onDrill, context, onRow) {
     notice,
     matrixLegend(),
     el('div', { class: 'table-wrap matrix-grid-wrap' }, [
-      el('table', { class: 'data matrix-grid', style: `width:${tableWidth}px` }, [
+      el('table', { class: 'data matrix-grid', style: `--matrix-readers:${leaves.length}` }, [
         colgroup,
         el('thead', {}, matrixHeaderRowEls(columns, lead, readerClick)),
         el('tbody', {}, [
@@ -419,7 +500,17 @@ async function renderMatrix(root, signal) {
   // mounted here and Close hides the host again; it is never discarded.
   const drillHost = el('section', { id: 'matrix-drill-host', hidden: true });
 
-  const v3 = applyFilters(payload, _parseFilters(dbg.filter));
+  const ctx = _gridContext(devices, snapshot);
+  const structured = _parseFilters(dbg.filter);
+  const words = _plainQueryText(dbg.filter);
+  let v3 = applyFilters(payload, structured);
+  if (words.length) {
+    const readerName = new Map();
+    leafReaders(payload.columns).forEach((leaf) => {
+      if (leaf.readerId) readerName.set(String(leaf.readerId), _headerLeafLabel(leaf));
+    });
+    v3 = _filterV3RowsByText(v3, words, readerName);
+  }
   const onDrill = (cell) => _mountDrill(drillHost, matrixDrillDrawer('cell', {
     cell,
     payload,
@@ -429,8 +520,27 @@ async function renderMatrix(root, signal) {
   const onReader = (readerId) => _mountDrill(drillHost, matrixReaderDrill(payload, readerId));
   const onRow = (rowId) => _mountDrill(drillHost, matrixRowDrill(payload, rowId));
 
-  root.append(matrixGridCard(v3, onDrill, { ..._gridContext(devices, snapshot), onReader, onRow }));
+  root.append(matrixGridCard(v3, onDrill, { ...ctx, onReader, onRow }));
   root.append(drillHost);
+
+  // A deep link such as #/matrix/readers/<id> or #/matrix/rows/<id> opens the
+  // matching drill as soon as the view renders.  The request is one-shot: a
+  // later Close or refresh does not reopen it.
+  const pending = dbg.drill;
+  dbg.drill = null;
+  if (pending && pending.kind === 'reader' && pending.readerId) {
+    _mountDrill(drillHost, matrixReaderDrill(payload, pending.readerId));
+  } else if (pending && pending.kind === 'row' && pending.rowId) {
+    _mountDrill(drillHost, matrixRowDrill(payload, pending.rowId));
+  } else if (pending && pending.kind === 'cell' && pending.rowId && pending.readerId) {
+    const hit = (Array.isArray(payload.cells) ? payload.cells : []).find(
+      (cell) => cell && String(cell.row_id) === String(pending.rowId)
+        && String(cell.reader_id) === String(pending.readerId),
+    );
+    if (hit) {
+      _mountDrill(drillHost, matrixDrillDrawer('cell', { cell: hit, payload, devices, snapshot }));
+    }
+  }
 
   // Column and row drill-downs (HB §19.4).
   root.append(el('div', { class: 'matrix-drill-actions' }, [
@@ -483,6 +593,13 @@ function _mountDrill(host, node) {
   if (!node) return;
   host.append(node);
   host.hidden = false;
+  try {
+    // Bring the drill into view near the click (or the top when a deep link
+    // arrives) instead of rendering ~900 px below the grid.
+    if (typeof host.scrollIntoView === 'function') host.scrollIntoView({ block: 'nearest' });
+  } catch {
+    // Scrolling is best-effort: an environment without layout still shows it.
+  }
   try {
     const close = _findButton(node, 'Close');
     if (close && typeof close.focus === 'function') close.focus();

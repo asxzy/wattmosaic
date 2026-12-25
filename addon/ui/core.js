@@ -600,6 +600,7 @@ const state = {
     debug: false,
     showRawIds: false,
     filter: '',
+    drill: null,           // one-shot route drill {kind, readerId/rowId}
     lastSignature: null,   // signature of the last-rendered matrix payload
     lastChangedAt: null,   // Date.now() of the last observed matrix change
     changeCount: 0,        // how many distinct matrices observed this session
@@ -688,17 +689,120 @@ const tierDescription = (tier) => {
   return entry && entry.description ? entry.description : '';
 };
 
+/* Clipboard with a visible fallback.  A browser may refuse the async
+ * clipboard (permissions, insecure context, a sandboxed ingress frame), so a
+ * copy never fails silently: the text lands in a selectable <textarea> panel
+ * with a plain "Copy failed — select and copy below" toast. */
+function _showCopyFallback(text, label) {
+  const existing = document.querySelectorAll ? document.querySelectorAll('.copy-fallback') : [];
+  for (const old of existing || []) {
+    try { old.remove(); } catch { /* nothing to clean up */ }
+  }
+  const area = el('textarea', {
+    class: 'copy-fallback-text',
+    readonly: true,
+    rows: '10',
+    spellcheck: false,
+    'aria-label': 'Text to copy',
+    value: text,
+  }, text);
+  const node = el('div', { class: 'copy-fallback', role: 'region', 'aria-label': 'Copy fallback' }, [
+    el('div', { class: 'copy-fallback-head' }, [
+      el('strong', {}, 'Copy failed — select and copy below'),
+      el('span', { class: 'stat-hint' }, label
+        ? `${label} could not reach the clipboard. Select it here and copy manually.`
+        : 'Select the text here and copy manually.'),
+      el('button', {
+        class: 'btn btn-sm btn-ghost', type: 'button',
+        onclick: () => { try { node.remove(); } catch { /* already gone */ } },
+      }, 'Close'),
+    ]),
+    area,
+  ]);
+  try {
+    document.body.append(node);
+    if (typeof area.focus === 'function') area.focus();
+    if (typeof area.select === 'function') area.select();
+  } catch {
+    // A reduced DOM has nowhere to show the panel; the toast still explains.
+  }
+  return node;
+}
+
+async function copyWithFallback(text, opts = {}) {
+  const value = String(text === null || text === undefined ? '' : text);
+  const label = opts.label || 'Text';
+  const clipboard = typeof navigator !== 'undefined' && navigator ? navigator.clipboard : null;
+  let ok = false;
+  if (clipboard && typeof clipboard.writeText === 'function') {
+    try {
+      await clipboard.writeText(value);
+      ok = true;
+    } catch {
+      ok = false;
+    }
+  }
+  if (ok) {
+    try {
+      notify(opts.successTitle || `${label} copied`, opts.sub || `${label} is on the clipboard.`);
+    } catch {
+      // No toast host in a reduced DOM.
+    }
+    return true;
+  }
+  _showCopyFallback(value, opts.fallbackLabel || label);
+  try {
+    notify('Copy failed — select and copy below',
+      opts.failedSub || `${label} could not reach the clipboard.`, 'warn');
+  } catch {
+    // No toast host in a reduced DOM.
+  }
+  return false;
+}
+
 /* ---------------------------------------------------------------------- *
  * Router
  * ---------------------------------------------------------------------- */
 
 function parseHash() {
   const raw = (location.hash || '#/overview').replace(/^#\/?/, '');
-  const [section, arg] = raw.split('/');
+  const q = raw.indexOf('?');
+  const pathPart = q >= 0 ? raw.slice(0, q) : raw;
+  const queryPart = q >= 0 ? raw.slice(q + 1) : '';
+  const [section, arg, arg2, arg3] = pathPart.split('/');
   if (section === 'device' && arg) return { view: 'device', deviceId: decodeURIComponent(arg) };
-  const known = ['overview', 'devices', 'topology', 'quality', 'diagnostics', 'matrix', 'debug'];
-  if (known.includes(section)) return { view: section, deviceId: null };
-  return { view: 'overview', deviceId: null };
+  const known = ['overview', 'devices', 'topology', 'quality', 'diagnostics', 'matrix', 'debug', 'help'];
+  if (!known.includes(section)) return { view: 'overview', deviceId: null };
+  const route = { view: section, deviceId: null };
+  // P1-10: deep links into Matrix keep their query and drill sub-route:
+  //   #/matrix?filter=Plug
+  //   #/matrix/readers/<readerId>
+  //   #/matrix/rows/<rowId>
+  //   #/matrix/cells/<rowId>/<readerId>
+  // The plain #/matrix route keeps its pinned shape exactly.
+  if (section === 'matrix') {
+    if (queryPart) {
+      for (const pair of queryPart.split('&')) {
+        const eq = pair.indexOf('=');
+        const key = decodeURIComponent((eq >= 0 ? pair.slice(0, eq) : pair).replace(/\+/g, ' '));
+        if (key !== 'filter' || eq < 0) continue;
+        const value = decodeURIComponent(pair.slice(eq + 1).replace(/\+/g, ' '));
+        if (value) route.filter = value;
+      }
+    }
+    if (arg === 'readers' && arg2) {
+      route.drill = { kind: 'reader', readerId: decodeURIComponent(arg2) };
+    } else if (arg === 'rows' && arg2) {
+      route.drill = { kind: 'row', rowId: decodeURIComponent(arg2) };
+    } else if (arg === 'cells' && arg2 && arg3) {
+      route.drill = {
+        kind: 'cell',
+        rowId: decodeURIComponent(arg2),
+        readerId: decodeURIComponent(arg3),
+      };
+    }
+  }
+  return route;
 }
 
 // Diagnostics, Matrix and Debug live behind the "Advanced" nav disclosure.
@@ -721,6 +825,15 @@ function applyRoute() {
   slots.discoveryGeneration += 1;
   state.view = route.view;
   state.deviceId = route.deviceId;
+  // Route-driven Matrix state: a filter query and a one-shot drill request.
+  // Editing the filter in the box does not touch the hash, so this only runs
+  // on navigation (or a deep link arriving).
+  if (route.view === 'matrix') {
+    state.matrix.filter = typeof route.filter === 'string' ? route.filter : '';
+    state.matrix.drill = route.drill || null;
+  } else {
+    state.matrix.drill = null;
+  }
   syncAdvancedNav(state.view);
   for (const link of document.querySelectorAll('[data-nav]')) {
     const target = link.getAttribute('data-nav');
@@ -767,27 +880,30 @@ async function fetchOverviewLive(signal) {
   return { health, status, snapshot, devices };
 }
 
-// Device detail looks up a legacy/v3 estimate and its learned model.  Both
-// routes answer 404 for a topology load that simply has no estimate or model
-// yet (the engine only publishes estimates for identifiable loads), which is
-// an honest absence, not a failed load: return null so the detail renders its
-// "No estimate yet" state without a rejected promise or console error.  A
-// genuine failure on the device lookup still surfaces; /models stays
-// best-effort (any failure except an abort is a missing model).
+// Device detail looks up a legacy/v3 estimate from the /devices collection
+// the snapshot publishes, instead of probing /devices/{id} and /models/{id}.
+// Those two routes answer 404 for a topology load with no estimate or no
+// learned model (the live engine 404s /models/{id} for every model-less load),
+// which is an honest absence, not a failed load: no request is made for the
+// absent device, and /models/{id} is only read when the estimate carries a
+// model_version_id.  A genuine failure on the list still propagates; /models
+// stays best-effort (any failure except an abort is a missing model).
 async function fetchDevice(deviceId, signal) {
-  const absentOn404 = (err) => {
-    if (err && err.name === 'AbortError') throw err;
-    if (err && err.status === 404) return null;
-    throw err;
-  };
-  const modelsOrNull = (err) => {
-    if (err && err.name === 'AbortError') throw err;
-    return null;
-  };
-  const [device, models] = await Promise.all([
-    get(`/devices/${encodeURIComponent(deviceId)}`, signal).catch(absentOn404),
-    get(`/models/${encodeURIComponent(deviceId)}`, signal).catch(modelsOrNull),
-  ]);
+  const id = String(deviceId || '');
+  const list = await get('/devices', signal);
+  const items = Array.isArray(list)
+    ? list
+    : (list && Array.isArray(list.devices) ? list.devices : []);
+  const device = items.find((item) => item && typeof item === 'object'
+    && String(item.subject_id ?? item.device_id ?? '') === id) || null;
+  const hasModel = Boolean(device && device.model_version_id);
+  let models = null;
+  if (hasModel) {
+    models = await get(`/models/${encodeURIComponent(id)}`, signal).catch((err) => {
+      if (err && err.name === 'AbortError') throw err;
+      return null;
+    });
+  }
   return { device, models };
 }
 
@@ -845,6 +961,9 @@ async function render() {
           break;
         case 'debug':
           await slots.renderDebug(root, signal);
+          break;
+        case 'help':
+          await slots.renderHelp(root, signal);
           break;
         default:
           await slots.renderOverview(root, signal);
@@ -1034,6 +1153,7 @@ export {
   describeError,
   toasts,
   notify,
+  copyWithFallback,
   DISCOVER_WINDOWS,
   DISCOVER_DEFAULT_HOURS,
   DISCOVER_LONG_HOURS,
