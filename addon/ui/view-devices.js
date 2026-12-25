@@ -6,7 +6,7 @@
    ========================================================================== */
 
 import { absentReason, renderStatusBanner, statusBanner } from './reasons.js';
-import { TIER_ORDER, ago, badge, card, clear, clock, describeError, duration, el, emptyState, fetchDevice, get, kWh, kv, label, notify, num, percent, post, sourceTone, statCard, state, statusBadge, tierBadge, tierInfo, titleCase, toneFor, watts } from './core.js';
+import { TIER_ORDER, ago, badge, card, clear, clock, copyWithFallback, describeError, duration, el, emptyState, fetchDevice, get, kWh, kv, label, notify, num, percent, post, sourceTone, statCard, state, statusBadge, tierBadge, tierInfo, titleCase, toneFor, watts } from './core.js';
 import { buildLabelMaps, deviceCellFacts, deviceCellsFor, deviceEntries, deviceEstimate, deviceLabelMap, displayLabel, labelCounts, readerLabelMap } from './labels.js';
 
 /* --- Devices ---------------------------------------------------------- */
@@ -429,6 +429,11 @@ async function renderDevice(root, signal) {
       el('div', { class: 'head-actions' }, [
         el('button', {
           class: 'btn btn-sm',
+          type: 'button',
+          onclick: () => downloadExport(device.device_id),
+        }, 'Download JSON'),
+        el('button', {
+          class: 'btn btn-sm btn-ghost',
           type: 'button',
           onclick: () => copyExport(device.device_id),
         }, 'Copy export'),
@@ -906,13 +911,44 @@ const shorten = (text, max) => {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 };
 
+async function fetchExportPayload(deviceId) {
+  return get(`/export/${encodeURIComponent(deviceId)}`);
+}
+
+// P1-11: clipboard failure is not an export failure.  The payload is fetched
+// once, tried on the clipboard, and on refusal shown in a selectable textarea
+// with a plain "Copy failed — select and copy below" toast.
 async function copyExport(deviceId) {
+  let payload;
   try {
-    const payload = await get(`/export/${encodeURIComponent(deviceId)}`);
-    await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
-    notify('Export copied', `${deviceId} JSON is on the clipboard.`);
+    payload = await fetchExportPayload(deviceId);
   } catch (err) {
     notify('Export failed', describeError(err), 'bad');
+    return false;
+  }
+  return copyWithFallback(JSON.stringify(payload, null, 2), {
+    label: 'Export',
+    sub: `${deviceId} JSON is on the clipboard.`,
+  });
+}
+
+// A JSON file download (Blob + <a download>) is the reliable alternative to
+// the clipboard when a browser blocks or refuses clipboard writes.
+async function downloadExport(deviceId) {
+  try {
+    const payload = await fetchExportPayload(deviceId);
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = el('a', { href: url, download: `${deviceId}.json` });
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    notify('Export downloaded', `${deviceId}.json`);
+    return true;
+  } catch (err) {
+    notify('Export failed', describeError(err), 'bad');
+    return false;
   }
 }
 
@@ -1718,6 +1754,7 @@ export {
   deviceConfigurationCard,
   shorten,
   copyExport,
+  downloadExport,
   residualDecompositionCard,
   mappingMatrixCard,
   groupRangesCard,

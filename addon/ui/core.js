@@ -689,6 +689,77 @@ const tierDescription = (tier) => {
   return entry && entry.description ? entry.description : '';
 };
 
+/* Clipboard with a visible fallback.  A browser may refuse the async
+ * clipboard (permissions, insecure context, a sandboxed ingress frame), so a
+ * copy never fails silently: the text lands in a selectable <textarea> panel
+ * with a plain "Copy failed — select and copy below" toast. */
+function _showCopyFallback(text, label) {
+  const existing = document.querySelectorAll ? document.querySelectorAll('.copy-fallback') : [];
+  for (const old of existing || []) {
+    try { old.remove(); } catch { /* nothing to clean up */ }
+  }
+  const area = el('textarea', {
+    class: 'copy-fallback-text',
+    readonly: true,
+    rows: '10',
+    spellcheck: false,
+    'aria-label': 'Text to copy',
+    value: text,
+  }, text);
+  const node = el('div', { class: 'copy-fallback', role: 'region', 'aria-label': 'Copy fallback' }, [
+    el('div', { class: 'copy-fallback-head' }, [
+      el('strong', {}, 'Copy failed — select and copy below'),
+      el('span', { class: 'stat-hint' }, label
+        ? `${label} could not reach the clipboard. Select it here and copy manually.`
+        : 'Select the text here and copy manually.'),
+      el('button', {
+        class: 'btn btn-sm btn-ghost', type: 'button',
+        onclick: () => { try { node.remove(); } catch { /* already gone */ } },
+      }, 'Close'),
+    ]),
+    area,
+  ]);
+  try {
+    document.body.append(node);
+    if (typeof area.focus === 'function') area.focus();
+    if (typeof area.select === 'function') area.select();
+  } catch {
+    // A reduced DOM has nowhere to show the panel; the toast still explains.
+  }
+  return node;
+}
+
+async function copyWithFallback(text, opts = {}) {
+  const value = String(text === null || text === undefined ? '' : text);
+  const label = opts.label || 'Text';
+  const clipboard = typeof navigator !== 'undefined' && navigator ? navigator.clipboard : null;
+  let ok = false;
+  if (clipboard && typeof clipboard.writeText === 'function') {
+    try {
+      await clipboard.writeText(value);
+      ok = true;
+    } catch {
+      ok = false;
+    }
+  }
+  if (ok) {
+    try {
+      notify(opts.successTitle || `${label} copied`, opts.sub || `${label} is on the clipboard.`);
+    } catch {
+      // No toast host in a reduced DOM.
+    }
+    return true;
+  }
+  _showCopyFallback(value, opts.fallbackLabel || label);
+  try {
+    notify('Copy failed — select and copy below',
+      opts.failedSub || `${label} could not reach the clipboard.`, 'warn');
+  } catch {
+    // No toast host in a reduced DOM.
+  }
+  return false;
+}
+
 /* ---------------------------------------------------------------------- *
  * Router
  * ---------------------------------------------------------------------- */
@@ -1079,6 +1150,7 @@ export {
   describeError,
   toasts,
   notify,
+  copyWithFallback,
   DISCOVER_WINDOWS,
   DISCOVER_DEFAULT_HOURS,
   DISCOVER_LONG_HOURS,

@@ -942,6 +942,22 @@ table.data td.num, table.data th.num { text-align: right; font-variant-numeric: 
 
 /* A long list inside a card stays bounded: the first rows paint inline and the
    remainder sit behind a native closed disclosure. */
+/* P1-11: clipboard fallback panel: a visible selectable textarea above toasts. */
+.copy-fallback {
+  position: fixed; left: 18px; right: 18px; bottom: 18px; z-index: 85;
+  max-width: 720px; margin: 0 auto; padding: 12px 14px;
+  background: var(--bg-elev); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 35%); display: flex; flex-direction: column; gap: 8px;
+}
+.copy-fallback-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.copy-fallback-head .stat-hint { flex: 1 1 200px; margin: 0; }
+.copy-fallback-text {
+  width: 100%; min-height: 120px; max-height: 40vh; resize: vertical;
+  font-family: var(--mono); font-size: 11.5px; line-height: 1.4;
+  background: var(--bg-elev-2); color: var(--text);
+  border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 8px;
+}
+
 details.decomp-more { border-top: 1px solid var(--line); }
 details.decomp-more > summary {
   cursor: pointer; padding: 10px 18px; font-size: 12.5px; color: var(--text-dim);

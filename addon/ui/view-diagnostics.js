@@ -5,7 +5,7 @@
    under /api/hassio_ingress/<token>/.  No build step, no network beyond origin.
    ========================================================================== */
 
-import { ago, api, badge, card, clear, describeError, duration, el, get, kv, label, notice, notify, num, percent, post, rawCaptureText, render, state, statusBadge, titleCase } from './core.js';
+import { ago, api, badge, card, clear, copyWithFallback, describeError, duration, el, get, kv, label, notice, notify, num, percent, post, rawCaptureText, render, state, statusBadge, titleCase } from './core.js';
 import { eventEvidenceCard, suspectedChangesCard } from './view-devices.js';
 import { haConnected, renderStatusBanner, statusBanner } from './reasons.js';
 
@@ -384,12 +384,10 @@ async function downloadDiagnostics(report) {
 }
 
 async function copyDiagnostics(report) {
-  try {
-    await navigator.clipboard.writeText(JSON.stringify(report, null, 2));
-    notify('Diagnostics copied', 'The redacted bundle is on the clipboard.');
-  } catch (err) {
-    notify('Copy failed', describeError(err), 'bad');
-  }
+  return copyWithFallback(JSON.stringify(report, null, 2), {
+    label: 'Diagnostics',
+    sub: 'The redacted bundle is on the clipboard.',
+  });
 }
 
 export {
