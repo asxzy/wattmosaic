@@ -167,7 +167,7 @@ function matrixPivotCard(mapping, ctx) {
   // topology lookups still come from the mapping payload itself so a partial
   // context never throws on ``readerPath``.
   const context = base && base.readerPath && base.deviceLabel ? base : { ...matrixContext(mapping, null), ...base };
-  const showRaw = Boolean(state.matrix.debug && state.matrix.showRawIds);
+  const showRaw = Boolean(state.matrix.showRawIds);
   const devices = Array.isArray(data.devices) ? data.devices : [];
   const readers = Array.isArray(data.readers) ? data.readers : [];
   if (!devices.length || !readers.length) return matrixCellsCard(mapping, ctx);
@@ -325,7 +325,7 @@ function matrixCellsCard(mapping, ctx) {
   const base = ctx || matrixContext(mapping, null);
   const context = base && base.readerPath && base.deviceLabel
     ? base : { ...matrixContext(mapping, null), ...base };
-  const showRaw = Boolean(state.matrix.debug && state.matrix.showRawIds);
+  const showRaw = Boolean(state.matrix.showRawIds);
   const cells = Array.isArray(data.cells) ? data.cells : [];
   const rows = cells.map((cell) => {
     const c = cell || {};
@@ -442,9 +442,10 @@ function matrixCellsCard(mapping, ctx) {
 // One <tr> per header level (L0–L4), one <th> per node at that level, with
 // colSpan from the pure model.  ``lead`` cells (the grid's frozen identity
 // columns) are prepended to the first row and span every level.
-function matrixHeaderRowEls(columns, lead, onReaderClick) {
+function matrixHeaderRowEls(columns, lead, onReaderClick, showRawIds = false) {
   const rows = headerRows(columns);
   const clickableReader = typeof onReaderClick === 'function';
+  const showRaw = showRawIds === true;
   return rows.map((row, idx) => el('tr', { dataset: { level: row.level } }, [
     ...(idx === 0 && Array.isArray(lead) ? lead : []),
     ...row.cells.map((cell) => {
@@ -488,7 +489,9 @@ function matrixHeaderRowEls(columns, lead, onReaderClick) {
         // secondary line (never a "LABEL · RAW_ID" run-on and never uppercase;
         // in-page matching and AT-12 still find the id here).
         el('span', { class: 'matrix-hdr-label' }, cell.synthetic ? '' : humanLabel),
-        showId ? el('span', { class: 'matrix-hdr-raw' }, cell.readerId) : null,
+        // The raw id stays in the DOM for the Raw IDs switch and AT-12; off
+        // it is hidden, never visible while the control reads "off".
+        showId ? el('span', { class: 'matrix-hdr-raw', hidden: !showRaw }, cell.readerId) : null,
         ...chips,
       ]);
     }),

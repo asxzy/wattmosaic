@@ -241,6 +241,7 @@ table.data.matrix-grid thead th {
 }
 table.data.matrix-grid thead th.matrix-hdr-l4 { vertical-align: top; }
 .matrix-hdr-label { display: block; color: var(--text); }
+.matrix-hdr-raw[hidden] { display: none; }
 .matrix-hdr-raw {
   display: block;
   margin-top: 2px;

@@ -512,3 +512,179 @@ def test_device_detail_plug_hero_prints_one_space_before_watts(dev15: dict) -> N
     text = run_esm(program, shim=EVENT_DOM_SHIM)["text"]
     assert "0.0W" not in text, text[:1200]
     assert "0.0 W" in text, text[:1200]
+
+
+# --------------------------------------------------------------------------- #
+# 7. Quality copy/numbers: readable resolution, score vs issues, raw ids,
+#    and raw channel value vs engine estimate explained
+# --------------------------------------------------------------------------- #
+
+
+def test_quality_low_resolution_reads_readably_without_float_noise(dev15: dict) -> None:
+    """dev.15: main floor bidet showed "<0.001000000000000112 W"."""
+    _require_node()
+    program = (
+        "import { qualityChannelRow } from './view-quality.js';\n"
+        "const row = (ch) => qualityChannelRow('refoss_sub_panel_main_floor_bidet', ch);\n"
+        "const valueOf = (r) => {\n"
+        "  const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        "  return walk(r).filter((n) => String(n.className || '').split(/\\s+/).includes('stat-hint')).map((n) => n.textContent).join('|');\n"
+        "};\n"
+        "const out = {\n"
+        "  bidet: valueOf(row({ status: 'good', value_w: 0.0, resolution_w: 0.001000000000000112, score: 0.98 })),\n"
+        "  milli: valueOf(row({ status: 'good', value_w: 0.0, resolution_w: 0.0009999999999976694, score: 0.98 })),\n"
+        "  three: valueOf(row({ status: 'good', value_w: 0.0, resolution_w: 0.0029999999999290594, score: 0.98 })),\n"
+        "  coarse: valueOf(row({ status: 'good', value_w: 0.0, resolution_w: 0.1, score: 0.98 })),\n"
+        "};\n"
+        "console.log(JSON.stringify(out));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    assert out["bidet"] == "<0.001 W", out
+    assert out["milli"] == "<0.001 W", out
+    assert out["three"] == "<0.003 W", out
+    assert out["coarse"] == "<0.01 W", out
+    for value in out.values():
+        assert "000000" not in value and "99999" not in value, value
+
+
+def test_quality_score_explains_itself_against_open_issues(dev15: dict) -> None:
+    """dev.15: 98% overall channel health sat above 41 open issues unexplained."""
+    _require_node()
+    program = (
+        "import { qualityScoreCard } from './view-quality.js';\n"
+        f"const report = {lit(dev15['quality'])};\n"
+        "const card = qualityScoreCard(report);\n"
+        "console.log(JSON.stringify({ text: card.textContent }));\n"
+    )
+    text = run_esm(program, shim=EVENT_DOM_SHIM)["text"]
+    assert "41 channels audited (31 measured this cycle)" in text, text
+    assert "score 98%" in text, text
+    assert "41 open issues" in text, text
+    assert "Overall channel health" in text, text
+    assert "readers with no sample in the window" in text, text
+    # The score is the mean of the channels that reported a value; the 10
+    # missing channels are open issues but not part of the average.
+    assert "mean of the 31 channels that reported a value" in text, text
+    assert "10 channels with no value" in text, text
+    assert "not part of the score" in text, text
+    # Overview stat is still named as a different snapshot.
+    assert "Overview stat is the latest snapshot" in text, text
+
+
+def test_quality_raw_channel_ids_stay_behind_show_codes_and_row_note(dev15: dict) -> None:
+    """dev.15: raw ids sat under all 41 rows; Quality value vs estimate unclear."""
+    _require_node()
+    from tests.unit.panel_harness import EVENT_DOM_SHIM as shim
+
+    program = (
+        "import { state } from './core.js';\n"
+        "import { qualityChannelRow } from './view-quality.js';\n"
+        "const ch = { status: 'good', value_w: 0.1, value_kwh: null, score: 0.98, issues: [] };\n"
+        "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        "state.qualityShowCodes = false;\n"
+        "const off = qualityChannelRow('plug_2b1a8126a74b6d8e4baab1d4ac93c8bf', ch, null);\n"
+        "const offRaw = walk(off).find((n) => String(n.className || '').split(/\\s+/).includes('qc-raw'));\n"
+        "state.qualityShowCodes = true;\n"
+        "const on = qualityChannelRow('plug_2b1a8126a74b6d8e4baab1d4ac93c8bf', ch, null);\n"
+        "const onRaw = walk(on).find((n) => String(n.className || '').split(/\\s+/).includes('qc-raw'));\n"
+        "console.log(JSON.stringify({\n"
+        "  offText: off.textContent,\n"
+        "  offHidden: Boolean(offRaw && (offRaw.hidden === true || offRaw.attrs.hidden !== undefined)),\n"
+        "  offAttr: offRaw ? offRaw.attrs.hidden : null,\n"
+        "  onHidden: Boolean(onRaw && (onRaw.hidden === true || onRaw.attrs.hidden !== undefined)),\n"
+        "}));\n"
+    )
+    out = run_esm(program, shim=shim)
+    assert out["offHidden"] is True, out
+    assert out["onHidden"] is False, out
+    # The raw id remains in the DOM as the secondary text behind Show codes.
+    assert "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf" in out["offText"], out
+
+
+def test_quality_page_explains_raw_audited_reader_values_vs_device_estimate(dev15: dict) -> None:
+    _require_node()
+    program = (
+        _FETCH_STUB
+        + "import { renderQuality } from './view-quality.js';\n"
+        + "import { slots } from './slots.js';\n"
+        + f"globalThis.__api = {lit({'/quality': dev15['quality'], '/matrix': dev15['matrix'], '/endpoints': dev15['endpoints']})};\n"
+        + "const root = document.createElement('div');\n"
+        + "document.body.append(root);\n"
+        + "await renderQuality(root, new AbortController().signal);\n"
+        + "console.log(JSON.stringify({ text: root.textContent }));\n"
+    )
+    text = run_esm(program, shim=EVENT_DOM_SHIM)["text"]
+    assert "raw reader readings" in text.lower(), text[:1200]
+    assert "engine’s published device estimate" in text.lower(), text[:1200]
+    assert "not disagreeing" in text.lower(), text[:1200]
+    assert "0.10 W" in text, text[:1500]
+
+
+# --------------------------------------------------------------------------- #
+# 8. Matrix Raw IDs toggle works independently of Diagnostic
+# --------------------------------------------------------------------------- #
+
+
+def test_matrix_raw_ids_toggle_is_enabled_without_diagnostic_and_hides_raw_spans(dev15: dict) -> None:
+    _require_node()
+    program = (
+        "import { state } from './core.js';\n"
+        "import { matrixGridCard } from './view-matrix.js';\n"
+        f"const payload = {lit(dev15['matrix'])};\n"
+        "const card = matrixGridCard(payload, null, {}, null);\n"
+        "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        "const leaf = walk(card).find((n) => n.tagName === 'th' && n.dataset && n.dataset.kind === 'reader' && n.dataset.reader === 'refoss_main_panel_l1');\n"
+        "const rawSpan = leaf ? walk(leaf).find((n) => String(n.className || '').split(/\\s+/).includes('matrix-hdr-raw')) : null;\n"
+        "const hiddenOf = (n) => Boolean(n && (n.hidden === true || n.attrs.hidden !== undefined));\n"
+        "const off = { hasSpan: Boolean(rawSpan), hidden: hiddenOf(rawSpan), text: rawSpan ? rawSpan.textContent : null, debug: state.matrix.debug, show: state.matrix.showRawIds };\n"
+        "state.matrix.showRawIds = true;\n"
+        "const cardOn = matrixGridCard(payload, null, {}, null);\n"
+        "const leafOn = walk(cardOn).find((n) => n.tagName === 'th' && n.dataset && n.dataset.kind === 'reader' && n.dataset.reader === 'refoss_main_panel_l1');\n"
+        "const rawOn = leafOn ? walk(leafOn).find((n) => String(n.className || '').split(/\\s+/).includes('matrix-hdr-raw')) : null;\n"
+        "console.log(JSON.stringify({ off, on: { hidden: hiddenOf(rawOn), text: rawOn ? rawOn.textContent : null } }));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    assert out["off"]["debug"] is False and out["off"]["show"] is False, out
+    assert out["off"]["hasSpan"] is True and out["off"]["text"] == "refoss_main_panel_l1", out
+    assert out["off"]["hidden"] is True, out
+    assert out["on"]["hidden"] is False, out
+
+    render_prog = (
+        _FETCH_STUB
+        + "import { state } from './core.js';\n"
+        + "import { renderMatrix } from './view-matrix.js';\n"
+        + f"globalThis.__api = {lit({'/matrix': dev15['matrix'], '/devices': dev15['devices'], '/snapshot': None, '/status': dev15['status'], '/endpoints': dev15['endpoints']})};\n"
+        + "document.querySelector = () => null;\n"
+        + "document.getElementById = () => null;\n"
+        + "const root = document.createElement('div');\n"
+        + "document.body.append(root);\n"
+        + "await renderMatrix(root, new AbortController().signal);\n"
+        + "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        + "const btn = walk(root).find((n) => n.tagName === 'button' && n.textContent === 'Raw IDs: off');\n"
+        + "console.log(JSON.stringify({ found: Boolean(btn), disabled: btn ? btn.disabled : null, pressed: btn ? btn.attrs['aria-pressed'] : null, title: btn ? btn.attrs.title : null }));\n"
+    )
+    rendered = run_esm(render_prog, shim=EVENT_DOM_SHIM)
+    assert rendered["found"] is True, rendered
+    assert rendered["disabled"] is False, rendered
+    assert rendered["pressed"] == "false", rendered
+    assert "Diagnostic" not in (rendered["title"] or ""), rendered
+
+
+def test_matrix_cell_readout_shows_raw_ids_when_toggled_without_diagnostic() -> None:
+    _require_node()
+    program = (
+        "import { state } from './core.js';\n"
+        "import { matrixCellsCard } from './matrix-cell.js';\n"
+        "const mapping = { cells: [{ device_id: 'light.kitchen', reader_id: 'ct_kitchen', status: 'confirmed', observability: 'direct', estimated_contribution_w: 45 }] };\n"
+        "const ctx = { deviceLabel: { 'light.kitchen': 'Kitchen' }, readerPath: { ct_kitchen: { circuit: 'Kitchen CT' } }, labels: null };\n"
+        "state.matrix.debug = false;\n"
+        "state.matrix.showRawIds = false;\n"
+        "const off = matrixCellsCard(mapping, ctx).textContent;\n"
+        "state.matrix.showRawIds = true;\n"
+        "const on = matrixCellsCard(mapping, ctx).textContent;\n"
+        "console.log(JSON.stringify({ off, on }));\n"
+    )
+    out = run_esm(program, shim=DOM_SHIM)
+    assert "Kitchen" in out["off"], out
+    assert "light.kitchen" in out["on"], out
+    assert "ct_kitchen" in out["on"], out

@@ -1009,6 +1009,7 @@ details.more-rows .more-rows-body { border-top: 1px solid var(--line); }
 .qchannel .qc-head .spacer { flex: 1 1 auto; }
 .qchannel .qc-name { font-weight: 600; font-size: 13px; overflow-wrap: anywhere; }
 .qchannel .qc-raw { font-family: var(--mono); font-size: 11px; color: var(--text-mute); overflow-wrap: anywhere; }
+.qchannel .qc-raw[hidden] { display: none; }
 .qchannel .qc-detail { font-size: 12px; color: var(--text-mute); margin-top: 4px; }
 
 /* --- 8. diagnostics ------------------------------------------------------ */
