@@ -827,3 +827,134 @@ def test_panel_css_styles_v3_number_rows_and_observer_chips_with_gaps() -> None:
     assert "margin-left: auto" in prov, prov
     observer = rule(".device-observer-row")
     assert "display: flex" in observer and "gap:" in observer and "flex-wrap: wrap" in observer, observer
+
+
+# --------------------------------------------------------------------------- #
+# P1-7e — device detail derives tier, explanation, confidence and model facts
+# from the v3 estimate instead of the legacy empty-result placeholders
+# --------------------------------------------------------------------------- #
+
+
+def _device_detail_program(device_id: str, api: dict) -> str:
+    return (
+        _FETCH
+        + "import { state } from './core.js';\n"
+        + "import { renderDevice } from './view-devices.js';\n"
+        + f"globalThis.__api = {lit(api)};\n"
+        + f"const deviceId = {lit(device_id)};\n"
+        + "state.deviceId = deviceId;\n"
+        + "const root = document.createElement('div');\n"
+        + "document.body.append(root);\n"
+        + "await renderDevice(root, new AbortController().signal);\n"
+        + "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        + "const nodes = walk(root);\n"
+        + "const hasClass = (n, cls) => String(n.className || '').split(/\\s+/).includes(cls);\n"
+        + "const tierBadges = nodes.filter((n) => hasClass(n, 'badge') && hasClass(n, 'tier')).map((n) => n.textContent);\n"
+        + "const kvRows = nodes.filter((n) => n.tagName === 'dl').map((dl) => walk(dl).filter((n) => n.tagName === 'dt').map((dt) => dt.textContent));\n"
+        + "console.log(JSON.stringify({ text: root.textContent, tierBadges, kvRows, requests: __requests }));\n"
+    )
+
+
+def _detail_api_for(live13: dict, device_id: str) -> dict:
+    api = {
+        "/devices": live13["devices"],
+        "/matrix": live13["matrix"],
+        "/endpoints": live13["endpoints"],
+        "/health": live13["health"],
+        "/status": live13["status"],
+    }
+    row = next((r for r in live13["matrix"]["rows"] if r.get("row_id") == device_id), None)
+    api[f"/matrix/rows/{device_id}"] = row if row is not None else []
+    api[f"/devices/{device_id}/records"] = []
+    return api
+
+
+def test_device_detail_measured_plug_explains_itself_from_v3_facts(live13: dict) -> None:
+    """P1-7e: the measured Plug detail showed "Unknown", "no explanation",
+    "Confidence —", "Quality Unknown", "Sample count —" and "No learned model"
+    because the side cards read legacy result fields the v3 estimate never
+    publishes.  It must derive tier, method, bounds basis and the confidence
+    vector from the adapted estimate, never invent sample counts or ages.
+    """
+    _require_node()
+    plug = "pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf"
+    out = run_esm(_device_detail_program(plug, _detail_api_for(live13, plug)), shim=EVENT_DOM_SHIM)
+    text = out["text"]
+    # The measured tier is derived (tier_3_measured), not an "Unknown" badge
+    # (hero badge and Evidence grade card both read Measured).
+    assert out["tierBadges"] and all(t == "Measured" for t in out["tierBadges"]), out["tierBadges"]
+    # v3 method + status/identifiability explain the number in plain words.
+    assert "The engine recorded no explanation for this result." not in text, text
+    assert "Directly measured" in text, text
+    assert "Direct reading" in text or "direct_reading" in text.lower(), text
+    # The 7-dimension confidence vector is shown by component, never blended.
+    labels = [label for row in out["kvRows"] for label in row]
+    for dim in ("Measurement quality", "Freshness", "Identifiability"):
+        assert dim in labels, (dim, labels)
+    assert "100%" in text and "99%" in text and "0%" in text, text
+    assert "engineering score" in text.lower(), text
+    # Absent legacy fields stay omitted or em-dash, never a fabricated number.
+    assert "Sample count" not in text, text
+    assert "Measurement age" not in text, text
+    assert "NaN" not in text and "undefined" not in text and "null" not in text, text
+    # The model card says what is true: no model version published, and none is
+    # needed for a direct measurement.
+    assert "No learned model" not in text, text
+    assert "No model version published" in text, text
+    # The hero still shows the published point and the direct badge.
+    assert "0.3" in text and "Measured" in text
+
+
+def test_device_detail_unknown_estimate_uses_unavailable_reason_without_nan(live13: dict) -> None:
+    """P1-7e: an estimate with null confidence components and an
+    unavailable_reason renders the reason (plain words) and no NaN/null."""
+    _require_node()
+    dev = {
+        "subject_kind": "device",
+        "subject_id": "pd_shared_unknown",
+        "display_name": "Shared lamp",
+        "point_w": None,
+        "bounds": {"lower_w": None, "upper_w": None, "basis": "unavailable"},
+        "status": "unknown",
+        "identifiability": "non_identifiable",
+        "group_id": "grp_shared",
+        "method": "none",
+        "confidence": {
+            "measurement_quality": None,
+            "event_association": None,
+            "model_fit": None,
+            "topology_consistency": None,
+            "identifiability": 1.0,
+            "sample_coverage": None,
+            "freshness": None,
+        },
+        "source_reader_ids": [],
+        "versions": {"topology_version_id": "topo-315", "mapping_version_id": "map-78", "model_set_id": "mset-x"},
+        "model_version_id": None,
+        "updated_at": "2026-12-25T01:19:27.381985Z",
+        "provisional": False,
+        "unavailable_reason": "shared_ct_mapping_unconfirmed",
+    }
+    api = {
+        "/devices": [dev],
+        "/matrix": live13["matrix"],
+        "/endpoints": live13["endpoints"],
+        "/health": live13["health"],
+        "/status": live13["status"],
+        "/matrix/rows/pd_shared_unknown": [],
+        "/devices/pd_shared_unknown/records": [],
+    }
+    out = run_esm(_device_detail_program("pd_shared_unknown", api), shim=EVENT_DOM_SHIM)
+    text = out["text"]
+    assert out["tierBadges"] == [], out["tierBadges"]
+    assert "NaN" not in text and "undefined" not in text and "null" not in text, text
+    # Plain words for the engine's unavailable reason (never a raw snake_case code).
+    assert "shared_ct_mapping_unconfirmed" not in text, text
+    assert "Shared CT mapping unconfirmed" in text or "shared CT mapping is not confirmed" in text.lower(), text
+    assert "Not yet an estimate" in text or "not yet an estimate" in text, text
+    # Only the published confidence dimension is named.
+    labels = [label for row in out["kvRows"] for label in row]
+    assert "Identifiability" in labels, labels
+    assert "100%" in text, text
+    assert "Freshness" not in text, text
+    assert "Measurement quality" not in text, text

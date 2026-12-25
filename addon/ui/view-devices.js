@@ -362,6 +362,15 @@ async function renderDevice(root, signal) {
         timestamp: adapted.updated_at,
         power_w_is_placeholder: !adapted.has_power,
         confidence: adapted.confidence,
+        confidence_tier: adapted.confidence_tier,
+        confidence_is_calibrated: false,
+        method: adapted.method,
+        group_id: adapted.group_id,
+        min_w: adapted.bounds ? adapted.bounds.lower_w : null,
+        max_w: adapted.bounds ? adapted.bounds.upper_w : null,
+        model_version_id: adapted.model_version_id,
+        unavailable_reason: adapted.unavailable_reason,
+        v3: true,
       },
       topology: null,
       history: [],
@@ -479,9 +488,9 @@ async function renderDevice(root, signal) {
   if (versionCard) mainCol.append(versionCard);
   if (device.configuration) mainCol.append(deviceConfigurationCard(device.configuration));
 
-  sideCol.append(deviceSourceCard(result));
-  sideCol.append(deviceTierCard(result));
-  sideCol.append(deviceModelCard(device, models));
+  sideCol.append(deviceSourceCard(result, model));
+  sideCol.append(deviceTierCard(result, model));
+  sideCol.append(deviceModelCard(device, models, model));
   if (topology) sideCol.append(deviceTopologyCard(topology));
 
   root.append(el('div', { class: 'detail-layout' }, [mainCol, sideCol]));
@@ -550,7 +559,7 @@ function deviceHero(device, result) {
         ]),
         el('div', { class: 'meta' }, [
           result ? badge(label(result.source), sourceTone(result.source), { dot: true }) : null,
-          result ? tierBadge(result.confidence_tier) : null,
+          result && result.confidence_tier ? tierBadge(result.confidence_tier) : null,
           result && result.energy_kwh !== null && result.energy_kwh !== undefined
             ? el('span', { class: 'chip' }, kWh(result.energy_kwh))
             : null,
@@ -647,15 +656,91 @@ function sparkline(history) {
   return svg;
 }
 
-function deviceEvidenceCard(result) {
+const _V3_METHOD_LABELS = {
+  direct_reading: 'Direct reading',
+  joint_delta: 'Joint inference (change)',
+  joint_absolute: 'Joint inference (absolute)',
+  model_prior: 'Model prior',
+  declared: 'Declared configuration',
+  none: 'No method — no estimate yet',
+};
+
+const _V3_REASON_LABELS = {
+  shared_ct_mapping_unconfirmed: 'Shared CT mapping unconfirmed — this load shares a circuit with other loads and its mapping is not confirmed yet.',
+  insufficient_evidence: 'Not enough evidence yet — the engine has not seen readings that separate this load.',
+  no_model_for_device: 'No learned model for this device yet.',
+};
+
+function _v3MethodText(method) {
+  if (!method) return null;
+  return _V3_METHOD_LABELS[String(method)] || titleCase(String(method));
+}
+
+function _v3UnavailableText(reason, model) {
+  if (!reason) return null;
+  if (_V3_REASON_LABELS[reason]) return _V3_REASON_LABELS[reason];
+  const ident = String((model && model.identifiability) || '').toLowerCase();
+  if (ident === 'non_identifiable' || ident === 'group_identifiable') {
+    return 'Not yet an estimate — this load cannot be separated from a shared circuit on its own.';
+  }
+  if (ident === 'insufficient_evidence') {
+    return 'Not yet an estimate — there is not enough evidence yet.';
+  }
+  return `Not yet an estimate — ${titleCase(String(reason).replace(/_/g, ' '))}.`;
+}
+
+// The published confidence dimensions, never blended into one score.  Only
+// the dimensions the engine actually assessed are named.
+const _CONFIDENCE_DIM_LABELS = [
+  ['measurement_quality', 'Measurement quality'],
+  ['event_association', 'Event association'],
+  ['model_fit', 'Model fit'],
+  ['topology_consistency', 'Topology consistency'],
+  ['identifiability', 'Identifiability'],
+  ['sample_coverage', 'Sample coverage'],
+  ['freshness', 'Freshness'],
+];
+
+function _confidenceVector(confidence) {
+  if (!confidence || typeof confidence !== 'object') return [];
+  return _CONFIDENCE_DIM_LABELS
+    .filter(([key]) => typeof confidence[key] === 'number' && Number.isFinite(confidence[key]))
+    .map(([key, name]) => [name, percent(confidence[key], 0)]);
+}
+
+function deviceEvidenceCard(result, model = null) {
+  const m = result || {};
+  const v3 = m.v3 === true;
+  const v3Lines = [];
+  if (v3) {
+    if (m.unavailable_reason) {
+      v3Lines.push(_v3UnavailableText(m.unavailable_reason, model));
+    } else if (String(m.status || '').toLowerCase() === 'measured') {
+      v3Lines.push('Directly measured — one reader sees this load alone, so the reading is the estimate.');
+    } else if (_v3MethodText(m.method)) {
+      v3Lines.push(`Method: ${_v3MethodText(m.method)}.`);
+    }
+    const bounds = (model && model.bounds) || null;
+    const basis = bounds && bounds.basis ? String(bounds.basis) : null;
+    if (basis) {
+      const plain = {
+        posterior: 'posterior from the published estimate',
+        group_sum: 'the sum of the shared group',
+        reader_ceiling: 'the reader’s own total',
+        non_negativity: 'non-negativity',
+        declared_ceiling: 'the declared ceiling',
+      }[basis] || titleCase(String(basis).replace(/_/g, ' '));
+      v3Lines.push(`Bounds come from ${plain}.`);
+    }
+  }
   const explanation = (result && result.explanation) || [];
   const tierReasons = (result && result.tier_reasons) || [];
   const supporting = (result && result.supporting_ct_channels) || [];
   const items = [
+    ...v3Lines.filter(Boolean).map((text) => ({ kind: 'explanation', text })),
     ...explanation.map((text) => ({ kind: 'explanation', text })),
     ...tierReasons.map((text) => ({ kind: 'tier', text })),
   ];
-
   return card(
     'Why this number',
     [
@@ -667,7 +752,7 @@ function deviceEvidenceCard(result) {
               el('li', {}, [
                 el('span', { class: `marker${item.kind === 'tier' ? ' marker-tier' : ''}`, 'aria-hidden': 'true' },
                   item.kind === 'tier' ? 'T' : '·'),
-                el('span', {}, titleCase(item.text)),
+                el('span', {}, v3 && item.kind === 'explanation' ? item.text : titleCase(item.text)),
               ])
             )
           )
@@ -684,28 +769,55 @@ function deviceEvidenceCard(result) {
   );
 }
 
-function deviceSourceCard(result) {
-  const rows = [
-    ['Source', result ? badge(label(result.source), sourceTone(result.source)) : '—'],
-    ['Confidence', result ? percent(result.confidence, 0) : '—'],
-    ['Calibrated', result ? (result.confidence_is_calibrated ? 'Yes' : 'No — engineering score') : '—'],
-    ['Quality', result ? statusBadge(result.quality_status) : '—'],
-    ['Measurement age', result ? duration(result.measurement_age_seconds) : '—'],
-    ['Sample count', result ? String(result.sample_count ?? '—') : '—'],
-    ['Model', result && result.model_id ? `${result.model_id} v${result.model_version ?? '—'}` : '—'],
-  ];
-  return card('Estimate', [kv(rows)], {
+function deviceSourceCard(result, model = null) {
+  const m = result || null;
+  const rows = [];
+  if (m) rows.push(['Source', badge(label(m.source), sourceTone(m.source))]);
+  const method = m && m.method ? _v3MethodText(m.method) : null;
+  if (method) rows.push(['Method', method]);
+  const vector = _confidenceVector(m && m.confidence);
+  if (vector.length) {
+    for (const [dim, value] of vector) rows.push([dim, value]);
+  } else if (m && typeof m.confidence === 'number') {
+    rows.push(['Confidence', percent(m.confidence, 0)]);
+  }
+  if (m && m.v3 === true) {
+    rows.push(['Calibrated', 'No — engineering score, not a probability']);
+  } else if (m && m.confidence_is_calibrated !== undefined) {
+    rows.push(['Calibrated', m.confidence_is_calibrated ? 'Yes' : 'No — engineering score']);
+  }
+  // Legacy result fields are shown only when the payload actually carries
+  // them: a v3 estimate publishes no sample count or measurement age, and an
+  // em dash beside a label the engine never sent reads as a missing value.
+  if (m && m.quality_status !== null && m.quality_status !== undefined) {
+    rows.push(['Quality', statusBadge(m.quality_status)]);
+  }
+  if (m && m.measurement_age_seconds !== null && m.measurement_age_seconds !== undefined) {
+    rows.push(['Measurement age', duration(m.measurement_age_seconds)]);
+  }
+  if (m && m.sample_count !== null && m.sample_count !== undefined) {
+    rows.push(['Sample count', String(m.sample_count)]);
+  }
+  const modelVersion = (m && (m.model_id || m.model_version_id)) || (model && model.model_version_id);
+  if (modelVersion) {
+    rows.push(['Model', m && m.model_id
+      ? `${m.model_id} v${m.model_version ?? '—'}` : String(modelVersion)]);
+  }
+  return card('Estimate', rows.length ? [kv(rows)] : [
+    el('p', { class: 'stat-hint' }, 'The engine has not published an estimate for this load yet.'),
+  ], {
     foot: 'Confidence is an engineering score, not a probability.',
   });
 }
 
-function deviceTierCard(result) {
-  const current = tierInfo(result && result.confidence_tier);
+function deviceTierCard(result, model = null) {
+  const tierKey = result && result.confidence_tier ? String(result.confidence_tier) : null;
+  const current = tierKey ? tierInfo(tierKey) : null;
   const list = (state.tiers && state.tiers.tiers) || [];
   const rows = (list.length ? list : TIER_ORDER.map((tier) => ({ tier, label: tierInfo(tier).label }))).map(
     (entry) => {
       const info = tierInfo(entry.tier);
-      return el('div', { class: `ts-row${entry.tier === current.key ? ' active' : ''}` }, [
+      return el('div', { class: `ts-row${current && entry.tier === current.key ? ' active' : ''}` }, [
         el('span', { class: 'nm' }, entry.label || info.label),
         el('span', { class: 'ds' }, entry.description ? shorten(entry.description, 96) : ''),
       ]);
@@ -714,25 +826,39 @@ function deviceTierCard(result) {
   return card(
     'Evidence grade',
     [
-      el('div', { style: 'margin-bottom:12px;display:flex;align-items:center;gap:8px' }, [
-        tierBadge(current.key),
-        el('span', { class: 'stat-hint' }, 'An evidence grade, not a probability.'),
-      ]),
+      current
+        ? el('div', { style: 'margin-bottom:12px;display:flex;align-items:center;gap:8px' }, [
+            tierBadge(current.key),
+            el('span', { class: 'stat-hint' }, 'An evidence grade, not a probability.'),
+          ])
+        : el('div', { style: 'margin-bottom:12px;display:flex;align-items:center;gap:8px' }, [
+            el('span', { class: 'stat-hint' },
+              'No evidence grade yet — the engine has not published an estimate for this load.'),
+          ]),
       el('div', { class: 'tier-scale' }, rows),
     ],
     { foot: 'Tiers are ordered from "nothing supports it" to "measured and corroborated".' }
   );
 }
 
-function deviceModelCard(device, models) {
+function deviceModelCard(device, models, model = null) {
   const active = (models && models.active) || device.model;
   if (!active) {
+    const modelVersion = (device && device.latest_result && device.latest_result.model_version_id)
+      || (model && model.model_version_id) || null;
+    const direct = device && device.latest_result && device.latest_result.v3 === true
+      && String(device.latest_result.status || '').toLowerCase() === 'measured';
     return card('Model', [
-      emptyState(
-        'No learned model',
-        'The engine learns a model only after repeated, validated cycles for this device.',
-        { tone: 'warn' }
-      ),
+      kv([
+        ['Version', modelVersion ? String(modelVersion) : '—'],
+        ['Required', direct ? 'No — direct measurement' : 'Not published yet'],
+      ]),
+      el('p', { class: 'stat-hint', style: 'margin-top:8px' },
+        modelVersion
+          ? 'A model version is published for this load; no learned model is active yet.'
+          : (direct
+              ? 'No model version published. A directly measured load needs no learned model.'
+              : 'No model version published yet. A learned model is created only after repeated, validated cycles for this device.')),
     ]);
   }
   return card('Model', [
