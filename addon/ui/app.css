@@ -1255,7 +1255,10 @@ pre.code {
 .help-term dd { margin: 2px 0 0; }
 .help-term dd p { margin: 0; }
 .help-tech-details { margin-top: 4px; }
-.help-tech-details summary { cursor: pointer; font-size: 12px; color: var(--text-mute); }
+.help-tech-details summary {
+  cursor: pointer; font-size: 12px; color: var(--text-mute);
+  min-height: 44px; box-sizing: border-box; padding: 14px 0;
+}
 .help-tech-details summary:hover { color: var(--text); }
 .help-tech { margin-top: 3px !important; }
 .help-steps { margin: 0; padding-left: 18px; display: grid; gap: 10px; font-size: 13.5px; }
@@ -1306,7 +1309,10 @@ pre.code {
 }
 
 .reset-disclosure { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
-.reset-disclosure summary { cursor: pointer; font-weight: 600; color: var(--text); }
+.reset-disclosure summary {
+  cursor: pointer; font-weight: 600; color: var(--text);
+  min-height: 44px; box-sizing: border-box; padding: 12px 0;
+}
 .reset-disclosure summary:hover { color: var(--danger, #b42318); }
 .reset-disclosure-body { margin-top: 10px; }
 .reset-disclosure[open] { border-color: var(--danger, #b42318); }

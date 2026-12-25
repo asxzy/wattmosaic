@@ -18,10 +18,10 @@ plain unit-test run stays green.
 
 from __future__ import annotations
 
-import base64
 import json
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -90,10 +90,12 @@ _API = {
 
 _SCRIPT = r"""
 const { chromium } = require('playwright');
-const [exe, htmlB64, apiB64, modulesB64, ingress] = process.argv.slice(1);
-const html = Buffer.from(htmlB64, 'base64').toString('utf8');
-const api = JSON.parse(Buffer.from(apiB64, 'base64').toString('utf8'));
-const modules = JSON.parse(Buffer.from(modulesB64, 'base64').toString('utf8'));
+const fs = require('fs');
+const [exe, payloadPath, ingress] = process.argv.slice(1);
+const bundle = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
+const html = bundle.html;
+const api = bundle.api;
+const modules = bundle.modules;
 (async () => {
   const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--no-sandbox'] });
   const page = await browser.newPage({ viewport: { width: 780, height: 800 } });
@@ -169,17 +171,19 @@ def _run_script(script: str, api: dict) -> dict:
                  f'<script type="module" src="{ingress}ui/main.js"></script>')
     )
     modules = {p.name: p.read_text(encoding="utf-8") for p in UI_DIR.glob("*.js")}
-    completed = subprocess.run(
-        [node, "-e", script, exe,
-         base64.b64encode(html.encode()).decode(),
-         base64.b64encode(json.dumps(api).encode()).decode(),
-         base64.b64encode(json.dumps(modules).encode()).decode(),
-         ingress],
-        capture_output=True,
-        text=True,
-        env={"NODE_PATH": playwright_dir, "PATH": "/usr/bin:/bin:/usr/local/bin"},
-        timeout=60,
-    )
+    with tempfile.TemporaryDirectory(prefix="wm-matrix-") as tmp:
+        payload_path = Path(tmp) / "bundle.json"
+        payload_path.write_text(
+            json.dumps({"html": html, "api": api, "modules": modules}),
+            encoding="utf-8",
+        )
+        completed = subprocess.run(
+            [node, "-e", script, exe, str(payload_path), ingress],
+            capture_output=True,
+            text=True,
+            env={"NODE_PATH": playwright_dir, "PATH": "/usr/bin:/bin:/usr/local/bin"},
+            timeout=60,
+        )
     assert completed.returncode == 0, f"browser script failed: {completed.stderr}"
     marker = "__RESULT__"
     assert marker in completed.stdout, f"no result from browser: {completed.stdout}"
@@ -225,10 +229,12 @@ def test_matrix_404_renders_unavailable_state() -> None:
 
 _DRILL_SCRIPT = r"""
 const { chromium } = require('playwright');
-const [exe, htmlB64, apiB64, modulesB64, ingress] = process.argv.slice(1);
-const html = Buffer.from(htmlB64, 'base64').toString('utf8');
-const api = JSON.parse(Buffer.from(apiB64, 'base64').toString('utf8'));
-const modules = JSON.parse(Buffer.from(modulesB64, 'base64').toString('utf8'));
+const fs = require('fs');
+const [exe, payloadPath, ingress] = process.argv.slice(1);
+const bundle = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
+const html = bundle.html;
+const api = bundle.api;
+const modules = bundle.modules;
 (async () => {
   const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--no-sandbox'] });
   const page = await browser.newPage({ viewport: { width: 780, height: 800 } });
@@ -385,10 +391,12 @@ def test_matrix_drill_mounts_for_cell_reader_row_and_toolbar() -> None:
 
 _NAV_SCRIPT = r"""
 const { chromium } = require('playwright');
-const [exe, htmlB64, apiB64, modulesB64, ingress, width, height] = process.argv.slice(1);
-const html = Buffer.from(htmlB64, 'base64').toString('utf8');
-const api = JSON.parse(Buffer.from(apiB64, 'base64').toString('utf8'));
-const modules = JSON.parse(Buffer.from(modulesB64, 'base64').toString('utf8'));
+const fs = require('fs');
+const [exe, payloadPath, ingress, width, height] = process.argv.slice(1);
+const bundle = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
+const html = bundle.html;
+const api = bundle.api;
+const modules = bundle.modules;
 (async () => {
   const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--no-sandbox'] });
   const page = await browser.newPage({ viewport: { width: Number(width), height: Number(height) } });
@@ -463,17 +471,20 @@ def _run_nav_script(api: dict, *, width: int, height: int) -> dict:
                  f'<script type="module" src="{ingress}ui/main.js"></script>')
     )
     modules = {p.name: p.read_text(encoding="utf-8") for p in UI_DIR.glob("*.js")}
-    completed = subprocess.run(
-        [node, "-e", _NAV_SCRIPT, exe,
-         base64.b64encode(html.encode()).decode(),
-         base64.b64encode(json.dumps(api).encode()).decode(),
-         base64.b64encode(json.dumps(modules).encode()).decode(),
-         ingress, str(width), str(height)],
-        capture_output=True,
-        text=True,
-        env={"NODE_PATH": playwright_dir, "PATH": "/usr/bin:/bin:/usr/local/bin"},
-        timeout=60,
-    )
+    with tempfile.TemporaryDirectory(prefix="wm-nav-") as tmp:
+        payload_path = Path(tmp) / "bundle.json"
+        payload_path.write_text(
+            json.dumps({"html": html, "api": api, "modules": modules}),
+            encoding="utf-8",
+        )
+        completed = subprocess.run(
+            [node, "-e", _NAV_SCRIPT, exe, str(payload_path), ingress,
+             str(width), str(height)],
+            capture_output=True,
+            text=True,
+            env={"NODE_PATH": playwright_dir, "PATH": "/usr/bin:/bin:/usr/local/bin"},
+            timeout=60,
+        )
     assert completed.returncode == 0, f"browser script failed: {completed.stderr}"
     return json.loads(completed.stdout.split("__RESULT__", 1)[1].strip().splitlines()[0])
 
@@ -506,10 +517,12 @@ def test_advanced_nav_disclosure_collapses_opens_and_survives_deep_links() -> No
 
 _POLL_SCRIPT = r"""
 const { chromium } = require('playwright');
-const [exe, htmlB64, apiB64, modulesB64, ingress] = process.argv.slice(1);
-const html = Buffer.from(htmlB64, 'base64').toString('utf8');
-const api = JSON.parse(Buffer.from(apiB64, 'base64').toString('utf8'));
-const modules = JSON.parse(Buffer.from(modulesB64, 'base64').toString('utf8'));
+const fs = require('fs');
+const [exe, payloadPath, ingress] = process.argv.slice(1);
+const bundle = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
+const html = bundle.html;
+const api = bundle.api;
+const modules = bundle.modules;
 (async () => {
   const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--no-sandbox'] });
   const page = await browser.newPage({ viewport: { width: 780, height: 800 } });
@@ -567,17 +580,19 @@ def test_matrix_polls_status_and_refetches_only_on_version_change() -> None:
                  f'<script type="module" src="{ingress}ui/main.js"></script>')
     )
     modules = {p.name: p.read_text(encoding="utf-8") for p in UI_DIR.glob("*.js")}
-    completed = subprocess.run(
-        [node, "-e", _POLL_SCRIPT, exe,
-         base64.b64encode(html.encode()).decode(),
-         base64.b64encode(json.dumps(_API).encode()).decode(),
-         base64.b64encode(json.dumps(modules).encode()).decode(),
-         ingress],
-        capture_output=True,
-        text=True,
-        env={"NODE_PATH": playwright_dir, "PATH": "/usr/bin:/bin:/usr/local/bin"},
-        timeout=60,
-    )
+    with tempfile.TemporaryDirectory(prefix="wm-poll-") as tmp:
+        payload_path = Path(tmp) / "bundle.json"
+        payload_path.write_text(
+            json.dumps({"html": html, "api": _API, "modules": modules}),
+            encoding="utf-8",
+        )
+        completed = subprocess.run(
+            [node, "-e", _POLL_SCRIPT, exe, str(payload_path), ingress],
+            capture_output=True,
+            text=True,
+            env={"NODE_PATH": playwright_dir, "PATH": "/usr/bin:/bin:/usr/local/bin"},
+            timeout=60,
+        )
     assert completed.returncode == 0, f"browser script failed: {completed.stderr}"
     result = json.loads(completed.stdout.split("__RESULT__", 1)[1].strip().splitlines()[0])
     assert result["unchanged"] == 1, f"unchanged version refetched: {result}"

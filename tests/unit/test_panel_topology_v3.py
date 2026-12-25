@@ -604,10 +604,12 @@ def _conflicted(i: int) -> dict:
 
 _TOPOLOGY_SCRIPT = r"""
 const { chromium } = require('playwright');
-const [exe, htmlB64, apiB64, modulesB64, ingress, width, height] = process.argv.slice(1);
-const html = Buffer.from(htmlB64, 'base64').toString('utf8');
-const api = JSON.parse(Buffer.from(apiB64, 'base64').toString('utf8'));
-const modules = JSON.parse(Buffer.from(modulesB64, 'base64').toString('utf8'));
+const fs = require('fs');
+const [exe, payloadPath, ingress, width, height] = process.argv.slice(1);
+const bundle = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
+const html = bundle.html;
+const api = bundle.api;
+const modules = bundle.modules;
 (async () => {
   const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--no-sandbox'] });
   const page = await browser.newPage({ viewport: { width: Number(width), height: Number(height) } });
@@ -665,7 +667,6 @@ def _playwright_topology():
 
 
 def _run_topology_browser(api: dict, *, width: int = 390, height: int = 844) -> dict:
-    import base64
     import json
     import subprocess
 
@@ -684,17 +685,23 @@ def _run_topology_browser(api: dict, *, width: int = 390, height: int = 844) -> 
                  f'<script type="module" src="{ingress}ui/main.js"></script>')
     )
     modules = {p.name: p.read_text(encoding="utf-8") for p in UI_DIR.glob("*.js")}
-    completed = subprocess.run(
-        [node, "-e", _TOPOLOGY_SCRIPT, exe,
-         base64.b64encode(html.encode()).decode(),
-         base64.b64encode(json.dumps(api).encode()).decode(),
-         base64.b64encode(json.dumps(modules).encode()).decode(),
-         ingress, str(width), str(height)],
-        capture_output=True,
-        text=True,
-        env={"NODE_PATH": playwright_dir, "PATH": "/usr/bin:/bin:/usr/local/bin"},
-        timeout=60,
-    )
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory(prefix="wm-topo-v3-") as tmp:
+        payload_path = Path(tmp) / "bundle.json"
+        payload_path.write_text(
+            json.dumps({"html": html, "api": api, "modules": modules}),
+            encoding="utf-8",
+        )
+        completed = subprocess.run(
+            [node, "-e", _TOPOLOGY_SCRIPT, exe, str(payload_path), ingress,
+             str(width), str(height)],
+            capture_output=True,
+            text=True,
+            env={"NODE_PATH": playwright_dir, "PATH": "/usr/bin:/bin:/usr/local/bin"},
+            timeout=60,
+        )
     assert completed.returncode == 0, f"browser script failed: {completed.stderr}"
     result = json.loads(completed.stdout.split("__RESULT__", 1)[1].strip().splitlines()[0])
     return result

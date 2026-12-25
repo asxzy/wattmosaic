@@ -1,5 +1,42 @@
 # Release Notes
 
+## Unreleased — panel dev.15 persona review: trust, numbers and phone layout/a11y
+
+The dev.15 live UI review (persona walk-through on the live install) found a
+set of trust/copy/number problems and phone layout/accessibility regressions.
+Panel-only fixes, no contract or API change.
+
+- **P0 — trust, copy and numbers** (`view-overview.js`, `view-devices.js`,
+  `view-quality.js`, `view-diagnostics.js`, `view-help.js`, `view-topology.js`,
+  `view-matrix.js`, `matrix-cell.js`, `reasons.js`, `labels.js`, `app.css`).
+  Device cards without an estimate no longer grade "Identifiable"/"Confirmed"
+  and duplicates are disambiguated; Topology relates the HA device, placed
+  circuit and unplaced measurement counts; the Help glossary is expanded in
+  plain language with raw engine field names behind a closed "Engine detail";
+  the Diagnostics Engine card reads live `/health` and "Reset database" is
+  collapsed behind a disclosure; the Overview Engine card leads with plain
+  state and keeps backend counters in a closed detail; reconciliation parts
+  are explained against the main feed and the unknown-loads card is aligned;
+  Overview counts agree on the topology universe and stay silent on first run
+  while HA is down; the unknown residual renders with a single unit; the
+  Quality score/raw readings are explained and Matrix "Raw IDs" is independent
+  of Diagnostic; and the confirm-placements dead end points at honest next
+  steps.
+- **P1 — layout and accessibility** (`app.css`, `matrix.css`, `core.js`,
+  `main.js`, `index.html`, `matrix-drill.js`, `view-matrix.js`,
+  `view-devices.js`, `view-quality.js`). Matrix is promoted to a primary tab
+  (only Diagnostics/Debug stay in Advanced) and its grid is readable on phones
+  and desktops with tidied drill-downs; every interactive control on the six
+  primary views is at least 44x44 px on a phone; Devices and Data quality keep
+  a bounded first batch on phones with a 44 px "Show N more" button and stay
+  unbatched on desktop; and Overview, Topology and all six primary phone pages
+  stay under 4,500 px tall at 390x844. The new Help/Engine/Reset `<summary>`
+  disclosures also get a 44 px tap target.
+- **Browser tests** (`test_panel_matrix_e2e.py`, `test_panel_topology_v3.py`).
+  The older Playwright drivers carry the UI bundle in a temp file instead of
+  base64 `argv` (macOS Node `-e` argv hits a stack limit once the merged panel
+  crossed ~955 KB); assertions are unchanged.
+
 ## Unreleased — panel dev.10 live-review defects (A–I)
 
 The dev.10 live UI review on a real install found the panel's Advanced nav
