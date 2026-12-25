@@ -513,6 +513,17 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.14 — 2026-12-25 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- merge: long-history discovery + retired-edge valid_until backfill (item 37)
+- fix(ingestion): give 168 h history slices 60 s and retry a failed slice once
+- fix(topology): close RETIRED edges at settle and backfill NULL valid_until (v035)
+- fix(ingestion): clear stale last_history_error on every history call
+
 ## v0.3.0-dev.13 — 2026-12-25 (development channel)
 
 Automatic development build.
