@@ -118,16 +118,13 @@ const modules = JSON.parse(Buffer.from(modulesB64, 'base64').toString('utf8'));
   await page.goto('http://panel.test' + ingress, { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(400);
 
-  // Advanced views (Diagnostics/Matrix/Debug) sit behind a closed disclosure;
-  // open it first, then click the Matrix tab at its real on-screen position.
+  // Matrix is a primary tab (dev.16 P1-5): it must be visible without opening
+  // the Advanced disclosure, and clicking its real on-screen position works.
   const advanced = page.locator('nav.nav details.nav-advanced');
-  const advancedSummary = advanced.locator('summary');
-  const closedBox = await page.locator('nav.nav [data-nav="matrix"]').boundingBox();
-  const closedVisible = await page.locator('nav.nav [data-nav="matrix"]').isVisible();
-  const closedOpen = await advanced.getAttribute('open');
-  await advancedSummary.click();
-  await page.waitForTimeout(150);
   const link = page.locator('nav.nav [data-nav="matrix"]');
+  const closedBox = await link.boundingBox();
+  const closedVisible = await link.isVisible();
+  const closedOpen = await advanced.getAttribute('open');
   const box = await link.boundingBox();
   const hit = await page.evaluate(({x, y}) => {
     const e = document.elementFromPoint(x, y);
@@ -138,7 +135,7 @@ const modules = JSON.parse(Buffer.from(modulesB64, 'base64').toString('utf8'));
 
   const viewText = await page.locator('#view').innerText();
   const result = {
-    closedBox: closedBox ? true : false,
+    closedBox: closedBox ? { width: closedBox.width, height: closedBox.height } : null,
     closedVisible,
     closedOpen,
     hash: await page.evaluate(() => location.hash),
@@ -199,8 +196,8 @@ def test_matrix_tab_click_renders_v3_grid() -> None:
         pytest.skip("Playwright / Chromium not available; browser e2e is optional")
     result = _run(_API)
     assert result["closedOpen"] is None, result
-    assert result["closedVisible"] is False, result
-    assert not result["closedBox"], "a closed Advanced disclosure must not expose the Matrix link box"
+    assert result["closedVisible"] is True, "the Matrix primary tab must be visible on load"
+    assert result["closedBox"] and result["closedBox"]["width"] > 0, result
     assert result["hit"] == "matrix", f"click landed on {result['hit']!r}, not the Matrix link"
     assert result["hash"] == "#/matrix", f"hash after click was {result['hash']!r}"
     assert result["viewHead"] == "Matrix", (result, result["pageErrors"])
@@ -407,10 +404,20 @@ const modules = JSON.parse(Buffer.from(modulesB64, 'base64').toString('utf8'));
   await summary.click();
   await page.waitForTimeout(120);
   out.closedAgain = await state();
-  // Deep link to an advanced view opens the group; going back to a primary tab closes it.
+  // Matrix is primary: a deep link to it renders a visible primary link and
+  // leaves Advanced closed.  Diagnostics opens Advanced; going back to Matrix
+  // or another primary tab closes it again.
   await page.evaluate(() => { location.hash = '#/matrix'; });
   await page.waitForTimeout(500);
-  out.deepMatrix = await state();
+  const matrixLink = page.locator('nav.nav [data-nav="matrix"]');
+  out.deepMatrix = {
+    ...(await state()),
+    matrixVisible: await matrixLink.isVisible(),
+    matrixCurrent: await matrixLink.getAttribute('aria-current'),
+  };
+  await page.evaluate(() => { location.hash = '#/diagnostics'; });
+  await page.waitForTimeout(400);
+  out.deepDiagnostics = await state();
   await page.evaluate(() => { location.hash = '#/devices'; });
   await page.waitForTimeout(400);
   out.backPrimary = await state();
@@ -461,12 +468,16 @@ def test_advanced_nav_disclosure_collapses_opens_and_survives_deep_links() -> No
         assert result["initial"]["visibleLinks"] == [], (width, result["initial"])
         assert result["initial"]["docOverflow"] is False, (width, result["initial"])
         assert result["opened"]["open"] is True, (width, result["opened"])
-        assert result["opened"]["visibleLinks"] == ["diagnostics", "matrix", "debug"], (
+        assert result["opened"]["visibleLinks"] == ["diagnostics", "debug"], (
             width, result["opened"])
         assert result["closedAgain"]["open"] is False, (width, result["closedAgain"])
         assert result["closedAgain"]["visibleLinks"] == [], (width, result["closedAgain"])
-        assert result["deepMatrix"]["open"] is True, (width, result["deepMatrix"])
-        assert "matrix" in result["deepMatrix"]["visibleLinks"], (width, result["deepMatrix"])
+        assert result["deepMatrix"]["open"] is False, (width, result["deepMatrix"])
+        assert result["deepMatrix"]["matrixVisible"] is True, (width, result["deepMatrix"])
+        assert result["deepMatrix"]["matrixCurrent"] == "page", (width, result["deepMatrix"])
+        assert result["deepDiagnostics"]["open"] is True, (width, result["deepDiagnostics"])
+        assert result["deepDiagnostics"]["visibleLinks"] == ["diagnostics", "debug"], (
+            width, result["deepDiagnostics"])
         assert result["backPrimary"]["open"] is False, (width, result["backPrimary"])
         assert result["backPrimary"]["visibleLinks"] == [], (width, result["backPrimary"])
 
