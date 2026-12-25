@@ -630,6 +630,39 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.15 — 2026-12-25 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): record grouping simultaneity and relevance-scoped ambiguous_step fixes
+- merge: panel P0+P1 usability fixes (items 59, 26)
+- merge: grouping simultaneity + relevance-scoped ambiguous_step (items 61, 23)
+- fix(grouping): scope ambiguous_step to relevant readers and contending groups
+- docs(fixture): clarify owner context ids and linked flag in light-off README
+- fix(panel): every disclosure summary is at least 44 px tall (P1-12)
+- fix(grouping): merge only on physical simultaneity or CT cadence ambiguity
+- docs(release): document the dev.13 P1 panel fixes in the Unreleased section
+- fix(panel): Topology states unplaced counts in payload terms and cuts phone height (P1-12)
+- feat(panel): add in-panel Help view with plain-language next steps for unknown values (P1-8)
+- fix(panel): Quality issue labels read in plain words and single-channel groups name their channel count (P1-13)
+- fix(panel): compute Quality issue counts from payload and show sub-resolution watts honestly (P1-13)
+- fix(panel): clipboard failures fall back to a selectable textarea, add JSON export download (P1-11)
+- fix(panel): shrink mobile Matrix pinned columns and stop Now column intercepting reader clicks (P1-9/P11)
+- fix(panel): route matrix filter and drill deep links, scroll cell drill into view, bound residual decomposition (P1-10)
+- fix(panel): device detail derives tier, explanation, confidence and model facts from the v3 estimate (P1-7)
+- fix(panel): overview residuals, decomposition and reader chips use disambiguated human names with readable row layout (P1-7)
+- fix(panel): quality labels sensor_unavailable and keeps raw issue codes out of titles (P1-7)
+- fix(panel): matrix rows and reader headers use human disambiguated labels with human-only titles (P1-7)
+- fix(panel): human topology endpoint and hierarchy labels from endpoints and matrix, raw ids only secondary (P1-7)
+- fix(panel): device cards show measured status, tier and matrix facts instead of blanket No learned model (P1-6)
+- fix(panel): derive device detail from /devices list, never probe missing /devices/{id} or /models/{id} (P1-5)
+- fix(panel): bound Topology version history to active + 8, rest behind a closed disclosure
+- test(panel): ruff-clean banner tests; release notes for dev.13 panel fixes
+- fix(panel): reconcile Overview summary with Reconciliation, plain Topology errors and version fallback
+- fix(panel): honest HA-down banner, first-run still-learning copy and live Diagnostics health
+
 ## v0.3.0-dev.14 — 2026-12-25 (development channel)
 
 Automatic development build.

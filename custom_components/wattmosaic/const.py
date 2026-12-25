@@ -19,7 +19,7 @@ NAME = "WattMosaic"
 #: Kept here so ``hub_device.py`` and both platforms agree on the one name.
 HUB_DEVICE_NAME = f"{NAME} Integration"
 MANUFACTURER = "WattMosaic"
-VERSION = "0.3.0-dev.14"
+VERSION = "0.3.0-dev.15"
 
 #: Platforms forwarded by ``async_setup_entry`` (strings, so no HA import).
 PLATFORMS: list[str] = ["sensor", "binary_sensor"]
