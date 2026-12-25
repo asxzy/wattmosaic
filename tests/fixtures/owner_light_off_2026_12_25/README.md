@@ -8,8 +8,10 @@ stored). Created for Item 61 tests in `tests/unit/test_grouping_owner_light_off_
 Contents of `owner_light_off.json`:
 - `owner_toggles`: the 16 recorded on→off `ha_events_v3` rows during
   04:27:19–04:28:12Z with original `observed_at`, states, 6-char context suffix
-  (full context ids are random and not needed) and `linked` flag. The garage
-  opener off↔unavailable flicker is excluded.
+  (all 16 recorded `context_id`s are distinct; the full ids are long random
+  tokens and not needed), `context_parent_id` and `linked` flag (1 for the 3
+  linked lights, 0 for the other 13). The garage opener off↔unavailable
+  flicker is excluded.
 - `reader_steps`: the recorded `event_evidence` rows overlapping 04:20–04:35Z
   with `evidence_id`, `reader_id`, `window_start` (first pre-window ring
   sample, about `onset_lo - pre_s`), `window_end` (window open time +
