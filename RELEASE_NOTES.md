@@ -667,6 +667,31 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.16 — 2026-12-25 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- fix(panel): resolve dev.16 merge checks: 44px disclosure targets, argv-safe browser tests, release notes
+- merge: panel P1 layout/a11y fixes (persona dev.15)
+- merge: panel P0 trust/copy/numbers fixes (persona dev.15)
+- fix(panel): lead the Overview Engine card with plain state and hide backend counters in a closed detail
+- fix(panel): use live /health for Diagnostics Engine card and collapse Reset database disclosure
+- fix(panel): expand the Help glossary and keep raw engine enums in a closed Engine detail
+- fix(panel): relate Topology HA device, placed circuit and unplaced measurement counts
+- fix(panel): explain Quality score/raw readings and make Raw IDs independent of Diagnostic
+- fix(panel): stop no-estimate cards grading Identifiable/Confirmed and disambiguate duplicates
+- fix(panel): bound Overview and Topology phone heights under 4,500px
+- fix(panel): bound Devices and Data quality lists on phones
+- fix(panel): make phone tap targets at least 44px across all six primary views
+- fix(panel): make the Matrix grid readable on phones and desktops and tidy its drills
+- fix(panel): replace the confirm-placements dead end with honest next steps
+- fix(panel): explain reconciliation parts against main and align the unknown loads card
+- fix(panel): unify overview counts on the topology universe and stay silent on first-run while HA is down
+- fix(panel): render unknown residual watts with one unit
+- fix(panel): promote Matrix to a primary tab and keep only Diagnostics/Debug in Advanced
+
 ## v0.3.0-dev.15 — 2026-12-25 (development channel)
 
 Automatic development build.
