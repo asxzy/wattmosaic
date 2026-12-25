@@ -662,10 +662,17 @@ const _snapshotQuality = (snapshot) => {
   };
 };
 
-// The value text for the unknown residual stat / row.
-const _unknownText = (value) => (value === null || value === undefined
-  ? UNKNOWN_NOT_KNOWN
-  : watts(value));
+// The value text for the unknown residual stat card.  Number only: the card
+// appends its own ``unit`` span ("W"), so returning ``watts(value)`` here
+// printed "102 W W".  Digits follow ``watts`` (0 decimals at 100 W and up).
+const _unknownText = (value) => {
+  if (value === null || value === undefined) return UNKNOWN_NOT_KNOWN;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return UNKNOWN_NOT_KNOWN;
+  const abs = Math.abs(n);
+  const d = abs >= 100 ? 0 : abs >= 10 ? 1 : 2;
+  return num(n, d);
+};
 
 function overviewStats(health, status, recon, snapshot = null) {
   const r = _reconciliation(recon, snapshot);
