@@ -380,7 +380,9 @@ def test_devices_cards_dev13_carry_matrix_facts_and_never_say_no_learned_model(l
     east = out["east"]
     assert "Insufficient Evidence" in east["text"], east
     assert "0.00 W" in east["text"] and "upper bound unknown" in east["text"], east
-    assert "Confirmed" in east["text"], east
+    # dev.16 trust fix: a load with no device estimate never wears the cell's
+    # "Confirmed" mapping grade beside its absence state.
+    assert "Confirmed" not in east["text"], east
     assert "Refoss main panel L2" in east["text"], east
     assert "No learned model" not in east["text"], east
     # An unknown card does not wear a bogus evidence tier.

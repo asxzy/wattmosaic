@@ -44,7 +44,43 @@ async function renderDiagnostics(root, signal) {
   const banner = renderStatusBanner(statusBanner(health, status, null, null, report));
   if (banner) root.append(banner);
 
-  const engineHealth = report.engine_health || {};
+  // The support bundle's ``engine_health`` block is generated with the report
+  // and can be stale (dev.15: "Status OK / Learning Active" beside a degraded
+  // /health and an HA-down banner).  Live /health and /status win; the bundle
+  // fills fields the live endpoints do not carry.
+  const bundleHealth = report.engine_health || {};
+  const liveHealth = health || {};
+  const liveStatus = status || {};
+  const engineHealth = {
+    ...bundleHealth,
+    ...(liveHealth.status ? { status: liveHealth.status } : {}),
+    ...(liveHealth.engine_version ? { engine_version: liveHealth.engine_version } : {}),
+    ...(liveHealth.contract_version ? { contract_version: liveHealth.contract_version } : {}),
+    ...(liveHealth.uptime_seconds !== undefined ? { uptime_seconds: liveHealth.uptime_seconds } : {}),
+    ...(liveHealth.inference_last_run_at !== undefined
+      ? { inference_last_run_at: liveHealth.inference_last_run_at } : {}),
+  };
+  const statusLearning = liveStatus.learning && typeof liveStatus.learning === 'object'
+    ? liveStatus.learning : null;
+  const backendLearning = liveStatus.inference && liveStatus.inference.backend_status
+    && liveStatus.inference.backend_status.learning_status;
+  const healthLearning = liveHealth.details && liveHealth.details.learning_status;
+  const liveLearning = [healthLearning, backendLearning, statusLearning]
+    .filter((v) => v && typeof v === 'object')
+    .reduce((acc, v) => ({ ...acc, ...v }), null);
+  const learningSamples = liveLearning && liveLearning.samples_seen !== undefined
+    ? Number(liveLearning.samples_seen)
+    : null;
+  const learningSummary = liveLearning && liveLearning.summary ? String(liveLearning.summary) : null;
+  const learningActiveNow = liveLearning && typeof liveLearning.active === 'boolean'
+    ? liveLearning.active
+    : Boolean(engineHealth.learning_active);
+  const learningCell = learningActiveNow
+    ? (learningSamples === 0
+        ? [badge('Waiting for readings', 'info', { dot: true }),
+           learningSummary ? ` ${learningSummary}` : ' Learning is running; no sample has been offered yet.']
+        : [badge('Active', 'ok', { dot: true })])
+    : [badge('Paused', 'mute', { dot: true })];
   const db = report.database || {};
   const cachedHa = report.home_assistant || {};
   const runtime = report.runtime || {};
@@ -67,7 +103,7 @@ async function renderDiagnostics(root, signal) {
           ['Version', engineHealth.engine_version || '—'],
           ['Contract', (health && health.contract_version) || report.contract_version || '—'],
           ['Uptime', duration(engineHealth.uptime_seconds)],
-          ['Learning', engineHealth.learning_active ? badge('Active', 'ok', { dot: true }) : badge('Paused', 'mute', { dot: true })],
+          ['Learning', learningCell],
           ['Last inference', ago(engineHealth.inference_last_run_at)],
           ['Last successful cycle', ago(report.last_successful_processing_at)],
           ['Raw CT capture', rawCaptureText(engineHealth.raw_capture)],
@@ -140,21 +176,30 @@ async function renderDiagnostics(root, signal) {
 const RESET_CONFIRM_WORD = 'RESET';
 
 function resetDatabaseCard() {
+  // Priya (dev.15): the destructive control sat expanded among ordinary
+  // support data.  It stays on the page, but behind a closed native <details>
+  // whose summary says plainly what is inside; the button and dialog ids are
+  // unchanged so the typed-confirmation flow is identical once opened.
   return card(
     'Reset database',
     [
-      notice(
-        'Danger: this erases all app data',
-        'Learned models, topology history, events, device state and configuration are all wiped. '
-        + 'The engine writes a timestamped backup first; its path is shown after the reset.'
-      ),
-      el('div', { class: 'reset-card-actions' }, [
-        el('button', {
-          class: 'btn btn-danger',
-          type: 'button',
-          id: 'reset-db-button',
-          onclick: openResetDatabaseDialog,
-        }, 'Reset database'),
+      el('details', { class: 'reset-disclosure' }, [
+        el('summary', {}, 'Danger: Reset database — erases all app data (open to continue)'),
+        el('div', { class: 'reset-disclosure-body' }, [
+          notice(
+            'Danger: this erases all app data',
+            'Learned models, topology history, events, device state and configuration are all wiped. '
+            + 'The engine writes a timestamped backup first; its path is shown after the reset.'
+          ),
+          el('div', { class: 'reset-card-actions' }, [
+            el('button', {
+              class: 'btn btn-danger',
+              type: 'button',
+              id: 'reset-db-button',
+              onclick: openResetDatabaseDialog,
+            }, 'Reset database'),
+          ]),
+        ]),
       ]),
     ],
     { foot: 'Destructive administrator action. A backup is created before any data is removed.' }

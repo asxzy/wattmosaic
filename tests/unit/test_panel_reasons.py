@@ -297,7 +297,9 @@ def test_real_live_payload_states_and_link_caps() -> None:
     overview = _banner(health, status, snapshot, None, None)
     assert overview["tone"] == "info"
     assert overview["headline"] == "Still learning."
-    assert overview["detail"] == "No readings yet — 0 of 1 loads estimated."
+    # The live dev.10 health publishes 28 topology devices, so the banner counts
+    # devices (the topology universe), not the single snapshot estimate row.
+    assert overview["detail"] == "No readings yet — 0 of 28 devices estimated."
     assert [link["href"] for link in overview["links"]] == ["#/devices", "#/quality", "#/diagnostics"]
     _assert_links(overview["links"])
 

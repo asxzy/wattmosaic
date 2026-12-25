@@ -9,7 +9,7 @@ import { slots } from './slots.js';
 import { SOURCE_SWATCH, ago, badge, card, duration, el, emptyState, get, kv, label, notice, num, percent, render, setConnection, setFooter, sourceTone, statCard, state, statusBadge, tierBadge, titleCase, toneFor, watts } from './core.js';
 import { cellView } from './matrix-model.js';
 import { buildLabelMaps, deviceEntries, deviceEstimate, displayLabel, labelCounts } from './labels.js';
-import { absentReason, renderStatusBanner, statusBanner } from './reasons.js';
+import { absentReason, haConnected, renderStatusBanner, statusBanner } from './reasons.js';
 
 /* ====================================================================== *
  *  U2 — v3 overview model (pure, node-testable).
@@ -490,11 +490,19 @@ async function renderOverview(root, signal) {
       'No reader residuals published for this cycle.',
       6
     ));
+    // The snapshot reconciliation can report unknown_w (the engine's estimate
+    // of unknown load) while /matrix publishes no per-reader unknown-profile
+    // rows (dev.15: unknown_w 102 W, unknown_estimates []).  The card must
+    // agree with Reconciliation instead of saying none was published.
+    const reconView = _reconciliation(recon, snapshot);
+    const unknownEmpty = reconView.unknown !== null && !reconView.legacy
+      ? `The engine reports ${watts(reconView.unknown)} of unknown load this cycle in Reconciliation; no per-reader unknown-load detail was published.`
+      : 'No unknown loads published for this cycle.';
     root.append(_numberCard(
       'Unknown loads',
       model.unknown,
       'An unknown load carries a provisional status and bounds; it is never shown as a confirmed measured device.',
-      'No unknown loads published for this cycle.'
+      unknownEmpty
     ));
   }
 }
@@ -514,6 +522,10 @@ function displayReader(id, maps) {
 // can read 98% while Accounted for reads 0%: the snapshot score is reader
 // freshness/reading quality, not the share of power explained.
 function overviewFirstRunState(health, status, recon, snapshot) {
+  // Home Assistant disconnected: the banner already says so and nothing can be
+  // ingested.  "Nothing to do — results appear as readers report" is false
+  // while disconnected, so the first-run notice stays silent (dev.15).
+  if (haConnected(health, status, null) === false) return null;
   const snap = snapshot || {};
   const r = _reconciliation(recon, snap);
   const topo = (health && health.details && health.details.topology) || {};
@@ -662,10 +674,17 @@ const _snapshotQuality = (snapshot) => {
   };
 };
 
-// The value text for the unknown residual stat / row.
-const _unknownText = (value) => (value === null || value === undefined
-  ? UNKNOWN_NOT_KNOWN
-  : watts(value));
+// The value text for the unknown residual stat card.  Number only: the card
+// appends its own ``unit`` span ("W"), so returning ``watts(value)`` here
+// printed "102 W W".  Digits follow ``watts`` (0 decimals at 100 W and up).
+const _unknownText = (value) => {
+  if (value === null || value === undefined) return UNKNOWN_NOT_KNOWN;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return UNKNOWN_NOT_KNOWN;
+  const abs = Math.abs(n);
+  const d = abs >= 100 ? 0 : abs >= 10 ? 1 : 2;
+  return num(n, d);
+};
 
 function overviewStats(health, status, recon, snapshot = null) {
   const r = _reconciliation(recon, snapshot);
@@ -890,10 +909,32 @@ function reconciliationCard(recon, snapshot = null) {
   const explanations = (r.explanation || []).length
     ? r.explanation
     : (r.unknown === null && !r.legacy ? ['no_unknown_load_model'] : []);
+  // The engine publishes identified, group, unknown and residual as separate
+  // figures.  Unknown loads is the solver's estimate of unmodelled load and
+  // the measured residual is the root CT's unexplained remainder; the residual
+  // is not reduced by the unknown load, so the parts need not add up to Main
+  // (dev.15: 0 + 0 + 102 + 4,016 = 4,118 W against a 4,095 W main).  Say so
+  // plainly and never recompute or redistribute a term.
+  const parts = !r.legacy
+    ? [r.identified, r.group, r.unknown, residual]
+    : [];
+  const partsTotal = parts.length === 4 && parts.every((v) => v !== null && Number.isFinite(Number(v)))
+    ? parts.reduce((acc, v) => acc + Number(v), 0)
+    : null;
+  const mismatch = partsTotal !== null && main !== null && Number.isFinite(Number(main))
+    ? partsTotal - Number(main)
+    : null;
+  const arithmeticNote = mismatch !== null && Math.abs(mismatch) >= 0.5
+    ? el('p', { class: 'stat-hint', style: 'margin-top:10px' },
+        `Published parts total ${watts(partsTotal)} against Main ${watts(main)} ` +
+        `(${watts(Math.abs(mismatch))} ${mismatch > 0 ? 'more' : 'less'}). ` +
+        'Each figure is published by the engine on its own; Unknown loads is the solver’s estimate of unmodelled load and is not subtracted from Measured residual, so the parts need not add up to Main.')
+    : null;
   return card(
     'Reconciliation',
     [
       kv(rows),
+      arithmeticNote,
       explanations.length
         ? el(
             'ul',
@@ -921,20 +962,46 @@ function systemCard(health, status, snapshot = null) {
   const versions = (snapshot && snapshot.versions) || {};
   const topologyVersion = topology.version || versions.topology_version_id || null;
   const topologyState = topology.state || topology.status || null;
+  // First-run (dev.15): "Inference backend WattMosaicBackend · Inference
+  // cycles 0 · Last inference —" are engine internals.  The card leads with
+  // what the owner can act on — connection, learning, topology, freshness —
+  // and keeps the backend/cycle counters behind a closed Engine detail.
+  const samplesSeen = learning.samples_seen !== undefined ? Number(learning.samples_seen)
+    : (details.learning_status && details.learning_status.samples_seen !== undefined
+      ? Number(details.learning_status.samples_seen) : null);
+  const learningCell = learning.active
+    ? (samplesSeen === 0
+        ? [badge('Waiting for readings', 'info', { dot: true })]
+        : [badge('Active', 'ok', { dot: true })])
+    : [badge('Idle', 'mute', { dot: true })];
+  const cycles = inference.cycles;
+  const lastRun = health.inference_last_run_at || inference.last_run_at || null;
+  const runCell = lastRun ? ago(lastRun)
+    : (cycles === 0 || cycles === undefined || cycles === null
+        ? 'No inference cycle yet'
+        : `${cycles} cycle${cycles === 1 ? '' : 's'}`);
   const rows = [
     ['Home Assistant', health.ha_connected ? badge('Connected', 'ok', { dot: true }) : badge('Disconnected', 'warn', { dot: true })],
     ['Database', statusBadge(health.database)],
-    ['Queue depth', String(health.queue_depth ?? '—')],
-    ['Inference backend', details.inference_backend || '—'],
-    ['Inference cycles', inference.cycles === undefined ? '—' : String(inference.cycles)],
-    ['Last inference', ago(health.inference_last_run_at)],
-    ['Learning', learning.active ? badge('Active', 'ok', { dot: true }) : badge('Idle', 'mute', { dot: true })],
+    ['Learning', learningCell],
+    ['Last engine update', runCell],
     ['Topology', topologyState ? label(topologyState) : '—'],
     ['Topology version', topologyVersion || '—'],
-    ['Uptime', duration(health.uptime_seconds)],
+    ['Uptime', health.uptime_seconds === undefined || health.uptime_seconds === null ? '—' : duration(health.uptime_seconds)],
+  ];
+  const rawRows = [
+    ['Inference backend', details.inference_backend || '—'],
+    ['Inference cycles', cycles === undefined ? '—' : String(cycles)],
+    ['Queue depth', String(health.queue_depth ?? '—')],
     ['Contract', health.contract_version || '—'],
   ];
-  return card('Engine', [kv(rows)], {
+  return card('Engine', [
+    kv(rows),
+    el('details', { class: 'help-tech-details engine-detail' }, [
+      el('summary', {}, 'Engine detail'),
+      kv(rawRows),
+    ]),
+  ], {
     foot: 'The engine reads Home Assistant; it never switches a device.',
   });
 }

@@ -268,13 +268,16 @@ def test_devices_cards_use_matrix_facts_disambiguate_duplicates_and_hide_raw_ids
     assert east["href"] == f"#/device/{SOFFIT_EAST_ID}"
     assert "reason not reported" not in east["text"]
     # P1-6: a model-less card no longer repeats a blanket "No learned model"
-    # footer; it reports the matrix facts (identifiability, bounds, readers,
-    # mapping status, update) with a plain next step.
+    # footer; it reports the matrix facts (identifiability, open bounds,
+    # readers, update) with a plain next step.  dev.16 trust fix: the cell's
+    # mapping state ("Confirmed") is not a device-level grade while no
+    # estimate exists, so the card must not show it beside "Insufficient
+    # Evidence" and "0.00 W – upper bound unknown".
     assert "No learned model" not in east["text"]
     assert "Insufficient Evidence" in east["text"]
     assert "0.00 W" in east["text"] and "upper bound unknown" in east["text"]
     assert "Refoss main panel L2" in east["text"] and "Refoss main panel lights CT2" in east["text"]
-    assert "Confirmed" in east["text"]
+    assert "Confirmed" not in east["text"]
     assert "12/23/2026" in east["text"]
 
     nocell = result["named"]["no_cell"][0]
@@ -506,7 +509,9 @@ def test_status_banner_does_not_blame_the_ha_connection_when_ha_is_connected(liv
     assert connected["tone"] == "info"
     assert connected["headline"] == "Still learning."
     assert "Check the Home Assistant connection" not in connected["detail"]
-    assert connected["detail"] == "No readings yet. Loads appear here once readers report a sample."
+    # The denominator is the topology device count (34), the same universe
+    # the Overview first-run notice uses, not the single snapshot estimate row.
+    assert connected["detail"] == "No readings yet — 0 of 34 devices estimated."
     assert len(connected["links"]) <= 3
     # Only an actually disconnected engine gets the connection remedy.
     assert "Check the Home Assistant connection" in out["offline"]["detail"]

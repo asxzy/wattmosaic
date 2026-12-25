@@ -155,13 +155,25 @@ function _humanChannelId(id) {
 // P1-13: quality rows audit raw reader values.  A value that rounds to zero
 // at the panel's 0.01 W precision is shown as below resolution instead of a
 // misleading exact "0.00 W" beside a device card reading "0.30 W".
+// A threshold or resolution can arrive as a float-noise artefact
+// (0.0009999999999976694).  Read it as the decimal it represents: three
+// decimals when a 1 mW / 3 mW scale is meant, two otherwise, never noise.
+function _formatThreshold(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return '0.01';
+  if (n >= 0.01) return '0.01';
+  const milli = Math.round(n * 1000) / 1000;
+  if (milli > 0 && milli < 0.01) return String(Number(milli.toFixed(3)));
+  return '0.01';
+}
+
 function _qualityWatts(value, ch = null) {
   const n = Number(value);
   if (!Number.isFinite(n)) return '—';
   const resolution = Number(ch && ch.resolution_w);
   if (Math.abs(n) < 0.005) {
     const floor = Number.isFinite(resolution) && resolution > 0 ? resolution : 0.01;
-    return `<${floor < 0.01 ? floor : 0.01} W`;
+    return `<${_formatThreshold(floor)} W`;
   }
   return watts(n, 2);
 }
@@ -262,6 +274,9 @@ function qualityIssuesCard(issues, showCodes, maps = null) {
   return card(
     'Issues',
     [
+      !show
+        ? el('p', { class: 'stat-hint' }, 'Raw channel ids are behind Show codes; channel names stay beside their measured value.')
+        : null,
       groups.length
         ? el('div', {}, groups.map((group) => _issueRow(group, show, nameOf)))
         : el('p', { class: 'stat-hint' }, 'The engine reported no data-quality issues.'),
@@ -269,7 +284,7 @@ function qualityIssuesCard(issues, showCodes, maps = null) {
     {
       flush: true,
       actions: [toggle],
-      foot: `${list.length} reported issue${list.length === 1 ? '' : 's'} grouped into ${groups.length || 0} type${groups.length === 1 ? '' : 's'}; each group names the channels affected. Turn on Show codes to see the engine’s raw code.`,
+      foot: `${list.length} reported issue${list.length === 1 ? '' : 's'} grouped into ${groups.length || 0} type${groups.length === 1 ? '' : 's'}; each group names the channels affected. Turn on Show codes to see the engine’s raw code and the raw channel ids.`,
     }
   );
 }
@@ -288,7 +303,15 @@ function qualityScoreCard(report) {
   const measured = channels.filter((ch) =>
     ch && ((ch.value_w !== null && ch.value_w !== undefined)
       || (ch.value_kwh !== null && ch.value_kwh !== undefined))).length;
+  const missing = Math.max(0, channels.length - measured);
   const line = `${channels.length} channels audited (${measured} measured this cycle) · score ${percent(score, 0)} · ${ago(data.timestamp)}`;
+  // The score is the mean of the channels that published a value.  A channel
+  // with no sample is an open issue but is not part of that mean, so a high
+  // score beside open issues is not a contradiction.  Say that in one line
+  // using the payload's own counts.
+  const explain = measured > 0
+    ? `The score is the mean of the ${measured} channels that reported a value this cycle; ${missing} channel${missing === 1 ? '' : 's'} with no value ${missing === 1 ? 'is' : 'are'} listed as open issues but ${missing === 1 ? 'is' : 'are'} not part of the score.`
+    : 'No channel reported a value this cycle, so the score is 0%; every channel is listed as an open issue below.';
   return el('section', { class: 'card', style: 'margin-bottom:16px' }, [
     el('div', { class: 'card-body' }, [
       el('div', { class: 'score-dial' }, [
@@ -305,11 +328,12 @@ function qualityScoreCard(report) {
             statusBadge(score >= 0.85 ? 'good' : score >= 0.6 ? 'degraded' : 'bad'),
             issues.length ? badge(`${issues.length} open issues`, 'warn') : badge('No issues', 'ok'),
           ]),
+          el('p', { class: 'stat-hint score-explain' }, explain),
         ]),
       ]),
     ]),
     el('div', { class: 'card-foot' },
-      'Audits every configured reader, including readers with no sample in the window. The Overview stat is the latest snapshot score; the channel audit here counts stale and missing readers.'),
+      'Audits every configured reader, including readers with no sample in the window. The Overview stat is the latest snapshot score; the channel audit here counts stale and missing readers. Values here are the raw reader readings the engine audited, not the engine’s published device estimate: a plug reading 0.10 W as a channel and 0.00 W as a device estimate are two different published facts, not disagreeing views of one value.'),
   ]);
 }
 
@@ -422,7 +446,9 @@ function qualityChannelRow(name, ch, maps = null) {
   return el('div', { class: 'qchannel' }, [
     el('div', { class: 'qc-head' }, [
       el('span', { class: 'qc-name' }, human),
-      human !== rawId ? el('span', { class: 'qc-raw' }, rawId) : null,
+      // The raw channel id stays in the DOM for Show codes, never as ordinary
+      // visible text under every row (and never in a title).
+      human !== rawId ? el('span', { class: 'qc-raw', hidden: !show }, rawId) : null,
       statusBadge(ch.status),
       ch.domain ? badge(String(ch.domain), 'mute') : null,
       el('span', { class: 'spacer' }),

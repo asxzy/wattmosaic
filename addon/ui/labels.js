@@ -536,10 +536,17 @@ function labelCounts(maps) {
 
 // "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf" -> "plug_2b1a…"
 // "pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf" -> "2b1a…"
+// "dev_auto_soffit_south" -> "south…" (whole readable tail segment, not a
+// truncated prefix), "dev_auto_unknown_model_40a6a7" -> "40a6a7…".
 function shortId(id) {
   const raw = String(id || '');
   if (!raw) return '';
   if (raw.startsWith('plug_')) return `${raw.slice(0, raw.indexOf('_') + 5)}…`;
+  if (raw.startsWith('dev_auto_')) {
+    const parts = raw.slice('dev_auto_'.length).split('_').filter(Boolean);
+    const tail = parts[parts.length - 1] || raw;
+    return `${(tail.length >= 4 ? tail : raw.slice(-6))}…`;
+  }
   const tail = raw.includes('_') ? raw.slice(raw.lastIndexOf('_') + 1) : raw;
   return `${tail.slice(0, 4)}…`;
 }

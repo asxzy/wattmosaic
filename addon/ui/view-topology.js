@@ -590,9 +590,24 @@ function topologySummary(topology, tree) {
   if (endpoints) {
     countPairs.push(`${endpoints} measurement endpoints`);
   }
+  // P1-12: a reader must be able to relate Home Assistant's device count to
+  // the topology's placed count and to the unplaced circuits.  Say the
+  // difference in the payload's own numbers: devices HA knows that are not
+  // placed here yet, and unplaced measurements being circuits, not devices.
+  let relate = '';
+  if (placed !== null && !Number.isNaN(placed)
+    && haDevices !== null && haDevices !== undefined && !Number.isNaN(haDevices)) {
+    const notPlaced = Math.max(0, Number(haDevices) - Number(placed));
+    if (notPlaced > 0) {
+      relate += ` ${notPlaced} of the ${haDevices} Home Assistant devices ${notPlaced === 1 ? 'is' : 'are'} not placed on a circuit in this topology yet (they show "Not placed on a circuit" on Devices).`;
+    }
+  }
+  if (unplacedCircuits > 0) {
+    relate += ` Tree stats count ${unplacedCircuits} unplaced circuit measurement${unplacedCircuits === 1 ? '' : 's'} — ${unplacedCircuits === 1 ? 'a circuit' : 'circuits'}, not ${unplacedCircuits === 1 ? 'a device' : 'devices'}.`;
+  }
   const countsNote = countPairs.length
     ? el('p', { class: 'stat-hint topo-counts-note' },
-        `${countPairs.join(' · ')} (endpoints are the CTs and smart plugs).`)
+        `${countPairs.join(' · ')} (endpoints are the CTs and smart plugs).${relate}`)
     : null;
 
   // OD-51: a candidate topology is dynamic and authoritative for inference

@@ -402,7 +402,7 @@ function matrixGridCard(payload, onDrill, context, onRow) {
     el('div', { class: 'table-wrap matrix-grid-wrap' }, [
       el('table', { class: 'data matrix-grid', style: `--matrix-readers:${leaves.length}` }, [
         colgroup,
-        el('thead', {}, matrixHeaderRowEls(columns, lead, readerClick)),
+        el('thead', {}, matrixHeaderRowEls(columns, lead, readerClick, state.matrix.showRawIds === true)),
         el('tbody', {}, [
           ...top.map((s) => _totalsRow(s, leaves, totals, stale)),
           ...body,
@@ -446,12 +446,14 @@ async function renderMatrix(root, signal) {
     onclick: () => { state.matrix.debug = !state.matrix.debug; render(); },
   }, dbg.debug ? 'Diagnostic: on' : 'Diagnostic: off');
 
+  // The Raw IDs switch is independent of the Diagnostic toggle: default off
+  // means human labels only (raw ids stay in the DOM, hidden), on shows the
+  // raw ids in headers and the cell readout.
   const rawBtn = el('button', {
     class: `btn btn-sm ${dbg.showRawIds ? 'btn-primary' : 'btn-ghost'}`,
     type: 'button',
     'aria-pressed': dbg.showRawIds ? 'true' : 'false',
-    disabled: !dbg.debug,
-    title: dbg.debug ? 'Show raw ids alongside labels' : 'Enable Diagnostic to show raw ids',
+    title: dbg.showRawIds ? 'Hide raw ids and show human labels' : 'Show raw ids alongside labels',
     onclick: () => { state.matrix.showRawIds = !state.matrix.showRawIds; render(); },
   }, dbg.showRawIds ? 'Raw IDs: on' : 'Raw IDs: off');
 
