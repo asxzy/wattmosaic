@@ -118,6 +118,15 @@ const modules = JSON.parse(Buffer.from(modulesB64, 'base64').toString('utf8'));
   await page.goto('http://panel.test' + ingress, { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(400);
 
+  // Advanced views (Diagnostics/Matrix/Debug) sit behind a closed disclosure;
+  // open it first, then click the Matrix tab at its real on-screen position.
+  const advanced = page.locator('nav.nav details.nav-advanced');
+  const advancedSummary = advanced.locator('summary');
+  const closedBox = await page.locator('nav.nav [data-nav="matrix"]').boundingBox();
+  const closedVisible = await page.locator('nav.nav [data-nav="matrix"]').isVisible();
+  const closedOpen = await advanced.getAttribute('open');
+  await advancedSummary.click();
+  await page.waitForTimeout(150);
   const link = page.locator('nav.nav [data-nav="matrix"]');
   const box = await link.boundingBox();
   const hit = await page.evaluate(({x, y}) => {
@@ -129,6 +138,9 @@ const modules = JSON.parse(Buffer.from(modulesB64, 'base64').toString('utf8'));
 
   const viewText = await page.locator('#view').innerText();
   const result = {
+    closedBox: closedBox ? true : false,
+    closedVisible,
+    closedOpen,
     hash: await page.evaluate(() => location.hash),
     hit,
     viewHead: viewText.split('\n')[0],
@@ -186,6 +198,9 @@ def test_matrix_tab_click_renders_v3_grid() -> None:
     if _PW is None:
         pytest.skip("Playwright / Chromium not available; browser e2e is optional")
     result = _run(_API)
+    assert result["closedOpen"] is None, result
+    assert result["closedVisible"] is False, result
+    assert not result["closedBox"], "a closed Advanced disclosure must not expose the Matrix link box"
     assert result["hit"] == "matrix", f"click landed on {result['hit']!r}, not the Matrix link"
     assert result["hash"] == "#/matrix", f"hash after click was {result['hash']!r}"
     assert result["viewHead"] == "Matrix", (result, result["pageErrors"])
@@ -349,6 +364,113 @@ def test_matrix_drill_mounts_for_cell_reader_row_and_toolbar() -> None:
     assert result["toolbarClosed"]["hidden"] is True
 
 
+_NAV_SCRIPT = r"""
+const { chromium } = require('playwright');
+const [exe, htmlB64, apiB64, modulesB64, ingress, width, height] = process.argv.slice(1);
+const html = Buffer.from(htmlB64, 'base64').toString('utf8');
+const api = JSON.parse(Buffer.from(apiB64, 'base64').toString('utf8'));
+const modules = JSON.parse(Buffer.from(modulesB64, 'base64').toString('utf8'));
+(async () => {
+  const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: Number(width), height: Number(height) } });
+  const pageErrors = [];
+  page.on('pageerror', e => pageErrors.push(e.message));
+  await page.route('**/api/v1/**', route => {
+    const pathname = new URL(route.request().url()).pathname;
+    const key = pathname.slice(pathname.lastIndexOf('/api/v1') + '/api/v1'.length);
+    if (!(key in api)) return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(api[key]) });
+  });
+  for (const [name, source] of Object.entries(modules)) {
+    await page.route('http://panel.test' + ingress + 'ui/' + name, route =>
+      route.fulfill({ status: 200, contentType: 'text/javascript', body: source }));
+  }
+  await page.route('http://panel.test' + ingress, route =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: html }));
+  await page.goto('http://panel.test' + ingress, { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(300);
+
+  const details = page.locator('nav.nav details.nav-advanced');
+  const summary = details.locator('summary');
+  const links = page.locator('nav.nav .nav-advanced-links a');
+  const state = async () => ({
+    open: await details.getAttribute('open') !== null,
+    visibleLinks: await links.evaluateAll((els) => els.filter((e) => e.checkVisibility()).map((e) => e.dataset.nav)),
+    summaryVisible: await summary.isVisible(),
+    docOverflow: await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth),
+    navHeight: (await page.locator('nav.nav').boundingBox()).height,
+  });
+  const out = { initial: await state() };
+  await summary.click();
+  await page.waitForTimeout(120);
+  out.opened = await state();
+  await summary.click();
+  await page.waitForTimeout(120);
+  out.closedAgain = await state();
+  // Deep link to an advanced view opens the group; going back to a primary tab closes it.
+  await page.evaluate(() => { location.hash = '#/matrix'; });
+  await page.waitForTimeout(500);
+  out.deepMatrix = await state();
+  await page.evaluate(() => { location.hash = '#/devices'; });
+  await page.waitForTimeout(400);
+  out.backPrimary = await state();
+  out.pageErrors = pageErrors;
+  console.log('__RESULT__' + JSON.stringify(out));
+  await browser.close();
+})().catch(e => { console.error('SCRIPT_FAIL', e); process.exit(2); });
+"""
+
+
+def _run_nav_script(api: dict, *, width: int, height: int) -> dict:
+    node, playwright_dir, exe = _PW
+    index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+    css = (UI_DIR / "app.css").read_text(encoding="utf-8")
+    matrix_css = (UI_DIR / "matrix.css").read_text(encoding="utf-8")
+    ingress = "/api/hassio_ingress/fake-token/"
+    html = (
+        index_html.replace('<link rel="stylesheet" href="ui/app.css">', f"<style>{css}</style>")
+        .replace('<link rel="stylesheet" href="ui/matrix.css">', f"<style>{matrix_css}</style>")
+        .replace('<script type="module" src="ui/main.js"></script>',
+                 f'<script type="module" src="{ingress}ui/main.js"></script>')
+    )
+    modules = {p.name: p.read_text(encoding="utf-8") for p in UI_DIR.glob("*.js")}
+    completed = subprocess.run(
+        [node, "-e", _NAV_SCRIPT, exe,
+         base64.b64encode(html.encode()).decode(),
+         base64.b64encode(json.dumps(api).encode()).decode(),
+         base64.b64encode(json.dumps(modules).encode()).decode(),
+         ingress, str(width), str(height)],
+        capture_output=True,
+        text=True,
+        env={"NODE_PATH": playwright_dir, "PATH": "/usr/bin:/bin:/usr/local/bin"},
+        timeout=60,
+    )
+    assert completed.returncode == 0, f"browser script failed: {completed.stderr}"
+    return json.loads(completed.stdout.split("__RESULT__", 1)[1].strip().splitlines()[0])
+
+
+def test_advanced_nav_disclosure_collapses_opens_and_survives_deep_links() -> None:
+    """Defect A: Advanced summary toggles the links at desktop and phone widths."""
+    if _PW is None:
+        pytest.skip("Playwright / Chromium not available; browser e2e is optional")
+    for width, height in ((1440, 900), (390, 844)):
+        result = _run_nav_script(_API, width=width, height=height)
+        assert not result["pageErrors"], (width, result["pageErrors"])
+        assert result["initial"]["open"] is False, (width, result["initial"])
+        assert result["initial"]["summaryVisible"] is True, (width, result["initial"])
+        assert result["initial"]["visibleLinks"] == [], (width, result["initial"])
+        assert result["initial"]["docOverflow"] is False, (width, result["initial"])
+        assert result["opened"]["open"] is True, (width, result["opened"])
+        assert result["opened"]["visibleLinks"] == ["diagnostics", "matrix", "debug"], (
+            width, result["opened"])
+        assert result["closedAgain"]["open"] is False, (width, result["closedAgain"])
+        assert result["closedAgain"]["visibleLinks"] == [], (width, result["closedAgain"])
+        assert result["deepMatrix"]["open"] is True, (width, result["deepMatrix"])
+        assert "matrix" in result["deepMatrix"]["visibleLinks"], (width, result["deepMatrix"])
+        assert result["backPrimary"]["open"] is False, (width, result["backPrimary"])
+        assert result["backPrimary"]["visibleLinks"] == [], (width, result["backPrimary"])
+
+
 _POLL_SCRIPT = r"""
 const { chromium } = require('playwright');
 const [exe, htmlB64, apiB64, modulesB64, ingress] = process.argv.slice(1);
@@ -428,3 +550,900 @@ def test_matrix_polls_status_and_refetches_only_on_version_change() -> None:
     assert result["unchanged"] == 1, f"unchanged version refetched: {result}"
     assert result["changed"] == 2, f"version change did not refetch exactly once: {result}"
     assert not result["pageErrors"], result["pageErrors"]
+
+
+# --------------------------------------------------------------------------- #
+# C/D + F + G — bounded layout on the real dev.10 v3 payloads (320px and up)
+# --------------------------------------------------------------------------- #
+
+_LIVE_1224 = REPO_ROOT / "tests" / "fixtures" / "v3_live_2026-12-24"
+
+
+def _live_1224() -> dict:
+    names = ("health", "status", "snapshot", "devices", "matrix", "endpoints",
+             "residuals", "quality", "diagnostics", "topology_tree", "topology_v3")
+    data = {n: json.loads((_LIVE_1224 / f"{n}.json").read_text(encoding="utf-8")) for n in names}
+    # The live engine serves /matrix/rows/{id} for each load row; build those
+    # row details from the captured matrix cells so the detail fetches the
+    # same shapes it did on the live install.
+    for row_id in ("dev_auto_exterior_soffit_east",
+                   "dev_auto_basement_bathroom_basement_bathroom_toilet_pot_lights"):
+        cells = [c for c in data["matrix"]["cells"] if c.get("row_id") == row_id]
+        data[f"/matrix/rows/{row_id}"] = {
+            "row_id": row_id, "kind": "device", "operating_state": None,
+            "observed_readers": sorted({c["reader_id"] for c in cells}),
+            "mapping_history": [], "cells": cells,
+        }
+    return data
+
+
+_LAYOUT_SCRIPT = r"""
+const { chromium } = require('playwright');
+const fs = require('fs');
+const [exe, payloadPath, ingress, hash, width, height] = process.argv.slice(1);
+const bundle = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
+const html = bundle.html;
+const api = bundle.api;
+const modules = bundle.modules;
+(async () => {
+  const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: Number(width), height: Number(height) } });
+  const pageErrors = [];
+  page.on('pageerror', e => pageErrors.push(e.message));
+  const consoleErrors = [];
+  page.on('console', m => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+  await page.route('**/api/v1/**', route => {
+    const pathname = new URL(route.request().url()).pathname;
+    const key = pathname.slice(pathname.lastIndexOf('/api/v1') + '/api/v1'.length);
+    if (!(key in api) || api[key] === null) {
+      return route.fulfill({ status: 404, contentType: 'application/json',
+        body: JSON.stringify({ error: 'not_found', detail: 'Not Found', retryable: false }) });
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(api[key]) });
+  });
+  for (const [name, source] of Object.entries(modules)) {
+    await page.route('http://panel.test' + ingress + 'ui/' + name, route =>
+      route.fulfill({ status: 200, contentType: 'text/javascript', body: source }));
+  }
+  await page.route('http://panel.test' + ingress, route =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: html }));
+  await page.goto('http://panel.test' + ingress + hash, { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(900);
+  const overflow = await page.evaluate(() => {
+    const doc = document.documentElement;
+    const view = document.getElementById('view');
+    const wide = [];
+    for (const el of document.querySelectorAll('#view *')) {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.right > window.innerWidth + 1) {
+        // A table inside a .table-wrap may be wider than the pane by design;
+        // the wrapper must clip/scroll it.
+        const wrap = el.closest('.table-wrap');
+        if (!wrap) {
+          wide.push({ cls: el.className || el.tagName, right: Math.round(r.right), sw: el.scrollWidth });
+        }
+      }
+    }
+    const wraps = [...document.querySelectorAll('.table-wrap')].map((w) => ({
+      cls: w.className,
+      clientW: w.clientWidth,
+      scrollW: w.scrollWidth,
+      right: Math.round(w.getBoundingClientRect().right),
+      overflowX: getComputedStyle(w).overflowX,
+    }));
+    return {
+      docOverflow: doc.scrollWidth > window.innerWidth,
+      bodyOverflow: document.body.scrollWidth > window.innerWidth,
+      viewScrollW: view ? view.scrollWidth : null,
+      viewClientW: view ? view.clientWidth : null,
+      wide,
+      wraps,
+      height: doc.scrollHeight,
+      h1: (document.querySelector('#view h1') || {}).textContent || null,
+    };
+  });
+  const text = await page.locator('#view').innerText();
+  console.log('__RESULT__' + JSON.stringify({
+    ...overflow,
+    text: text.slice(0, 4000),
+    pageErrors,
+    consoleErrors,
+  }));
+  await browser.close();
+})().catch(e => { console.error('SCRIPT_FAIL', e); process.exit(2); });
+"""
+
+
+def _run_layout(api: dict, hash_url: str, *, width: int, height: int = 844) -> dict:
+    node, playwright_dir, exe = _PW
+    index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+    css = (UI_DIR / "app.css").read_text(encoding="utf-8")
+    matrix_css = (UI_DIR / "matrix.css").read_text(encoding="utf-8")
+    ingress = "/api/hassio_ingress/fake-token/"
+    html = (
+        index_html.replace('<link rel="stylesheet" href="ui/app.css">', f"<style>{css}</style>")
+        .replace('<link rel="stylesheet" href="ui/matrix.css">', f"<style>{matrix_css}</style>")
+        .replace('<script type="module" src="ui/main.js"></script>',
+                 f'<script type="module" src="{ingress}ui/main.js"></script>')
+    )
+    modules = {p.name: p.read_text(encoding="utf-8") for p in UI_DIR.glob("*.js")}
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="wm-layout-") as tmp:
+        payload_path = Path(tmp) / "bundle.json"
+        payload_path.write_text(
+            json.dumps({"html": html, "api": api, "modules": modules}),
+            encoding="utf-8",
+        )
+        completed = subprocess.run(
+            [node, "-e", _LAYOUT_SCRIPT, exe, str(payload_path),
+             ingress, hash_url, str(width), str(height)],
+            capture_output=True,
+            text=True,
+            env={"NODE_PATH": playwright_dir, "PATH": "/usr/bin:/bin:/usr/local/bin"},
+            timeout=60,
+        )
+    assert completed.returncode == 0, f"browser script failed: {completed.stderr}"
+    return json.loads(completed.stdout.split("__RESULT__", 1)[1].strip().splitlines()[0])
+
+
+def test_device_detail_is_bounded_at_320px_and_scrolls_tables_internally() -> None:
+    """Defect C/D: the sidebar table (594 px) overflowed a 320 px viewport.
+
+    The detail's table wrappers stay inside the viewport and scroll inside
+    themselves; no element pushes the document wider than the screen.
+    """
+    if _PW is None:
+        pytest.skip("Playwright / Chromium not available; browser e2e is optional")
+    live = _live_1224()
+    api = {
+        "/health": live["health"],
+        "/status": live["status"],
+        "/snapshot": live["snapshot"],
+        "/devices": live["devices"],
+        "/matrix": live["matrix"],
+        "/endpoints": live["endpoints"],
+        "/residuals": live["residuals"],
+        "/diagnostics": live["diagnostics"],
+        "/quality": live["quality"],
+        "/matrix/rows/dev_auto_exterior_soffit_east": live["/matrix/rows/dev_auto_exterior_soffit_east"],
+        "/matrix/rows/dev_auto_basement_bathroom_basement_bathroom_toilet_pot_lights":
+            live["/matrix/rows/dev_auto_basement_bathroom_basement_bathroom_toilet_pot_lights"],
+    }
+    sof = _run_layout(api, "#/device/dev_auto_exterior_soffit_east", width=320)
+    assert not sof["pageErrors"], sof["pageErrors"]
+    assert sof["h1"] == "Soffit East", sof["h1"]
+    assert "dev_auto_exterior_soffit_east" not in sof["text"]
+    assert sof["docOverflow"] is False, sof["wide"][:5]
+    assert sof["bodyOverflow"] is False, sof["wide"][:5]
+    assert sof["wide"] == [], sof["wide"][:5]
+    assert sof["wraps"], "the observed-by-readers / history tables must render"
+    assert all(w["right"] <= 321 for w in sof["wraps"]), sof["wraps"]
+    assert all(w["overflowX"] in ("auto", "scroll") for w in sof["wraps"]), sof["wraps"]
+    assert "upper bound unknown" in sof["text"]
+    assert "not yet an estimate (insufficient evidence)" in sof["text"]
+
+    none = _run_layout(api, "#/device/dev_auto_basement_bathroom_basement_bathroom_toilet_pot_lights", width=320)
+    assert not none["pageErrors"], none["pageErrors"]
+    assert none["docOverflow"] is False, none["wide"][:5]
+    assert none["wide"] == [], none["wide"][:5]
+    assert "No matrix cell for this load yet" in none["text"]
+    assert "reason not reported" not in none["text"]
+    assert "dev_auto_basement_bathroom_basement_bathroom_toilet_pot_lights" not in none["text"]
+    assert none["h1"] == "Master Ensuite Bathroom Toilet Pot Lights", none["h1"]
+
+
+
+_OVERVIEW_PAGE_SCRIPT = r"""
+const { chromium } = require('playwright');
+const fs = require('fs');
+const [exe, payloadPath, ingress, width, height] = process.argv.slice(1);
+const bundle = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
+const html = bundle.html;
+const api = bundle.api;
+const modules = bundle.modules;
+(async () => {
+  const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: Number(width), height: Number(height) } });
+  const pageErrors = [];
+  page.on('pageerror', e => pageErrors.push(e.message));
+  await page.route('**/api/v1/**', route => {
+    const pathname = new URL(route.request().url()).pathname;
+    const key = pathname.slice(pathname.lastIndexOf('/api/v1') + '/api/v1'.length);
+    if (!(key in api) || api[key] === null) {
+      return route.fulfill({ status: 404, contentType: 'application/json',
+        body: JSON.stringify({ error: 'not_found', detail: 'Not Found', retryable: false }) });
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(api[key]) });
+  });
+  for (const [name, source] of Object.entries(modules)) {
+    await page.route('http://panel.test' + ingress + 'ui/' + name, route =>
+      route.fulfill({ status: 200, contentType: 'text/javascript', body: source }));
+  }
+  await page.route('http://panel.test' + ingress, route =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: html }));
+  await page.goto('http://panel.test' + ingress + '#/overview', { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(900);
+  const snap = () => page.evaluate(() => {
+    const card = [...document.querySelectorAll('#view section.card')]
+      .find((c) => (c.querySelector('.card-head h2') || {}).textContent === 'Residual by reader');
+    const rows = card ? [...card.querySelectorAll('.v3-number-row')] : [];
+    // A closed <details> keeps its content in the DOM (scrollHeight) but clips
+    // it from layout: a row counts as shown only when its box intersects the
+    // card's visible clip rect.
+    const details = card ? card.querySelector('details.more-rows') : null;
+    const clip = details ? details.getBoundingClientRect() : null;
+    const shown = (r) => {
+      const b = r.getBoundingClientRect();
+      if (b.height <= 0) return false;
+      if (!clip || !details.contains(r)) return true;
+      const limit = details.open ? clip.bottom : Math.min(clip.bottom, clip.top + clip.height);
+      return b.top < limit && b.bottom > clip.top;
+    };
+    const visible = rows.filter(shown).length;
+    const openRows = details && details.open
+      ? [...details.querySelectorAll('.v3-number-row')].filter(shown).length : 0;
+    const stats = [...document.querySelectorAll('#view .card.stat')].map((c) => {
+      const label = (c.querySelector('.stat-label') || {}).textContent || '';
+      const val = c.querySelector('.stat-value');
+      const units = val ? [...val.querySelectorAll('.unit')].map((u) => u.textContent) : [];
+      return { label, value: val ? val.textContent : '', units };
+    });
+    const decomp = [...document.querySelectorAll('#view section.card')]
+      .find((c) => (c.querySelector('.card-head h2') || {}).textContent === 'Residual decomposition');
+    return {
+      cardRows: rows.length,
+      visibleRows: visible,
+      openRows,
+      summary: details && details.querySelector('summary') ? details.querySelector('summary').textContent : '',
+      stats,
+      decompText: decomp ? decomp.textContent.slice(0, 1500) : '',
+      residualCardHeight: card ? Math.round(card.getBoundingClientRect().height) : null,
+      docOverflow: document.documentElement.scrollWidth > window.innerWidth,
+      height: document.documentElement.scrollHeight,
+    };
+  });
+  const before = await snap();
+  if (before.cardRows) {
+    await page.evaluate(() => {
+      const d = document.querySelector('#view section.card details.more-rows');
+      if (d) d.open = true;
+    });
+    await page.waitForTimeout(50);
+  }
+  const after = await snap();
+  const unknown = before.stats.find((s) => s.label === 'Unknown residual') || null;
+  console.log('__RESULT__' + JSON.stringify({
+    pageErrors,
+    cardRows: before.cardRows,
+    visibleRows: before.visibleRows,
+    openRows: before.openRows,
+    summary: before.summary,
+    unknownStat: unknown ? { value: unknown.value, units: unknown.units } : null,
+    decompText: before.decompText,
+    docOverflow: before.docOverflow,
+    height: before.height,
+    residualCardHeight: before.residualCardHeight,
+    afterOpen: { rows: after.cardRows, visibleRows: after.visibleRows },
+  }));
+  await browser.close();
+})().catch(e => { console.error('SCRIPT_FAIL', e); process.exit(2); });
+"""
+
+
+def _run_overview_page(api: dict, *, width: int, height: int = 844) -> dict:
+    import tempfile
+    node, playwright_dir, exe = _PW
+    index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+    css = (UI_DIR / "app.css").read_text(encoding="utf-8")
+    matrix_css = (UI_DIR / "matrix.css").read_text(encoding="utf-8")
+    ingress = "/api/hassio_ingress/fake-token/"
+    html = (
+        index_html.replace('<link rel="stylesheet" href="ui/app.css">', f"<style>{css}</style>")
+        .replace('<link rel="stylesheet" href="ui/matrix.css">', f"<style>{matrix_css}</style>")
+        .replace('<script type="module" src="ui/main.js"></script>',
+                 f'<script type="module" src="{ingress}ui/main.js"></script>')
+    )
+    modules = {p.name: p.read_text(encoding="utf-8") for p in UI_DIR.glob("*.js")}
+    with tempfile.TemporaryDirectory(prefix="wm-overview-") as tmp:
+        payload_path = Path(tmp) / "bundle.json"
+        payload_path.write_text(
+            json.dumps({"html": html, "api": api, "modules": modules}),
+            encoding="utf-8",
+        )
+        completed = subprocess.run(
+            [node, "-e", _OVERVIEW_PAGE_SCRIPT, exe, str(payload_path),
+             ingress, str(width), str(height)],
+            capture_output=True,
+            text=True,
+            env={"NODE_PATH": playwright_dir, "PATH": "/usr/bin:/bin:/usr/local/bin"},
+            timeout=60,
+        )
+    assert completed.returncode == 0, f"browser script failed: {completed.stderr}"
+    return json.loads(completed.stdout.split("__RESULT__", 1)[1].strip().splitlines()[0])
+
+
+def test_overview_reader_residuals_are_bounded_until_opened(live: dict[str, dict] | None = None) -> None:
+    """Defect E: the 43-row "Residual by reader" list drove a 6.7k–12k px page.
+
+    Only readers with a published residual render (30 on the live payload), six
+    inline, the remaining 24 behind a closed native disclosure; opening it shows
+    them.  On mobile the Overview stays inside the viewport width.
+    """
+    if _PW is None:
+        pytest.skip("Playwright / Chromium not available; browser e2e is optional")
+    live = _live_1224()
+    api = {
+        "/health": live["health"],
+        "/status": live["status"],
+        "/snapshot": live["snapshot"],
+        "/devices": live["devices"],
+        "/matrix": live["matrix"],
+        "/endpoints": live["endpoints"],
+        "/residuals": live["residuals"],
+        "/diagnostics": live["diagnostics"],
+        "/quality": live["quality"],
+    }
+    result = _run_overview_page(api, width=390)
+    assert not result["pageErrors"], result["pageErrors"]
+    assert result["docOverflow"] is False, result["wide"][:5]
+    assert result["cardRows"] == 30, result["cardRows"]
+    assert result["visibleRows"] == 6, result["visibleRows"]
+    assert result["openRows"] == 0, result["openRows"]
+    assert result["summary"].startswith("Show all 30"), result["summary"]
+    assert result["unknownStat"] == {"value": "—", "units": []}, result["unknownStat"]
+    # Opening the disclosure reveals the remaining rows.
+    assert result["afterOpen"]["rows"] == 30, result["afterOpen"]
+    assert result["afterOpen"]["visibleRows"] == 30, result["afterOpen"]
+    # The reader-residual card itself stays short (6 rows + a summary row),
+    # no longer the ~30-row list that drove the page height.
+    assert result["residualCardHeight"] < 900, result["residualCardHeight"]
+    assert result["height"] < 10000, result["height"]
+
+    # The desktop height stays bounded too and the decomposition names readers.
+    desktop = _run_overview_page(api, width=1440)
+    assert not desktop["pageErrors"], desktop["pageErrors"]
+    assert desktop["docOverflow"] is False
+    assert desktop["cardRows"] == 30
+    assert desktop["residualCardHeight"] < 900, desktop["residualCardHeight"]
+    assert "Refoss main panel kitchen plug CT1" in desktop["decompText"], desktop["decompText"][:400]
+
+
+_F_MATRIX_SCRIPT = r"""
+const { chromium } = require('playwright');
+const fs = require('fs');
+const [exe, payloadPath, ingress, width, height] = process.argv.slice(1);
+const bundle = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
+const { html, api, modules } = bundle;
+(async () => {
+  const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: Number(width), height: Number(height) } });
+  const pageErrors = [];
+  page.on('pageerror', e => pageErrors.push(e.message));
+  await page.route('**/api/v1/**', route => {
+    const pathname = new URL(route.request().url()).pathname;
+    const key = pathname.slice(pathname.lastIndexOf('/api/v1') + '/api/v1'.length);
+    if (!(key in api) || api[key] === null) {
+      return route.fulfill({ status: 404, contentType: 'application/json',
+        body: JSON.stringify({ error: 'not_found', detail: 'Not Found', retryable: false }) });
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(api[key]) });
+  });
+  for (const [name, source] of Object.entries(modules)) {
+    await page.route('http://panel.test' + ingress + 'ui/' + name, route =>
+      route.fulfill({ status: 200, contentType: 'text/javascript', body: source }));
+  }
+  await page.route('http://panel.test' + ingress, route =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: html }));
+  await page.goto('http://panel.test' + ingress + '#/matrix', { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(900);
+  const layout = await page.evaluate(() => {
+    const wrap = document.querySelector('.matrix-grid-wrap');
+    const table = document.querySelector('table.matrix-grid');
+    const l1 = [...document.querySelectorAll('table.matrix-grid thead th')]
+      .find((th) => th.dataset && th.dataset.kind === 'reader' && th.dataset.reader === 'refoss_main_panel_l1');
+    const ident = document.querySelector('table.matrix-grid tbody th.matrix-grid-identity');
+    const identStyle = ident ? getComputedStyle(ident) : null;
+    const l1Style = l1 ? getComputedStyle(l1) : null;
+    const label = l1 ? l1.querySelector('.matrix-hdr-label') : null;
+    const raw = l1 ? l1.querySelector('.matrix-hdr-raw') : null;
+    const skew = document.querySelector('.matrix-provenance-skew');
+    const leaves = [...document.querySelectorAll('table.matrix-grid thead th')]
+      .filter((th) => th.dataset && th.dataset.kind === 'reader');
+    const cellSkews = [...document.querySelectorAll('.matrix-cell-skew')];
+    return {
+      wrap: wrap ? {
+        clientW: wrap.clientWidth, scrollW: wrap.scrollWidth,
+        overflowX: getComputedStyle(wrap).overflowX, overflowY: getComputedStyle(wrap).overflowY,
+        maxH: getComputedStyle(wrap).maxHeight, wrapH: Math.round(wrap.getBoundingClientRect().height),
+        right: Math.round(wrap.getBoundingClientRect().right),
+      } : null,
+      tableW: table ? table.scrollWidth : null,
+      tableLayout: table ? getComputedStyle(table).tableLayout : null,
+      leafCount: leaves.length,
+      maxLeafW: leaves.length ? Math.max(...leaves.map((th) => th.getBoundingClientRect().width)) : null,
+      l1Label: label ? label.textContent : null,
+      l1Raw: raw ? raw.textContent : null,
+      l1Transform: l1Style ? l1Style.textTransform : null,
+      identSticky: identStyle ? identStyle.position : null,
+      identLeft: identStyle ? identStyle.left : null,
+      skewText: skew ? skew.textContent : null,
+      cellSkews: cellSkews.length,
+      docOverflow: document.documentElement.scrollWidth > window.innerWidth,
+      height: document.documentElement.scrollHeight,
+    };
+  });
+  // Scroll the grid horizontally and check the identity column stays put.
+  await page.evaluate(() => { const w = document.querySelector('.matrix-grid-wrap'); if (w) w.scrollLeft = 600; });
+  await page.waitForTimeout(80);
+  const afterScroll = await page.evaluate(() => {
+    const ident = document.querySelector('table.matrix-grid tbody th.matrix-grid-identity');
+    const wrap = document.querySelector('.matrix-grid-wrap');
+    return {
+      identLeft: ident ? Math.round(ident.getBoundingClientRect().left) : null,
+      wrapLeft: wrap ? Math.round(wrap.getBoundingClientRect().left) : null,
+      scrollLeft: wrap ? wrap.scrollLeft : null,
+    };
+  });
+  // Open the first cell's drill: human title, named unknown bound, skew note.
+  await page.evaluate(() => {
+    const w = document.querySelector('.matrix-grid-wrap');
+    if (w) w.scrollLeft = 0;
+    const btn = document.querySelector('.matrix-cell-btn');
+    if (btn) btn.click();
+  });
+  await page.waitForTimeout(150);
+  const drill = await page.evaluate(() => {
+    const host = document.getElementById('matrix-drill-host');
+    const main = host.querySelector('.matrix-drill-title-main');
+    const raw = host.querySelector('.matrix-drill-title-raw');
+    return {
+      title: main ? main.textContent : null,
+      raw: raw ? raw.textContent : null,
+      text: host.innerText.slice(0, 1600),
+    };
+  });
+  console.log('__RESULT__' + JSON.stringify({ layout, afterScroll, drill, pageErrors }));
+  await browser.close();
+})().catch(e => { console.error('SCRIPT_FAIL', e); process.exit(2); });
+"""
+
+
+def _run_matrix_layout(api: dict, *, width: int, height: int = 844) -> dict:
+    import tempfile
+    node, playwright_dir, exe = _PW
+    index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+    css = (UI_DIR / "app.css").read_text(encoding="utf-8")
+    matrix_css = (UI_DIR / "matrix.css").read_text(encoding="utf-8")
+    ingress = "/api/hassio_ingress/fake-token/"
+    html = (
+        index_html.replace('<link rel="stylesheet" href="ui/app.css">', f"<style>{css}</style>")
+        .replace('<link rel="stylesheet" href="ui/matrix.css">', f"<style>{matrix_css}</style>")
+        .replace('<script type="module" src="ui/main.js"></script>',
+                 f'<script type="module" src="{ingress}ui/main.js"></script>')
+    )
+    modules = {p.name: p.read_text(encoding="utf-8") for p in UI_DIR.glob("*.js")}
+    with tempfile.TemporaryDirectory(prefix="wm-fmatrix-") as tmp:
+        payload_path = Path(tmp) / "bundle.json"
+        payload_path.write_text(
+            json.dumps({"html": html, "api": api, "modules": modules}),
+            encoding="utf-8",
+        )
+        completed = subprocess.run(
+            [node, "-e", _F_MATRIX_SCRIPT, exe, str(payload_path),
+             ingress, str(width), str(height)],
+            capture_output=True, text=True,
+            env={"NODE_PATH": playwright_dir, "PATH": "/usr/bin:/bin:/usr/local/bin"},
+            timeout=60,
+        )
+    assert completed.returncode == 0, f"browser script failed: {completed.stderr}"
+    return json.loads(completed.stdout.split("__RESULT__", 1)[1].strip().splitlines()[0])
+
+
+def test_matrix_grid_is_bounded_pinned_humanised_and_explains_skew() -> None:
+    """Defect F: an unconstrained 17,119 px grid stretched the page at both widths.
+
+    The grid now scrolls inside a capped wrapper with a pinned identity column,
+    fixed reader column widths (no uppercase header, human label + raw id),
+    a provenance-skew badge and per-cell skew marker, and the cell drill names
+    the unknown upper bound instead of `0.00 W – —`.
+    """
+    if _PW is None:
+        pytest.skip("Playwright / Chromium not available; browser e2e is optional")
+    live = _live_1224()
+    api = {
+        "/health": live["health"],
+        "/status": live["status"],
+        "/snapshot": live["snapshot"],
+        "/devices": live["devices"],
+        "/matrix": live["matrix"],
+        "/endpoints": live["endpoints"],
+        "/residuals": live["residuals"],
+        "/diagnostics": live["diagnostics"],
+        "/quality": live["quality"],
+    }
+    for width in (320, 1440):
+        result = _run_matrix_layout(api, width=width)
+        assert not result["pageErrors"], (width, result["pageErrors"])
+        layout = result["layout"]
+        assert layout["docOverflow"] is False, (width, layout)
+        wrap = layout["wrap"]
+        assert wrap["overflowX"] in ("auto", "scroll"), (width, wrap)
+        assert wrap["overflowY"] in ("auto", "scroll"), (width, wrap)
+        assert wrap["maxH"] not in ("none", ""), (width, wrap)
+        assert wrap["right"] <= width + 1, (width, wrap)
+        # The table stays wider than its wrapper and scrolls internally, but
+        # its width is bounded by the fixed column widths rather than 17k px.
+        assert wrap["scrollW"] > wrap["clientW"], (width, wrap)
+        assert layout["tableW"] < 8000, (width, layout["tableW"])
+        assert layout["tableLayout"] == "fixed", (width, layout["tableLayout"])
+        assert layout["leafCount"] == 41, (width, layout["leafCount"])
+        assert layout["maxLeafW"] <= 140, (width, layout["maxLeafW"])
+        # Headers keep readable case, human label primary and raw id secondary.
+        assert layout["l1Label"] == "Refoss main panel L1", (width, layout)
+        assert layout["l1Raw"] == "refoss_main_panel_l1", (width, layout)
+        assert layout["l1Transform"] == "none", (width, layout["l1Transform"])
+        # The identity column is pinned and stays in place after scrolling.
+        assert layout["identSticky"] == "sticky", (width, layout)
+        assert layout["identLeft"] in ("0px", "0"), (width, layout)
+        assert result["afterScroll"]["scrollLeft"] > 0, (width, result["afterScroll"])
+        assert abs(result["afterScroll"]["identLeft"] - result["afterScroll"]["wrapLeft"]) <= 2, (
+            width, result["afterScroll"])
+        # Version skew is flagged once at the top and on each rendered cell.
+        assert layout["skewText"] and "23 of 23 cells from older versions" in layout["skewText"], (
+            width, layout["skewText"])
+        assert "topo-225" in layout["skewText"] and "map-31" in layout["skewText"]
+        assert layout["cellSkews"] == 21, (width, layout["cellSkews"])
+        # The page is no longer the 17k-wide horizontal overflow.
+        assert layout["height"] < 4000, (width, layout["height"])
+        # Cell drill: human title + raw secondary, readable bounds, skew note.
+        drill = result["drill"]
+        assert "Cell · " in (drill["title"] or ""), (width, drill["title"])
+        assert "dev_auto_" not in (drill["title"] or ""), (width, drill["title"])
+        assert "upper bound unknown" in drill["text"], (width, drill["text"][:400])
+        assert "0.00 W – —" not in drill["text"], (width, drill["text"][:400])
+        assert "older versions" in drill["text"], (width, drill["text"][:600])
+
+
+_G_TOPO_SCRIPT = r"""
+const { chromium } = require('playwright');
+const fs = require('fs');
+const [exe, payloadPath, ingress, width, height] = process.argv.slice(1);
+const bundle = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
+const { html, api, modules } = bundle;
+(async () => {
+  const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: Number(width), height: Number(height) } });
+  const pageErrors = [];
+  page.on('pageerror', e => pageErrors.push(e.message));
+  await page.route('**/api/v1/**', route => {
+    const pathname = new URL(route.request().url()).pathname;
+    const key = pathname.slice(pathname.lastIndexOf('/api/v1') + '/api/v1'.length);
+    if (!(key in api) || api[key] === null) {
+      return route.fulfill({ status: 404, contentType: 'application/json',
+        body: JSON.stringify({ error: 'not_found', detail: 'Not Found', retryable: false }) });
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(api[key]) });
+  });
+  for (const [name, source] of Object.entries(modules)) {
+    await page.route('http://panel.test' + ingress + 'ui/' + name, route =>
+      route.fulfill({ status: 200, contentType: 'text/javascript', body: source }));
+  }
+  await page.route('http://panel.test' + ingress, route =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: html }));
+  await page.goto('http://panel.test' + ingress + '#/topology', { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(900);
+  const snap = () => page.evaluate(() => {
+    const doc = document.documentElement;
+    const card = (sel) => document.querySelector(sel);
+    const visibleRows = (sel) => [...document.querySelectorAll(sel)].filter((e) => e.checkVisibility()).length;
+    const details = [...document.querySelectorAll('#view details')].map((d) => ({
+      cls: d.className,
+      open: d.open,
+      summary: (d.querySelector('summary') || {}).textContent || '',
+      visibleChildren: [...d.children].filter((c) => c.tagName !== 'summary' && c.checkVisibility()).length,
+    }));
+    const chanNames = [...document.querySelectorAll('#topology-channels .channel-row .ch-name')]
+      .slice(0, 6).map((n) => n.textContent);
+    const roots = [...document.querySelectorAll('#topology-hierarchy .hier-row[data-kind="circuit"] .hier-label')]
+      .slice(0, 4).map((n) => n.textContent);
+    const linkTexts = [...document.querySelectorAll('#topology-edges a.v3-provenance')]
+      .slice(0, 5).map((a) => a.textContent);
+    const uniqueLinks = new Set([...document.querySelectorAll('#topology-edges a.v3-provenance')]
+      .map((a) => a.textContent)).size;
+    const statHints = [...document.querySelectorAll('#view .stat-card .stat-hint, #view .stat .stat-hint')]
+      .map((n) => n.textContent);
+    return {
+      docHeight: doc.scrollHeight,
+      docOverflow: doc.scrollWidth > window.innerWidth,
+      bodyOverflow: document.body.scrollWidth > window.innerWidth,
+      details,
+      chanNames,
+      roots,
+      linkTexts,
+      uniqueLinks,
+      statHints,
+      visibleChannels: visibleRows('#topology-channels .channel-row'),
+      visibleEdges: visibleRows('#topology-edges .topo-v3-edge'),
+      channelsCardH: Math.round((card('#topology-channels') || {getBoundingClientRect: () => ({height: 0})}).getBoundingClientRect().height),
+      edgesCardH: Math.round((card('#topology-edges') || {getBoundingClientRect: () => ({height: 0})}).getBoundingClientRect().height),
+      height: doc.scrollHeight,
+    };
+  });
+  const before = await snap();
+  // Open the bounded endpoint disclosure and confirm all 45 rows appear.
+  await page.evaluate(() => {
+    const d = document.querySelector('details.topo-more-channels');
+    if (d) d.open = true;
+  });
+  await page.waitForTimeout(80);
+  const channelsOpened = await page.evaluate(() => ({
+    rows: [...document.querySelectorAll('#topology-channels .channel-row')].filter((e) => e.checkVisibility()).length,
+  }));
+  await page.evaluate(() => {
+    const d = document.querySelector('details.topo-more-channels');
+    if (d) d.open = false;
+    const e = document.querySelector('details.topo-more-edges');
+    if (e) e.open = true;
+  });
+  await page.waitForTimeout(80);
+  const edgesOpened = await page.evaluate(() => ({
+    rows: [...document.querySelectorAll('#topology-edges > .topo-v3-edge')].filter((e) => e.checkVisibility()).length,
+    inside: [...document.querySelectorAll('details.topo-more-edges .topo-v3-edge')].filter((e) => e.checkVisibility()).length,
+  }));
+  console.log('__RESULT__' + JSON.stringify({ before, channelsOpened, edgesOpened, pageErrors }));
+  await browser.close();
+})().catch(e => { console.error('SCRIPT_FAIL', e); process.exit(2); });
+"""
+
+
+def _run_topo_page(api: dict, *, width: int) -> dict:
+    import tempfile
+    node, playwright_dir, exe = _PW
+    index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+    css = (UI_DIR / "app.css").read_text(encoding="utf-8")
+    matrix_css = (UI_DIR / "matrix.css").read_text(encoding="utf-8")
+    ingress = "/api/hassio_ingress/fake-token/"
+    html = (
+        index_html.replace('<link rel="stylesheet" href="ui/app.css">', f"<style>{css}</style>")
+        .replace('<link rel="stylesheet" href="ui/matrix.css">', f"<style>{matrix_css}</style>")
+        .replace('<script type="module" src="ui/main.js"></script>',
+                 f'<script type="module" src="{ingress}ui/main.js"></script>')
+    )
+    modules = {p.name: p.read_text(encoding="utf-8") for p in UI_DIR.glob("*.js")}
+    with tempfile.TemporaryDirectory(prefix="wm-gtopo-") as tmp:
+        payload_path = Path(tmp) / "bundle.json"
+        payload_path.write_text(
+            json.dumps({"html": html, "api": api, "modules": modules}),
+            encoding="utf-8",
+        )
+        completed = subprocess.run(
+            [node, "-e", _G_TOPO_SCRIPT, exe, str(payload_path), ingress, str(width), "844"],
+            capture_output=True, text=True,
+            env={"NODE_PATH": playwright_dir, "PATH": "/usr/bin:/bin:/usr/local/bin"},
+            timeout=60,
+        )
+    assert completed.returncode == 0, f"browser script failed: {completed.stderr}"
+    return json.loads(completed.stdout.split("__RESULT__", 1)[1].strip().splitlines()[0])
+
+
+def test_topology_is_bounded_humanised_and_links_name_their_reader() -> None:
+    """Defect G: the Topology tab was 9,684 px desktop / 17,550 px mobile, roots
+    read `l2 / refoss_main_panel_l2`, endpoint rows led with `l1`, the Devices
+    tile summed devices + measurements into "12 unplaced", and every edge link
+    said only "Matrix columns"."""
+    if _PW is None:
+        pytest.skip("Playwright / Chromium not available; browser e2e is optional")
+    live = _live_1224()
+    api = {
+        "/health": live["health"],
+        "/status": live["status"],
+        "/snapshot": live["snapshot"],
+        "/devices": live["devices"],
+        "/matrix": live["matrix"],
+        "/endpoints": live["endpoints"],
+        "/residuals": live["residuals"],
+        "/diagnostics": live["diagnostics"],
+        "/quality": live["quality"],
+        "/topology/tree": live["topology_tree"],
+        "/topology/v3": live["topology_v3"],
+    }
+    for width, max_height, max_edges, max_channels in (
+        (320, 10000, 2600, 2000),
+        (1440, 5000, 1600, 1200),
+    ):
+        result = _run_topo_page(api, width=width)
+        assert not result["pageErrors"], (width, result["pageErrors"])
+        before = result["before"]
+        assert before["docOverflow"] is False, (width, before)
+        assert before["bodyOverflow"] is False, (width, before)
+        assert before["height"] < max_height, (width, before["height"])
+        # Roots read as human panel labels; endpoint rows lead with a human name.
+        assert "Refoss main panel L2" in before["roots"], (width, before["roots"])
+        assert all(n and n not in ("l1", "l2") for n in before["chanNames"]), (
+            width, before["chanNames"])
+        # The Devices tile splits the two unplaced sets.
+        hints = " | ".join(before["statHints"])
+        assert "2 unplaced devices" in hints and "10 unplaced measurements" in hints, (width, hints)
+        assert "12 unplaced" not in hints, (width, hints)
+        # Bounded lists: only the first rows show; the rest sit behind closed
+        # disclosures that are keyboard/playwright-openable.
+        assert before["visibleChannels"] == 10, (width, before["visibleChannels"])
+        by_cls = {d["cls"]: d for d in before["details"]}
+        assert by_cls["topo-more-channels"]["open"] is False, (width, by_cls)
+        assert by_cls["topo-more-edges"]["open"] is False, (width, by_cls)
+        assert by_cls["v3-conflicts"]["open"] is False, (width, by_cls)
+        assert "45 total" in by_cls["topo-more-channels"]["summary"], (width, by_cls)
+        assert before["edgesCardH"] < max_edges, (width, before["edgesCardH"])
+        assert before["channelsCardH"] < max_channels, (width, before["channelsCardH"])
+        # Every edge link text names the edge; it is not the same 16 chars 72×.
+        assert before["uniqueLinks"] > 10, (width, before["uniqueLinks"])
+        assert all(t.startswith("Matrix columns · ") for t in before["linkTexts"]), (
+            width, before["linkTexts"])
+        # Opening the endpoint disclosure reveals all 45 rows; opening the edge
+        # disclosure reveals the remaining actionable edges.
+        assert result["channelsOpened"]["rows"] == 45, (width, result["channelsOpened"])
+        assert result["edgesOpened"]["inside"] > 0, (width, result["edgesOpened"])
+
+
+_QUALITY_PAGE_SCRIPT = r"""
+const { chromium } = require('playwright');
+const fs = require('fs');
+const [exe, payloadPath, ingress, width, height] = process.argv.slice(1);
+const bundle = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
+const { html, api, modules } = bundle;
+(async () => {
+  const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: Number(width), height: Number(height) } });
+  const pageErrors = [];
+  page.on('pageerror', e => pageErrors.push(e.message));
+  const consoleErrors = [];
+  page.on('console', m => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+  await page.route('**/api/v1/**', route => {
+    const pathname = new URL(route.request().url()).pathname;
+    const key = pathname.slice(pathname.lastIndexOf('/api/v1') + '/api/v1'.length);
+    if (!(key in api) || api[key] === null) {
+      return route.fulfill({ status: 404, contentType: 'application/json',
+        body: JSON.stringify({ error: 'not_found', detail: 'Not Found', retryable: false }) });
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(api[key]) });
+  });
+  for (const [name, source] of Object.entries(modules)) {
+    await page.route('http://panel.test' + ingress + 'ui/' + name, route =>
+      route.fulfill({ status: 200, contentType: 'text/javascript', body: source }));
+  }
+  await page.route('http://panel.test' + ingress, route =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: html }));
+  await page.goto('http://panel.test' + ingress + '#/quality', { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(800);
+  const snap = () => page.evaluate(() => {
+    const doc = document.documentElement;
+    const issues = [...document.querySelectorAll('#view .issue')];
+    const labels = issues.map((n) => (n.querySelector('.issue-label') || {}).textContent || '');
+    const details = [...document.querySelectorAll('#view details')].map((d) => ({
+      cls: d.className, open: d.open,
+      summary: (d.querySelector('summary') || {}).textContent || '',
+      visibleChips: [...d.querySelectorAll('.issue-channel')].filter((c) => c.checkVisibility()).length,
+    }));
+    const rows = [...document.querySelectorAll('#view .qchannel')];
+    const names = rows.map((r) => (r.querySelector('.qc-name') || {}).textContent || '');
+    const raws = rows.map((r) => (r.querySelector('.qc-raw') || {}).textContent || '');
+    const wide = [];
+    for (const el of document.querySelectorAll('#view *')) {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.right > window.innerWidth + 1) wide.push(el.className || el.tagName);
+    }
+    return {
+      height: doc.scrollHeight,
+      docOverflow: doc.scrollWidth > window.innerWidth,
+      bodyOverflow: document.body.scrollWidth > window.innerWidth,
+      issueRows: issues.length,
+      labels,
+      details,
+      channelRows: rows.length,
+      names,
+      raws,
+      rawIdPrimary: names.filter((n) => /^(plug_|refoss_)/.test(n)).length,
+      visibleChips: [...document.querySelectorAll('#view .issue-channel')].filter((c) => c.checkVisibility()).length,
+      issueText: issues.map((n) => n.innerText).join(' | '),
+      foot: ((card) => card ? ((card.querySelector('.card-foot') || {}).textContent || '') : '')([...document.querySelectorAll('#view .card')].find((c) => ((c.querySelector('h2') || {}).textContent || '') === 'Issues')),
+      wide: wide.slice(0, 5),
+    };
+  });
+  const before = await snap();
+  await page.evaluate(() => {
+    const d = document.querySelector('details.issue-more');
+    if (d) d.open = true;
+  });
+  await page.waitForTimeout(80);
+  const opened = await page.evaluate(() => ({
+    visibleChips: [...document.querySelectorAll('#view .issue-channel')].filter((c) => c.checkVisibility()).length,
+    detailsOpen: [...document.querySelectorAll('details.issue-more')].map((d) => d.open),
+  }));
+  console.log('__RESULT__' + JSON.stringify({ before, opened, pageErrors, consoleErrors }));
+  await browser.close();
+})().catch(e => { console.error('SCRIPT_FAIL', e); process.exit(2); });
+"""
+
+
+def _run_quality_page(api: dict, *, width: int) -> dict:
+    import tempfile
+    node, playwright_dir, exe = _PW
+    index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+    css = (UI_DIR / "app.css").read_text(encoding="utf-8")
+    matrix_css = (UI_DIR / "matrix.css").read_text(encoding="utf-8")
+    ingress = "/api/hassio_ingress/fake-token/"
+    html = (
+        index_html.replace('<link rel="stylesheet" href="ui/app.css">', f"<style>{css}</style>")
+        .replace('<link rel="stylesheet" href="ui/matrix.css">', f"<style>{matrix_css}</style>")
+        .replace('<script type="module" src="ui/main.js"></script>',
+                 f'<script type="module" src="{ingress}ui/main.js"></script>')
+    )
+    modules = {p.name: p.read_text(encoding="utf-8") for p in UI_DIR.glob("*.js")}
+    with tempfile.TemporaryDirectory(prefix="wm-gqual-") as tmp:
+        payload_path = Path(tmp) / "bundle.json"
+        payload_path.write_text(
+            json.dumps({"html": html, "api": api, "modules": modules}),
+            encoding="utf-8",
+        )
+        completed = subprocess.run(
+            [node, "-e", _QUALITY_PAGE_SCRIPT, exe, str(payload_path), ingress, str(width), "844"],
+            capture_output=True, text=True,
+            env={"NODE_PATH": playwright_dir, "PATH": "/usr/bin:/bin:/usr/local/bin"},
+            timeout=60,
+        )
+    assert completed.returncode == 0, f"browser script failed: {completed.stderr}"
+    return json.loads(completed.stdout.split("__RESULT__", 1)[1].strip().splitlines()[0])
+
+
+def test_quality_groups_issues_and_shows_human_channel_names_without_overflow() -> None:
+    """Defect H: 40 identical “No sample in the window” rows and 39 raw channel
+    ids in the Data quality tab."""
+    if _PW is None:
+        pytest.skip("Playwright / Chromium not available; browser e2e is optional")
+    live = _live_1224()
+    api = {
+        "/health": live["health"],
+        "/status": live["status"],
+        "/snapshot": live["snapshot"],
+        "/devices": live["devices"],
+        "/matrix": live["matrix"],
+        "/endpoints": live["endpoints"],
+        "/residuals": live["residuals"],
+        "/diagnostics": live["diagnostics"],
+        "/quality": live["quality"],
+        "/topology/tree": live["topology_tree"],
+        "/topology/v3": live["topology_v3"],
+    }
+    for width in (320, 390, 1440):
+        result = _run_quality_page(api, width=width)
+        assert not result["pageErrors"], (width, result["pageErrors"])
+        before = result["before"]
+        assert before["docOverflow"] is False, (width, before["wide"])
+        assert before["bodyOverflow"] is False, (width, before["wide"])
+        # 40 engine issue strings collapse to two grouped rows.
+        assert before["issueRows"] == 2, (width, before["labels"])
+        assert any(t.startswith("No sample in the window") for t in before["labels"]), before["labels"]
+        assert sum(1 for t in before["labels"] if "No sample in the window" in t) == 1, before["labels"]
+        assert any(t.startswith("No channels available") for t in before["labels"]), before["labels"]
+        assert "missing_sample" not in before["issueText"], before["issueText"]
+        # Long channel tail is bounded behind a closed disclosure; 12 inline.
+        assert len(before["details"]) == 1, (width, before["details"])
+        assert before["details"][0]["cls"].startswith("issue-more"), before["details"]
+        assert before["details"][0]["open"] is False, before["details"]
+        assert before["details"][0]["summary"] == "Show 27 more channels", before["details"]
+        assert before["visibleChips"] == 12, (width, before["visibleChips"])
+        # Channel rows lead with human names; raw ids stay as quiet sublines.
+        assert before["channelRows"] == 39, before["channelRows"]
+        assert before["rawIdPrimary"] == 0, before["names"]
+        assert "Refoss main panel L1" in before["names"], before["names"]
+        assert all(raw for raw in before["raws"]), before["raws"][:3]
+        # Caption describes grouping instead of promising engine deduplication.
+        assert "deduplicated by the engine" not in before["foot"], before["foot"]
+        assert "grouped into 2 types" in before["foot"], before["foot"]
+        # Opening the disclosure reveals all 39 affected channel names.
+        assert result["opened"]["detailsOpen"] == [True], (width, result["opened"])
+        assert result["opened"]["visibleChips"] == 39, (width, result["opened"])
+        # The browser console only logs the favicon/asset probe noise Playwright
+        # cannot route on the fake origin; pageErrors already caught real faults.
+        assert [e for e in result["consoleErrors"] if 'favicon' not in e.lower() and 'ERR_NAME_NOT_RESOLVED' not in e] == [], (width, result["consoleErrors"])

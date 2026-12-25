@@ -30,8 +30,16 @@ function addMatrixNav() {
   if (!nav || nav.querySelector('[data-nav="matrix"]')) return;
   const link = el('a', { href: '#/matrix', 'data-nav': 'matrix' }, 'Matrix');
   const diagnostics = nav.querySelector('[data-nav="diagnostics"]');
-  if (diagnostics) diagnostics.insertAdjacentElement('afterend', link);
-  else nav.append(link);
+  if (diagnostics && typeof diagnostics.insertAdjacentElement === 'function') {
+    diagnostics.insertAdjacentElement('afterend', link);
+  } else if (diagnostics && diagnostics.parentNode && typeof diagnostics.parentNode.append === 'function') {
+    diagnostics.parentNode.append(link);
+  } else {
+    const details = nav.querySelector('details.nav-advanced');
+    const links = details && details.querySelector('.nav-advanced-links');
+    if (links) links.append(link);
+    else nav.append(link);
+  }
 }
 
 function wire() {

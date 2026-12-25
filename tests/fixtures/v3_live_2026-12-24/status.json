@@ -1,0 +1,323 @@
+{
+ "status": "ok",
+ "contract_version": "4.2.0",
+ "engine_version": "0.3.0-dev.10",
+ "mapping_version_id": "map-31",
+ "started_at": "2026-12-24T11:40:01.715370+00:00",
+ "uptime_seconds": 80.94,
+ "ha_connected": true,
+ "ha_last_event_at": null,
+ "queue_depth": 0,
+ "inference": {
+  "backend": "WattMosaicBackend",
+  "degraded": false,
+  "error": null,
+  "last_run_at": null,
+  "cycles": 0,
+  "backend_status": {
+   "backend": "WattMosaicBackend",
+   "disaggregation": "three-loop-v3",
+   "learning": true,
+   "learning_active": true,
+   "learning_status": {
+    "enabled": true,
+    "active": true,
+    "effective_state": "learning",
+    "samples_seen": 0,
+    "samples_accepted": 0,
+    "samples_rejected": 0,
+    "acceptance_rate": null,
+    "rejection_reasons": {},
+    "dominant_rejection_reason": null,
+    "dominant_rejection_count": 0,
+    "blocked_by": null,
+    "topology_quality": null,
+    "summary": "Learning is running; no sample has been offered yet.",
+    "remedy": null,
+    "topology_note": null,
+    "worker": {
+     "dirty_subjects": [
+      "device:dev_auto_master_ensuite_bathroom_master_ensuite_bathroom_strip_lights"
+     ],
+     "jobs_run": 0,
+     "observations_consumed": 0,
+     "running": false,
+     "paused": false,
+     "enabled": true,
+     "last_cycle_at": null,
+     "model_set_id": null
+    }
+   },
+   "learning_effective_state": "learning",
+   "energy_aggregation": true,
+   "last_error": null
+  }
+ },
+ "learning": {
+  "enabled": true,
+  "active": true,
+  "effective_state": "learning",
+  "summary": "Learning is running; no sample has been offered yet.",
+  "topology_note": null,
+  "remedy": null
+ },
+ "database": {
+  "schema_version": 32,
+  "latest_schema_version": 32,
+  "counts": {
+   "ct_samples": 0,
+   "ha_events_v3": 47005,
+   "inference_results": 0,
+   "learning_observations": 276,
+   "power_model_versions_v3": 0,
+   "power_aggregates": 0,
+   "energy_aggregates": 0,
+   "reconciliation_results": 0,
+   "data_quality_events": 21627,
+   "system_events": 22
+  },
+  "size_bytes": 863580160,
+  "tiers": [
+   [
+    "circuits",
+    "L4"
+   ],
+   [
+    "configuration_events",
+    "L4"
+   ],
+   [
+    "ct_channels_legacy",
+    "L4"
+   ],
+   [
+    "ct_measurement_factors",
+    "L4"
+   ],
+   [
+    "ct_samples",
+    "L1"
+   ],
+   [
+    "data_quality_events",
+    "L1"
+   ],
+   [
+    "derived_estimates",
+    "L2"
+   ],
+   [
+    "derived_runs",
+    "L2"
+   ],
+   [
+    "device_configurations",
+    "L4"
+   ],
+   [
+    "device_events_legacy",
+    "L2"
+   ],
+   [
+    "device_flags",
+    "L4"
+   ],
+   [
+    "device_group_estimates",
+    "L1"
+   ],
+   [
+    "device_model_versions_legacy",
+    "L4"
+   ],
+   [
+    "device_models_legacy",
+    "L4"
+   ],
+   [
+    "device_runs",
+    "L3"
+   ],
+   [
+    "device_state_samples",
+    "L1"
+   ],
+   [
+    "devices_legacy",
+    "L4"
+   ],
+   [
+    "endpoint_config_revisions",
+    "L4"
+   ],
+   [
+    "energy_aggregates",
+    "L3"
+   ],
+   [
+    "engine_state",
+    "L4"
+   ],
+   [
+    "event_evidence",
+    "L2"
+   ],
+   [
+    "event_group_members",
+    "L2"
+   ],
+   [
+    "event_groups",
+    "L2"
+   ],
+   [
+    "event_inference_records",
+    "L2"
+   ],
+   [
+    "ha_entities",
+    "L4"
+   ],
+   [
+    "ha_entity_bindings_legacy",
+    "L4"
+   ],
+   [
+    "ha_entity_links",
+    "L4"
+   ],
+   [
+    "ha_events_v3",
+    "L2"
+   ],
+   [
+    "inference_records",
+    "L2"
+   ],
+   [
+    "inference_results",
+    "L1"
+   ],
+   [
+    "inference_snapshots",
+    "L2"
+   ],
+   [
+    "isolation_verdicts",
+    "L2"
+   ],
+   [
+    "learning_observations",
+    "L4"
+   ],
+   [
+    "learning_samples_legacy",
+    "L4"
+   ],
+   [
+    "load_components",
+    "L4"
+   ],
+   [
+    "mapping_edges",
+    "L4"
+   ],
+   [
+    "mapping_versions",
+    "L4"
+   ],
+   [
+    "matrix_cell_versions",
+    "L4"
+   ],
+   [
+    "matrix_cells",
+    "L4"
+   ],
+   [
+    "measurement_endpoints",
+    "L4"
+   ],
+   [
+    "operating_stages",
+    "L3"
+   ],
+   [
+    "physical_devices",
+    "L4"
+   ],
+   [
+    "power_aggregates",
+    "L3"
+   ],
+   [
+    "power_model_events",
+    "L4"
+   ],
+   [
+    "power_model_versions_v3",
+    "L4"
+   ],
+   [
+    "reader_residual_series",
+    "L3"
+   ],
+   [
+    "reconciliation_results",
+    "L1"
+   ],
+   [
+    "residual_power_legacy",
+    "L4"
+   ],
+   [
+    "schema_metadata",
+    "L4"
+   ],
+   [
+    "system_events",
+    "L1"
+   ],
+   [
+    "topology_edges",
+    "L4"
+   ],
+   [
+    "topology_relations_legacy",
+    "L4"
+   ],
+   [
+    "topology_versions_legacy",
+    "L4"
+   ],
+   [
+    "topology_versions_v3",
+    "L4"
+   ],
+   [
+    "unknown_load_profiles",
+    "L4"
+   ]
+  ]
+ },
+ "quality": {
+  "overall_score": 0.0,
+  "issues": 40
+ },
+ "ingestion": {
+  "samples_ingested": 39,
+  "events_ingested": 0,
+  "samples_persisted": 0,
+  "events_persisted": 0,
+  "persistence_errors": 0,
+  "queue": {
+   "depth": 0,
+   "maxsize": 5000,
+   "enqueued": 0,
+   "dequeued": 0,
+   "dropped": 0,
+   "replaced": 0,
+   "closed": 0
+  }
+ }
+}

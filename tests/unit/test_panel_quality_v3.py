@@ -196,3 +196,21 @@ def test_visible_text_never_carries_unhandled_raw_code_only() -> None:
     )
     assert "some_new_code" not in result["label"]
     assert result["label"] == "Some New Code"
+
+
+def test_issues_group_by_humanised_type_even_with_per_channel_ages() -> None:
+    """29 stale_sample strings with three different raw ages collapse to one
+    row because the ages humanise the same; 71 raw issues become 3 rows."""
+    result = _run(
+        "import { qualityIssuesCard } from './view-quality.js';\n"
+        f"const report = {lit(json.loads(QUALITY.read_text(encoding='utf-8')))};\n"
+        "const card = qualityIssuesCard(report.issues, false);\n"
+        "const collect = (node, pred, out) => { if (pred(node)) out.push(node); for (const c of node.children) if (c instanceof Node) collect(c, pred, out); return out; };\n"
+        "const rows = collect(card, (n) => n.className === 'issue', []);\n"
+        "console.log(JSON.stringify({ rows: rows.length,\n"
+        "  labels: rows.map((r) => (r.children[1].children[0] || {}).textContent || '') }));\n"
+    )
+    assert result["rows"] == 3, result["labels"]
+    assert any(label.startswith("Stale sample (last seen 4 min ago)") for label in result["labels"]), result["labels"]
+    assert any(label.startswith("No sample in the window") for label in result["labels"]), result["labels"]
+    assert any(label.startswith("Phase unknown") for label in result["labels"]), result["labels"]

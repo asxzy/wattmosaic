@@ -1,0 +1,1786 @@
+{
+ "generated_at": "2026-12-24T11:41:22.937124+00:00",
+ "contract_version": "4.2.0",
+ "engine_health": {
+  "status": "ok",
+  "contract_version": "4.2.0",
+  "engine_version": "0.3.0-dev.10",
+  "uptime_seconds": 81.224,
+  "learning_active": true,
+  "queue_depth": 0,
+  "inference_last_run_at": null,
+  "raw_capture": {
+   "days": 0,
+   "enabled": false
+  }
+ },
+ "home_assistant": {
+  "connected": true,
+  "state": "connected",
+  "last_event_at": null,
+  "last_error": null,
+  "reconnect_attempt": 0,
+  "stats": {
+   "frames_received": 14,
+   "events_received": 0,
+   "samples_emitted": 0,
+   "events_emitted": 0,
+   "repeated_samples": 0,
+   "own_entities_skipped": 12,
+   "malformed_skipped": 0,
+   "reconnects": 0,
+   "callbacks_failed": 0,
+   "ha_events_filtered": 1523,
+   "ha_events_primed": 1443,
+   "canonical_samples_emitted": 39
+  }
+ },
+ "channels": {},
+ "aligner": {
+  "channels": 0,
+  "samples": 0,
+  "energy_channels": 0,
+  "energy_samples": 0,
+  "max_samples_per_channel": 600,
+  "max_age_s": 240.0,
+  "added": 0,
+  "energy_added": 0,
+  "dropped": 0,
+  "rejected": 0,
+  "ignored_non_power": 0,
+  "buffer_sizes": {},
+  "energy_buffer_sizes": {}
+ },
+ "models": {
+  "available": false,
+  "reason": "no model registry wired"
+ },
+ "inference_quality": {
+  "available": true,
+  "report": {
+   "timestamp": "2026-12-24T11:41:18.653667Z",
+   "overall_score": 0.0,
+   "channels": {
+    "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43749.965005,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:08.046829+00:00",
+     "received_at": "2026-12-23T23:32:08.046829+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf: missing_sample (no sample in window)"
+     ]
+    },
+    "plug_8ccaa2b1f8ee3875fe3a48c3ff222030": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 45820.63119,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T22:57:37.380644+00:00",
+     "received_at": "2026-12-23T22:57:37.380644+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "plug_8ccaa2b1f8ee3875fe3a48c3ff222030: missing_sample (no sample in window)"
+     ]
+    },
+    "plug_f644debde0893800614ce25a2876a514": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 45820.685482,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T22:57:37.326352+00:00",
+     "received_at": "2026-12-23T22:57:37.326352+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "plug_f644debde0893800614ce25a2876a514: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_main_panel_ensuite_in_floor_heating": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 45790.659174,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T22:58:07.352660+00:00",
+     "received_at": "2026-12-23T22:58:07.352660+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_main_panel_ensuite_in_floor_heating: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_main_panel_ev_charger": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43754.015882,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:03.995952+00:00",
+     "received_at": "2026-12-23T23:32:03.995952+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_main_panel_ev_charger: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_main_panel_hot_tub_ct1": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 45790.670045,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T22:58:07.341789+00:00",
+     "received_at": "2026-12-23T22:58:07.341789+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_main_panel_hot_tub_ct1: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_main_panel_hot_tub_ct2": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 45790.672592,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T22:58:07.339242+00:00",
+     "received_at": "2026-12-23T22:58:07.339242+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_main_panel_hot_tub_ct2: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_main_panel_kitchen_plug_ct1": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43754.015116,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:03.996718+00:00",
+     "received_at": "2026-12-23T23:32:03.996718+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_main_panel_kitchen_plug_ct1: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_main_panel_kitchen_plug_ct2": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 45790.671911,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T22:58:07.339923+00:00",
+     "received_at": "2026-12-23T22:58:07.339923+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_main_panel_kitchen_plug_ct2: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_main_panel_l1": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43754.016406,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:03.995428+00:00",
+     "received_at": "2026-12-23T23:32:03.995428+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_main_panel_l1: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_main_panel_l2": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43754.015322,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:03.996512+00:00",
+     "received_at": "2026-12-23T23:32:03.996512+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_main_panel_l2: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_main_panel_lights_ct1": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43754.015536,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:03.996298+00:00",
+     "received_at": "2026-12-23T23:32:03.996298+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_main_panel_lights_ct1: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_main_panel_lights_ct2": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43754.014699,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:03.997135+00:00",
+     "received_at": "2026-12-23T23:32:03.997135+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_main_panel_lights_ct2: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_main_panel_lights_ct3": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43754.014541,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:03.997293+00:00",
+     "received_at": "2026-12-23T23:32:03.997293+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_main_panel_lights_ct3: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_main_panel_main_floor_ac": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43754.014388,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:03.997446+00:00",
+     "received_at": "2026-12-23T23:32:03.997446+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_main_panel_main_floor_ac: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_main_panel_main_floor_furnace": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43754.014861,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:03.996973+00:00",
+     "received_at": "2026-12-23T23:32:03.996973+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_main_panel_main_floor_furnace: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_main_panel_sauna": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 45790.673241,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T22:58:07.338593+00:00",
+     "received_at": "2026-12-23T22:58:07.338593+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_main_panel_sauna: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_main_panel_upper_deck_heater_ct1": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 45790.6481,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T22:58:07.363734+00:00",
+     "received_at": "2026-12-23T22:58:07.363734+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_main_panel_upper_deck_heater_ct1: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_main_panel_upper_deck_heater_ct2": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 45790.657499,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T22:58:07.354335+00:00",
+     "received_at": "2026-12-23T22:58:07.354335+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_main_panel_upper_deck_heater_ct2: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_main_panel_upper_floor_ac": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43754.014238,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:03.997596+00:00",
+     "received_at": "2026-12-23T23:32:03.997596+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_main_panel_upper_floor_ac: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_main_panel_upper_floor_furance": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43754.014063,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:03.997771+00:00",
+     "received_at": "2026-12-23T23:32:03.997771+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_main_panel_upper_floor_furance: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_sub_panel_bar_fridge_1": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43753.487502,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:04.524332+00:00",
+     "received_at": "2026-12-23T23:32:04.524332+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_sub_panel_bar_fridge_1: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_sub_panel_bar_fridge_2": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43753.485547,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:04.526287+00:00",
+     "received_at": "2026-12-23T23:32:04.526287+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_sub_panel_bar_fridge_2: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_sub_panel_boiler": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43753.484684,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:04.527150+00:00",
+     "received_at": "2026-12-23T23:32:04.527150+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_sub_panel_boiler: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_sub_panel_ensuite_bidet": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43753.484358,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:04.527476+00:00",
+     "received_at": "2026-12-23T23:32:04.527476+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_sub_panel_ensuite_bidet: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_sub_panel_garage_plug": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43753.487305,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:04.524529+00:00",
+     "received_at": "2026-12-23T23:32:04.524529+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_sub_panel_garage_plug: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_sub_panel_l1": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43753.488531,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:04.523303+00:00",
+     "received_at": "2026-12-23T23:32:04.523303+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_sub_panel_l1: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_sub_panel_l2": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43753.486674,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:04.525160+00:00",
+     "received_at": "2026-12-23T23:32:04.525160+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_sub_panel_l2: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_sub_panel_main_floor_bidet": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43753.484866,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:04.526968+00:00",
+     "received_at": "2026-12-23T23:32:04.526968+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_sub_panel_main_floor_bidet: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_sub_panel_main_floor_humidifier": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43753.488071,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:04.523763+00:00",
+     "received_at": "2026-12-23T23:32:04.523763+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_sub_panel_main_floor_humidifier: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_sub_panel_main_floor_plug": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43753.486146,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:04.525688+00:00",
+     "received_at": "2026-12-23T23:32:04.525688+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_sub_panel_main_floor_plug: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_sub_panel_outdoor_plug": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43753.485322,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:04.526512+00:00",
+     "received_at": "2026-12-23T23:32:04.526512+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_sub_panel_outdoor_plug: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_sub_panel_phantom_screen": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43753.487109,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:04.524725+00:00",
+     "received_at": "2026-12-23T23:32:04.524725+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_sub_panel_phantom_screen: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_sub_panel_server_rack": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43753.487713,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:04.524121+00:00",
+     "received_at": "2026-12-23T23:32:04.524121+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_sub_panel_server_rack: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_sub_panel_soffit_plug": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43753.484188,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:04.527646+00:00",
+     "received_at": "2026-12-23T23:32:04.527646+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_sub_panel_soffit_plug: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_sub_panel_upper_floor_hrv": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43753.48637,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:04.525464+00:00",
+     "received_at": "2026-12-23T23:32:04.525464+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_sub_panel_upper_floor_hrv: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_sub_panel_upper_floor_humidifier": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43753.484521,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:04.527313+00:00",
+     "received_at": "2026-12-23T23:32:04.527313+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_sub_panel_upper_floor_humidifier: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_sub_panel_upper_floor_plug_ct1": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43753.485818,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:04.526016+00:00",
+     "received_at": "2026-12-23T23:32:04.526016+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_sub_panel_upper_floor_plug_ct1: missing_sample (no sample in window)"
+     ]
+    },
+    "refoss_sub_panel_upper_floor_plug_ct2": {
+     "domain": "power",
+     "unit": "W",
+     "score": 0.0,
+     "status": "missing",
+     "existing_quality": "missing",
+     "value_w": null,
+     "value_kwh": null,
+     "reliability_factor": 0.0,
+     "age_seconds": 43753.485125,
+     "repeated": false,
+     "state_timestamp": "2026-12-23T23:32:04.526709+00:00",
+     "received_at": "2026-12-23T23:32:04.526709+00:00",
+     "sample_count": 1,
+     "repeat_ratio": 0.0,
+     "interval_median_s": null,
+     "interval_p95_s": null,
+     "noise_mad_w": 1.0,
+     "resolution_w": null,
+     "fresh": false,
+     "issues": [
+      "refoss_sub_panel_upper_floor_plug_ct2: missing_sample (no sample in window)"
+     ]
+    }
+   },
+   "issues": [
+    "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf: missing_sample (no sample in window)",
+    "plug_8ccaa2b1f8ee3875fe3a48c3ff222030: missing_sample (no sample in window)",
+    "plug_f644debde0893800614ce25a2876a514: missing_sample (no sample in window)",
+    "refoss_main_panel_ensuite_in_floor_heating: missing_sample (no sample in window)",
+    "refoss_main_panel_ev_charger: missing_sample (no sample in window)",
+    "refoss_main_panel_hot_tub_ct1: missing_sample (no sample in window)",
+    "refoss_main_panel_hot_tub_ct2: missing_sample (no sample in window)",
+    "refoss_main_panel_kitchen_plug_ct1: missing_sample (no sample in window)",
+    "refoss_main_panel_kitchen_plug_ct2: missing_sample (no sample in window)",
+    "refoss_main_panel_l1: missing_sample (no sample in window)",
+    "refoss_main_panel_l2: missing_sample (no sample in window)",
+    "refoss_main_panel_lights_ct1: missing_sample (no sample in window)",
+    "refoss_main_panel_lights_ct2: missing_sample (no sample in window)",
+    "refoss_main_panel_lights_ct3: missing_sample (no sample in window)",
+    "refoss_main_panel_main_floor_ac: missing_sample (no sample in window)",
+    "refoss_main_panel_main_floor_furnace: missing_sample (no sample in window)",
+    "refoss_main_panel_sauna: missing_sample (no sample in window)",
+    "refoss_main_panel_upper_deck_heater_ct1: missing_sample (no sample in window)",
+    "refoss_main_panel_upper_deck_heater_ct2: missing_sample (no sample in window)",
+    "refoss_main_panel_upper_floor_ac: missing_sample (no sample in window)",
+    "refoss_main_panel_upper_floor_furance: missing_sample (no sample in window)",
+    "refoss_sub_panel_bar_fridge_1: missing_sample (no sample in window)",
+    "refoss_sub_panel_bar_fridge_2: missing_sample (no sample in window)",
+    "refoss_sub_panel_boiler: missing_sample (no sample in window)",
+    "refoss_sub_panel_ensuite_bidet: missing_sample (no sample in window)",
+    "refoss_sub_panel_garage_plug: missing_sample (no sample in window)",
+    "refoss_sub_panel_l1: missing_sample (no sample in window)",
+    "refoss_sub_panel_l2: missing_sample (no sample in window)",
+    "refoss_sub_panel_main_floor_bidet: missing_sample (no sample in window)",
+    "refoss_sub_panel_main_floor_humidifier: missing_sample (no sample in window)",
+    "refoss_sub_panel_main_floor_plug: missing_sample (no sample in window)",
+    "refoss_sub_panel_outdoor_plug: missing_sample (no sample in window)",
+    "refoss_sub_panel_phantom_screen: missing_sample (no sample in window)",
+    "refoss_sub_panel_server_rack: missing_sample (no sample in window)",
+    "refoss_sub_panel_soffit_plug: missing_sample (no sample in window)",
+    "refoss_sub_panel_upper_floor_hrv: missing_sample (no sample in window)",
+    "refoss_sub_panel_upper_floor_humidifier: missing_sample (no sample in window)",
+    "refoss_sub_panel_upper_floor_plug_ct1: missing_sample (no sample in window)",
+    "refoss_sub_panel_upper_floor_plug_ct2: missing_sample (no sample in window)",
+    "no_channels_available (39 requested)"
+   ]
+  }
+ },
+ "database": {
+  "available": true,
+  "healthy": true,
+  "integrity": {
+   "integrity": "ok",
+   "quick_check": "ok",
+   "schema_version": 32,
+   "latest_schema_version": 32,
+   "path": "/private/var/folders/wy/06f64nbx6kz8z88km48c3b3h0000gn/T/opencode/ui-live-dev10-2026-12-24/db/wattmosaic.db",
+   "size_bytes": 863580160
+  },
+  "stats": {
+   "schema_version": 32,
+   "latest_schema_version": 32,
+   "counts": {
+    "ct_samples": 0,
+    "ha_events_v3": 47005,
+    "inference_results": 0,
+    "learning_observations": 276,
+    "power_model_versions_v3": 0,
+    "power_aggregates": 0,
+    "energy_aggregates": 0,
+    "reconciliation_results": 0,
+    "data_quality_events": 21627,
+    "system_events": 22
+   },
+   "size_bytes": 863580160,
+   "tiers": [
+    [
+     "circuits",
+     "L4"
+    ],
+    [
+     "configuration_events",
+     "L4"
+    ],
+    [
+     "ct_channels_legacy",
+     "L4"
+    ],
+    [
+     "ct_measurement_factors",
+     "L4"
+    ],
+    [
+     "ct_samples",
+     "L1"
+    ],
+    [
+     "data_quality_events",
+     "L1"
+    ],
+    [
+     "derived_estimates",
+     "L2"
+    ],
+    [
+     "derived_runs",
+     "L2"
+    ],
+    [
+     "device_configurations",
+     "L4"
+    ],
+    [
+     "device_events_legacy",
+     "L2"
+    ],
+    [
+     "device_flags",
+     "L4"
+    ],
+    [
+     "device_group_estimates",
+     "L1"
+    ],
+    [
+     "device_model_versions_legacy",
+     "L4"
+    ],
+    [
+     "device_models_legacy",
+     "L4"
+    ],
+    [
+     "device_runs",
+     "L3"
+    ],
+    [
+     "device_state_samples",
+     "L1"
+    ],
+    [
+     "devices_legacy",
+     "L4"
+    ],
+    [
+     "endpoint_config_revisions",
+     "L4"
+    ],
+    [
+     "energy_aggregates",
+     "L3"
+    ],
+    [
+     "engine_state",
+     "L4"
+    ],
+    [
+     "event_evidence",
+     "L2"
+    ],
+    [
+     "event_group_members",
+     "L2"
+    ],
+    [
+     "event_groups",
+     "L2"
+    ],
+    [
+     "event_inference_records",
+     "L2"
+    ],
+    [
+     "ha_entities",
+     "L4"
+    ],
+    [
+     "ha_entity_bindings_legacy",
+     "L4"
+    ],
+    [
+     "ha_entity_links",
+     "L4"
+    ],
+    [
+     "ha_events_v3",
+     "L2"
+    ],
+    [
+     "inference_records",
+     "L2"
+    ],
+    [
+     "inference_results",
+     "L1"
+    ],
+    [
+     "inference_snapshots",
+     "L2"
+    ],
+    [
+     "isolation_verdicts",
+     "L2"
+    ],
+    [
+     "learning_observations",
+     "L4"
+    ],
+    [
+     "learning_samples_legacy",
+     "L4"
+    ],
+    [
+     "load_components",
+     "L4"
+    ],
+    [
+     "mapping_edges",
+     "L4"
+    ],
+    [
+     "mapping_versions",
+     "L4"
+    ],
+    [
+     "matrix_cell_versions",
+     "L4"
+    ],
+    [
+     "matrix_cells",
+     "L4"
+    ],
+    [
+     "measurement_endpoints",
+     "L4"
+    ],
+    [
+     "operating_stages",
+     "L3"
+    ],
+    [
+     "physical_devices",
+     "L4"
+    ],
+    [
+     "power_aggregates",
+     "L3"
+    ],
+    [
+     "power_model_events",
+     "L4"
+    ],
+    [
+     "power_model_versions_v3",
+     "L4"
+    ],
+    [
+     "reader_residual_series",
+     "L3"
+    ],
+    [
+     "reconciliation_results",
+     "L1"
+    ],
+    [
+     "residual_power_legacy",
+     "L4"
+    ],
+    [
+     "schema_metadata",
+     "L4"
+    ],
+    [
+     "system_events",
+     "L1"
+    ],
+    [
+     "topology_edges",
+     "L4"
+    ],
+    [
+     "topology_relations_legacy",
+     "L4"
+    ],
+    [
+     "topology_versions_legacy",
+     "L4"
+    ],
+    [
+     "topology_versions_v3",
+     "L4"
+    ],
+    [
+     "unknown_load_profiles",
+     "L4"
+    ]
+   ]
+  },
+  "schema_current": true
+ },
+ "storage_health": {
+  "circuits": {
+   "tier": "L4",
+   "row_count": 0,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "configuration_events": {
+   "tier": "L4",
+   "row_count": 53,
+   "growth_per_day": null,
+   "oldest_row": "2026-12-22T13:23:00.293053+00:00"
+  },
+  "ct_channels_legacy": {
+   "tier": "L4",
+   "row_count": 0,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "ct_measurement_factors": {
+   "tier": "L4",
+   "row_count": 0,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "ct_samples": {
+   "tier": "L1",
+   "row_count": 0,
+   "growth_per_day": 0,
+   "oldest_row": null
+  },
+  "data_quality_events": {
+   "tier": "L1",
+   "row_count": 21627,
+   "growth_per_day": 7975,
+   "oldest_row": "2026-12-22T11:58:24.667557+00:00"
+  },
+  "derived_estimates": {
+   "tier": "L2",
+   "row_count": 0,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "derived_runs": {
+   "tier": "L2",
+   "row_count": 0,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "device_configurations": {
+   "tier": "L4",
+   "row_count": 0,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "device_events_legacy": {
+   "tier": "L2",
+   "row_count": 0,
+   "growth_per_day": 0,
+   "oldest_row": null
+  },
+  "device_flags": {
+   "tier": "L4",
+   "row_count": 0,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "device_group_estimates": {
+   "tier": "L1",
+   "row_count": 0,
+   "growth_per_day": 0,
+   "oldest_row": null
+  },
+  "device_model_versions_legacy": {
+   "tier": "L4",
+   "row_count": 0,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "device_models_legacy": {
+   "tier": "L4",
+   "row_count": 0,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "device_runs": {
+   "tier": "L3",
+   "row_count": 0,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "device_state_samples": {
+   "tier": "L1",
+   "row_count": 0,
+   "growth_per_day": 0,
+   "oldest_row": null
+  },
+  "devices_legacy": {
+   "tier": "L4",
+   "row_count": 0,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "endpoint_config_revisions": {
+   "tier": "L4",
+   "row_count": 50,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "energy_aggregates": {
+   "tier": "L3",
+   "row_count": 0,
+   "growth_per_day": 0,
+   "oldest_row": null
+  },
+  "engine_state": {
+   "tier": "L4",
+   "row_count": 3,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "event_evidence": {
+   "tier": "L2",
+   "row_count": 5093,
+   "growth_per_day": 1172,
+   "oldest_row": "2026-12-22T12:12:53.961871+00:00"
+  },
+  "event_group_members": {
+   "tier": "L2",
+   "row_count": 167405,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "event_groups": {
+   "tier": "L2",
+   "row_count": 54937,
+   "growth_per_day": 11865,
+   "oldest_row": "2026-12-22T11:57:44.782125+00:00"
+  },
+  "event_inference_records": {
+   "tier": "L2",
+   "row_count": 19948,
+   "growth_per_day": 3872,
+   "oldest_row": "2026-12-22T11:57:44.795172+00:00"
+  },
+  "ha_entities": {
+   "tier": "L4",
+   "row_count": 37,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "ha_entity_bindings_legacy": {
+   "tier": "L4",
+   "row_count": 0,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "ha_entity_links": {
+   "tier": "L4",
+   "row_count": 49,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "ha_events_v3": {
+   "tier": "L2",
+   "row_count": 47005,
+   "growth_per_day": 11583,
+   "oldest_row": "2026-12-22T11:57:44.782125+00:00"
+  },
+  "inference_records": {
+   "tier": "L2",
+   "row_count": 0,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "inference_results": {
+   "tier": "L1",
+   "row_count": 0,
+   "growth_per_day": 0,
+   "oldest_row": null
+  },
+  "inference_snapshots": {
+   "tier": "L2",
+   "row_count": 41770,
+   "growth_per_day": 8753,
+   "oldest_row": "2026-12-22T11:58:39.637054+00:00"
+  },
+  "isolation_verdicts": {
+   "tier": "L2",
+   "row_count": 0,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "learning_observations": {
+   "tier": "L4",
+   "row_count": 276,
+   "growth_per_day": null,
+   "oldest_row": "2026-12-22T20:10:37.008580+00:00"
+  },
+  "learning_samples_legacy": {
+   "tier": "L4",
+   "row_count": 0,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "load_components": {
+   "tier": "L4",
+   "row_count": 0,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "mapping_edges": {
+   "tier": "L4",
+   "row_count": 37,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "mapping_versions": {
+   "tier": "L4",
+   "row_count": 31,
+   "growth_per_day": null,
+   "oldest_row": "2026-01-01T00:00:00+00:00"
+  },
+  "matrix_cell_versions": {
+   "tier": "L4",
+   "row_count": 6674,
+   "growth_per_day": null,
+   "oldest_row": "2026-12-22T13:24:13.777635Z"
+  },
+  "matrix_cells": {
+   "tier": "L4",
+   "row_count": 23,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "measurement_endpoints": {
+   "tier": "L4",
+   "row_count": 45,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "operating_stages": {
+   "tier": "L3",
+   "row_count": 0,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "physical_devices": {
+   "tier": "L4",
+   "row_count": 34,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "power_aggregates": {
+   "tier": "L3",
+   "row_count": 0,
+   "growth_per_day": 0,
+   "oldest_row": null
+  },
+  "power_model_events": {
+   "tier": "L4",
+   "row_count": 0,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "power_model_versions_v3": {
+   "tier": "L4",
+   "row_count": 0,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "reader_residual_series": {
+   "tier": "L3",
+   "row_count": 185800,
+   "growth_per_day": 42395,
+   "oldest_row": "2026-12-22T11:58:39.613110+00:00"
+  },
+  "reconciliation_results": {
+   "tier": "L1",
+   "row_count": 0,
+   "growth_per_day": 0,
+   "oldest_row": null
+  },
+  "residual_power_legacy": {
+   "tier": "L4",
+   "row_count": 0,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "schema_metadata": {
+   "tier": "L4",
+   "row_count": 1,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "system_events": {
+   "tier": "L1",
+   "row_count": 22,
+   "growth_per_day": 7,
+   "oldest_row": "2026-12-22T11:57:39.020023+00:00"
+  },
+  "topology_edges": {
+   "tier": "L4",
+   "row_count": 412,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "topology_relations_legacy": {
+   "tier": "L4",
+   "row_count": 0,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "topology_versions_legacy": {
+   "tier": "L4",
+   "row_count": 0,
+   "growth_per_day": null,
+   "oldest_row": null
+  },
+  "topology_versions_v3": {
+   "tier": "L4",
+   "row_count": 225,
+   "growth_per_day": null,
+   "oldest_row": "2026-01-01T00:00:00+00:00"
+  },
+  "unknown_load_profiles": {
+   "tier": "L4",
+   "row_count": 0,
+   "growth_per_day": null,
+   "oldest_row": null
+  }
+ },
+ "last_successful_processing_at": "2026-12-24T11:41:18.653779+00:00",
+ "errors": {
+  "available": true,
+  "recent_system_events": [],
+  "recent_quality_events": []
+ },
+ "configuration": {
+  "ha_url": "http://127.0.0.1:8799",
+  "ha_token": "***",
+  "api_host": "127.0.0.1",
+  "api_port": 8788,
+  "api_token": "***",
+  "database_path": "/private/var/folders/wy/06f64nbx6kz8z88km48c3b3h0000gn/T/opencode/ui-live-dev10-2026-12-24/db/wattmosaic.db",
+  "retention_days_raw": 7,
+  "raw_capture_days": 0,
+  "retention_days_aggregates": 730,
+  "retention_days_evidence": null,
+  "retention_days_versions": null,
+  "learning_enabled": true,
+  "auto_placement": false,
+  "disabled_sensors": [
+   "vec_1_l1",
+   "vec_1_l2",
+   "sensor.tesla_charger_power",
+   "sensor.triple_garage_cybertruck_charger_power"
+  ],
+  "stale_after_s": 120.0,
+  "default_sample_interval_s": 10.0,
+  "inference_interval_s": 5.0,
+  "event_queue_max": 1000,
+  "steady_heartbeat_s": 60.0,
+  "lag_matching_enabled": true,
+  "lag_window_floor_s": 5.0,
+  "lag_window_cadence_factor": 1.0,
+  "lag_window_skew_budget_s": 5.0,
+  "lag_window_max_s": 900.0,
+  "response_delay_s": 0.0,
+  "step_journal_max_age_s": 900.0,
+  "step_journal_max_count": 256,
+  "unknown_penalty_scale": 1.0,
+  "ha_event_domains": null,
+  "evidence_retention_days": 400,
+  "evidence_raw_retention_days": 30,
+  "retention_days_snapshots": 90,
+  "retention_days_records": 90,
+  "retention_days_ha_events": 90,
+  "retention_days_groups": 90,
+  "retention_days_residual_series": 30,
+  "log_level": "INFO",
+  "history_lookback_s": 86400.0,
+  "audit_enabled": true,
+  "audit_isolation_enabled": true,
+  "audit_association_enabled": true,
+  "audit_circuits_enabled": true,
+  "audit_residual_enabled": true,
+  "audit_hierarchy_enabled": true,
+  "audit_records_enabled": true,
+  "analysis_offset_s": 0.0,
+  "isolation_window_s": 30.0,
+  "isolation_power_window_s": 60.0,
+  "isolation_by_class": {},
+  "isolation_by_device": {},
+  "isolation_device_classes": {},
+  "audit_algorithm_version": "disagg@2.0",
+  "reanalysis_interval_s": 0.0,
+  "reanalysis_lookback_s": 21600.0,
+  "train_interval_s": 0.0
+ },
+ "runtime": {
+  "samples_ingested": 39,
+  "events_ingested": 0,
+  "samples_persisted": 0,
+  "events_persisted": 0,
+  "persistence_errors": 0,
+  "cycles": 0,
+  "queue": {
+   "depth": 0,
+   "maxsize": 5000,
+   "enqueued": 0,
+   "dequeued": 0,
+   "dropped": 0,
+   "replaced": 0,
+   "closed": 0
+  },
+  "components": {
+   "ha_source": {
+    "running": true,
+    "restarts": 0,
+    "last_error": null
+   },
+   "writer": {
+    "running": true,
+    "restarts": 0,
+    "last_error": null
+   },
+   "quality": {
+    "running": true,
+    "restarts": 0,
+    "last_error": null
+   },
+   "event": {
+    "running": true,
+    "restarts": 0,
+    "last_error": null
+   },
+   "steady": {
+    "running": true,
+    "restarts": 0,
+    "last_error": null
+   },
+   "maintenance": {
+    "running": true,
+    "restarts": 0,
+    "last_error": null
+   }
+  }
+ },
+ "error_limit": 20,
+ "ok": true,
+ "inference_backend": {
+  "backend": "WattMosaicBackend",
+  "disaggregation": "three-loop-v3",
+  "learning": true,
+  "learning_active": true,
+  "learning_status": {
+   "enabled": true,
+   "active": true,
+   "effective_state": "learning",
+   "samples_seen": 0,
+   "samples_accepted": 0,
+   "samples_rejected": 0,
+   "acceptance_rate": null,
+   "rejection_reasons": {},
+   "dominant_rejection_reason": null,
+   "dominant_rejection_count": 0,
+   "blocked_by": null,
+   "topology_quality": null,
+   "summary": "Learning is running; no sample has been offered yet.",
+   "remedy": null,
+   "topology_note": null,
+   "worker": {
+    "dirty_subjects": [
+     "device:dev_auto_master_ensuite_bathroom_master_ensuite_bathroom_strip_lights"
+    ],
+    "jobs_run": 0,
+    "observations_consumed": 0,
+    "running": false,
+    "paused": false,
+    "enabled": true,
+    "last_cycle_at": null,
+    "model_set_id": null
+   }
+  },
+  "learning_effective_state": "learning",
+  "energy_aggregation": true,
+  "last_error": null
+ }
+}

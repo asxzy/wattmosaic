@@ -1,5 +1,84 @@
 # Release Notes
 
+## Unreleased — panel dev.10 live-review defects (A–I)
+
+The dev.10 live UI review on a real install found the panel's Advanced nav
+disclosure never collapsed, two 404s and raw ids in device detail, generic
+device-card reasons and duplicate names, contradictory Overview copy (unknown
+residual glued to `W`, a "check HA connection" banner while HA was connected,
+98% vs 0% quality), an unconstrained 17k-px Matrix grid with stale-provenance
+cells, raw Topology roots/endpoint labels and excessive height, and 40 repeated
+Quality issue rows. Panel-only fixes, no contract or API change.
+
+- **A — Advanced nav disclosure starts closed** (`index.html`, `app.css`,
+  `core.js`, `main.js`). A styled summary no longer defeats the native
+  `<details>` state; links are hidden until opened, the router opens the group
+  for Diagnostics/Matrix/Debug deep links and collapses it on primary tabs.
+- **I — docs** (`addon/README.md`, `docs/user_guide.md`,
+  `docs/installation.md`) describe the collapsible Advanced group.
+- **B — device-detail 404s are an expected absence** (`core.js`). `fetchDevice`
+  treats a 404 on `/devices/{id}` and `/models/{id}` as `null` (an honest
+  absence) instead of an unhandled rejection; a genuine 500 still surfaces,
+  `/models` stays best-effort and an abort still propagates.
+- **C — device detail explains the absence from the matrix** (`view-devices.js`,
+  `labels.js`, `app.css`). A load without a published estimate reads its matrix
+  cells' identifiability, bounds and readers instead of `Status Unknown /
+  Bounds — – —`; bounds name an unknown upper/lower bound rather than joining a
+  dash to a unit; the human name replaces the raw-id subtitle; and the detail
+  panes and table wrappers stay inside a 320 px viewport so wide tables scroll
+  internally.
+- **D — Devices cards use the matrix facts** (`labels.js`, `view-devices.js`).
+  Matrix-only loads carry their cells' identifiability, bounds, mapping status,
+  readers and update time so the card gives the engine's reason instead of
+  "reason not reported"; duplicate names (`Plug` ×3, `Soffit South` ×2) are
+  disambiguated with a short-id suffix; and the raw id is no longer printed on
+  the card (it stays in the link target and filter).
+- **E — Overview no longer contradicts itself** (`view-overview.js`,
+  `reasons.js`, `view-quality.js`, `core.js`, `app.css`). With no
+  unknown-load model the Unknown residual stat is an em dash with no `W` unit
+  and the reason in its hint, while the measured residual has its own row and
+  stays in the hero; the snapshot quality stat is labelled "Snapshot quality"
+  and the Data quality card explains that its channel audit counts stale and
+  missing readers; the 0-samples banner only tells you to check the Home
+  Assistant connection when the engine reports HA disconnected, and otherwise
+  says learning is running with no sample offered yet; "Residual by reader"
+  lists only readers that published a residual, six inline with the rest
+  behind a closed disclosure, and the decomposition receives the reader label
+  map.
+- **F — Matrix grid is bounded, readable and flags stale provenance**
+  (`matrix-model.js`, `matrix-cell.js`, `matrix-drill.js`, `view-matrix.js`,
+  `matrix.css`). The 41-reader grid gets fixed column widths and scrolls inside
+  a capped wrapper with the identity and Now columns pinned (17,119 px table
+  becomes 5,552 px inside a scrollable pane at any viewport); headers keep
+  their own case with the human label primary and the raw reader id as a quiet
+  secondary; cell/reader/row drills lead with the human name and name an
+  unknown bound ("0.00 W – upper bound unknown") instead of `0.00 W – —`; and
+  the version skew between the matrix header and cells computed under older
+  topology/mapping versions is shown as a summary badge plus a per-cell marker
+  and an explicit line in the cell drill.
+- **G — Topology tab humanises names, splits unplaced counts and bounds its lists**
+  (`view-topology.js`, `app.css`). Panel roots and circuit rows take their human
+  label from `/topology/v3.primary_display_tree` (raw reader id stays as the
+  quiet secondary line); endpoint rows lead with a readable channel name instead
+  of a bare phase like `l1`, keeping the endpoint and entity ids as sublines; the
+  Devices tile reports `2 unplaced devices · 10 unplaced measurements` rather
+  than summing them into "12 unplaced"; the 45-row endpoint table and the
+  actionable v3 edges are bounded behind closed disclosures ("Show 35 more
+  endpoints", "Show … more edges") so the tab drops from 9,684 px to ~3,235 px
+  desktop (17,550 px → ~7,535 px mobile at 320 px); and each edge's Matrix
+  columns link names both endpoints instead of repeating one label 72 times.
+- **H — Data quality groups duplicate issues and names channels**
+  (`view-quality.js`, `app.css`). Raw `/quality` issue strings are grouped by
+  issue type and humanised age (40 live issues become 2 rows: “No sample in
+  the window · 39 channels” and “No channels available”), each row names the
+  affected channels with the long tail behind a closed disclosure
+  (“Show 27 more channels”), engine-wide code-only issues are humanised
+  instead of printed raw, and the caption states the grouping instead of
+  claiming the engine deduplicated them. Channel rows lead with their human
+  label (from the Matrix column tree and endpoint display names, cached or
+  fetched once best-effort with no new polling route) while the raw id stays a
+  quiet secondary line.
+
 ## Unreleased — honest shared lighting CT attribution (contract 4.3.0)
 
 A shared lighting circuit has several candidate-mapped lights and at most one

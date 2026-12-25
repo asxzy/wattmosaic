@@ -7,7 +7,7 @@
 
 import { absentReason, renderStatusBanner, statusBanner } from './reasons.js';
 import { TIER_ORDER, ago, badge, card, clear, clock, describeError, duration, el, emptyState, fetchDevice, get, kWh, kv, label, notify, num, percent, post, sourceTone, statCard, state, statusBadge, tierBadge, tierInfo, titleCase, toneFor, watts } from './core.js';
-import { deviceEntries, deviceEstimate, deviceLabelMap, displayLabel, readerLabelMap } from './labels.js';
+import { buildLabelMaps, deviceCellFacts, deviceCellsFor, deviceEntries, deviceEstimate, deviceLabelMap, displayLabel, readerLabelMap } from './labels.js';
 
 /* --- Devices ---------------------------------------------------------- */
 
@@ -176,6 +176,26 @@ function paintDeviceGrid(container, devices) {
 
 function _estimateAbsentReason(d) {
   const facts = d || {};
+  const cellCount = facts.cell_count === undefined || facts.cell_count === null
+    ? null : Number(facts.cell_count);
+  const ident = String(facts.identifiability || '').toLowerCase();
+  const status = String(facts.cell_status || '').toLowerCase();
+  const mapping = String(facts.mapping_status || '').toLowerCase();
+  if (mapping === 'conflicted') return 'mapping is conflicted';
+  if (ident === 'insufficient_evidence' || ident === 'non_identifiable' || ident === 'group_identifiable') {
+    return absentReason('card', {
+      identifiability: facts.identifiability,
+      group_id: facts.group_id,
+      confidence_tier: facts.confidence_tier,
+      model_validity: facts.model_validity,
+      stale: facts.stale === true,
+      stale_reason: facts.stale_reason || null,
+    });
+  }
+  if (ident === 'identifiable' && (status === 'estimated' || status === 'allocated' || status === 'measured')) {
+    return 'estimated per reader in the matrix — no device estimate published yet';
+  }
+  if (cellCount === 0) return 'No matrix cell for this load yet';
   return absentReason('card', {
     identifiability: facts.identifiability,
     group_id: facts.group_id,
@@ -199,6 +219,10 @@ function deviceCard(device) {
   const name = d.name || id;
   const point = d.point_w;
   const reason = hasPower ? null : _estimateAbsentReason(d);
+  // A card shows the human name only.  Duplicate display names (three
+  // "Plug" plugs, two "Soffit South" rows) are already disambiguated by
+  // deviceEntries() with a short-id suffix; the raw device id stays in the
+  // link target and the search filter, never as a visible subtitle.
 
   const powerNode = hasPower
     ? el('div', { class: 'dc-power' }, [
@@ -228,7 +252,6 @@ function deviceCard(device) {
       el('div', { class: 'dc-head' }, [
         el('div', { style: 'min-width:0;flex:1 1 auto' }, [
           el('div', { class: 'dc-name' }, name),
-          el('div', { class: 'dc-id' }, id),
         ]),
         d.double_pole ? badge('240 V', 'info') : null,
       ]),
@@ -274,6 +297,13 @@ async function renderDevice(root, signal) {
   let models = base.models || null;
   const endpoints = v3data.endpoints || [];
   const matrixRow = _matrixDeviceRow(matrix, deviceId);
+  const maps = buildLabelMaps(matrix, endpoints);
+  const uniqueName = (id, fallback) => {
+    const mapped = maps.devices && typeof maps.devices.get === 'function'
+      ? maps.devices.get(String(id)) : null;
+    if (mapped) return displayLabel('device', id, maps, { duplicates: maps.counts });
+    return String(fallback || id);
+  };
 
   // A v3 DeviceEstimate (subject_id, point_w, status) is adapted to the same
   // shape the legacy cards read, so deviceHero / the side cards work for both.
@@ -281,7 +311,7 @@ async function renderDevice(root, signal) {
     const adapted = deviceEstimate(device, { devices: deviceLabelMap(matrix, endpoints) });
     device = {
       device_id: adapted.id,
-      name: adapted.name,
+      name: uniqueName(adapted.id, adapted.name),
       estimate: device,
       latest_result: {
         power_w: adapted.has_power ? adapted.point_w : null,
@@ -290,6 +320,7 @@ async function renderDevice(root, signal) {
         status: adapted.status,
         timestamp: adapted.updated_at,
         power_w_is_placeholder: !adapted.has_power,
+        confidence: adapted.confidence,
       },
       topology: null,
       history: [],
@@ -298,7 +329,7 @@ async function renderDevice(root, signal) {
   } else if (!device && matrixRow) {
     device = {
       device_id: deviceId,
-      name: matrixRow.label || deviceId,
+      name: uniqueName(deviceId, matrixRow.label || deviceId),
       latest_result: null,
       estimate: null,
       topology: null,
@@ -324,7 +355,14 @@ async function renderDevice(root, signal) {
     return;
   }
 
-  const model = v3DeviceModel(device, v3data.cells, v3data.records, models, endpoints);
+  // The detail fetches /matrix/rows/{id} for this load's cells.  When that
+  // route is absent (404) the row's cells are still in the /matrix payload the
+  // view already fetched, so derive the same facts from there.
+  const cells = Array.isArray(v3data.cells) && v3data.cells.length
+    ? v3data.cells
+    : deviceCellsFor(matrix, deviceId);
+  const model = v3DeviceModel(device, cells, v3data.records, models, endpoints);
+  const cellFacts = deviceCellFacts(cells);
   const result = device.latest_result || null;
   const topology = device.topology || null;
   const hasEstimate = Boolean(result) || Boolean(matrixRow && matrixRow.estimate);
@@ -337,7 +375,6 @@ async function renderDevice(root, signal) {
           el('a', { class: 'btn btn-sm btn-ghost', href: '#/devices' }, '← Devices'),
         ]),
         el('h1', {}, device.name || device.device_id || 'Device'),
-        el('p', { class: 'lede' }, device.device_id || ''),
       ]),
       el('div', { class: 'head-actions' }, [
         el('button', {
@@ -350,15 +387,34 @@ async function renderDevice(root, signal) {
   );
 
   if (!hasEstimate && !topology) {
-    const rowState = entry && entry.operating_state ? titleCase(String(entry.operating_state)) : 'unknown';
+    const reason = _estimateAbsentReason({
+      identifiability: cellFacts.identifiability || model.identifiability,
+      group_id: cellFacts.group_id,
+      cell_count: cellFacts.cell_count,
+      cell_status: cellFacts.status,
+      mapping_status: cellFacts.mapping_status,
+    });
+    // The row's entry state (when the engine published one) and the matrix
+    // cells that observe this load explain the absence with the engine's own
+    // facts.  Without cells the reason itself is the sentence.
+    const cellDetail = cellFacts.cell_count
+      ? `${cellFacts.cell_count} matrix cell${cellFacts.cell_count === 1 ? '' : 's'} observe this load: ${cellFacts.cell_count === 1 ? 'it reports' : 'they report'} ${label(cellFacts.identifiability || 'unknown')} / ${label(cellFacts.status || 'unknown')} — ${reason}.`
+      : `${reason.charAt(0).toUpperCase()}${reason.slice(1)}.`;
+    const parts = [];
+    if (entry && entry.operating_state) {
+      parts.push(`Entry state: ${titleCase(String(entry.operating_state))}.`);
+    } else if (!cellFacts.cell_count) {
+      parts.push('Entry state: unknown.');
+    }
+    parts.push(cellDetail);
     root.append(
       emptyState(
         'No estimate yet for this device',
-        `The load is in the active topology, but the engine has not published a power estimate for it yet. Entry state: ${rowState}. It appears here once inference produces one.`
+        `The load is in the active topology, but the engine has not published a power estimate for it yet. ${parts.join(' ')} It appears here once inference produces one.`
       )
     );
-    const sideCol = el('div', { class: 'detail-side' });
-    mainColNoEstimate(root, device, model);
+    const cardMaps = { devices: maps.devices, readers: maps.readers };
+    mainColNoEstimate(root, device, model, cardMaps);
     return;
   }
 
@@ -370,13 +426,10 @@ async function renderDevice(root, signal) {
   mainCol.append(deviceEvidenceCard(result));
   // U2 v3: status / identifiability / bounds / group / provisional, the
   // "Observed by readers" row drill, and mapping/model history.
-  const maps = {
-    devices: deviceLabelMap(matrix, endpoints),
-    readers: readerLabelMap(matrix, endpoints),
-  };
+  const cardMaps = { devices: maps.devices, readers: maps.readers };
   mainCol.append(v3DeviceEstimateCard(model));
-  mainCol.append(observedByReadersCard(model, maps));
-  mainCol.append(v3HistoryCard(model, maps));
+  mainCol.append(observedByReadersCard(model, cardMaps));
+  mainCol.append(v3HistoryCard(model, cardMaps));
   const scopeCard = endpointScopeCard(model);
   if (scopeCard) mainCol.append(scopeCard);
   // Additive B4-UIb: this device's model versions come from the /models payload
@@ -396,11 +449,11 @@ async function renderDevice(root, signal) {
 // The extra cards shown for a topology load with no estimate yet: the v3
 // estimate card explains the absence, and the mapping/model history still
 // renders whatever the engine published.
-function mainColNoEstimate(root, device, model) {
+function mainColNoEstimate(root, device, model, maps = null) {
   const mainCol = el('div', { style: 'display:flex;flex-direction:column;gap:16px' });
   mainCol.append(v3DeviceEstimateCard(model));
-  mainCol.append(observedByReadersCard(model));
-  mainCol.append(v3HistoryCard(model));
+  mainCol.append(observedByReadersCard(model, maps));
+  mainCol.append(v3HistoryCard(model, maps));
   root.append(el('div', { class: 'detail-layout' }, [mainCol]));
 }
 
@@ -1190,14 +1243,23 @@ const _str = (value) => (_absent(value) || value === '' ? null : String(value));
 function v3DeviceModel(device, cells, records, models, endpoints) {
   const d = device || {};
   const v3 = d.estimate || null;
-  const estimate = v3 || d.latest_result || {};
+  const rawEstimate = v3 || d.latest_result || null;
+  const hasEstimate = Boolean(rawEstimate) && typeof rawEstimate === 'object';
+  const estimate = rawEstimate || {};
   const deviceId = _str(d.device_id) || _str(v3 && v3.subject_id) || _str(d.subject_id);
   const foundCells = Array.isArray(cells) ? cells : [];
-  const status = _str(estimate.status) || _str(estimate.measurement_status) || 'unknown';
+  const facts = deviceCellFacts(foundCells);
+  // A topology load with no published estimate still has matrix evidence:
+  // read the cell's identifiability and bounds rather than calling it
+  // "unknown" whenever the engine's own payload already answered.
+  const status = _str(estimate.status) || _str(estimate.measurement_status)
+    || (hasEstimate ? 'unknown' : (facts.status || 'unknown'));
   const ident = _str(estimate.identifiability)
     || (Array.isArray(estimate.group_members) && estimate.group_members.length
-      ? 'non_identifiable' : 'unknown');
-  const bounds = estimate.bounds || {};
+      ? 'non_identifiable' : (facts.identifiability || (hasEstimate ? 'unknown' : 'unknown')));
+  const bounds = (estimate.bounds && typeof estimate.bounds === 'object')
+    ? estimate.bounds
+    : (hasEstimate ? {} : (facts.bounds || {}));
   const low = bounds.lower_w !== undefined ? bounds.lower_w : estimate.min_w;
   const high = bounds.upper_w !== undefined ? bounds.upper_w : estimate.max_w;
   const hasNumber = !_absent(estimate.point_w)
@@ -1218,7 +1280,7 @@ function v3DeviceModel(device, cells, records, models, endpoints) {
     identifiability: ident,
     point_w: hasNumber ? point : null,
     bounds: { lower_w: _absent(low) ? null : low, upper_w: _absent(high) ? null : high },
-    group_id: _str(estimate.group_id)
+    group_id: _str(estimate.group_id) || _str(facts.group_id)
       || (Array.isArray(estimate.group_members)
         ? 'group' : null),
     provisional: estimate.provisional === true || status === 'provisional',
@@ -1227,6 +1289,19 @@ function v3DeviceModel(device, cells, records, models, endpoints) {
     models: Array.isArray(models) ? models : ((models && models.versions) || []),
     endpoint_scope: _endpointScope(endpoints, deviceId),
   };
+}
+
+// A readable bounds sentence.  A published scalar prints as watts; a missing
+// upper/lower bound is named as unknown rather than joining a dangling dash
+// to a unit ("0.00 W – —").
+function boundsText(bounds) {
+  const b = bounds && typeof bounds === 'object' ? bounds : {};
+  const low = _absent(b.lower_w) ? null : b.lower_w;
+  const high = _absent(b.upper_w) ? null : b.upper_w;
+  if (low === null && high === null) return '—';
+  if (low !== null && high === null) return `${watts(low)} – upper bound unknown`;
+  if (low === null && high !== null) return `lower bound unknown – ${watts(high)}`;
+  return `${watts(low)} – ${watts(high)}`;
 }
 
 // GET /endpoints answers ``{endpoints: [...]}``; tolerate a bare list.
@@ -1288,7 +1363,7 @@ function v3DeviceEstimateCard(model) {
       ['Status', badge(label(m.status || 'unknown'), m.provisional ? 'warn' : 'info')],
       ['Identifiability', badge(label(m.identifiability || 'unknown'), 'warn')],
       ['Point', _absent(m.point_w) ? '—' : watts(m.point_w)],
-      ['Bounds', `${_absent(bounds.lower_w) ? '—' : watts(bounds.lower_w)} – ${_absent(bounds.upper_w) ? '—' : watts(bounds.upper_w)}`],
+      ['Bounds', boundsText(bounds)],
       ['Group', m.group_id || '—'],
       ['Provisional', m.provisional ? badge('PROVISIONAL', 'warn') : badge('No', 'mute')],
     ]),

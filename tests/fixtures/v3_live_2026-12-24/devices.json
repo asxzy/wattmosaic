@@ -1,0 +1,45 @@
+[
+ {
+  "subject_kind": "device",
+  "subject_id": "pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf",
+  "display_name": "Plug",
+  "point_w": 0.0,
+  "bounds": {
+   "lower_w": 0.0,
+   "upper_w": 0.0,
+   "basis": "posterior"
+  },
+  "status": "measured",
+  "identifiability": "identifiable",
+  "group_id": null,
+  "level": null,
+  "method": "direct_reading",
+  "allocation_rule": null,
+  "confidence": {
+   "measurement_quality": 1.0,
+   "event_association": null,
+   "model_fit": null,
+   "topology_consistency": null,
+   "identifiability": 0.0,
+   "sample_coverage": null,
+   "freshness": 0.9935601287609831
+  },
+  "source_reader_ids": [
+   "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf"
+  ],
+  "evidence_refs": [
+   {
+    "kind": "observation",
+    "id": "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf"
+   }
+  ],
+  "versions": {
+   "topology_version_id": "topo-225",
+   "mapping_version_id": "map-30",
+   "model_set_id": "mset-e3b0c44298fc"
+  },
+  "model_version_id": null,
+  "updated_at": "2026-12-23T23:17:29.294448Z",
+  "provisional": false
+ }
+]

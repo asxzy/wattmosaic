@@ -6,7 +6,8 @@
    ========================================================================== */
 
 import { card, el, emptyState, kv, label, percent, watts } from './core.js';
-import { cellView, matrixLedgerList } from './matrix-model.js';
+import { cellProvenanceSkew, cellView, matrixLedgerList, matrixVersions, rowTree } from './matrix-model.js';
+import { deviceLabelMap, displayLabel, labelCounts, readerLabelMap } from './labels.js';
 
 // The joint-inference source ledger: used vs available-but-unused, each with
 // the engine's concrete reason.  The engine attaches sources_used/sources_unused
@@ -150,6 +151,47 @@ function _drillShell(title, body) {
   });
 }
 
+// Both label maps for the payload (columns -> readers, rows -> devices).  A
+// drill title uses the human label primary with the raw id kept as a quiet
+// secondary, so the same names the grid shows lead the drawer.
+function _drillLabels(payload) {
+  const data = payload || {};
+  return {
+    readers: readerLabelMap(data, null),
+    devices: deviceLabelMap(data, null),
+  };
+}
+
+function _oneLabel(kind, id, maps, rawId = null) {
+  if (id === null || id === undefined || String(id) === '') return '—';
+  const raw = rawId === null || rawId === undefined ? String(id) : String(rawId);
+  const counts = labelCounts(maps);
+  const label = displayLabel(kind, raw, maps, { duplicates: counts });
+  return { label: label && label !== raw ? label : raw, raw, isRaw: !label || label === raw };
+}
+
+// A drill title: "Cell · Soffit East × Refoss main panel L2", with the raw ids
+// appended as a quiet secondary line when they differ from the labels.
+function _titleWithRaw(title, rawParts) {
+  return el('div', { class: 'matrix-drill-title' }, [
+    el('span', { class: 'matrix-drill-title-main' }, title),
+    rawParts && rawParts.length
+      ? el('span', { class: 'matrix-drill-title-raw' }, rawParts.join(' × '))
+      : null,
+  ]);
+}
+
+// The bounds text for a cell: an unknown lower/upper bound is named instead
+// of a dangling em dash next to a unit ("0.00 W – upper bound unknown").
+function _boundsWords(low, high) {
+  const lo = (low === undefined || low === null) ? null : low;
+  const hi = (high === undefined || high === null) ? null : high;
+  if (lo === null && hi === null) return '—';
+  if (lo !== null && hi === null) return `${watts(lo)} – upper bound unknown`;
+  if (lo === null && hi !== null) return `lower bound unknown – ${watts(hi)}`;
+  return `${watts(lo)} – ${watts(hi)}`;
+}
+
 // Cell drill: power, mapping, identifiability, event groups, evidence refs,
 // confidence components and uncertainty/contradiction reasons.
 function matrixCellDrill(cell, payload) {
@@ -162,8 +204,16 @@ function matrixCellDrill(cell, payload) {
   const bounds = power.bounds || {};
   const low = bounds.lower_w !== undefined ? bounds.lower_w : bounds.low;
   const high = bounds.upper_w !== undefined ? bounds.upper_w : bounds.high;
-  const interval = (low === undefined || low === null) && (high === undefined || high === null)
-    ? '—' : `${watts(low)} – ${watts(high)}`;
+  const interval = _boundsWords(low, high);
+  const maps = _drillLabels(payload);
+  const row = _oneLabel('device', c.row_id, maps);
+  const reader = _oneLabel('reader', c.reader_id, maps);
+  const rawParts = [];
+  if (row.isRaw || row.label !== row.raw) rawParts.push(row.raw);
+  if (reader.isRaw || reader.label !== reader.raw) rawParts.push(reader.raw);
+  const title = `Cell · ${row.label} × ${reader.label}`;
+  const skew = cellProvenanceSkew(c, payload);
+  const versions = matrixVersions(payload);
   const reasons = [];
   if (view.category === 'group_only' || String(c.identifiability).toLowerCase() === 'non_identifiable') {
     reasons.push('The reader observes only the group sum; no per-device split is identifiable.');
@@ -177,7 +227,7 @@ function matrixCellDrill(cell, payload) {
   if (String(mapping.mapping_status || '').toLowerCase() === 'suspected_change') {
     reasons.push('A recent configuration change makes this mapping suspect.');
   }
-  return _drillShell(`Cell · ${c.row_id || '—'} × ${c.reader_id || '—'}`, [
+  return _drillShell(_titleWithRaw(title, rawParts), [
     el('div', { class: 'matrix-drill-summary matrix-cat-' + view.category }, [
       el('span', { class: 'matrix-cell-glyph' }, view.glyph),
       el('span', {}, view.text),
@@ -210,7 +260,13 @@ function matrixCellDrill(cell, payload) {
       ['Topology version', prov.topology_version_id ? String(prov.topology_version_id) : '—'],
       ['Model version', prov.model_version_id ? String(prov.model_version_id) : '—'],
       ['Mapping version', prov.mapping_version_id ? String(prov.mapping_version_id) : '—'],
+      ['Matrix header', versions.topo || versions.map
+        ? `topology ${versions.topo || '—'} / mapping ${versions.map || '—'}` : '—'],
     ]),
+    skew.skewed
+      ? el('p', { class: 'stat-hint matrix-cell-skew-note' },
+          `This cell was computed on older versions (topology ${skew.cellTopo || '—'} / mapping ${skew.cellMap || '—'}) than the matrix header now serves (topology ${skew.topo || '—'} / mapping ${skew.map || '—'}).`)
+      : null,
     _evidenceRefs(prov.evidence_refs),
     el('div', { class: 'stat-label', style: 'margin-top:10px' }, 'Confidence components'),
     _confidenceComponents(c.confidence),
@@ -224,14 +280,23 @@ function matrixCellDrill(cell, payload) {
 function matrixReaderDrill(payload, readerId) {
   const data = payload || {};
   const totals = data.reader_totals || {};
+  const maps = _drillLabels(data);
   const one = readerId !== undefined && readerId !== null && String(readerId) !== '';
   const readers = one
     ? (Object.prototype.hasOwnProperty.call(totals, String(readerId)) ? [String(readerId)] : [])
     : Object.keys(totals).sort();
+  const readerCell = (reader, raw) => {
+    const info = _oneLabel('reader', raw || reader, maps);
+    if (info.isRaw) return info.raw;
+    return el('span', { class: 'matrix-drill-labelled' }, [
+      info.label,
+      el('span', { class: 'matrix-drill-raw' }, info.raw),
+    ]);
+  };
   const rows = readers.map((reader) => {
     const t = totals[reader] || {};
     return el('tr', {}, [
-      el('th', {}, reader),
+      el('th', {}, readerCell(reader)),
       el('td', { class: 'num' }, watts(t.measured_w)),
       el('td', { class: 'num' }, watts(t.known_contrib_w)),
       el('td', { class: 'num' }, watts(t.residual_w)),
@@ -250,8 +315,15 @@ function matrixReaderDrill(payload, readerId) {
         ]),
       ])
     : el('p', { class: 'stat-hint' }, 'No published totals for this reader.');
+  const selected = one ? _oneLabel('reader', readerId, maps) : null;
   const body = el('div', {}, [
-    one ? el('div', { class: 'stat-label' }, `Reader · ${String(readerId)}`) : null,
+    one
+      ? el('div', { class: 'stat-label matrix-drill-title' }, [
+          el('span', { class: 'matrix-drill-title-main' }, `Reader · ${selected.label}`),
+          selected.isRaw ? null
+            : el('span', { class: 'matrix-drill-title-raw' }, selected.raw),
+        ])
+      : null,
     el('p', { class: 'stat-hint' },
       'A reader column shows its own measured total, known contributions and unexplained residual. Columns are never summed.'),
     table,
@@ -259,9 +331,37 @@ function matrixReaderDrill(payload, readerId) {
   return _drillShell('Reader drill-down', body);
 }
 
+// row_id -> {label, kind} from payload.rows (nested rooms -> devices/groups).
+function _rowLabels(payload) {
+  const out = new Map();
+  const walk = (nodes) => {
+    (Array.isArray(nodes) ? nodes : []).forEach((node) => {
+      if (node && node.row_id && node.label) out.set(String(node.row_id), String(node.label));
+      if (node && Array.isArray(node.children)) walk(node.children);
+    });
+  };
+  walk(payload && payload.rows);
+  return out;
+}
+
 function matrixRowDrill(payload, rowId) {
   const data = payload || {};
   const cells = Array.isArray(data.cells) ? data.cells : [];
+  const maps = _drillLabels(data);
+  const rowLabels = _rowLabels(data);
+  const rowName = (id) => {
+    const raw = String(id);
+    if (rowLabels.has(raw)) return rowLabels.get(raw);
+    const info = _oneLabel('device', raw, maps);
+    return info.label;
+  };
+  const readerText = (readerId) => {
+    const info = _oneLabel('reader', readerId, maps);
+    return {
+      label: info.isRaw ? info.raw : `${info.label} (${info.raw})`,
+      raw: info.raw,
+    };
+  };
   const byRow = new Map();
   cells.forEach((c) => {
     if (!c || !c.row_id) return;
@@ -276,18 +376,25 @@ function matrixRowDrill(payload, rowId) {
   if (one) {
     const id = String(rowId);
     const rcells = byRow.get(id) || [];
-    body.append(el('div', { class: 'stat-label' }, id));
+    const label = rowName(id);
+    body.append(el('div', { class: 'stat-label matrix-drill-title' }, [
+      el('span', { class: 'matrix-drill-title-main' }, label),
+      label !== id ? el('span', { class: 'matrix-drill-title-raw' }, id) : null,
+    ]));
     if (!rcells.length) {
       body.append(el('p', { class: 'stat-hint' }, 'No cells published for this row.'));
     } else {
-      const readers = rcells.map((c) => `${c.reader_id}: ${cellView(c).text}`).join(', ');
+      const readers = rcells.map((c) => `${readerText(c.reader_id).label}: ${cellView(c).text}`).join(', ');
       body.append(el('div', { class: 'stat-hint' }, readers));
     }
   } else {
     [...byRow.entries()].sort((a, b) => a[0].localeCompare(b[0])).forEach(([rid, rcells]) => {
-      const readers = rcells.map((c) => `${c.reader_id}: ${cellView(c).text}`).join(', ');
+      const readers = rcells.map((c) => `${readerText(c.reader_id).label}: ${cellView(c).text}`).join(', ');
       body.append(el('div', { class: 'matrix-row-drill-item' }, [
-        el('div', { class: 'stat-label' }, rid),
+        el('div', { class: 'stat-label matrix-drill-title' }, [
+          el('span', { class: 'matrix-drill-title-main' }, rowName(rid)),
+          rowName(rid) !== rid ? el('span', { class: 'matrix-drill-title-raw' }, rid) : null,
+        ]),
         el('div', { class: 'stat-hint' }, readers),
       ]));
     });

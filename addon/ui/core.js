@@ -701,6 +701,19 @@ function parseHash() {
   return { view: 'overview', deviceId: null };
 }
 
+// Diagnostics, Matrix and Debug live behind the "Advanced" nav disclosure.
+// Keep it open while the active route is one of them, and close it again when
+// the user navigates back to a primary tab, so the three links never crowd the
+// primary tabs.  A click on <summary> still toggles the native <details> state.
+const ADVANCED_VIEWS = new Set(['diagnostics', 'matrix', 'debug']);
+
+function syncAdvancedNav(view) {
+  const details = document.querySelector('details.nav-advanced');
+  if (!details) return;
+  if (ADVANCED_VIEWS.has(view)) details.open = true;
+  else details.open = false;
+}
+
 function applyRoute() {
   const route = parseHash();
   // Cancel any in-flight discovery poll: its cached generation no longer
@@ -708,6 +721,7 @@ function applyRoute() {
   slots.discoveryGeneration += 1;
   state.view = route.view;
   state.deviceId = route.deviceId;
+  syncAdvancedNav(state.view);
   for (const link of document.querySelectorAll('[data-nav]')) {
     const target = link.getAttribute('data-nav');
     const active =
@@ -753,10 +767,26 @@ async function fetchOverviewLive(signal) {
   return { health, status, snapshot, devices };
 }
 
+// Device detail looks up a legacy/v3 estimate and its learned model.  Both
+// routes answer 404 for a topology load that simply has no estimate or model
+// yet (the engine only publishes estimates for identifiable loads), which is
+// an honest absence, not a failed load: return null so the detail renders its
+// "No estimate yet" state without a rejected promise or console error.  A
+// genuine failure on the device lookup still surfaces; /models stays
+// best-effort (any failure except an abort is a missing model).
 async function fetchDevice(deviceId, signal) {
+  const absentOn404 = (err) => {
+    if (err && err.name === 'AbortError') throw err;
+    if (err && err.status === 404) return null;
+    throw err;
+  };
+  const modelsOrNull = (err) => {
+    if (err && err.name === 'AbortError') throw err;
+    return null;
+  };
   const [device, models] = await Promise.all([
-    get(`/devices/${encodeURIComponent(deviceId)}`, signal),
-    get(`/models/${encodeURIComponent(deviceId)}`, signal).catch(() => null),
+    get(`/devices/${encodeURIComponent(deviceId)}`, signal).catch(absentOn404),
+    get(`/models/${encodeURIComponent(deviceId)}`, signal).catch(modelsOrNull),
   ]);
   return { device, models };
 }
@@ -905,12 +935,10 @@ function updateOverviewLive(health, status, snapshot, devices) {
       if (parts.length) accounted = parts.reduce((a, v) => a + v, 0) / main;
     }
     // A null unknown_w is not zero: the engine has no unknown-load model yet.
-    // The "Unknown residual" stat shows the published residual in that case
-    // (matching overviewStats), never a bare dash.
+    // The stat stays an em dash with no unit (matching overviewStats); the
+    // measured residual is shown in the hero and reconciliation card.
     if (recon.unknown_w !== null && recon.unknown_w !== undefined) {
       unknownText = num(recon.unknown_w, 0);
-    } else if (recon.residual_w !== null && recon.residual_w !== undefined) {
-      unknownText = num(recon.residual_w, 0);
     } else {
       unknownText = '—';
     }
@@ -932,6 +960,10 @@ function updateOverviewLive(health, status, snapshot, devices) {
     set(0, main === null ? '—' : num(main, 0));
     set(1, accounted === null || accounted === undefined ? '—' : percent(accounted, 0));
     set(2, unknownText);
+    if (!legacy && (recon.unknown_w === null || recon.unknown_w === undefined)) {
+      const unit = statValues[2] && statValues[2].querySelector ? statValues[2].querySelector('.unit') : null;
+      if (unit) unit.textContent = '';
+    }
     set(3, label(health.status));
     // Quality on the overview is the snapshot's own system_quality score.
     // The legacy /status.quality fallback is only for a pre-4.x engine that
@@ -962,6 +994,8 @@ export {
   BASE,
   API_PREFIX,
   INGRESS,
+  ADVANCED_VIEWS,
+  syncAdvancedNav,
   clearSessionReloadMark,
   reloadForSession,
   ApiError,

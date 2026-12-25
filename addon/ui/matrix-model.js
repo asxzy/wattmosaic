@@ -391,6 +391,68 @@ function cellView(cell) {
   };
 }
 
+// The matrix header's declared versions (``versions`` on the v3 payload).
+function matrixVersions(payload) {
+  const data = payload || {};
+  const versions = data.versions && typeof data.versions === 'object' ? data.versions : {};
+  const topo = versions.topology_version_id || data.topology_version_id || data.topology_version || null;
+  const map = versions.mapping_version_id || data.mapping_version_id || null;
+  return {
+    topo: topo === null || topo === undefined ? null : String(topo),
+    map: map === null || map === undefined ? null : String(map),
+  };
+}
+
+// A cell's published provenance vs the matrix header it is rendered under.
+// Cells are computed read-time and can lag a newly promoted topology or
+// mapping version; the panel reports that skew rather than hiding it.
+function cellProvenanceSkew(cell, payload) {
+  const prov = (cell && cell.provenance) || {};
+  const versions = matrixVersions(payload);
+  const cellTopo = prov.topology_version_id ? String(prov.topology_version_id) : null;
+  const cellMap = prov.mapping_version_id ? String(prov.mapping_version_id) : null;
+  const topoOlder = Boolean(cellTopo && versions.topo && cellTopo !== versions.topo);
+  const mapOlder = Boolean(cellMap && versions.map && cellMap !== versions.map);
+  return {
+    skewed: topoOlder || mapOlder,
+    topoOlder,
+    mapOlder,
+    cellTopo,
+    cellMap,
+    topo: versions.topo,
+    map: versions.map,
+  };
+}
+
+// Summarise how many published cells lag the matrix header's versions.
+// Returns null when the payload declares no versions or no cell is skewed.
+function provenanceSkewSummary(payload) {
+  const data = payload || {};
+  const cells = Array.isArray(data.cells) ? data.cells : [];
+  const versions = matrixVersions(data);
+  if (!cells.length || (!versions.topo && !versions.map)) return null;
+  const cellTopos = new Set();
+  const cellMaps = new Set();
+  let count = 0;
+  cells.forEach((cell) => {
+    const skew = cellProvenanceSkew(cell, data);
+    if (!skew.skewed) return;
+    count += 1;
+    if (skew.topoOlder && skew.cellTopo) cellTopos.add(skew.cellTopo);
+    if (skew.mapOlder && skew.cellMap) cellMaps.add(skew.cellMap);
+  });
+  if (!count) return null;
+  const sorted = (set) => [...set].sort();
+  return {
+    count,
+    total: cells.length,
+    cellTopos: sorted(cellTopos),
+    cellMaps: sorted(cellMaps),
+    topo: versions.topo,
+    map: versions.map,
+  };
+}
+
 // A readable interval.  The bare non-negativity bound [0, —] says nothing a
 // person does not already know, so it is not shown; one-sided bounds read
 // "≥ x" / "≤ y" instead of a dangling dash.  No value is invented.
@@ -563,4 +625,7 @@ export {
   mappingSummary,
   applyFilters,
   matrixObserveVersion,
+  matrixVersions,
+  cellProvenanceSkew,
+  provenanceSkewSummary,
 };

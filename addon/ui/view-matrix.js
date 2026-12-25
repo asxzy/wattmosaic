@@ -13,8 +13,8 @@
    refetch only when the version changes.
    ========================================================================== */
 
-import { card, clear, el, emptyState, get, label, render, statCard, state, watts } from './core.js';
-import { applyFilters, cellView, leafReaders, matrixObserveVersion, matrixContext, matrixObserveChange, rowTree } from './matrix-model.js';
+import { badge, card, clear, el, emptyState, get, label, render, statCard, state, watts } from './core.js';
+import { applyFilters, cellView, cellProvenanceSkew, leafReaders, matrixObserveVersion, matrixContext, matrixObserveChange, matrixVersions, provenanceSkewSummary, rowTree } from './matrix-model.js';
 import { matrixApplyFilter, matrixCellsCard, matrixCompactCell, matrixHeaderRowEls, matrixHeaderTable, matrixLegend, matrixPivotCard, matrixTraceCard } from './matrix-cell.js';
 import { matrixDrillDrawer, matrixIdentifiabilityCard, matrixReaderDrill, matrixRowDrill, matrixSourceLedgerCard } from './matrix-drill.js';
 import { renderStatusBanner, statusBanner } from './reasons.js';
@@ -39,8 +39,14 @@ async function fetchMatrix(signal) {
 }
 
 // Render one matrix body cell from a v3 cell, wired to the cell drill drawer.
-function _v3Cell(cell, onDrill) {
+// A cell computed under older versions than the matrix header carries a small
+// marker (with the versions in its title) so version skew is visible per cell.
+function _v3Cell(cell, onDrill, payload) {
   const view = cellView(cell);
+  const skew = cellProvenanceSkew(cell, payload);
+  const skewText = skew.skewed
+    ? `Computed on topology ${skew.cellTopo || '—'} / mapping ${skew.cellMap || '—'}, older than the matrix header (${skew.topo || '—'} / ${skew.map || '—'})`
+    : null;
   const btn = el('button', {
     class: `matrix-cell-btn matrix-cat-${view.category}`,
     type: 'button',
@@ -48,6 +54,10 @@ function _v3Cell(cell, onDrill) {
     onclick: () => onDrill && onDrill(cell),
   }, [
     matrixCompactCell(cell),
+    skew.skewed
+      ? el('span', { class: 'matrix-cell-skew', title: skewText },
+          `older: ${skew.cellTopo || '—'} / ${skew.cellMap || '—'}`)
+      : null,
   ]);
   return el('td', { class: 'matrix-grid-cell', dataset: { category: view.category } }, btn);
 }
@@ -186,6 +196,17 @@ function matrixGridCard(payload, onDrill, context, onRow) {
   });
   ctx.nowById.forEach((_, id) => addExtra(id, 'device'));
 
+  // Column widths are fixed so 41 readers never stretch the table to the
+  // 17k px the free-form headers used to produce; the grid scrolls inside its
+  // wrapper with the identity column pinned (matrix.css).
+  const WIDTHS = { identity: 216, now: 88, reader: 128 };
+  const tableWidth = WIDTHS.identity + WIDTHS.now + leaves.length * WIDTHS.reader;
+  const colgroup = el('colgroup', {}, [
+    el('col', { class: 'matrix-col-identity' }),
+    el('col', { class: 'matrix-col-now' }),
+    ...leaves.map(() => el('col', { class: 'matrix-col-reader' })),
+  ]);
+
   const rowEl = (node, depth) => {
     const tag = node.unregistered ? 'not in device registry' : _KIND_TAG[node.kind];
     const rowClickable = Boolean(rowClick && node.kind !== 'room' && node.rowId);
@@ -214,7 +235,7 @@ function matrixGridCard(payload, onDrill, context, onRow) {
         return el('td', { class: 'matrix-grid-cell matrix-grid-empty' }, '');
       }
       const cell = byPair.get(`${node.rowId}|${leaf.readerId}`);
-      return cell ? _v3Cell(cell, onDrill) : _absentCell(node.label, leaf.label);
+      return cell ? _v3Cell(cell, onDrill, data) : _absentCell(node.label, leaf.label);
     });
     const now = node.kind === 'room' ? el('td', { class: 'matrix-grid-now' }, '') : _nowCell(node, ctx);
     return el('tr', { dataset: { rowKind: node.kind, rowId: node.rowId || '', depth: String(depth) } }, [th, now, ...tds]);
@@ -273,13 +294,33 @@ function matrixGridCard(payload, onDrill, context, onRow) {
     ? el('p', { class: 'matrix-notice' },
         'No devices are registered with the engine yet, so the matrix has no load rows. Accept placements in Discover (or add devices) and they appear here as rows.')
     : null;
+  // Version skew: the matrix is served under one declared topology/mapping
+  // version while cells still carry the versions they were computed under.
+  // Say so once, with both sides and the counts, instead of silently showing
+  // old provenance beside new headers.
+  const skew = provenanceSkewSummary(data);
+  const skewBadge = skew
+    ? badge(
+        `${skew.count} of ${skew.total} cells from older versions (cells: topology ${skew.cellTopos.join(', ') || '—'} / mapping ${skew.cellMaps.join(', ') || '—'}; header: topology ${skew.topo || '—'} / mapping ${skew.map || '—'})`,
+        'warn',
+        {
+          title: [
+            `Matrix header: topology ${skew.topo || '—'}, mapping ${skew.map || '—'}.`,
+            `Cells used topology ${skew.cellTopos.join(', ') || '—'} and mapping ${skew.cellMaps.join(', ') || '—'}.`,
+            'The engine serves cells computed under older versions; select a cell for its exact provenance.',
+          ].join(' '),
+        },
+      )
+    : null;
   return card('Mapping matrix', [
     el('div', { class: 'matrix-filter-count', id: 'matrix-filter-count' },
       `${loadRows} load row${loadRows === 1 ? '' : 's'} · ${leaves.length} reader${leaves.length === 1 ? '' : 's'} · ${cells.length} cell${cells.length === 1 ? '' : 's'}`),
+    skewBadge ? el('div', { class: 'matrix-provenance-skew' }, [skewBadge]) : null,
     notice,
     matrixLegend(),
     el('div', { class: 'table-wrap matrix-grid-wrap' }, [
-      el('table', { class: 'data matrix-grid' }, [
+      el('table', { class: 'data matrix-grid', style: `width:${tableWidth}px` }, [
+        colgroup,
         el('thead', {}, matrixHeaderRowEls(columns, lead, readerClick)),
         el('tbody', {}, [
           ...top.map((s) => _totalsRow(s, leaves, totals, stale)),

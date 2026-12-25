@@ -1,0 +1,1737 @@
+{
+ "version": 2,
+ "status": "confirmed",
+ "generated_at": "2026-12-24T11:41:22.759646Z",
+ "topology_version": "topo-225",
+ "stats": {
+  "panels": 3,
+  "circuits": 41,
+  "devices": 23,
+  "unplaced_devices": 2,
+  "unplaced_circuits": 10,
+  "max_depth": 5,
+  "duplicate_feeds": 0,
+  "channels": 41,
+  "feed_circuits": 6
+ },
+ "roots": [
+  {
+   "id": "reader:refoss_main_panel_l2",
+   "kind": "circuit",
+   "label": "l2",
+   "subtitle": "refoss_main_panel_l2",
+   "reader_id": "refoss_main_panel_l2",
+   "depth_hint": 1,
+   "band": "unplaced",
+   "structural": false,
+   "placement_reason": null,
+   "chips": [],
+   "children": [
+    {
+     "id": "reader:refoss_main_panel_ev_charger",
+     "kind": "circuit",
+     "label": "ev charger",
+     "subtitle": null,
+     "reader_id": "refoss_main_panel_ev_charger",
+     "depth_hint": 2,
+     "band": "low",
+     "structural": false,
+     "placement_reason": "low_confidence",
+     "chips": [
+      {
+       "text": "low confidence",
+       "tone": "warn"
+      }
+     ],
+     "children": []
+    },
+    {
+     "id": "reader:refoss_main_panel_kitchen_plug_ct2",
+     "kind": "circuit",
+     "label": "kitchen plug",
+     "subtitle": "refoss_main_panel_kitchen_plug_ct2",
+     "reader_id": "refoss_main_panel_kitchen_plug_ct2",
+     "depth_hint": 2,
+     "band": "high",
+     "structural": true,
+     "placement_reason": "structural",
+     "chips": [],
+     "children": [
+      {
+       "id": "device:dev_auto_boiler_burner_flame@refoss_main_panel_kitchen_plug_ct2",
+       "kind": "device",
+       "label": "Boiler Burner flame",
+       "device_id": "dev_auto_boiler_burner_flame",
+       "depth_hint": 3,
+       "reader_id": "refoss_main_panel_kitchen_plug_ct2",
+       "latest_power_w": null,
+       "measurement": null,
+       "mapping_lifecycle": "candidate",
+       "declared_by": "auto_placement",
+       "subtitle": "mapped to this circuit (candidate)",
+       "children": []
+      },
+      {
+       "id": "device:dev_auto_boiler_zone_1_heating@refoss_main_panel_kitchen_plug_ct2",
+       "kind": "device",
+       "label": "Boiler Zone 1 heating",
+       "device_id": "dev_auto_boiler_zone_1_heating",
+       "depth_hint": 3,
+       "reader_id": "refoss_main_panel_kitchen_plug_ct2",
+       "latest_power_w": null,
+       "measurement": null,
+       "mapping_lifecycle": "candidate",
+       "declared_by": "auto_placement",
+       "subtitle": "mapped to this circuit (candidate)",
+       "children": []
+      },
+      {
+       "id": "device:dev_auto_fan_socket_1@refoss_main_panel_kitchen_plug_ct2",
+       "kind": "device",
+       "label": "Fan Socket",
+       "device_id": "dev_auto_fan_socket_1",
+       "depth_hint": 3,
+       "reader_id": "refoss_main_panel_kitchen_plug_ct2",
+       "latest_power_w": null,
+       "measurement": null,
+       "mapping_lifecycle": "candidate",
+       "declared_by": "auto_placement",
+       "subtitle": "mapped to this circuit (candidate)",
+       "children": []
+      }
+     ]
+    },
+    {
+     "id": "reader:refoss_main_panel_lights_ct2",
+     "kind": "circuit",
+     "label": "lights",
+     "subtitle": "refoss_main_panel_lights_ct2",
+     "reader_id": "refoss_main_panel_lights_ct2",
+     "depth_hint": 2,
+     "band": "high",
+     "structural": true,
+     "placement_reason": "structural",
+     "chips": [],
+     "children": [
+      {
+       "id": "reader:refoss_sub_panel_soffit_plug",
+       "kind": "circuit",
+       "label": "soffit plug",
+       "subtitle": null,
+       "reader_id": "refoss_sub_panel_soffit_plug",
+       "depth_hint": 3,
+       "band": "low",
+       "structural": false,
+       "placement_reason": "low_confidence",
+       "chips": [
+        {
+         "text": "low confidence",
+         "tone": "warn"
+        }
+       ],
+       "children": []
+      },
+      {
+       "id": "device:dev_auto_hallway_hallway_bathroom_pot_light@refoss_main_panel_lights_ct2",
+       "kind": "device",
+       "label": "Hallway Bathroom Pot Light",
+       "device_id": "dev_auto_hallway_hallway_bathroom_pot_light",
+       "depth_hint": 3,
+       "reader_id": "refoss_main_panel_lights_ct2",
+       "latest_power_w": null,
+       "measurement": null,
+       "mapping_lifecycle": "candidate",
+       "declared_by": "auto_placement",
+       "subtitle": "mapped to this circuit (candidate)",
+       "children": []
+      },
+      {
+       "id": "device:dev_auto_office_office_main_lights@refoss_main_panel_lights_ct2",
+       "kind": "device",
+       "label": "Office Lights",
+       "device_id": "dev_auto_office_office_main_lights",
+       "depth_hint": 3,
+       "reader_id": "refoss_main_panel_lights_ct2",
+       "latest_power_w": null,
+       "measurement": null,
+       "mapping_lifecycle": "candidate",
+       "declared_by": "auto_placement",
+       "subtitle": "mapped to this circuit (candidate)",
+       "children": []
+      },
+      {
+       "id": "device:dev_auto_office_office_pot_lights@refoss_main_panel_lights_ct2",
+       "kind": "device",
+       "label": "Office Pot Lights",
+       "device_id": "dev_auto_office_office_pot_lights",
+       "depth_hint": 3,
+       "reader_id": "refoss_main_panel_lights_ct2",
+       "latest_power_w": null,
+       "measurement": null,
+       "mapping_lifecycle": "candidate",
+       "declared_by": "auto_placement",
+       "subtitle": "mapped to this circuit (candidate)",
+       "children": []
+      }
+     ]
+    },
+    {
+     "id": "reader:refoss_main_panel_main_floor_furnace",
+     "kind": "circuit",
+     "label": "main floor furnace",
+     "subtitle": null,
+     "reader_id": "refoss_main_panel_main_floor_furnace",
+     "depth_hint": 2,
+     "band": "high",
+     "structural": true,
+     "placement_reason": "structural",
+     "chips": [],
+     "children": []
+    },
+    {
+     "id": "reader:refoss_sub_panel_phantom_screen",
+     "kind": "circuit",
+     "label": "phantom screen",
+     "subtitle": null,
+     "reader_id": "refoss_sub_panel_phantom_screen",
+     "depth_hint": 2,
+     "band": "low",
+     "structural": false,
+     "placement_reason": "low_confidence",
+     "chips": [
+      {
+       "text": "low confidence",
+       "tone": "warn"
+      }
+     ],
+     "children": []
+    },
+    {
+     "id": "reader:vec_2_l1",
+     "kind": "circuit",
+     "label": "l1",
+     "subtitle": "vec_2_l1",
+     "reader_id": "vec_2_l1",
+     "depth_hint": 2,
+     "band": "low",
+     "structural": false,
+     "placement_reason": "low_confidence",
+     "chips": [
+      {
+       "text": "low confidence",
+       "tone": "warn"
+      }
+     ],
+     "children": []
+    },
+    {
+     "id": "reader:vec_2_l2",
+     "kind": "circuit",
+     "label": "l2",
+     "subtitle": "vec_2_l2",
+     "reader_id": "vec_2_l2",
+     "depth_hint": 2,
+     "band": "low",
+     "structural": false,
+     "placement_reason": "low_confidence",
+     "chips": [
+      {
+       "text": "low confidence",
+       "tone": "warn"
+      }
+     ],
+     "children": []
+    }
+   ]
+  },
+  {
+   "id": "reader:refoss_sub_panel_l1",
+   "kind": "circuit",
+   "label": "l1",
+   "subtitle": "refoss_sub_panel_l1",
+   "reader_id": "refoss_sub_panel_l1",
+   "depth_hint": 1,
+   "band": "unplaced",
+   "structural": false,
+   "placement_reason": null,
+   "chips": [],
+   "children": [
+    {
+     "id": "reader:refoss_main_panel_l1",
+     "kind": "circuit",
+     "label": "l1",
+     "subtitle": "refoss_main_panel_l1",
+     "reader_id": "refoss_main_panel_l1",
+     "depth_hint": 2,
+     "band": "low",
+     "structural": false,
+     "placement_reason": "low_confidence",
+     "chips": [
+      {
+       "text": "low confidence",
+       "tone": "warn"
+      }
+     ],
+     "children": [
+      {
+       "id": "reader:refoss_main_panel_lights_ct1",
+       "kind": "circuit",
+       "label": "lights",
+       "subtitle": "refoss_main_panel_lights_ct1",
+       "reader_id": "refoss_main_panel_lights_ct1",
+       "depth_hint": 3,
+       "band": "low",
+       "structural": false,
+       "placement_reason": "low_confidence",
+       "chips": [
+        {
+         "text": "low confidence",
+         "tone": "warn"
+        }
+       ],
+       "children": [
+        {
+         "id": "device:dev_auto_basement_bathroom_basement_bathroom_toilet_pot_lights@refoss_main_panel_lights_ct1",
+         "kind": "device",
+         "label": "Master Ensuite Bathroom Toilet Pot Lights",
+         "device_id": "dev_auto_basement_bathroom_basement_bathroom_toilet_pot_lights",
+         "depth_hint": 4,
+         "reader_id": "refoss_main_panel_lights_ct1",
+         "latest_power_w": null,
+         "measurement": null,
+         "mapping_lifecycle": "candidate",
+         "declared_by": "auto_placement",
+         "subtitle": "mapped to this circuit (candidate)",
+         "children": []
+        },
+        {
+         "id": "device:dev_auto_downstairs_hallway_basement_hallway_pot_lights@refoss_main_panel_lights_ct1",
+         "kind": "device",
+         "label": "Downstairs Hallway Lights",
+         "device_id": "dev_auto_downstairs_hallway_basement_hallway_pot_lights",
+         "depth_hint": 4,
+         "reader_id": "refoss_main_panel_lights_ct1",
+         "latest_power_w": null,
+         "measurement": null,
+         "mapping_lifecycle": "candidate",
+         "declared_by": "auto_placement",
+         "subtitle": "mapped to this circuit (candidate)",
+         "children": []
+        },
+        {
+         "id": "device:dev_auto_master_bedroom_closet_master_bedroom_closet_main_lights@refoss_main_panel_lights_ct1",
+         "kind": "device",
+         "label": "Master Bedroom Closet Light",
+         "device_id": "dev_auto_master_bedroom_closet_master_bedroom_closet_main_lights",
+         "depth_hint": 4,
+         "reader_id": "refoss_main_panel_lights_ct1",
+         "latest_power_w": null,
+         "measurement": null,
+         "mapping_lifecycle": "candidate",
+         "declared_by": "auto_placement",
+         "subtitle": "mapped to this circuit (candidate)",
+         "children": []
+        },
+        {
+         "id": "device:dev_auto_master_ensuite_bathroom_master_ensuite_bathroom_vanity_lights@refoss_main_panel_lights_ct1",
+         "kind": "device",
+         "label": "Master Ensuite Bathroom Vanity Lights",
+         "device_id": "dev_auto_master_ensuite_bathroom_master_ensuite_bathroom_vanity_lights",
+         "depth_hint": 4,
+         "reader_id": "refoss_main_panel_lights_ct1",
+         "latest_power_w": null,
+         "measurement": null,
+         "mapping_lifecycle": "candidate",
+         "declared_by": "auto_placement",
+         "subtitle": "mapped to this circuit (candidate)",
+         "children": []
+        },
+        {
+         "id": "device:dev_auto_upper_floor_air_handler_running@refoss_main_panel_lights_ct1",
+         "kind": "device",
+         "label": "Upper Floor Air Handler Running",
+         "device_id": "dev_auto_upper_floor_air_handler_running",
+         "depth_hint": 4,
+         "reader_id": "refoss_main_panel_lights_ct1",
+         "latest_power_w": null,
+         "measurement": null,
+         "mapping_lifecycle": "candidate",
+         "declared_by": "auto_placement",
+         "subtitle": "mapped to this circuit (candidate)",
+         "children": []
+        }
+       ]
+      },
+      {
+       "id": "reader:refoss_main_panel_upper_floor_ac",
+       "kind": "circuit",
+       "label": "upper floor ac",
+       "subtitle": null,
+       "reader_id": "refoss_main_panel_upper_floor_ac",
+       "depth_hint": 3,
+       "band": "low",
+       "structural": false,
+       "placement_reason": "low_confidence",
+       "chips": [
+        {
+         "text": "low confidence",
+         "tone": "warn"
+        }
+       ],
+       "children": []
+      },
+      {
+       "id": "reader:refoss_main_panel_upper_floor_furance",
+       "kind": "circuit",
+       "label": "upper floor furance",
+       "subtitle": null,
+       "reader_id": "refoss_main_panel_upper_floor_furance",
+       "depth_hint": 3,
+       "band": "high",
+       "structural": true,
+       "placement_reason": "structural",
+       "chips": [],
+       "children": []
+      },
+      {
+       "id": "reader:refoss_sub_panel_boiler",
+       "kind": "circuit",
+       "label": "boiler",
+       "subtitle": null,
+       "reader_id": "refoss_sub_panel_boiler",
+       "depth_hint": 3,
+       "band": "low",
+       "structural": false,
+       "placement_reason": "low_confidence",
+       "chips": [
+        {
+         "text": "low confidence",
+         "tone": "warn"
+        }
+       ],
+       "children": []
+      },
+      {
+       "id": "reader:refoss_sub_panel_l2",
+       "kind": "circuit",
+       "label": "l2",
+       "subtitle": "refoss_sub_panel_l2",
+       "reader_id": "refoss_sub_panel_l2",
+       "depth_hint": 3,
+       "band": "high",
+       "structural": true,
+       "placement_reason": "structural",
+       "chips": [],
+       "children": [
+        {
+         "id": "reader:refoss_sub_panel_garage_plug",
+         "kind": "circuit",
+         "label": "garage plug",
+         "subtitle": null,
+         "reader_id": "refoss_sub_panel_garage_plug",
+         "depth_hint": 4,
+         "band": "high",
+         "structural": true,
+         "placement_reason": "structural",
+         "chips": [],
+         "children": [
+          {
+           "id": "reader:refoss_main_panel_main_floor_ac",
+           "kind": "circuit",
+           "label": "main floor ac",
+           "subtitle": null,
+           "reader_id": "refoss_main_panel_main_floor_ac",
+           "depth_hint": 5,
+           "band": "low",
+           "structural": false,
+           "placement_reason": "low_confidence",
+           "chips": [
+            {
+             "text": "low confidence",
+             "tone": "warn"
+            }
+           ],
+           "children": []
+          }
+         ]
+        },
+        {
+         "id": "reader:refoss_sub_panel_main_floor_humidifier",
+         "kind": "circuit",
+         "label": "main floor humidifier",
+         "subtitle": null,
+         "reader_id": "refoss_sub_panel_main_floor_humidifier",
+         "depth_hint": 4,
+         "band": "low",
+         "structural": false,
+         "placement_reason": "low_confidence",
+         "chips": [
+          {
+           "text": "low confidence",
+           "tone": "warn"
+          }
+         ],
+         "children": [
+          {
+           "id": "device:dev_auto_upper_floor_humidifier_running@refoss_sub_panel_main_floor_humidifier",
+           "kind": "device",
+           "label": "Upper Floor Humidifier Running",
+           "device_id": "dev_auto_upper_floor_humidifier_running",
+           "depth_hint": 5,
+           "reader_id": "refoss_sub_panel_main_floor_humidifier",
+           "latest_power_w": null,
+           "measurement": null,
+           "mapping_lifecycle": "candidate",
+           "declared_by": "auto_placement",
+           "subtitle": "mapped to this circuit (candidate)",
+           "children": []
+          }
+         ]
+        },
+        {
+         "id": "reader:refoss_sub_panel_upper_floor_plug_ct1",
+         "kind": "circuit",
+         "label": "upper floor plug",
+         "subtitle": "refoss_sub_panel_upper_floor_plug_ct1",
+         "reader_id": "refoss_sub_panel_upper_floor_plug_ct1",
+         "depth_hint": 4,
+         "band": "high",
+         "structural": true,
+         "placement_reason": "structural",
+         "chips": [],
+         "children": []
+        }
+       ]
+      },
+      {
+       "id": "reader:refoss_sub_panel_main_floor_bidet",
+       "kind": "circuit",
+       "label": "main floor bidet",
+       "subtitle": null,
+       "reader_id": "refoss_sub_panel_main_floor_bidet",
+       "depth_hint": 3,
+       "band": "high",
+       "structural": true,
+       "placement_reason": "structural",
+       "chips": [],
+       "children": []
+      },
+      {
+       "id": "reader:refoss_sub_panel_main_floor_plug",
+       "kind": "circuit",
+       "label": "main floor plug",
+       "subtitle": null,
+       "reader_id": "refoss_sub_panel_main_floor_plug",
+       "depth_hint": 3,
+       "band": "low",
+       "structural": false,
+       "placement_reason": "low_confidence",
+       "chips": [
+        {
+         "text": "low confidence",
+         "tone": "warn"
+        }
+       ],
+       "children": [
+        {
+         "id": "device:dev_auto_basement_laundry_basement_dock_mop_drying@refoss_sub_panel_main_floor_plug",
+         "kind": "device",
+         "label": "Basement Dock Mop drying",
+         "device_id": "dev_auto_basement_laundry_basement_dock_mop_drying",
+         "depth_hint": 4,
+         "reader_id": "refoss_sub_panel_main_floor_plug",
+         "latest_power_w": null,
+         "measurement": null,
+         "mapping_lifecycle": "candidate",
+         "declared_by": "auto_placement",
+         "subtitle": "mapped to this circuit (candidate)",
+         "children": []
+        }
+       ]
+      },
+      {
+       "id": "reader:refoss_sub_panel_server_rack",
+       "kind": "circuit",
+       "label": "server rack",
+       "subtitle": null,
+       "reader_id": "refoss_sub_panel_server_rack",
+       "depth_hint": 3,
+       "band": "low",
+       "structural": false,
+       "placement_reason": "low_confidence",
+       "chips": [
+        {
+         "text": "low confidence",
+         "tone": "warn"
+        }
+       ],
+       "children": []
+      },
+      {
+       "id": "reader:refoss_sub_panel_upper_floor_hrv",
+       "kind": "circuit",
+       "label": "upper floor hrv",
+       "subtitle": null,
+       "reader_id": "refoss_sub_panel_upper_floor_hrv",
+       "depth_hint": 3,
+       "band": "low",
+       "structural": false,
+       "placement_reason": "low_confidence",
+       "chips": [
+        {
+         "text": "low confidence",
+         "tone": "warn"
+        }
+       ],
+       "children": [
+        {
+         "id": "device:dev_auto_upper_floor_ventilator_call@refoss_sub_panel_upper_floor_hrv",
+         "kind": "device",
+         "label": "Upper Floor Ventilator Call",
+         "device_id": "dev_auto_upper_floor_ventilator_call",
+         "depth_hint": 4,
+         "reader_id": "refoss_sub_panel_upper_floor_hrv",
+         "latest_power_w": null,
+         "measurement": null,
+         "mapping_lifecycle": "candidate",
+         "declared_by": "auto_placement",
+         "subtitle": "mapped to this circuit (candidate)",
+         "children": []
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "reader:refoss_main_panel_lights_ct3",
+     "kind": "circuit",
+     "label": "lights",
+     "subtitle": "refoss_main_panel_lights_ct3",
+     "reader_id": "refoss_main_panel_lights_ct3",
+     "depth_hint": 2,
+     "band": "high",
+     "structural": true,
+     "placement_reason": "structural",
+     "chips": [],
+     "children": [
+      {
+       "id": "device:dev_auto_master_bedroom_master_bedroom_main_lights@refoss_main_panel_lights_ct3",
+       "kind": "device",
+       "label": "Master Bedroom Lights",
+       "device_id": "dev_auto_master_bedroom_master_bedroom_main_lights",
+       "depth_hint": 3,
+       "reader_id": "refoss_main_panel_lights_ct3",
+       "latest_power_w": null,
+       "measurement": null,
+       "mapping_lifecycle": "candidate",
+       "declared_by": "auto_placement",
+       "subtitle": "mapped to this circuit (candidate)",
+       "children": []
+      },
+      {
+       "id": "device:dev_auto_north_west_bedroom_north_west_bedroom_main_lights@refoss_main_panel_lights_ct3",
+       "kind": "device",
+       "label": "North West Bedroom Lights",
+       "device_id": "dev_auto_north_west_bedroom_north_west_bedroom_main_lights",
+       "depth_hint": 3,
+       "reader_id": "refoss_main_panel_lights_ct3",
+       "latest_power_w": null,
+       "measurement": null,
+       "mapping_lifecycle": "candidate",
+       "declared_by": "auto_placement",
+       "subtitle": "mapped to this circuit (candidate)",
+       "children": []
+      },
+      {
+       "id": "device:dev_auto_upper_office_upper_office_pot_lights@refoss_main_panel_lights_ct3",
+       "kind": "device",
+       "label": "Upper Office Pot Lights",
+       "device_id": "dev_auto_upper_office_upper_office_pot_lights",
+       "depth_hint": 3,
+       "reader_id": "refoss_main_panel_lights_ct3",
+       "latest_power_w": null,
+       "measurement": null,
+       "mapping_lifecycle": "candidate",
+       "declared_by": "auto_placement",
+       "subtitle": "mapped to this circuit (candidate)",
+       "children": []
+      }
+     ]
+    },
+    {
+     "id": "reader:refoss_sub_panel_bar_fridge_1",
+     "kind": "circuit",
+     "label": "bar fridge 1",
+     "subtitle": null,
+     "reader_id": "refoss_sub_panel_bar_fridge_1",
+     "depth_hint": 2,
+     "band": "low",
+     "structural": false,
+     "placement_reason": "low_confidence",
+     "chips": [
+      {
+       "text": "low confidence",
+       "tone": "warn"
+      }
+     ],
+     "children": [
+      {
+       "id": "reader:refoss_main_panel_kitchen_plug_ct1",
+       "kind": "circuit",
+       "label": "kitchen plug",
+       "subtitle": "refoss_main_panel_kitchen_plug_ct1",
+       "reader_id": "refoss_main_panel_kitchen_plug_ct1",
+       "depth_hint": 3,
+       "band": "low",
+       "structural": false,
+       "placement_reason": "low_confidence",
+       "chips": [
+        {
+         "text": "low confidence",
+         "tone": "warn"
+        }
+       ],
+       "children": []
+      }
+     ]
+    },
+    {
+     "id": "reader:refoss_sub_panel_bar_fridge_2",
+     "kind": "circuit",
+     "label": "bar fridge 2",
+     "subtitle": null,
+     "reader_id": "refoss_sub_panel_bar_fridge_2",
+     "depth_hint": 2,
+     "band": "low",
+     "structural": false,
+     "placement_reason": "low_confidence",
+     "chips": [
+      {
+       "text": "low confidence",
+       "tone": "warn"
+      }
+     ],
+     "children": []
+    },
+    {
+     "id": "reader:refoss_sub_panel_ensuite_bidet",
+     "kind": "circuit",
+     "label": "ensuite bidet",
+     "subtitle": null,
+     "reader_id": "refoss_sub_panel_ensuite_bidet",
+     "depth_hint": 2,
+     "band": "high",
+     "structural": true,
+     "placement_reason": "structural",
+     "chips": [],
+     "children": []
+    },
+    {
+     "id": "reader:refoss_sub_panel_outdoor_plug",
+     "kind": "circuit",
+     "label": "outdoor plug",
+     "subtitle": null,
+     "reader_id": "refoss_sub_panel_outdoor_plug",
+     "depth_hint": 2,
+     "band": "low",
+     "structural": false,
+     "placement_reason": "low_confidence",
+     "chips": [
+      {
+       "text": "low confidence",
+       "tone": "warn"
+      }
+     ],
+     "children": []
+    },
+    {
+     "id": "reader:refoss_sub_panel_upper_floor_plug_ct2",
+     "kind": "circuit",
+     "label": "upper floor plug",
+     "subtitle": "refoss_sub_panel_upper_floor_plug_ct2",
+     "reader_id": "refoss_sub_panel_upper_floor_plug_ct2",
+     "depth_hint": 2,
+     "band": "low",
+     "structural": false,
+     "placement_reason": "low_confidence",
+     "chips": [
+      {
+       "text": "low confidence",
+       "tone": "warn"
+      }
+     ],
+     "children": []
+    }
+   ]
+  },
+  {
+   "id": "group:Unplaced measurements:1",
+   "kind": "group",
+   "label": "Unplaced measurements",
+   "depth_hint": 1,
+   "children": [
+    {
+     "id": "reader:plug_2b1a8126a74b6d8e4baab1d4ac93c8bf",
+     "kind": "circuit",
+     "label": "Plug",
+     "subtitle": "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf",
+     "reader_id": "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf",
+     "depth_hint": 2,
+     "placement_reason": null,
+     "children": [
+      {
+       "id": "device:pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf@plug_2b1a8126a74b6d8e4baab1d4ac93c8bf",
+       "kind": "device",
+       "label": "Plug",
+       "device_id": "pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf",
+       "depth_hint": 3,
+       "reader_id": "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf",
+       "latest_power_w": null,
+       "measurement": null,
+       "mapping_lifecycle": "confirmed",
+       "declared_by": "user",
+       "subtitle": "mapped to this circuit (confirmed)",
+       "children": []
+      }
+     ]
+    },
+    {
+     "id": "reader:plug_8ccaa2b1f8ee3875fe3a48c3ff222030",
+     "kind": "circuit",
+     "label": "Plug",
+     "subtitle": "plug_8ccaa2b1f8ee3875fe3a48c3ff222030",
+     "reader_id": "plug_8ccaa2b1f8ee3875fe3a48c3ff222030",
+     "depth_hint": 2,
+     "placement_reason": null,
+     "children": [
+      {
+       "id": "device:pd_from_ha_8ccaa2b1f8ee3875fe3a48c3ff222030@plug_8ccaa2b1f8ee3875fe3a48c3ff222030",
+       "kind": "device",
+       "label": "Plug",
+       "device_id": "pd_from_ha_8ccaa2b1f8ee3875fe3a48c3ff222030",
+       "depth_hint": 3,
+       "reader_id": "plug_8ccaa2b1f8ee3875fe3a48c3ff222030",
+       "latest_power_w": null,
+       "measurement": null,
+       "mapping_lifecycle": "confirmed",
+       "declared_by": "user",
+       "subtitle": "mapped to this circuit (confirmed)",
+       "children": []
+      }
+     ]
+    },
+    {
+     "id": "reader:plug_f644debde0893800614ce25a2876a514",
+     "kind": "circuit",
+     "label": "Plug",
+     "subtitle": "plug_f644debde0893800614ce25a2876a514",
+     "reader_id": "plug_f644debde0893800614ce25a2876a514",
+     "depth_hint": 2,
+     "placement_reason": null,
+     "children": [
+      {
+       "id": "device:pd_from_ha_f644debde0893800614ce25a2876a514@plug_f644debde0893800614ce25a2876a514",
+       "kind": "device",
+       "label": "Plug",
+       "device_id": "pd_from_ha_f644debde0893800614ce25a2876a514",
+       "depth_hint": 3,
+       "reader_id": "plug_f644debde0893800614ce25a2876a514",
+       "latest_power_w": null,
+       "measurement": null,
+       "mapping_lifecycle": "confirmed",
+       "declared_by": "user",
+       "subtitle": "mapped to this circuit (confirmed)",
+       "children": []
+      }
+     ]
+    },
+    {
+     "id": "reader:refoss_main_panel_ensuite_in_floor_heating",
+     "kind": "circuit",
+     "label": "ensuite in floor heating",
+     "subtitle": null,
+     "reader_id": "refoss_main_panel_ensuite_in_floor_heating",
+     "depth_hint": 2,
+     "placement_reason": null,
+     "children": []
+    },
+    {
+     "id": "reader:refoss_main_panel_hot_tub_ct1",
+     "kind": "circuit",
+     "label": "hot tub",
+     "subtitle": "refoss_main_panel_hot_tub_ct1",
+     "reader_id": "refoss_main_panel_hot_tub_ct1",
+     "depth_hint": 2,
+     "placement_reason": null,
+     "children": []
+    },
+    {
+     "id": "reader:refoss_main_panel_hot_tub_ct2",
+     "kind": "circuit",
+     "label": "hot tub",
+     "subtitle": "refoss_main_panel_hot_tub_ct2",
+     "reader_id": "refoss_main_panel_hot_tub_ct2",
+     "depth_hint": 2,
+     "placement_reason": null,
+     "children": []
+    },
+    {
+     "id": "reader:refoss_main_panel_sauna",
+     "kind": "circuit",
+     "label": "sauna",
+     "subtitle": null,
+     "reader_id": "refoss_main_panel_sauna",
+     "depth_hint": 2,
+     "placement_reason": null,
+     "children": []
+    },
+    {
+     "id": "reader:refoss_main_panel_upper_deck_heater_ct1",
+     "kind": "circuit",
+     "label": "upper deck heater",
+     "subtitle": "refoss_main_panel_upper_deck_heater_ct1",
+     "reader_id": "refoss_main_panel_upper_deck_heater_ct1",
+     "depth_hint": 2,
+     "placement_reason": null,
+     "children": []
+    },
+    {
+     "id": "reader:refoss_main_panel_upper_deck_heater_ct2",
+     "kind": "circuit",
+     "label": "upper deck heater",
+     "subtitle": "refoss_main_panel_upper_deck_heater_ct2",
+     "reader_id": "refoss_main_panel_upper_deck_heater_ct2",
+     "depth_hint": 2,
+     "placement_reason": null,
+     "children": []
+    },
+    {
+     "id": "reader:refoss_sub_panel_upper_floor_humidifier",
+     "kind": "circuit",
+     "label": "upper floor humidifier",
+     "subtitle": null,
+     "reader_id": "refoss_sub_panel_upper_floor_humidifier",
+     "depth_hint": 2,
+     "placement_reason": null,
+     "children": [
+      {
+       "id": "device:dev_auto_hrv_upper_socket_1@refoss_sub_panel_upper_floor_humidifier",
+       "kind": "device",
+       "label": "HRV upper Socket",
+       "device_id": "dev_auto_hrv_upper_socket_1",
+       "depth_hint": 3,
+       "reader_id": "refoss_sub_panel_upper_floor_humidifier",
+       "latest_power_w": null,
+       "measurement": null,
+       "mapping_lifecycle": "candidate",
+       "declared_by": "auto_placement",
+       "subtitle": "mapped to this circuit (candidate)",
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "group:Unplaced devices:1",
+   "kind": "group",
+   "label": "Unplaced devices",
+   "depth_hint": 1,
+   "children": [
+    {
+     "id": "device:pd_from_ha_95991fc7989093c54989dd47fa48f549@plug_95991fc7989093c54989dd47fa48f549",
+     "kind": "device",
+     "label": "CyberTruck Beast",
+     "device_id": "pd_from_ha_95991fc7989093c54989dd47fa48f549",
+     "depth_hint": 2,
+     "reader_id": "plug_95991fc7989093c54989dd47fa48f549",
+     "latest_power_w": null,
+     "measurement": null,
+     "mapping_lifecycle": "confirmed",
+     "declared_by": "user",
+     "subtitle": "mapped to this circuit (confirmed)",
+     "children": []
+    },
+    {
+     "id": "device:pd_from_ha_f07a791e825eedb0591ab568b3879c51@plug_f07a791e825eedb0591ab568b3879c51",
+     "kind": "device",
+     "label": "Cybertruck",
+     "device_id": "pd_from_ha_f07a791e825eedb0591ab568b3879c51",
+     "depth_hint": 2,
+     "reader_id": "plug_f07a791e825eedb0591ab568b3879c51",
+     "latest_power_w": null,
+     "measurement": null,
+     "mapping_lifecycle": "confirmed",
+     "declared_by": "user",
+     "subtitle": "mapped to this circuit (confirmed)",
+     "children": []
+    }
+   ]
+  }
+ ],
+ "flat": {
+  "panels": [],
+  "circuits": [],
+  "devices": [
+   {
+    "device_id": "dev_auto_upper_floor_ventilator_call",
+    "label": "Upper Floor Ventilator Call",
+    "reader_id": "refoss_sub_panel_upper_floor_hrv"
+   },
+   {
+    "device_id": "dev_auto_boiler_burner_flame",
+    "label": "Boiler Burner flame",
+    "reader_id": "refoss_main_panel_kitchen_plug_ct2"
+   },
+   {
+    "device_id": "dev_auto_boiler_zone_1_heating",
+    "label": "Boiler Zone 1 heating",
+    "reader_id": "refoss_main_panel_kitchen_plug_ct2"
+   },
+   {
+    "device_id": "dev_auto_fan_socket_1",
+    "label": "Fan Socket",
+    "reader_id": "refoss_main_panel_kitchen_plug_ct2"
+   },
+   {
+    "device_id": "dev_auto_hallway_hallway_bathroom_pot_light",
+    "label": "Hallway Bathroom Pot Light",
+    "reader_id": "refoss_main_panel_lights_ct2"
+   },
+   {
+    "device_id": "dev_auto_office_office_main_lights",
+    "label": "Office Lights",
+    "reader_id": "refoss_main_panel_lights_ct2"
+   },
+   {
+    "device_id": "dev_auto_office_office_pot_lights",
+    "label": "Office Pot Lights",
+    "reader_id": "refoss_main_panel_lights_ct2"
+   },
+   {
+    "device_id": "dev_auto_master_bedroom_master_bedroom_main_lights",
+    "label": "Master Bedroom Lights",
+    "reader_id": "refoss_main_panel_lights_ct3"
+   },
+   {
+    "device_id": "dev_auto_north_west_bedroom_north_west_bedroom_main_lights",
+    "label": "North West Bedroom Lights",
+    "reader_id": "refoss_main_panel_lights_ct3"
+   },
+   {
+    "device_id": "dev_auto_upper_office_upper_office_pot_lights",
+    "label": "Upper Office Pot Lights",
+    "reader_id": "refoss_main_panel_lights_ct3"
+   },
+   {
+    "device_id": "pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf",
+    "label": "Plug",
+    "reader_id": "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf"
+   },
+   {
+    "device_id": "pd_from_ha_8ccaa2b1f8ee3875fe3a48c3ff222030",
+    "label": "Plug",
+    "reader_id": "plug_8ccaa2b1f8ee3875fe3a48c3ff222030"
+   },
+   {
+    "device_id": "pd_from_ha_f644debde0893800614ce25a2876a514",
+    "label": "Plug",
+    "reader_id": "plug_f644debde0893800614ce25a2876a514"
+   },
+   {
+    "device_id": "dev_auto_basement_bathroom_basement_bathroom_toilet_pot_lights",
+    "label": "Master Ensuite Bathroom Toilet Pot Lights",
+    "reader_id": "refoss_main_panel_lights_ct1"
+   },
+   {
+    "device_id": "dev_auto_downstairs_hallway_basement_hallway_pot_lights",
+    "label": "Downstairs Hallway Lights",
+    "reader_id": "refoss_main_panel_lights_ct1"
+   },
+   {
+    "device_id": "dev_auto_master_bedroom_closet_master_bedroom_closet_main_lights",
+    "label": "Master Bedroom Closet Light",
+    "reader_id": "refoss_main_panel_lights_ct1"
+   },
+   {
+    "device_id": "dev_auto_master_ensuite_bathroom_master_ensuite_bathroom_vanity_lights",
+    "label": "Master Ensuite Bathroom Vanity Lights",
+    "reader_id": "refoss_main_panel_lights_ct1"
+   },
+   {
+    "device_id": "dev_auto_upper_floor_air_handler_running",
+    "label": "Upper Floor Air Handler Running",
+    "reader_id": "refoss_main_panel_lights_ct1"
+   },
+   {
+    "device_id": "dev_auto_upper_floor_humidifier_running",
+    "label": "Upper Floor Humidifier Running",
+    "reader_id": "refoss_sub_panel_main_floor_humidifier"
+   },
+   {
+    "device_id": "dev_auto_basement_laundry_basement_dock_mop_drying",
+    "label": "Basement Dock Mop drying",
+    "reader_id": "refoss_sub_panel_main_floor_plug"
+   },
+   {
+    "device_id": "dev_auto_hrv_upper_socket_1",
+    "label": "HRV upper Socket",
+    "reader_id": "refoss_sub_panel_upper_floor_humidifier"
+   }
+  ]
+ },
+ "notes": [
+  "4 sensors disabled in configuration (WM_DISABLED_SENSORS) and hidden: plug_95991fc7989093c54989dd47fa48f549, plug_f07a791e825eedb0591ab568b3879c51, vec_1_l1, vec_1_l2"
+ ],
+ "mapping_version": "map-31",
+ "placements": {
+  "refoss_main_panel_ensuite_in_floor_heating": {
+   "parent": null,
+   "band": "unplaced",
+   "score": 0.0,
+   "reason": null,
+   "alternatives": [],
+   "both_legs": []
+  },
+  "refoss_main_panel_ev_charger": {
+   "parent": "refoss_main_panel_l2",
+   "band": "low",
+   "score": 0.0424,
+   "reason": "low_confidence",
+   "alternatives": [
+    {
+     "parent": "refoss_sub_panel_l1",
+     "score": 0.035
+    },
+    {
+     "parent": "refoss_main_panel_l1",
+     "score": 0.0315
+    },
+    {
+     "parent": "refoss_main_panel_ensuite_in_floor_heating",
+     "score": 0.0312
+    }
+   ],
+   "both_legs": []
+  },
+  "refoss_main_panel_kitchen_plug_ct1": {
+   "parent": "refoss_sub_panel_bar_fridge_1",
+   "band": "low",
+   "score": 0.0417,
+   "reason": "low_confidence",
+   "alternatives": [
+    {
+     "parent": "refoss_main_panel_l1",
+     "score": 0.0375
+    },
+    {
+     "parent": "refoss_sub_panel_l1",
+     "score": 0.0375
+    }
+   ],
+   "both_legs": []
+  },
+  "refoss_main_panel_kitchen_plug_ct2": {
+   "parent": "refoss_main_panel_l2",
+   "band": "high",
+   "score": 0.045,
+   "reason": "structural",
+   "alternatives": [
+    {
+     "parent": "refoss_sub_panel_l1",
+     "score": 0.0438
+    },
+    {
+     "parent": "refoss_main_panel_l1",
+     "score": 0.0375
+    },
+    {
+     "parent": "refoss_sub_panel_l2",
+     "score": 0.0306
+    }
+   ],
+   "both_legs": []
+  },
+  "refoss_main_panel_l1": {
+   "parent": "refoss_sub_panel_l1",
+   "band": "low",
+   "score": 0.0268,
+   "reason": "low_confidence",
+   "alternatives": [],
+   "both_legs": []
+  },
+  "refoss_main_panel_l2": {
+   "parent": null,
+   "band": "unplaced",
+   "score": 0.0,
+   "reason": null,
+   "alternatives": [],
+   "both_legs": []
+  },
+  "refoss_main_panel_lights_ct1": {
+   "parent": "refoss_main_panel_l1",
+   "band": "low",
+   "score": 0.042,
+   "reason": "low_confidence",
+   "alternatives": [
+    {
+     "parent": "refoss_sub_panel_l1",
+     "score": 0.0368
+    }
+   ],
+   "both_legs": []
+  },
+  "refoss_main_panel_lights_ct2": {
+   "parent": "refoss_main_panel_l2",
+   "band": "high",
+   "score": 0.0482,
+   "reason": "structural",
+   "alternatives": [
+    {
+     "parent": "refoss_main_panel_ensuite_in_floor_heating",
+     "score": 0.0375
+    }
+   ],
+   "both_legs": []
+  },
+  "refoss_main_panel_lights_ct3": {
+   "parent": "refoss_sub_panel_l1",
+   "band": "high",
+   "score": 0.0446,
+   "reason": "structural",
+   "alternatives": [
+    {
+     "parent": "refoss_main_panel_l2",
+     "score": 0.0438
+    }
+   ],
+   "both_legs": []
+  },
+  "refoss_main_panel_main_floor_ac": {
+   "parent": "refoss_sub_panel_garage_plug",
+   "band": "low",
+   "score": 0.0375,
+   "reason": "low_confidence",
+   "alternatives": [
+    {
+     "parent": "refoss_main_panel_lights_ct2",
+     "score": 0.0375
+    },
+    {
+     "parent": "refoss_sub_panel_bar_fridge_1",
+     "score": 0.0375
+    }
+   ],
+   "both_legs": []
+  },
+  "refoss_main_panel_main_floor_furnace": {
+   "parent": "refoss_main_panel_l2",
+   "band": "high",
+   "score": 0.0476,
+   "reason": "structural",
+   "alternatives": [
+    {
+     "parent": "refoss_main_panel_lights_ct3",
+     "score": 0.0107
+    }
+   ],
+   "both_legs": []
+  },
+  "refoss_main_panel_upper_floor_ac": {
+   "parent": "refoss_main_panel_l1",
+   "band": "low",
+   "score": 0.0432,
+   "reason": "low_confidence",
+   "alternatives": [
+    {
+     "parent": "refoss_main_panel_l2",
+     "score": 0.0396
+    },
+    {
+     "parent": "refoss_main_panel_main_floor_ac",
+     "score": 0.0375
+    },
+    {
+     "parent": "refoss_sub_panel_bar_fridge_2",
+     "score": 0.0375
+    }
+   ],
+   "both_legs": []
+  },
+  "refoss_main_panel_upper_floor_furance": {
+   "parent": "refoss_main_panel_l1",
+   "band": "high",
+   "score": 0.0466,
+   "reason": "structural",
+   "alternatives": [],
+   "both_legs": []
+  },
+  "refoss_sub_panel_bar_fridge_1": {
+   "parent": "refoss_sub_panel_l1",
+   "band": "low",
+   "score": 0.0494,
+   "reason": "low_confidence",
+   "alternatives": [
+    {
+     "parent": "refoss_main_panel_l2",
+     "score": 0.0492
+    },
+    {
+     "parent": "refoss_main_panel_l1",
+     "score": 0.0478
+    },
+    {
+     "parent": "refoss_sub_panel_l2",
+     "score": 0.0475
+    },
+    {
+     "parent": "refoss_sub_panel_main_floor_humidifier",
+     "score": 0.0375
+    },
+    {
+     "parent": "refoss_sub_panel_phantom_screen",
+     "score": 0.0375
+    },
+    {
+     "parent": "refoss_sub_panel_soffit_plug",
+     "score": 0.0375
+    },
+    {
+     "parent": "refoss_sub_panel_garage_plug",
+     "score": 0.0188
+    }
+   ],
+   "both_legs": []
+  },
+  "refoss_sub_panel_bar_fridge_2": {
+   "parent": "refoss_sub_panel_l1",
+   "band": "low",
+   "score": 0.0485,
+   "reason": "low_confidence",
+   "alternatives": [
+    {
+     "parent": "refoss_main_panel_l2",
+     "score": 0.0482
+    },
+    {
+     "parent": "refoss_sub_panel_main_floor_plug",
+     "score": 0.0375
+    },
+    {
+     "parent": "refoss_sub_panel_server_rack",
+     "score": 0.0375
+    },
+    {
+     "parent": "refoss_sub_panel_soffit_plug",
+     "score": 0.0375
+    },
+    {
+     "parent": "refoss_sub_panel_upper_floor_humidifier",
+     "score": 0.0375
+    },
+    {
+     "parent": "refoss_sub_panel_upper_floor_plug_ct1",
+     "score": 0.0375
+    },
+    {
+     "parent": "refoss_sub_panel_upper_floor_plug_ct2",
+     "score": 0.0375
+    },
+    {
+     "parent": "refoss_main_panel_ensuite_in_floor_heating",
+     "score": 0.025
+    }
+   ],
+   "both_legs": []
+  },
+  "refoss_sub_panel_boiler": {
+   "parent": "refoss_main_panel_l1",
+   "band": "low",
+   "score": 0.0458,
+   "reason": "low_confidence",
+   "alternatives": [
+    {
+     "parent": "refoss_sub_panel_l2",
+     "score": 0.0458
+    },
+    {
+     "parent": "refoss_sub_panel_l1",
+     "score": 0.0323
+    },
+    {
+     "parent": "refoss_main_panel_l2",
+     "score": 0.0322
+    },
+    {
+     "parent": "refoss_sub_panel_main_floor_humidifier",
+     "score": 0.0312
+    },
+    {
+     "parent": "refoss_sub_panel_outdoor_plug",
+     "score": 0.025
+    },
+    {
+     "parent": "refoss_sub_panel_upper_floor_plug_ct2",
+     "score": 0.025
+    },
+    {
+     "parent": "refoss_sub_panel_soffit_plug",
+     "score": 0.0188
+    }
+   ],
+   "both_legs": []
+  },
+  "refoss_sub_panel_ensuite_bidet": {
+   "parent": "refoss_sub_panel_l1",
+   "band": "high",
+   "score": 0.0306,
+   "reason": "structural",
+   "alternatives": [],
+   "both_legs": []
+  },
+  "refoss_sub_panel_garage_plug": {
+   "parent": "refoss_sub_panel_l2",
+   "band": "high",
+   "score": 0.0469,
+   "reason": "structural",
+   "alternatives": [
+    {
+     "parent": "refoss_main_panel_l2",
+     "score": 0.0428
+    },
+    {
+     "parent": "refoss_sub_panel_l1",
+     "score": 0.0382
+    },
+    {
+     "parent": "refoss_main_panel_l1",
+     "score": 0.0329
+    },
+    {
+     "parent": "refoss_sub_panel_outdoor_plug",
+     "score": 0.0188
+    },
+    {
+     "parent": "refoss_sub_panel_soffit_plug",
+     "score": 0.0188
+    },
+    {
+     "parent": "refoss_sub_panel_upper_floor_plug_ct2",
+     "score": 0.0188
+    }
+   ],
+   "both_legs": []
+  },
+  "refoss_sub_panel_l1": {
+   "parent": null,
+   "band": "unplaced",
+   "score": 0.0,
+   "reason": null,
+   "alternatives": [],
+   "both_legs": []
+  },
+  "refoss_sub_panel_l2": {
+   "parent": "refoss_main_panel_l1",
+   "band": "high",
+   "score": 0.0468,
+   "reason": "structural",
+   "alternatives": [],
+   "both_legs": []
+  },
+  "refoss_sub_panel_main_floor_bidet": {
+   "parent": "refoss_main_panel_l1",
+   "band": "high",
+   "score": 0.0446,
+   "reason": "structural",
+   "alternatives": [
+    {
+     "parent": "refoss_main_panel_l2",
+     "score": 0.0432
+    },
+    {
+     "parent": "refoss_sub_panel_garage_plug",
+     "score": 0.0375
+    },
+    {
+     "parent": "refoss_sub_panel_ensuite_bidet",
+     "score": 0.025
+    }
+   ],
+   "both_legs": []
+  },
+  "refoss_sub_panel_main_floor_humidifier": {
+   "parent": "refoss_sub_panel_l2",
+   "band": "low",
+   "score": 0.045,
+   "reason": "low_confidence",
+   "alternatives": [
+    {
+     "parent": "refoss_main_panel_l1",
+     "score": 0.0438
+    },
+    {
+     "parent": "refoss_main_panel_upper_floor_furance",
+     "score": 0.0375
+    },
+    {
+     "parent": "refoss_sub_panel_l1",
+     "score": 0.035
+    },
+    {
+     "parent": "refoss_main_panel_l2",
+     "score": 0.0344
+    }
+   ],
+   "both_legs": []
+  },
+  "refoss_sub_panel_main_floor_plug": {
+   "parent": "refoss_main_panel_l1",
+   "band": "low",
+   "score": 0.0366,
+   "reason": "low_confidence",
+   "alternatives": [
+    {
+     "parent": "refoss_sub_panel_main_floor_humidifier",
+     "score": 0.0125
+    }
+   ],
+   "both_legs": []
+  },
+  "refoss_sub_panel_outdoor_plug": {
+   "parent": "refoss_sub_panel_l1",
+   "band": "low",
+   "score": 0.0417,
+   "reason": "low_confidence",
+   "alternatives": [
+    {
+     "parent": "refoss_main_panel_l2",
+     "score": 0.0417
+    }
+   ],
+   "both_legs": []
+  },
+  "refoss_sub_panel_phantom_screen": {
+   "parent": "refoss_main_panel_l2",
+   "band": "low",
+   "score": 0.0464,
+   "reason": "low_confidence",
+   "alternatives": [
+    {
+     "parent": "refoss_sub_panel_l1",
+     "score": 0.0464
+    },
+    {
+     "parent": "refoss_sub_panel_soffit_plug",
+     "score": 0.0438
+    },
+    {
+     "parent": "refoss_sub_panel_l2",
+     "score": 0.0396
+    },
+    {
+     "parent": "refoss_main_panel_l1",
+     "score": 0.0393
+    },
+    {
+     "parent": "refoss_main_panel_lights_ct2",
+     "score": 0.0292
+    }
+   ],
+   "both_legs": []
+  },
+  "refoss_sub_panel_server_rack": {
+   "parent": "refoss_main_panel_l1",
+   "band": "low",
+   "score": 0.0438,
+   "reason": "low_confidence",
+   "alternatives": [
+    {
+     "parent": "refoss_sub_panel_l2",
+     "score": 0.0438
+    },
+    {
+     "parent": "refoss_main_panel_main_floor_ac",
+     "score": 0.0375
+    },
+    {
+     "parent": "refoss_sub_panel_l1",
+     "score": 0.0375
+    },
+    {
+     "parent": "refoss_sub_panel_main_floor_plug",
+     "score": 0.0375
+    }
+   ],
+   "both_legs": []
+  },
+  "refoss_sub_panel_soffit_plug": {
+   "parent": "refoss_main_panel_lights_ct2",
+   "band": "low",
+   "score": 0.0375,
+   "reason": "low_confidence",
+   "alternatives": [
+    {
+     "parent": "refoss_main_panel_l2",
+     "score": 0.0344
+    },
+    {
+     "parent": "refoss_sub_panel_l1",
+     "score": 0.0312
+    },
+    {
+     "parent": "refoss_main_panel_l1",
+     "score": 0.0179
+    }
+   ],
+   "both_legs": []
+  },
+  "refoss_sub_panel_upper_floor_hrv": {
+   "parent": "refoss_main_panel_l1",
+   "band": "low",
+   "score": 0.0491,
+   "reason": "low_confidence",
+   "alternatives": [
+    {
+     "parent": "refoss_sub_panel_l2",
+     "score": 0.0488
+    },
+    {
+     "parent": "refoss_main_panel_l2",
+     "score": 0.0304
+    }
+   ],
+   "both_legs": []
+  },
+  "refoss_sub_panel_upper_floor_humidifier": {
+   "parent": null,
+   "band": "unplaced",
+   "score": 0.0,
+   "reason": null,
+   "alternatives": [],
+   "both_legs": []
+  },
+  "refoss_sub_panel_upper_floor_plug_ct1": {
+   "parent": "refoss_sub_panel_l2",
+   "band": "high",
+   "score": 0.0481,
+   "reason": "structural",
+   "alternatives": [
+    {
+     "parent": "refoss_main_panel_l1",
+     "score": 0.0472
+    },
+    {
+     "parent": "refoss_sub_panel_l1",
+     "score": 0.045
+    },
+    {
+     "parent": "refoss_main_panel_l2",
+     "score": 0.0321
+    }
+   ],
+   "both_legs": []
+  },
+  "refoss_sub_panel_upper_floor_plug_ct2": {
+   "parent": "refoss_sub_panel_l1",
+   "band": "low",
+   "score": 0.0312,
+   "reason": "low_confidence",
+   "alternatives": [],
+   "both_legs": []
+  },
+  "vec_2_l1": {
+   "parent": "refoss_main_panel_l2",
+   "band": "low",
+   "score": 0.0375,
+   "reason": "low_confidence",
+   "alternatives": [
+    {
+     "parent": "refoss_main_panel_l1",
+     "score": 0.0375
+    }
+   ],
+   "both_legs": []
+  },
+  "vec_2_l2": {
+   "parent": "refoss_main_panel_l2",
+   "band": "low",
+   "score": 0.035,
+   "reason": "low_confidence",
+   "alternatives": [
+    {
+     "parent": "refoss_main_panel_l1",
+     "score": 0.035
+    }
+   ],
+   "both_legs": []
+  }
+ },
+ "structural_links": [
+  [
+   "refoss_main_panel_l1",
+   "refoss_main_panel_ensuite_in_floor_heating"
+  ],
+  [
+   "refoss_main_panel_l1",
+   "refoss_main_panel_upper_floor_furance"
+  ],
+  [
+   "refoss_main_panel_l1",
+   "refoss_sub_panel_l2"
+  ],
+  [
+   "refoss_main_panel_l1",
+   "refoss_sub_panel_main_floor_bidet"
+  ],
+  [
+   "refoss_main_panel_l2",
+   "refoss_main_panel_kitchen_plug_ct2"
+  ],
+  [
+   "refoss_main_panel_l2",
+   "refoss_main_panel_lights_ct2"
+  ],
+  [
+   "refoss_main_panel_l2",
+   "refoss_main_panel_main_floor_furnace"
+  ],
+  [
+   "refoss_main_panel_l2",
+   "refoss_sub_panel_bar_fridge_2"
+  ],
+  [
+   "refoss_sub_panel_l1",
+   "refoss_main_panel_lights_ct3"
+  ],
+  [
+   "refoss_sub_panel_l1",
+   "refoss_sub_panel_ensuite_bidet"
+  ],
+  [
+   "refoss_sub_panel_l2",
+   "refoss_sub_panel_bar_fridge_1"
+  ],
+  [
+   "refoss_sub_panel_l2",
+   "refoss_sub_panel_boiler"
+  ],
+  [
+   "refoss_sub_panel_l2",
+   "refoss_sub_panel_garage_plug"
+  ],
+  [
+   "refoss_sub_panel_l2",
+   "refoss_sub_panel_upper_floor_hrv"
+  ],
+  [
+   "refoss_sub_panel_l2",
+   "refoss_sub_panel_upper_floor_plug_ct1"
+  ]
+ ],
+ "disabled_sensors": [
+  "plug_95991fc7989093c54989dd47fa48f549",
+  "plug_f07a791e825eedb0591ab568b3879c51",
+  "vec_1_l1",
+  "vec_1_l2"
+ ]
+}

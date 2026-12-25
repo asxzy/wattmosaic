@@ -117,13 +117,15 @@ From the App's ingress panel (or `http://<ha>:8787/api/v1/health`) you should ge
 ```
 
 Click **Open Web UI** (ingress) to see the WattMosaic panel. It opens on an
-overview of engine health and the live power split, with seven views:
-**Overview**, **Devices** (latest estimate, evidence grade and measurement age
-per device), **Topology** (candidate parents, edge strength and what could not
-be inferred), **Data quality** (per-channel cadence, gaps and ages),
-**Diagnostics** (aligner state, event log, JSON export) and two advanced views
-grouped under **Advanced**: **Matrix** (the device-by-reader mapping grid) and
-**Debug** (raw event chains and reader samples).
+overview of engine health and the live power split, with seven views. Four are
+primary tabs: **Overview**, **Devices** (latest estimate, evidence grade and
+measurement age per device), **Topology** (candidate parents, edge strength and
+what could not be inferred) and **Data quality** (per-channel cadence, gaps and
+ages). The other three sit behind a collapsed **Advanced** disclosure in the
+navigation bar — **Diagnostics** (aligner state, event log, JSON export),
+**Matrix** (the device-by-reader mapping grid) and **Debug** (raw event chains
+and reader samples) — which opens on click or when a deep link lands on one of
+those views.
 
 Measurements are read-only toward Home Assistant: the engine never switches a
 device and makes no service calls, and the gateway injects `X-API-Token` for
