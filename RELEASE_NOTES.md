@@ -696,6 +696,19 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.17 — 2026-12-25 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.17 panel leftovers release notes
+- merge: panel dev.17 fixes (zero-samples/health banners, cell-drill, zero explanation, show-more, 44px tap targets)
+- fix(panel): hide expanded show-more control and bring remaining tap targets to 44px
+- fix(panel): explain measured zeros and confidence scores; fix lone-pairing grammar
+- fix(panel): use live health in Matrix/Quality banners and explain cell-only drills
+- fix(panel): show measured progress in the zero-samples banner and merge the first-run notice into the Overview banner
+
 ## v0.3.0-dev.16 — 2026-12-25 (development channel)
 
 Automatic development build.
