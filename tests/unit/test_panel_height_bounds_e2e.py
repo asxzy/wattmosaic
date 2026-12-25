@@ -66,10 +66,16 @@ _PW = _pw()
 def _api() -> dict:
     names = (
         "health", "status", "snapshot", "devices", "matrix", "endpoints",
-        "residuals", "quality", "diagnostics", "topology_tree", "topology_v3",
+        "residuals", "quality", "diagnostics",
     )
-    return {f"/{name}": json.loads((FIXTURE_DIR / f"{name}.json").read_text(encoding="utf-8"))
-            for name in names}
+    api = {f"/{name}": json.loads((FIXTURE_DIR / f"{name}.json").read_text(encoding="utf-8"))
+           for name in names}
+    # The panel requests these two under /topology/..., not /topology_*.
+    api["/topology/tree"] = json.loads(
+        (FIXTURE_DIR / "topology_tree.json").read_text(encoding="utf-8"))
+    api["/topology/v3"] = json.loads(
+        (FIXTURE_DIR / "topology_v3.json").read_text(encoding="utf-8"))
+    return api
 
 
 def _bundle(api: dict) -> dict:
@@ -106,7 +112,10 @@ const { html, api, modules } = bundle;
       return route.fulfill({ status: 404, contentType: 'application/json',
         body: JSON.stringify({ error: 'not_found', detail: 'Not Found', retryable: false }) });
     }
-    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(api[key]) });
+    // The 2026-12-25 capture predates typed topology: /topology/v3 answered
+    // 400, exactly as the live engine did (test_panel_topology12).
+    const status = key === '/topology/v3' && api[key] && api[key].error ? 400 : 200;
+    return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(api[key]) });
   });
   for (const [name, source] of Object.entries(modules)) {
     await page.route('http://panel.test' + ingress + 'ui/' + name, route =>
@@ -202,7 +211,10 @@ const { html, api, modules } = bundle;
       return route.fulfill({ status: 404, contentType: 'application/json',
         body: JSON.stringify({ error: 'not_found', detail: 'Not Found', retryable: false }) });
     }
-    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(api[key]) });
+    // The 2026-12-25 capture predates typed topology: /topology/v3 answered
+    // 400, exactly as the live engine did (test_panel_topology12).
+    const status = key === '/topology/v3' && api[key] && api[key].error ? 400 : 200;
+    return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(api[key]) });
   });
   for (const [name, source] of Object.entries(modules)) {
     await page.route('http://panel.test' + ingress + 'ui/' + name, route =>
@@ -400,3 +412,67 @@ def test_desktop_quality_keeps_every_channel_row_visible() -> None:
     assert before["totalRows"] == 41, before["totalRows"]
     assert before["visibleRows"] == before["totalRows"], before["visibleRows"]
     assert before["more"] is None or before["more"]["visible"] is False, before["more"]
+
+
+_ALL_VIEWS_SCRIPT = r"""
+const { chromium } = require('playwright');
+const fs = require('fs');
+const [exe, payloadPath, ingress, width, height] = process.argv.slice(1);
+const bundle = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
+const { html, api, modules } = bundle;
+(async () => {
+  const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: Number(width), height: Number(height) } });
+  const pageErrors = [];
+  page.on('pageerror', e => pageErrors.push(e.message));
+  await page.route('**/api/v1/**', route => {
+    const pathname = new URL(route.request().url()).pathname;
+    const key = pathname.slice(pathname.lastIndexOf('/api/v1') + '/api/v1'.length);
+    if (!(key in api) || api[key] === null) {
+      return route.fulfill({ status: 404, contentType: 'application/json',
+        body: JSON.stringify({ error: 'not_found', detail: 'Not Found', retryable: false }) });
+    }
+    // The 2026-12-25 capture predates typed topology: /topology/v3 answered
+    // 400, exactly as the live engine did (test_panel_topology12).
+    const status = key === '/topology/v3' && api[key] && api[key].error ? 400 : 200;
+    return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(api[key]) });
+  });
+  for (const [name, source] of Object.entries(modules)) {
+    await page.route('http://panel.test' + ingress + 'ui/' + name, route =>
+      route.fulfill({ status: 200, contentType: 'text/javascript', body: source }));
+  }
+  await page.route('http://panel.test' + ingress, route =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: html }));
+  await page.goto('http://panel.test' + ingress + '#/overview', { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(900);
+  const views = {};
+  for (const view of ['overview', 'devices', 'topology', 'matrix', 'quality', 'help']) {
+    await page.evaluate((v) => { location.hash = '#/' + v; }, view);
+    await page.waitForTimeout(700);
+    views[view] = await page.evaluate(() => ({
+      height: document.documentElement.scrollHeight,
+      docOverflow: document.documentElement.scrollWidth > window.innerWidth,
+    }));
+  }
+  console.log('__RESULT__' + JSON.stringify({ views, pageErrors }));
+  await browser.close();
+})().catch(e => { console.error('SCRIPT_FAIL', e); process.exit(2); });
+"""
+
+
+def test_all_six_primary_views_stay_under_the_phone_height_bound() -> None:
+    """dev.16 P1: every primary view is < ~4,500 px at 390x844.
+
+    Before the phone compaction CSS Overview was 5,445 px and Topology
+    5,231 px on the live dev.15 payload; Devices and Data quality were over
+    12,000 / 6,800 px.  The stat tiles now sit two per row, key/value rows
+    stay two-column and Topology edge rows carry their evidence and 44 px
+    controls in ~120 px instead of ~190 px.
+    """
+    if _PW is None:
+        pytest.skip("Playwright / Chromium not available; browser e2e is optional")
+    result = _run_page(_ALL_VIEWS_SCRIPT, _api(), width=390)
+    assert not result["pageErrors"], result["pageErrors"]
+    for view, info in result["views"].items():
+        assert info["docOverflow"] is False, (view, info)
+        assert info["height"] < 4500, (view, info["height"])
