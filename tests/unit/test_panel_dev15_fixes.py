@@ -688,3 +688,44 @@ def test_matrix_cell_readout_shows_raw_ids_when_toggled_without_diagnostic() -> 
     assert "Kitchen" in out["off"], out
     assert "light.kitchen" in out["on"], out
     assert "ct_kitchen" in out["on"], out
+
+
+# --------------------------------------------------------------------------- #
+# 9. Topology counts explain the three universes in the payload's own terms
+# --------------------------------------------------------------------------- #
+
+
+def test_topology_summary_explains_ha_devices_topology_placement_and_unplaced_measurements(dev15: dict) -> None:
+    """dev.15: Topology said 20 devices, 0/15 unplaced, 38 HA devices without relating them."""
+    _require_node()
+    program = (
+        "import { topologySummary, topologyModel } from './view-topology.js';\n"
+        f"const model = topologyModel({{ v3: {lit(dev15['topology_v3'])}, endpoints: {lit(dev15['endpoints'])}, "
+        f"tree: {lit(dev15['topology_tree'])}, health: {lit(dev15['health'])} }});\n"
+        f"const out = topologySummary(model, {lit(dev15['topology_tree'])});\n"
+        "console.log(JSON.stringify({ text: out.textContent }));\n"
+    )
+    text = run_esm(program, shim=EVENT_DOM_SHIM)["text"]
+    assert "38 devices in Home Assistant" in text, text
+    assert "20 placed on circuits" in text, text
+    assert "45 measurement endpoints" in text, text
+    assert "18 of the 38 Home Assistant devices are not placed on a circuit in this topology yet" in text, text
+    assert "0 devices / 15 measurements unplaced" in text, text
+    assert "Tree stats count 15 unplaced circuit measurements — circuits, not devices" in text, text
+    # Devices page uses the same "Not placed on a circuit" wording.
+    assert "not placed on a circuit" in text.lower(), text
+
+
+def test_topology_summary_omits_the_difference_when_ha_count_is_absent() -> None:
+    _require_node()
+    tree = {"stats": {"panels": 1, "circuits": 5, "devices": 3, "unplaced_devices": 0, "unplaced_circuits": 0}}
+    program = (
+        "import { topologySummary, topologyModel } from './view-topology.js';\n"
+        f"const tree = {lit(tree)};\n"
+        "const model = topologyModel({ v3: null, endpoints: [], tree, health: null });\n"
+        "const out = topologySummary(model, tree);\n"
+        "console.log(JSON.stringify({ text: out.textContent }));\n"
+    )
+    text = run_esm(program, shim=EVENT_DOM_SHIM)["text"]
+    assert "Home Assistant" not in text, text
+    assert "measurement circuits" not in text, text
