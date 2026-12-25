@@ -962,6 +962,14 @@ const { html, api, modules } = bundle;
       tableLayout: table ? getComputedStyle(table).tableLayout : null,
       leafCount: leaves.length,
       maxLeafW: leaves.length ? Math.max(...leaves.map((th) => th.getBoundingClientRect().width)) : null,
+      firstReaderVisible: (() => {
+        const first = leaves[0];
+        if (!first || !wrap || !ident) return null;
+        const fr = first.getBoundingClientRect();
+        const ir = ident.getBoundingClientRect();
+        const wr = wrap.getBoundingClientRect();
+        return Math.max(0, Math.round(Math.min(fr.right, wr.right) - Math.max(fr.left, wr.left, ir.right)));
+      })(),
       l1Label: label ? label.textContent : null,
       l1Raw: raw ? raw.textContent : null,
       l1Transform: l1Style ? l1Style.textTransform : null,
@@ -979,10 +987,44 @@ const { html, api, modules } = bundle;
   const afterScroll = await page.evaluate(() => {
     const ident = document.querySelector('table.matrix-grid tbody th.matrix-grid-identity');
     const wrap = document.querySelector('.matrix-grid-wrap');
+    // Probe while the header row is inside the viewport (elementFromPoint
+    // returns null outside it), then scroll the pane horizontally.
+    if (wrap && wrap.scrollIntoView) wrap.scrollIntoView({ block: 'center' });
+    if (wrap) wrap.scrollLeft = 600;
+    // A probe point on the first reader header column that is actually
+    // visible to the right of the pinned identity column: it must hit that
+    // reader header, never the sticky "Now" column overlapping it.
+    let probe = null;
+    if (wrap && ident) {
+      const ir = ident.getBoundingClientRect();
+      const wr = wrap.getBoundingClientRect();
+      const readerTh = [...document.querySelectorAll('table.matrix-grid thead th')]
+        .find((th) => {
+          if (!th.dataset || th.dataset.kind !== 'reader') return false;
+          const r = th.getBoundingClientRect();
+          return r.right > ir.right + 6 && r.left < wr.right - 6;
+        });
+      if (readerTh) {
+        const rr = readerTh.getBoundingClientRect();
+        const x = Math.max(rr.left, ir.right) + 12;
+        const y = rr.top + rr.height / 2;
+        const hit = document.elementFromPoint(x, y);
+        const hitTh = hit && hit.closest ? hit.closest('thead th') : null;
+        probe = {
+          x: Math.round(x), y: Math.round(y),
+          expected: readerTh.dataset.reader || null,
+          hitTag: hit ? hit.tagName : null,
+          hitClass: hit ? String(hit.className || '') : null,
+          hitReader: hitTh && hitTh.dataset ? hitTh.dataset.reader || null : null,
+          hitNow: Boolean(hit && hit.closest && hit.closest('th.matrix-grid-now-head')),
+        };
+      }
+    }
     return {
       identLeft: ident ? Math.round(ident.getBoundingClientRect().left) : null,
       wrapLeft: wrap ? Math.round(wrap.getBoundingClientRect().left) : null,
       scrollLeft: wrap ? wrap.scrollLeft : null,
+      probe,
     };
   });
   // Open the first cell's drill: human title, named unknown bound, skew note.
@@ -1103,6 +1145,46 @@ def test_matrix_grid_is_bounded_pinned_humanised_and_explains_skew() -> None:
         assert "upper bound unknown" in drill["text"], (width, drill["text"][:400])
         assert "0.00 W – —" not in drill["text"], (width, drill["text"][:400])
         assert "older versions" in drill["text"], (width, drill["text"][:600])
+
+
+def test_matrix_mobile_shows_first_reader_column_and_now_header_never_intercepts() -> None:
+    """P1-9/P11: at 390 the first reader column shows at least 100 px beside a
+    narrower pinned identity/Now pair (bounded scroll pane, no page overflow),
+    and the "Now" column never sticks over a data column to swallow clicks at
+    either width."""
+    if _PW is None:
+        pytest.skip("Playwright / Chromium not available; browser e2e is optional")
+    live = _live_1224()
+    api = {
+        "/health": live["health"],
+        "/status": live["status"],
+        "/snapshot": live["snapshot"],
+        "/devices": live["devices"],
+        "/matrix": live["matrix"],
+        "/endpoints": live["endpoints"],
+        "/residuals": live["residuals"],
+        "/diagnostics": live["diagnostics"],
+        "/quality": live["quality"],
+    }
+    for width in (390, 1440):
+        result = _run_matrix_layout(api, width=width)
+        assert not result["pageErrors"], (width, result["pageErrors"])
+        layout = result["layout"]
+        assert layout["docOverflow"] is False, (width, layout)
+        assert layout["wrap"]["right"] <= width + 1, (width, layout["wrap"])
+        assert layout["wrap"]["scrollW"] > layout["wrap"]["clientW"], (width, layout["wrap"])
+        assert layout["identSticky"] == "sticky", (width, layout)
+        assert layout["firstReaderVisible"] is not None and layout["firstReaderVisible"] >= 100, (
+            width, layout["firstReaderVisible"], layout)
+        # The Now column is not a sticky overlay: the probe on the first visible
+        # reader header hits a reader header, never the Now header/cell.
+        probe = result["afterScroll"]["probe"]
+        assert probe is not None, (width, result["afterScroll"])
+        assert probe["hitNow"] is False, (width, probe)
+        assert probe["hitReader"] == probe["expected"] and probe["hitReader"], (width, probe)
+    # At 390 the grid is narrower than the desktop 6,065 px layout.
+    mobile = _run_matrix_layout(api, width=390)
+    assert mobile["layout"]["tableW"] < 5500, mobile["layout"]["tableW"]
 
 
 _G_TOPO_SCRIPT = r"""

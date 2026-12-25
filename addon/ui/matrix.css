@@ -213,15 +213,22 @@ table.data.matrix-grid tbody th.matrix-row-total-label { color: var(--text-dim);
   overscroll-behavior: contain;
 }
 table.data.matrix-grid {
-  width: max-content;
+  /* Width is the sum of the fixed column widths; the narrow-screen media
+     query below only has to change the custom properties. */
+  width: calc(var(--mg-id) + var(--mg-now) + var(--matrix-readers, 1) * var(--mg-reader));
   min-width: 0;
   table-layout: fixed;
   border-collapse: separate;
   border-spacing: 0;
 }
-table.data.matrix-grid col.matrix-col-identity { width: 216px; }
-table.data.matrix-grid col.matrix-col-now { width: 88px; }
-table.data.matrix-grid col.matrix-col-reader { width: 128px; }
+table.data.matrix-grid {
+  --mg-id: 216px;
+  --mg-now: 88px;
+  --mg-reader: 128px;
+}
+table.data.matrix-grid col.matrix-col-identity { width: var(--mg-id); }
+table.data.matrix-grid col.matrix-col-now { width: var(--mg-now); }
+table.data.matrix-grid col.matrix-col-reader { width: var(--mg-reader); }
 table.data.matrix-grid thead th {
   white-space: normal;
   text-transform: none;
@@ -245,7 +252,7 @@ table.data.matrix-grid thead th.matrix-hdr-l4 { vertical-align: top; }
   word-break: break-all;
 }
 table.data.matrix-grid th.matrix-grid-identity {
-  max-width: 216px;
+  max-width: var(--mg-id);
   white-space: normal;
   overflow-wrap: anywhere;
   background: var(--bg-elev);
@@ -256,13 +263,12 @@ table.data.matrix-grid th.matrix-grid-identity .matrix-row-label {
 }
 table.data.matrix-grid th.matrix-grid-now-head,
 table.data.matrix-grid td.matrix-grid-now {
-  position: sticky;
-  left: 216px;
-  z-index: 2;
+  /* P11: the "Now" column used to be pinned at left: 216px on top of the
+     scrolling reader columns, so after a horizontal scroll it swallowed
+     clicks meant for the first reader.  Only the identity column is pinned. */
   background: var(--bg-elev);
-  box-shadow: 1px 0 0 var(--line);
+  border-right: 1px solid var(--line);
 }
-table.data.matrix-grid thead th.matrix-grid-now-head { z-index: 4; }
 table.data.matrix-grid tbody td.matrix-grid-now { background: var(--bg-elev); }
 table.data.matrix-grid tbody th.matrix-grid-identity { z-index: 3; }
 table.data.matrix-grid thead th.matrix-grid-identity { z-index: 5; }
@@ -284,7 +290,7 @@ table.data.matrix-grid th.matrix-grid-identity[data-depth="3"] { padding-left: 3
   overflow-wrap: anywhere;
 }
 .matrix-cell-btn { white-space: normal; }
-.matrix-grid-now { max-width: 88px; white-space: normal; }
+.matrix-grid-now { max-width: var(--mg-now); white-space: normal; }
 .matrix-now-value { white-space: nowrap; }
 .matrix-provenance-skew { margin: 6px 0; }
 .matrix-provenance-skew .badge {
@@ -314,3 +320,23 @@ table.data.matrix-grid th.matrix-grid-identity[data-depth="3"] { padding-left: 3
 }
 .matrix-drill-labelled { display: flex; flex-direction: column; gap: 1px; }
 .matrix-cell-skew-note { color: var(--warn); }
+
+/* --- P1-9: narrow screens get a useful first reader column -------------- *
+ * At 390 the pane is 320 px; a 216 px identity + 88 px Now left ~16 px of
+ * data.  The identity and Now columns shrink so a full 120 px reader column
+ * is visible beside them; the grid still scrolls inside the bounded pane. */
+@media (max-width: 480px) {
+  table.data.matrix-grid {
+    --mg-id: 116px;
+    --mg-now: 64px;
+    --mg-reader: 120px;
+  }
+  .table-wrap.matrix-grid-wrap { max-height: 62vh; }
+  table.data.matrix-grid thead th { font-size: 11px; padding: 5px 5px; }
+  table.data.matrix-grid tbody th { font-size: 12px; }
+  table.data.matrix-grid th.matrix-grid-identity[data-depth="1"] { padding-left: 12px; }
+  table.data.matrix-grid th.matrix-grid-identity[data-depth="2"] { padding-left: 18px; }
+  table.data.matrix-grid th.matrix-grid-identity[data-depth="3"] { padding-left: 24px; }
+  .matrix-grid-cell { max-width: var(--mg-reader); }
+  .matrix-cell-compact { padding: 4px 5px; }
+}

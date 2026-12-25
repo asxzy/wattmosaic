@@ -276,11 +276,11 @@ function matrixGridCard(payload, onDrill, context, onRow) {
   });
   ctx.nowById.forEach((_, id) => addExtra(id, 'device'));
 
-  // Column widths are fixed so 41 readers never stretch the table to the
-  // 17k px the free-form headers used to produce; the grid scrolls inside its
-  // wrapper with the identity column pinned (matrix.css).
-  const WIDTHS = { identity: 216, now: 88, reader: 128 };
-  const tableWidth = WIDTHS.identity + WIDTHS.now + leaves.length * WIDTHS.reader;
+  // Column widths are fixed (matrix.css custom properties) so 41 readers
+  // never stretch the table to the 17k px the free-form headers used to
+  // produce; the grid scrolls inside its wrapper with the identity column
+  // pinned.  The reader count feeds the table width via --matrix-readers, so
+  // the narrow-screen media query can shrink the pinned columns.
   const colgroup = el('colgroup', {}, [
     el('col', { class: 'matrix-col-identity' }),
     el('col', { class: 'matrix-col-now' }),
@@ -400,7 +400,7 @@ function matrixGridCard(payload, onDrill, context, onRow) {
     notice,
     matrixLegend(),
     el('div', { class: 'table-wrap matrix-grid-wrap' }, [
-      el('table', { class: 'data matrix-grid', style: `width:${tableWidth}px` }, [
+      el('table', { class: 'data matrix-grid', style: `--matrix-readers:${leaves.length}` }, [
         colgroup,
         el('thead', {}, matrixHeaderRowEls(columns, lead, readerClick)),
         el('tbody', {}, [
