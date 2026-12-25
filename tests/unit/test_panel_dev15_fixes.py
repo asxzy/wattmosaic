@@ -729,3 +729,52 @@ def test_topology_summary_omits_the_difference_when_ha_count_is_absent() -> None
     text = run_esm(program, shim=EVENT_DOM_SHIM)["text"]
     assert "Home Assistant" not in text, text
     assert "measurement circuits" not in text, text
+
+
+# --------------------------------------------------------------------------- #
+# 10. Help glossary covers the terms users hit; raw enums only in details
+# --------------------------------------------------------------------------- #
+
+
+def test_help_glossary_adds_plain_terms_and_moves_raw_enums_behind_disclosure() -> None:
+    _require_node()
+    program = (
+        "import { renderHelp } from './view-help.js';\n"
+        "const root = document.createElement('div');\n"
+        "await renderHelp(root, new AbortController().signal);\n"
+        "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        "const withoutDetails = (n) => {\n"
+        "  if (n.tagName === 'details') return '';\n"
+        "  return String(n._text || '') + (n.children || []).filter((c) => c instanceof Node).map(withoutDetails).join(' ');\n"
+        "};\n"
+        "const details = walk(root).filter((n) => n.tagName === 'details');\n"
+        "console.log(JSON.stringify({\n"
+        "  text: root.textContent,\n"
+        "  primary: withoutDetails(root),\n"
+        "  detailsCount: details.length,\n"
+        "  detailsOpen: details.filter((d) => d.attrs && d.attrs.open !== undefined).length,\n"
+        "}));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    text = out["text"]
+    lower = text.lower()
+    for term in (
+        "ct (current transformer) or reader",
+        "provisional",
+        "stale reader",
+        "shared lighting ct",
+        "group",
+        "measured and estimated",
+        "unknown residual",
+        "mapping and placement",
+        "confirm placement",
+        "topology version",
+    ):
+        assert term in lower, (term, text[:4000])
+    # Raw engine enum tokens stay available, but only inside a closed
+    # disclosure, never in the page's primary text.
+    for raw in ("group_identifiable", "non_identifiable", "insufficient_evidence", "phase_unknown"):
+        assert raw in text, raw
+        assert raw not in out["primary"], raw
+    assert out["detailsCount"] >= 1, out
+    assert out["detailsOpen"] == 0, out

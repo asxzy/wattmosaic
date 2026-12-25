@@ -12,12 +12,19 @@
 
 import { card, el } from './core.js';
 
+// Raw engine values (enum tokens, payload field names) are useful to someone
+// reading the API, but they are not the help an owner needs first.  Each
+// term's technical note goes in one closed native <details>; the plain
+// explanation stays the visible text.
 function _glossaryTerm(term, plain, tech = null) {
   return el('div', { class: 'help-term' }, [
     el('dt', {}, term),
     el('dd', {}, [
       el('p', {}, plain),
-      tech ? el('p', { class: 'stat-hint help-tech' }, tech) : null,
+      tech ? el('details', { class: 'help-tech-details' }, [
+        el('summary', {}, 'Engine detail'),
+        el('p', { class: 'stat-hint help-tech' }, tech),
+      ]) : null,
     ]),
   ]);
 }
@@ -73,9 +80,59 @@ function renderHelpBody() {
         'There is no honest per-device watt for this load yet: either it shares a circuit with other loads or there is not enough evidence so far. No number is shown instead of a guess.',
         'The engine publishes the reason in unavailable_reason and identifiability.'
       ),
+      _glossaryTerm(
+        'CT (current transformer) or reader',
+        'A clamp or smart plug that measures the power on one electrical point. A circuit CT measures a whole circuit; a panel-feed CT measures the main supply; a smart plug measures the one device plugged into it.',
+        'Published as an endpoint with kind ct or smart_plug and a scope of panel_feed, circuit or single_subject.'
+      ),
+      _glossaryTerm(
+        'Provisional',
+        'A link between two parts of the topology that the engine believes from the evidence but has not frozen. It is used for inference and can still change as new readings arrive; a structural link is the frozen kind.',
+        'Published as lifecycle provisional (or candidate) on a topology edge; structural edges are the pinned, settled ones.'
+      ),
+      _glossaryTerm(
+        'Stale reader',
+        'A reader whose most recent reading is older than expected, so the engine will not treat it as current evidence. Data quality flags it; Topology lists the reader and whether it is reporting.',
+        'Published as the stale_sample issue code with the reading age.'
+      ),
+      _glossaryTerm(
+        'Shared lighting CT',
+        'One CT that measures several lighting circuits together, so it sees their combined power rather than one light. The engine can only split it when the individual lights reveal themselves; until then the group keeps only a shared total.',
+        'Published as a shared CT mapping with several loads on one reader; the loads are group_identifiable or non_identifiable until separated.'
+      ),
+      _glossaryTerm(
+        'Group',
+        'Several loads that share one reader and cannot be told apart yet. Only the group total has an honest number; each member is left without a per-device watt rather than given a guess.',
+        'Published with a group_id and an identifiability of group_identifiable or non_identifiable.'
+      ),
+      _glossaryTerm(
+        'Measured and estimated',
+        'Measured means a reader directly reads that device’s own power (a smart plug, or a CT on its own circuit). Estimated means the engine separated it from a shared reader using models and events. The two are labelled differently everywhere.',
+        'Published as status direct_measured versus model_estimated or inferred.'
+      ),
+      _glossaryTerm(
+        'Unknown residual',
+        'The part of the main reading that is not yet attributed to any known device. It is reported as its own total, never spread across devices, and can include unmapped or not-yet-learned loads.',
+        'Published as unknown_w (with residual_w at the main reader) in the reconciliation payload.'
+      ),
+      _glossaryTerm(
+        'Mapping and placement',
+        'Placement says which circuit or panel a reader or device belongs to in the topology. Mapping says which device a matrix cell pairs with which reader. They are separate facts and have separate versions.',
+        'Published as topology placements (topology version) and measurement-matrix cells (mapping version).'
+      ),
+      _glossaryTerm(
+        'Confirm placement',
+        'A user action that freezes one placement so discovery does not move it. The panel currently shows placements and links them to their circuits, but offers no place or confirm control on Devices; review them in Topology.',
+        'Published as a pinned edge on the topology; candidate and provisional edges move until pinned.'
+      ),
+      _glossaryTerm(
+        'Topology version',
+        'The identity of the current set of panels, circuits and placements. When a placement changes, a new topology version is published; power models are versioned separately.',
+        'Published as topo-N (version) and version_id; independent of the mapping version.'
+      ),
     ]),
   ], {
-    foot: 'Terms are shown as the engine publishes them, with a plain explanation first.',
+    foot: 'Terms are shown as the engine publishes them, with a plain explanation first. Open “Engine detail” to see the raw field names and values.',
   });
 
   const nextSteps = card('What to do when a value is missing', [
