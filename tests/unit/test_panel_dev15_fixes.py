@@ -385,3 +385,130 @@ def test_dev15_devices_page_next_steps_never_mention_the_dead_end(dev15: dict) -
     for step in steps:
         assert "confirm placements in devices" not in step.lower(), step
         assert "matrix cell has no matched reader" not in step.lower(), step
+
+
+# --------------------------------------------------------------------------- #
+# 6. Device cards / detail: no estimate must not read as Identifiable/Confirmed
+# --------------------------------------------------------------------------- #
+
+
+def test_no_estimate_cards_do_not_grade_identifiable_or_show_zero_bounds(dev15: dict) -> None:
+    """dev.15: Strip Lights read "Unknown / No value / Identifiable / Confirmed / 0.00 W – 0.00 W"."""
+    _require_node()
+    program = (
+        _FETCH_STUB
+        + "import { deviceEntries } from './labels.js';\n"
+        + "import { deviceCard } from './view-devices.js';\n"
+        + f"const api = {lit({'/devices': dev15['devices'], '/matrix': dev15['matrix'], '/endpoints': dev15['endpoints']})};\n"
+        + "globalThis.__api = api;\n"
+        + "const entries = deviceEntries(api['/devices'], api['/matrix'], api['/endpoints']);\n"
+        + "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        + "const of = (id) => { const e = entries.find((x) => x.id === id); const card = deviceCard(e); return { name: e.name, text: card.textContent, hasPower: e.has_power }; };\n"
+        + "const out = {\n"
+        + "  strip: of('dev_auto_master_ensuite_bathroom_master_ensuite_bathroom_strip_lights'),\n"
+        + "  east: of('dev_auto_exterior_soffit_east'),\n"
+        + "  plug: of('pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf'),\n"
+        + "};\n"
+        + "console.log(JSON.stringify(out));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    strip = out["strip"]["text"]
+    assert out["strip"]["hasPower"] is False, out
+    assert "Identifiable" not in strip, strip
+    assert "Confirmed" not in strip, strip
+    assert "0.00 W – 0.00 W" not in strip, strip
+    assert "No value" not in strip, strip
+    assert "Not yet estimated" in strip, strip
+    # Insufficient evidence for Soffit East still names the evidence state and
+    # its open upper bound, but is never graded Identifiable/Confirmed.
+    east = out["east"]["text"]
+    assert "Insufficient Evidence" in east, east
+    assert "Identifiable" not in east, east
+    assert "Confirmed" not in east, east
+    assert "0.00 W – upper bound unknown" in east, east
+    # The measured plug keeps its real 0.0 W value and measured grade.
+    plug = out["plug"]["text"]
+    assert "0.0W" not in plug, plug
+    assert "0.0 W" in plug, plug
+    assert "Direct measured" in plug and "Measured" in plug, plug
+    assert "Bounds 0.00 W – 0.00 W" in plug, plug
+
+
+def test_duplicate_names_carry_readable_distinct_suffixes(dev15: dict) -> None:
+    """dev.15: "Soffit South (sout…)" vs "Soffit South (40a6…)" did not distinguish."""
+    _require_node()
+    program = (
+        "import { deviceEntries } from './labels.js';\n"
+        + f"const devices = {lit(dev15['devices'])};\n"
+        + f"const matrix = {lit(dev15['matrix'])};\n"
+        + f"const endpoints = {lit(dev15['endpoints'])};\n"
+        + "const entries = deviceEntries(devices, matrix, endpoints);\n"
+        + "const south = entries.filter((e) => e.name.startsWith('Soffit South (')).map((e) => e.name);\n"
+        + "console.log(JSON.stringify({ south }));\n"
+    )
+    out = run_esm(program, shim=DOM_SHIM)
+    south = out["south"]
+    assert len(south) == 2 and len(set(south)) == 2, south
+    assert all(n.startswith("Soffit South (") and n.endswith("…)") for n in south), south
+    assert any("south" in n.lower() for n in south), south
+    assert any("40a6a7" in n for n in south), south
+    assert not any("sout…" in n for n in south), south
+
+
+def test_device_detail_no_estimate_frames_cell_evidence_not_device_identifiability(dev15: dict) -> None:
+    """Strip Lights detail: matrix cells say identifiable, but no device estimate exists."""
+    _require_node()
+    api = {
+        "/devices": dev15["devices"],
+        "/matrix": dev15["matrix"],
+        "/endpoints": dev15["endpoints"],
+        "/health": dev15["health"],
+        "/status": dev15["status"],
+        "/devices/dev_auto_master_ensuite_bathroom_master_ensuite_bathroom_strip_lights/records": [],
+    }
+    program = (
+        _FETCH_STUB
+        + "import { state } from './core.js';\n"
+        + "import { renderDevice } from './view-devices.js';\n"
+        + f"globalThis.__api = {lit(api)};\n"
+        + "state.deviceId = 'dev_auto_master_ensuite_bathroom_master_ensuite_bathroom_strip_lights';\n"
+        + "const root = document.createElement('div');\n"
+        + "document.body.append(root);\n"
+        + "await renderDevice(root, new AbortController().signal);\n"
+        + "console.log(JSON.stringify({ text: root.textContent }));\n"
+    )
+    text = run_esm(program, shim=EVENT_DOM_SHIM)["text"]
+    assert "No estimate yet for this device" in text, text[:1200]
+    assert "Identifiable" not in text, text[:2000]
+    assert "0.00 W – 0.00 W" not in text, text[:2000]
+    assert "matrix cell" in text.lower(), text[:2000]
+    assert "no device-level estimate" in text.lower() or "no device estimate" in text.lower(), text[:2000]
+
+
+def test_device_detail_plug_hero_prints_one_space_before_watts(dev15: dict) -> None:
+    """dev.15: Plug detail rendered "0.0W" with no gap between number and unit."""
+    _require_node()
+    plug = "pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf"
+    api = {
+        "/devices": dev15["devices"],
+        "/matrix": dev15["matrix"],
+        "/endpoints": dev15["endpoints"],
+        "/health": dev15["health"],
+        "/status": dev15["status"],
+        f"/devices/{plug}/records": [],
+        f"/matrix/rows/{plug}": [],
+    }
+    program = (
+        _FETCH_STUB
+        + "import { state } from './core.js';\n"
+        + "import { renderDevice } from './view-devices.js';\n"
+        + f"globalThis.__api = {lit(api)};\n"
+        + f"state.deviceId = {lit(plug)};\n"
+        + "const root = document.createElement('div');\n"
+        + "document.body.append(root);\n"
+        + "await renderDevice(root, new AbortController().signal);\n"
+        + "console.log(JSON.stringify({ text: root.textContent }));\n"
+    )
+    text = run_esm(program, shim=EVENT_DOM_SHIM)["text"]
+    assert "0.0W" not in text, text[:1200]
+    assert "0.0 W" in text, text[:1200]

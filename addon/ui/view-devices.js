@@ -233,32 +233,47 @@ function deviceCard(device) {
   const powerNode = hasPower
     ? el('div', { class: 'dc-power' }, [
         el('span', { class: 'n' }, num(point, Math.abs(Number(point)) >= 100 ? 0 : 1)),
+        ' ',
         el('span', { class: 'u' }, 'W'),
       ])
     : el('div', { class: 'dc-power unknown' }, [
-        el('span', { class: 'n' }, 'Unknown'),
+        el('span', { class: 'n' }, 'Not yet estimated'),
       ]);
 
   const ident = String(d.identifiability || '').toLowerCase();
   const identLabel = ident && ident !== 'unknown' ? label(ident) : null;
   const mapping = d.mapping_status ? label(d.mapping_status) : null;
+  // A load with no published device estimate never wears a device-level
+  // grade: "Identifiable" and the mapping's "Confirmed" state belong to the
+  // matrix cells behind the load, not to a value the engine has not published.
+  // The absence state itself (Insufficient Evidence / Non-identifiable) stays
+  // visible as the cell-evidence reason.
+  const absenceGrade = identLabel && ident !== 'identifiable';
   const tags = el('div', { class: 'dc-tags' }, [
-    result ? badge(label(source), sourceTone(source)) : badge('No value', 'mute'),
-    result && tier ? tierBadge(tier) : null,
-    identLabel && !(hasPower && ident === 'identifiable')
-      ? badge(identLabel, ident === 'identifiable' ? 'ok' : 'warn')
+    hasPower
+      ? badge(label(source), sourceTone(source))
+      : (absenceGrade ? badge(identLabel, 'warn') : null),
+    hasPower && tier ? tierBadge(tier) : null,
+    hasPower && identLabel && ident !== 'identifiable'
+      ? badge(identLabel, 'warn')
       : null,
-    mapping ? badge(mapping, toneFor(String(d.mapping_status || '').toLowerCase())) : null,
+    hasPower && mapping
+      ? badge(mapping, toneFor(String(d.mapping_status || '').toLowerCase()))
+      : null,
     d.quality_status && d.quality_status !== 'good'
       ? statusBadge(d.quality_status)
       : null,
   ]);
 
   const facts = [];
-  const bounds = d.bounds && (d.bounds.lower_w !== null && d.bounds.lower_w !== undefined
-    || d.bounds.upper_w !== null && d.bounds.upper_w !== undefined)
-    ? boundsText(d.bounds)
-    : null;
+  const b = d.bounds && typeof d.bounds === 'object' ? d.bounds : null;
+  const hasAnyBound = Boolean(b && (b.lower_w !== null && b.lower_w !== undefined
+    || b.upper_w !== null && b.upper_w !== undefined));
+  const boundsOpen = Boolean(b && (b.lower_w === null || b.lower_w === undefined
+    || b.upper_w === null || b.upper_w === undefined));
+  // Closed 0–0 bounds describe one matrix cell, never a device without an
+  // estimate; an open upper bound (insufficient evidence) stays a real fact.
+  const bounds = hasAnyBound && (hasPower || boundsOpen) ? boundsText(b) : null;
   if (bounds) facts.push(el('div', { class: 'dc-fact' }, [el('span', { class: 'k' }, 'Bounds '), bounds]));
   const readers = Array.isArray(d.reader_labels) && d.reader_labels.length
     ? d.reader_labels
@@ -297,7 +312,7 @@ function deviceCard(device) {
     {
       class: 'device-card',
       href: `#/device/${encodeURIComponent(id)}`,
-      'aria-label': `${name}: ${hasPower ? watts(point) : 'unknown'}`,
+      'aria-label': `${name}: ${hasPower ? watts(point) : 'not yet estimated'}`,
     },
     [
       el('div', { class: 'dc-head' }, [
@@ -467,7 +482,9 @@ async function renderDevice(root, signal) {
     // kept as a secondary hint and a concrete "What to do" line that names the
     // place to act.  The matrix cell is explained as one load × one reader.
     const cellDetail = cellFacts.cell_count
-      ? `A matrix cell is one pairing of one load with one reader; ${cellFacts.cell_count} such pairing${cellFacts.cell_count === 1 ? '' : 's'} observe this load and report ${label(cellFacts.identifiability || 'unknown')} / ${label(cellFacts.status || 'unknown')}, so ${String(reason).replace(/^not yet/, 'not yet')}.`
+      ? (cellFacts.identifiability === 'identifiable'
+        ? `A matrix cell is one pairing of one load with one reader; ${cellFacts.cell_count} such pairing${cellFacts.cell_count === 1 ? '' : 's'} cover this load with per-reader estimates, but they are cell evidence and no device-level estimate has been published yet.`
+        : `A matrix cell is one pairing of one load with one reader; ${cellFacts.cell_count} such pairing${cellFacts.cell_count === 1 ? '' : 's'} observe this load and report ${label(cellFacts.identifiability || 'unknown')} / ${label(cellFacts.status || 'unknown')}, so ${String(reason).replace(/^not yet/, 'not yet')}.`)
       : `${reason.charAt(0).toUpperCase()}${reason.slice(1)}. A matrix cell is one pairing of one load with one reader.`;
     const parts = [];
     if (entry && entry.operating_state) {
@@ -604,6 +621,7 @@ function deviceHero(device, result) {
           el('div', { class: 'stat-label' }, 'Estimated power'),
           el('div', { class: 'big' }, [
             hasPower ? num(result.power_w, Math.abs(Number(result.power_w)) >= 100 ? 0 : 1) : '—',
+            hasPower ? ' ' : null,
             el('span', { class: 'unit' }, hasPower ? 'W' : ''),
           ]),
           !hasPower
@@ -1585,6 +1603,7 @@ function v3DeviceModel(device, cells, records, models, endpoints) {
     device_id: deviceId,
     name: _str(d.name) || _str(v3 && (v3.display_name || v3.subject_id)) || deviceId,
     status,
+    has_estimate: hasEstimate,
     identifiability: ident,
     point_w: hasNumber ? point : null,
     bounds: { lower_w: _absent(low) ? null : low, upper_w: _absent(high) ? null : high },
@@ -1668,15 +1687,28 @@ function v3DeviceEstimateCard(model) {
   const m = model || {};
   const bounds = m.bounds || {};
   const nonIdentifiable = m.identifiability === 'non_identifiable';
+  // A load with no published device estimate carries only its matrix cells'
+  // per-reader facts.  When those cells say "identifiable / estimated / 0-0
+  // posterior", that is cell evidence, never a device-level grade or a
+  // device bound of 0.00 W - 0.00 W.  Say plainly that no estimate exists yet.
+  const cellOnly = m.has_estimate === false && m.identifiability === 'identifiable';
   return card('Estimate', [
     kv([
-      ['Status', badge(label(m.status || 'unknown'), m.provisional ? 'warn' : 'info')],
-      ['Identifiability', badge(label(m.identifiability || 'unknown'), 'warn')],
+      cellOnly
+        ? ['Status', badge('Not yet estimated', 'mute')]
+        : ['Status', badge(label(m.status || 'unknown'), m.provisional ? 'warn' : 'info')],
+      cellOnly
+        ? ['Identifiability', badge('Per-reader matrix cells only', 'mute')]
+        : ['Identifiability', badge(label(m.identifiability || 'unknown'), 'warn')],
       ['Point', _absent(m.point_w) ? '—' : watts(m.point_w)],
-      ['Bounds', boundsText(bounds)],
+      ['Bounds', cellOnly ? '—' : boundsText(bounds)],
       ['Group', m.group_id || '—'],
       ['Provisional', m.provisional ? badge('PROVISIONAL', 'warn') : badge('No', 'mute')],
     ]),
+    cellOnly
+      ? el('p', { class: 'stat-hint', style: 'margin-top:10px' },
+          'The matrix cells behind this load carry per-reader estimates only. No device-level estimate has been published yet, so there is no device status, identifiability grade or bounds to show.')
+      : null,
     el('p', { class: 'stat-hint', style: 'margin-top:10px' },
       'Identifiability means whether the engine can tell this load’s power apart from other loads on the same circuit. Bounds are the lowest and highest watts it can honestly give.'),
     nonIdentifiable
