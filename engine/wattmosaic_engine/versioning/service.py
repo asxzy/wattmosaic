@@ -31,7 +31,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
 from typing import Any, Protocol, runtime_checkable
@@ -298,8 +298,70 @@ def edge_evidence_payload(value: Any) -> dict[str, Any]:
     return {key: item for key, item in evidence.items() if key in _EVIDENCE_FIELDS}
 
 
+#: Smallest interval between ``valid_from`` and a derived closing bound.
+_CLOSING_INTERVAL = timedelta(microseconds=1)
+
+
+def _parse_edge_stamp(value: Any) -> datetime | None:
+    """Parse a stored edge timestamp (ISO string or datetime) as UTC-aware."""
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str) and value:
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    return parsed.astimezone(UTC) if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def edge_valid_until(row: Mapping[str, Any], evidence: Any = None) -> Any:
+    """The edge's stored ``valid_until``, tolerantly closed when a RETIRED row lacks it.
+
+    ``TopologyEdgeV3`` refuses a RETIRED edge without ``valid_until``.  An older
+    writer (the T5 ``_settle`` declared-pair/alias stage) moved rows to RETIRED
+    with only ``lifecycle`` updated, so seven live rows had ``valid_until IS
+    NULL`` and every read that rebuilt their contract answered HTTP 400.  The
+    write path and migration v035 close those rows; this read-side fallback
+    means a row that slipped through (or is read before its migration) still
+    loads.  The closing bound is derived only from the row's own record -- the
+    latest evidence timestamp strictly after ``valid_from``, else
+    ``valid_from + 1 us`` -- so RETIRED stays RETIRED and stays out of every
+    in-force edge set.  Non-RETIRED rows and already-closed rows are untouched.
+    """
+    until = row.get("valid_until")
+    if until is not None:
+        return until
+    lifecycle = row.get("lifecycle")
+    lifecycle = getattr(lifecycle, "value", lifecycle)
+    if str(lifecycle).lower() != "retired":
+        return None
+    start = _parse_edge_stamp(row.get("valid_from"))
+    if start is None:
+        return None
+    payload = evidence
+    if payload is None:
+        payload = row.get("evidence", row.get("evidence_json", {}))
+    if isinstance(payload, EdgeEvidence):
+        payload = payload.model_dump(mode="python")
+    elif isinstance(payload, str):
+        try:
+            payload = json.loads(payload or "{}")
+        except (TypeError, ValueError):
+            payload = {}
+    stamps: list[datetime] = []
+    if isinstance(payload, dict):
+        for key in ("last_support_at", "last_conflict_at"):
+            stamp = _parse_edge_stamp(payload.get(key))
+            if stamp is not None and stamp > start:
+                stamps.append(stamp)
+    return max(stamps) if stamps else start + _CLOSING_INTERVAL
+
+
 def _edge_contract(row: dict[str, Any]) -> TopologyEdgeV3:
     """Rebuild a :class:`TopologyEdgeV3` from an S14 repository row."""
+    evidence = edge_evidence_payload(row.get("evidence", row.get("evidence_json", {})))
     return TopologyEdgeV3(
         edge_id=str(row["edge_id"]),
         relation=row["relation"],
@@ -309,9 +371,9 @@ def _edge_contract(row: dict[str, Any]) -> TopologyEdgeV3:
         declared_by=row["declared_by"],
         beta=row.get("beta"),
         beta_basis=row.get("beta_basis"),
-        evidence=EdgeEvidence(**edge_evidence_payload(row.get("evidence", row.get("evidence_json", {})))),
+        evidence=EdgeEvidence(**evidence),
         valid_from=row["valid_from"],
-        valid_until=row.get("valid_until"),
+        valid_until=edge_valid_until(row, evidence),
         pinned=bool(row.get("pinned", False)),
     )
 

@@ -132,15 +132,27 @@ HISTORY_SLICE_THRESHOLD_HOURS = 24.0
 #: cannot pull in a row the previous slice already owns.
 HISTORY_BOUNDARY_NUDGE = timedelta(microseconds=1)
 
-#: Smallest per-slice timeout when a query is split.
+#: Smallest and largest timeout for one recorder slice.
 #:
-#: A sliced request is *smaller* than an unsliced one, so the caller's total
-#: budget divided by the slice count is the natural share.  The floor exists so
-#: a short window split into two slices does not get half of a budget that was
-#: already only sized for one request.  A measured 12 h slice took 2.2 s, so 15 s
-#: is nearly seven times the observed cost while keeping a 7-day query (14
-#: slices, 420 s budget) at 30 s per slice.
+#: Dividing the whole-window budget evenly across the slice count gave each
+#: 12 h slice of a 168 h query 420 / 14 = 30 s, and the live recorder crossed
+#: 30 s on a different slice every attempt (slices 2, 4, 6, 9 and 13) -- any one
+#: slow slice discarded the whole window.  A slice now gets up to
+#: :data:`HISTORY_SLICE_MAX_TIMEOUT_S` (60 s) while the caller's budget remains
+#: a wall-clock deadline for the entire call: a 168 h query is still capped at
+#: its 420 s total, and slices that finish fast leave more time for the rest.
+#: The floor only prevents a short timeout from becoming sub-second per slice.
 HISTORY_SLICE_MIN_TIMEOUT_S = 15.0
+HISTORY_SLICE_MAX_TIMEOUT_S = 60.0
+
+#: How many times one failed slice is retried before the call fails.
+#:
+#: Failures are transient: a recorder query crossing the slice timeout, or the
+#: socket being replaced mid-window.  One retry recovers that case without
+#: turning a persistently broken recorder into an unbounded loop; the retry
+#: counts against the same wall-clock deadline as the first attempt.
+HISTORY_SLICE_RETRIES = 1
+HISTORY_SLICE_RETRY_BACKOFF_S = 1.0
 #: Frames at least this large are JSON-decoded on a worker thread instead of the
 #: event loop (ADR-0033).  A 12 h recorder slice with attributes is ~20 MB and
 #: decoding it inline stalled the loop long enough for ``GET /health`` to miss
@@ -480,6 +492,9 @@ class HASource:
         #: facts and only this attribute distinguishes them.  Read it only after an
         #: empty result.
         self.last_history_error: str | None = None
+        #: Pause before retrying a failed history slice.  Overridable so the
+        #: retry path is testable without a real sleep.
+        self.history_retry_backoff_s = HISTORY_SLICE_RETRY_BACKOFF_S
         self._connect_factory = connect_factory
         self._backoff_base_s = backoff_base_s
         self._backoff_max_s = backoff_max_s
@@ -843,25 +858,38 @@ class HASource:
         phantom on/off event, and the correlation/group code counts transitions,
         so merging must not invent one at every seam.
 
+        Each slice gets up to :data:`HISTORY_SLICE_MAX_TIMEOUT_S` (60 s)
+        instead of an even share of the budget (30 s at 168 h), because live
+        failures crossed 30 s on different slices; the caller's ``timeout_s``
+        is a wall-clock deadline over the whole call, and a failed slice is
+        retried once (``HISTORY_SLICE_RETRIES``) within that same deadline.
+
         A failure in *any* slice fails the whole call (empty mapping plus
-        :attr:`last_history_error` naming the slice): returning the slices that
-        did succeed would silently truncate the window while looking complete.
+        :attr:`last_history_error` naming the slice, attempt count and elapsed
+        time): returning the slices that did succeed would silently truncate
+        the window while looking complete.
         """
+        # The error describes the *most recent* call only.  Clear it before the
+        # early returns too: a call made while disconnected (or with no entities)
+        # never reached the recorder, so it must not keep reporting an older
+        # slice failure as if it were this call's result (live dev.11).
+        self.last_history_error = None
         wanted = [str(entity_id) for entity_id in entity_ids if entity_id]
         if not wanted or not self.connected:
             return {}
-        self.last_history_error = None
         end_time = _as_aware(end) or utcnow()
         start_time = _as_aware(start) or end_time
         slices = history_window_slices(start_time, end_time)
         base_timeout = self.request_timeout_s if timeout_s is None else float(timeout_s)
-        # A slice is smaller than the whole query, so the caller's budget divided
-        # across the slices is the natural share.  The floor keeps a short window
-        # split into a handful of slices from getting less time than the single
-        # request it replaced would have had.
-        slice_timeout = base_timeout
-        if len(slices) > 1:
-            slice_timeout = max(HISTORY_SLICE_MIN_TIMEOUT_S, base_timeout / len(slices))
+        # Every slice may use up to the 60 s cap; the caller's window budget is
+        # enforced as a wall-clock deadline over all slices and retries, so a
+        # slow slice can take longer than an even split without ever exceeding
+        # the budget the discovery caller (and proxy) granted the window.
+        deadline = time.monotonic() + max(base_timeout, 0.0)
+        slice_target_timeout = min(
+            HISTORY_SLICE_MAX_TIMEOUT_S,
+            max(HISTORY_SLICE_MIN_TIMEOUT_S, base_timeout),
+        )
 
         parts: list[Any] = []
         for index, (slice_start, slice_end) in enumerate(slices, start=1):
@@ -882,36 +910,66 @@ class HASource:
             query_start = (
                 slice_start if index == 1 else slice_start - HISTORY_BOUNDARY_NUDGE
             )
-            try:
-                result = await self._request(
-                    "history/history_during_period",
-                    start_time=query_start.isoformat(),
-                    end_time=slice_end.isoformat(),
-                    entity_ids=wanted,
-                    include_start_time_state=index == 1,
-                    minimal_response=not include_attributes,
-                    no_attributes=not include_attributes,
-                    significant_changes_only=False,
-                    _timeout_s=slice_timeout,
-                )
-            except Exception as exc:  # noqa: BLE001 - recorder may not be enabled
+            slice_started = time.monotonic()
+            failure: BaseException | None = None
+            attempts = 0
+            result: Any = {}
+            for attempt in range(1, HISTORY_SLICE_RETRIES + 2):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    if failure is None:
+                        failure = TimeoutError(
+                            f"history window budget of {base_timeout:.1f} s exhausted"
+                        )
+                    break
+                attempts = attempt
+                try:
+                    result = await self._request(
+                        "history/history_during_period",
+                        start_time=query_start.isoformat(),
+                        end_time=slice_end.isoformat(),
+                        entity_ids=wanted,
+                        include_start_time_state=index == 1,
+                        minimal_response=not include_attributes,
+                        no_attributes=not include_attributes,
+                        significant_changes_only=False,
+                        _timeout_s=min(slice_target_timeout, remaining),
+                    )
+                    failure = None
+                    break
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - recorder may not be enabled
+                    failure = exc
+                    if attempt <= HISTORY_SLICE_RETRIES and self.history_retry_backoff_s > 0:
+                        delay = min(
+                            self.history_retry_backoff_s * attempt,
+                            max(0.0, deadline - time.monotonic()),
+                        )
+                        if delay > 0.0:
+                            await asyncio.sleep(delay)
+            if failure is not None:
                 # Recorded *and* swallowed: the empty mapping below is the
                 # caller's contract (failure is never evidence), but the reason is
                 # kept so a caller can tell a timeout from a genuinely empty
                 # recorder instead of reporting "no recorded history" for a query
-                # that never finished.  Naming the slice is deliberate: "slice 3
-                # of 7 failed" is a fact a user can act on, while a bare timeout
-                # says nothing about how much of the window was answered.  An
-                # unsliced window says "the whole window" instead of "slice 1 of
+                # that never finished.  Naming the slice, attempt count and
+                # elapsed time is deliberate: "slice 3 of 7 failed after 2
+                # attempts in 120.4 s" is a fact a user can act on, while a bare
+                # timeout says nothing about how much of the window was answered.
+                # An unsliced window says "the whole window" instead of "slice 1 of
                 # 1", because that is the request the user's window actually made.
                 where = (
                     "the whole window"
                     if len(slices) == 1
                     else f"slice {index} of {len(slices)}"
                 )
+                elapsed = time.monotonic() - slice_started
                 self.last_history_error = (
                     f"{where} [{slice_start.isoformat()}, {slice_end.isoformat()}) "
-                    f"failed: {type(exc).__name__}: {exc}"
+                    f"failed after {attempts} attempt"
+                    f"{'s' if attempts != 1 else ''} in {elapsed:.2f} s: "
+                    f"{type(failure).__name__}: {failure}"
                 )
                 log.debug("history query failed: %s", self.last_history_error)
                 # Partial slices are *not* a partial answer: drop everything so

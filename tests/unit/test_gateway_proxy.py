@@ -15,7 +15,7 @@ The engine was healthy in every one of those cases.  ``addon/gateway.py`` used
 finished.  So the proxy killed a valid request and reported "engine is not
 reachable", which was false.
 
-The engine grants 168 h a 420 s history budget (``max(60, 2.5 * hours)``,
+The engine grants 168 h an 840 s history budget (``max(60, 5.0 * hours)``,
 ``engine/wattmosaic_engine/main.py``) and the API accepts up to 2160 h (90 days),
 so the proxy's bound is derived from that budget rather than picked as a round
 number.  These tests pin:
@@ -200,7 +200,7 @@ async def _with_upstream(gateway, upstream: _Upstream, fn) -> Any:
 def test_analysis_budget_covers_every_allowed_lookback(monkeypatch: pytest.MonkeyPatch) -> None:
     """The proxy bound must be derived from the engine's own budget and exceed it.
 
-    ``HISTORY_TIMEOUT_PER_HOUR_S = 2.5`` gives 168 h a 420 s history budget; the
+    ``HISTORY_TIMEOUT_PER_HOUR_S = 5.0`` gives 168 h an 840 s history budget; the
     gateway must not cut that off at 30 s, and must hold for the largest window
     the API accepts (2160 h = 90 days) plus the fitting that follows the query.
     """
@@ -215,10 +215,10 @@ def test_analysis_budget_covers_every_allowed_lookback(monkeypatch: pytest.Monke
     assert gateway.MAX_LOOKBACK_HOURS == 2160.0
 
     budget_168h = max(HISTORY_TIMEOUT_BASE_S, HISTORY_TIMEOUT_PER_HOUR_S * 168)
-    assert budget_168h == 420.0
-    # 15.7x the engine's 168 h budget, and 220x the 30 s that failed live.
-    assert gateway.ANALYSIS_TIMEOUT.sock_read == 6600.0
-    assert gateway.ANALYSIS_TIMEOUT.sock_read > budget_168h * 15
+    assert budget_168h == 840.0
+    # 14.3x the engine's 168 h budget, and 400x the 30 s that failed live.
+    assert gateway.ANALYSIS_TIMEOUT.sock_read == 12000.0
+    assert gateway.ANALYSIS_TIMEOUT.sock_read > budget_168h * 14
     assert gateway.ANALYSIS_TIMEOUT.sock_read > OLD_SOCK_READ_S
 
     for hours in (24, 48, 72, 168, 720, 2160):

@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from ..api.facade import InvalidRequest, maybe_await
-from ..api.timeouts import HISTORY_TIMEOUT_BASE_S, HISTORY_TIMEOUT_PER_HOUR_S
+from ..api.timeouts import history_timeout_s
 from ..disaggregation.auto_placement import (
     PlacementPlan,
     confidence_vector_for_match,
@@ -355,7 +355,7 @@ class DiscoveryApiMixin:
             start=start,
             end=end,
             include_attributes=False,
-            timeout_s=max(HISTORY_TIMEOUT_BASE_S, HISTORY_TIMEOUT_PER_HOUR_S * lookback_hours),
+            timeout_s=history_timeout_s(lookback_hours),
         )
         if not payload:
             detail = getattr(self.hasource, "last_history_error", None)
@@ -724,13 +724,13 @@ class DiscoveryApiMixin:
         # websocket frame cap -- the connection was dropped, not answered.  The
         # slicing is a property of the source (it knows the cap); discovery only
         # says how much time the window is worth.
-        history_timeout_s = max(HISTORY_TIMEOUT_BASE_S, HISTORY_TIMEOUT_PER_HOUR_S * lookback_hours)
+        history_budget_s = history_timeout_s(lookback_hours)
         payload = await self.hasource.history(
             wanted,
             start=start,
             end=end,
             include_attributes=True,
-            timeout_s=history_timeout_s,
+            timeout_s=history_budget_s,
         )
         if not payload:
             if getattr(self.hasource, "last_history_error", None):

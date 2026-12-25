@@ -102,6 +102,33 @@ and a lifecycle change never refreshed the cells.
   with no measured reader delta publishes no fabricated device, group, unknown
   or residual value (HB §18).
 
+## Unreleased — long recorder history queries survive one slow slice
+
+A 168 h placement-discovery query returned `{"skipped": {"reason": "history query
+did not complete", "detail": "slice 2 of 14 … failed: TimeoutError"}}` on live
+dev.11, with failures at slices 2, 4, 6, 9 and 13 of 14 across attempts. The
+history budget `max(60, 2.5 s/h)` was split evenly across the 12 h slices, so
+every slice of a 72 h or 168 h query got 30 s (`420 / 14`); one slow slice
+discarded the whole window, and no slice was retried.
+
+- **Each history slice now gets up to 60 s** (`HISTORY_SLICE_MAX_TIMEOUT_S`),
+  and the caller's `timeout_s` is enforced as a wall-clock deadline over the
+  whole history call, not spread evenly up front. The per-hour history budget
+  rises from 2.5 s to 5.0 s (`HISTORY_TIMEOUT_PER_HOUR_S`), so 168 h gets
+  840 s = 14 slices × 60 s; the gateway and HA client mirror the same number
+  (gateway socket-read budget 12000 s for the 2160 h maximum).
+- **A failed slice is retried once** after a short backoff
+  (`HISTORY_SLICE_RETRIES = 1`, `HISTORY_SLICE_RETRY_BACKOFF_S = 1.0`), within
+  the same deadline. A partial window is still never returned: any slice that
+  fails twice returns `{}` and names the slice, attempt count and elapsed time
+  in `last_history_error`.
+- **Stale diagnostics are cleared on every history call** (`403cf0d`): a later
+  call made while disconnected or with no entity ids no longer reports the
+  previous call's slice error.
+- **Retired topology edges are closed at settle and backfilled** (`d6c5232`,
+  migration v035): `valid_until` is set when an edge becomes `RETIRED`, and
+  existing databases have NULL `valid_until` on retired edges backfilled.
+
 ## Unreleased — derived-table retention no longer blocks `/health` or the HA heartbeat
 
 Every 60 s the background derived-table retention job could hold the SQLite

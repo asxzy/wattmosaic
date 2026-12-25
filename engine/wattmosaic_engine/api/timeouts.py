@@ -15,9 +15,11 @@ creating a cycle (``main.py`` imports ``APIServer`` from ``server.py``).  They
 live here instead, so there is exactly one source of truth and no duplication.
 
 The history constants are measured, not chosen: on the reference install the
-whole-house query took 7 s at 24 h and 17 s at 72 h, so ``per_hour=2.5`` gives
-168 h a 420 s budget (25x the measured 17 s) while the 60 s floor keeps a short
-window from ever waiting longer than a stalled connection would.
+whole-house query took 7 s at 24 h and 17 s at 72 h.  The slicing change (item
+37) gives each 12 h slice up to 60 s, so 168 h has 14 slices and needs up to
+840 s worst case; ``per_hour=5.0`` gives 168 h exactly that budget (and 24 h a
+120 s floor budget), while the 60 s floor still keeps a short window from ever
+waiting longer than a stalled connection would.
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ MAX_LOOKBACK_HOURS = 2160.0
 #: recorded history", which blamed the recorder for a query that had not
 #: finished.
 HISTORY_TIMEOUT_BASE_S = 60.0
-HISTORY_TIMEOUT_PER_HOUR_S = 2.5
+HISTORY_TIMEOUT_PER_HOUR_S = 5.0
 
 #: Silent time the engine needs *after* the history query: correlation, fitting
 #: and placement selection all run before the response is written.  At 24 h the
@@ -55,7 +57,7 @@ def discovery_request_timeout_s(lookback_hours: float = MAX_LOOKBACK_HOURS) -> f
     This is *not* the API's default request timeout: it applies only to
     ``POST /api/v1/discover/placements``.  Deriving it from the history budget
     plus the fitting allowance means a 2160 h query gets
-    ``2160 * 2.5 + 1200 = 6600 s`` -- the same number the gateway uses for its
+    ``2160 * 5.0 + 1200 = 12000 s`` -- the same number the gateway uses for its
     socket-read budget -- and every shorter window gets strictly more than the
     history query alone needs.
     """
