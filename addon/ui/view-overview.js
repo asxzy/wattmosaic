@@ -9,7 +9,7 @@ import { slots } from './slots.js';
 import { SOURCE_SWATCH, ago, badge, card, duration, el, emptyState, get, kv, label, notice, num, percent, render, setConnection, setFooter, sourceTone, statCard, state, statusBadge, tierBadge, titleCase, toneFor, watts } from './core.js';
 import { cellView } from './matrix-model.js';
 import { buildLabelMaps, deviceEntries, deviceEstimate, displayLabel, labelCounts } from './labels.js';
-import { absentReason, renderStatusBanner, statusBanner } from './reasons.js';
+import { absentReason, haConnected, renderStatusBanner, statusBanner } from './reasons.js';
 
 /* ====================================================================== *
  *  U2 — v3 overview model (pure, node-testable).
@@ -514,6 +514,10 @@ function displayReader(id, maps) {
 // can read 98% while Accounted for reads 0%: the snapshot score is reader
 // freshness/reading quality, not the share of power explained.
 function overviewFirstRunState(health, status, recon, snapshot) {
+  // Home Assistant disconnected: the banner already says so and nothing can be
+  // ingested.  "Nothing to do — results appear as readers report" is false
+  // while disconnected, so the first-run notice stays silent (dev.15).
+  if (haConnected(health, status, null) === false) return null;
   const snap = snapshot || {};
   const r = _reconciliation(recon, snap);
   const topo = (health && health.details && health.details.topology) || {};

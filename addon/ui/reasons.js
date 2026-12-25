@@ -94,10 +94,22 @@ function _qualityScore(status, quality) {
 }
 
 // Statistics the banner may quote for the healthy message.  All are optional;
-// an absent value is skipped rather than rendered as a zero.
-function _estimateCounts(snapshot) {
+// an absent value is skipped rather than rendered as a zero.  The denominator
+// is the topology's device count when the engine publishes one (dev.15: 38
+// devices, while the snapshot carries an estimate row for only a few), so the
+// banner never says "0 of 2 loads" beside "1 of 38 devices measured".  When
+// the topology block has no device count the snapshot length is the fallback.
+function _estimateCounts(snapshot, health = null) {
   const snap = _obj(snapshot);
-  if (!snap || !Array.isArray(snap.device_estimates)) return { loads: null, estimated: null };
+  const topo = _topology(health);
+  const topoDevices = topo && topo.devices !== undefined && topo.devices !== null
+    && _isNum(Number(topo.devices)) && Number(topo.devices) > 0
+    ? Number(topo.devices)
+    : null;
+  const noun = topoDevices !== null ? 'devices' : 'loads';
+  if (!snap || !Array.isArray(snap.device_estimates)) {
+    return { loads: topoDevices, estimated: topoDevices !== null ? 0 : null, noun };
+  }
   const estimates = snap.device_estimates;
   const estimated = estimates.filter((d) => {
     const e = _obj(d);
@@ -107,7 +119,7 @@ function _estimateCounts(snapshot) {
     if (e.point_w === null || e.point_w === undefined || e.point_w === '') return false;
     return _isNum(Number(e.point_w));
   }).length;
-  return { loads: estimates.length, estimated };
+  return { loads: topoDevices !== null ? topoDevices : estimates.length, estimated, noun };
 }
 
 function _lastUpdate(snapshot, health, status) {
@@ -219,10 +231,10 @@ function statusBanner(health, status, snapshot, quality, diagnostics) {
     // First-run banner in plain words.  The Home Assistant disconnection case
     // already returned above, so the engine is connected (or silent) here; the
     // counts come from the snapshot when one exists, never invented.
-    const firstCounts = _estimateCounts(snapshot);
+    const firstCounts = _estimateCounts(snapshot, h);
     const loads = firstCounts.loads;
     const detail = loads !== null && loads > 0
-      ? `No readings yet — 0 of ${loads} loads estimated.`
+      ? `No readings yet — 0 of ${loads} ${firstCounts.noun} estimated.`
       : 'No readings yet. Loads appear here once readers report a sample.';
     return {
       tone: 'info',
@@ -255,10 +267,10 @@ function statusBanner(health, status, snapshot, quality, diagnostics) {
   }
 
   // 6. Healthy with estimates.
-  const counts = _estimateCounts(snapshot);
+  const counts = _estimateCounts(snapshot, h);
   const lastUpdate = _lastUpdate(snapshot, h, st);
   if (counts.loads !== null && counts.loads > 0 && (counts.estimated || 0) > 0) {
-    const summary = `${counts.estimated} of ${counts.loads} loads estimated`;
+    const summary = `${counts.estimated} of ${counts.loads} ${counts.noun} estimated`;
     return {
       tone: 'ok',
       headline: 'Running.',
@@ -270,7 +282,7 @@ function statusBanner(health, status, snapshot, quality, diagnostics) {
     return {
       tone: 'info',
       headline: 'Running.',
-      detail: `0 of ${counts.loads} loads estimated yet — learning is in progress.`,
+      detail: `0 of ${counts.loads} ${counts.noun} estimated yet — learning is in progress.`,
       links: _links('devices', 'quality', 'diagnostics'),
     };
   }

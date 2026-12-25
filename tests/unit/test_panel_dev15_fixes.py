@@ -124,3 +124,54 @@ def test_overview_legacy_unknown_residual_also_prints_one_unit() -> None:
     unknown = next(c for c in out["cards"] if c["label"] == "Unknown residual")
     assert unknown["units"] == ["W"], unknown
     assert unknown["value"] == "600", unknown
+
+
+# --------------------------------------------------------------------------- #
+# 2. Overview still-learning contradictions
+# --------------------------------------------------------------------------- #
+
+
+def test_overview_counts_use_one_topology_universe(dev15: dict) -> None:
+    """dev.15: banner said "0 of 2 loads", first-run notice "1 of 38 devices".
+
+    Both now count the topology's device universe (38), so the two notices
+    agree with each other and with the Topology summary.
+    """
+    _require_node()
+    program = (
+        "import { statusBanner } from './reasons.js';\n"
+        "import { overviewFirstRunState } from './view-overview.js';\n"
+        f"const health = {lit(dev15['health'])};\n"
+        f"const status = {lit(dev15['status'])};\n"
+        f"const snapshot = {lit(dev15['snapshot'])};\n"
+        "const banner = statusBanner(health, status, snapshot, null, null);\n"
+        "const first = overviewFirstRunState(health, status, snapshot.reconciliation, snapshot);\n"
+        "console.log(JSON.stringify({ banner, first: first ? first.textContent : null }));\n"
+    )
+    out = run_esm(program, shim=DOM_SHIM)
+    assert out["banner"]["detail"] == "No readings yet — 0 of 38 devices estimated.", out["banner"]
+    first = out["first"] or ""
+    assert "Still learning" in first, first
+    assert "1 of 38 devices measured yet" in first, first
+    assert "0 of 2 loads" not in out["banner"]["detail"], out["banner"]
+
+
+def test_overview_first_run_notice_is_suppressed_when_ha_is_down(dev15: dict) -> None:
+    """dev.15 HA-down: "Nothing to do — results appear here…" contradicted the banner."""
+    _require_node()
+    down = {**dev15["health"], "status": "degraded", "ha_connected": False,
+            "details": {**dev15["health"]["details"], "ha_state": "disconnected"}}
+    program = (
+        "import { statusBanner } from './reasons.js';\n"
+        "import { overviewFirstRunState } from './view-overview.js';\n"
+        f"const down = {lit(down)};\n"
+        f"const status = {lit(dev15['status'])};\n"
+        f"const snapshot = {lit(dev15['snapshot'])};\n"
+        "const banner = statusBanner(down, status, snapshot, null, null);\n"
+        "const first = overviewFirstRunState(down, status, snapshot.reconciliation, snapshot);\n"
+        "console.log(JSON.stringify({ banner, first: first ? first.textContent : null }));\n"
+    )
+    out = run_esm(program, shim=DOM_SHIM)
+    assert out["banner"]["tone"] == "warn", out["banner"]
+    assert "not connected" in out["banner"]["headline"], out["banner"]
+    assert out["first"] is None, out["first"]

@@ -506,7 +506,9 @@ def test_status_banner_does_not_blame_the_ha_connection_when_ha_is_connected(liv
     assert connected["tone"] == "info"
     assert connected["headline"] == "Still learning."
     assert "Check the Home Assistant connection" not in connected["detail"]
-    assert connected["detail"] == "No readings yet. Loads appear here once readers report a sample."
+    # The denominator is the topology device count (34), the same universe
+    # the Overview first-run notice uses, not the single snapshot estimate row.
+    assert connected["detail"] == "No readings yet — 0 of 34 devices estimated."
     assert len(connected["links"]) <= 3
     # Only an actually disconnected engine gets the connection remedy.
     assert "Check the Home Assistant connection" in out["offline"]["detail"]
