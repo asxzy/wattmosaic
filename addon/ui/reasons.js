@@ -114,7 +114,8 @@ function _estimateCounts(snapshot, health = null) {
   const estimated = estimates.filter((d) => {
     const e = _obj(d);
     if (!e) return false;
-    if (e.identifiability === 'non_identifiable' || e.identifiability === 'group_identifiable') return false;
+    if (e.identifiability === 'non_identifiable' || e.identifiability === 'group_identifiable'
+      || e.identifiability === 'insufficient_evidence') return false;
     if (String(e.status || '').toLowerCase() === 'unknown') return false;
     if (e.point_w === null || e.point_w === undefined || e.point_w === '') return false;
     return _isNum(Number(e.point_w));
@@ -233,9 +234,15 @@ function statusBanner(health, status, snapshot, quality, diagnostics) {
     // counts come from the snapshot when one exists, never invented.
     const firstCounts = _estimateCounts(snapshot, h);
     const loads = firstCounts.loads;
-    const detail = loads !== null && loads > 0
-      ? `No readings yet — 0 of ${loads} ${firstCounts.noun} estimated.`
-      : 'No readings yet. Loads appear here once readers report a sample.';
+    const estimated = firstCounts.estimated || 0;
+    let detail;
+    if (loads !== null && loads > 0 && estimated > 0) {
+      detail = `${estimated} of ${loads} ${firstCounts.noun} estimated so far; learning has not accepted a sample yet.`;
+    } else if (loads !== null && loads > 0) {
+      detail = `No readings yet — 0 of ${loads} ${firstCounts.noun} estimated.`;
+    } else {
+      detail = 'No readings yet. Loads appear here once readers report a sample.';
+    }
     return {
       tone: 'info',
       headline: 'Still learning.',
@@ -296,7 +303,7 @@ function statusBanner(health, status, snapshot, quality, diagnostics) {
  * the engine-unreachable ``.banner`` shell element, and renders links as
  * plain anchors — no inline handlers.
  */
-function renderStatusBanner(model) {
+function renderStatusBanner(model, extraDetail = null) {
   const m = _obj(model);
   if (!m || !m.tone || m.tone === 'quiet' || !m.headline) return null;
   const linkEls = (Array.isArray(m.links) ? m.links : [])
@@ -307,20 +314,24 @@ function renderStatusBanner(model) {
     })
     .filter(Boolean)
     .slice(0, 3);
+  const extra = typeof extraDetail === 'string' && extraDetail ? extraDetail : null;
   const body = [
     el('div', { class: 'status-banner-body' }, [
       el('strong', {}, String(m.headline)),
       m.detail ? el('p', {}, String(m.detail)) : null,
+      extra ? el('p', {}, extra) : null,
       linkEls.length
         ? el('div', { class: 'status-banner-links' }, linkEls)
         : null,
     ]),
   ];
-  return el('div', {
+  const node = el('div', {
     class: 'status-banner',
     role: 'status',
     dataset: { tone: m.tone },
   }, body);
+  if (extra) node.dataset.merged = 'true';
+  return node;
 }
 
 /**

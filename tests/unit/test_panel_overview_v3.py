@@ -240,10 +240,11 @@ def test_overview_matrix_payload_uses_fetched_matrix(live: dict[str, dict]) -> N
     assert result["physical_total"]["measured_w"] == pytest.approx(0.0)
     assert result["readers"] == 33
     assert "Matrix summary" in result["card"]
-    assert "From GET /api/v1/matrix" in result["card"]
+    assert "From the matrix summary, reconciled with the snapshot." in result["card"]
+    assert "From GET /api/v1/matrix" not in result["card"]
     assert re.search(r"2,?063", result["card"])
     # Without /matrix the summary must not pretend it came from /matrix.
-    assert "From GET /api/v1/matrix" not in result["fallback_card"]
+    assert "From the matrix summary" not in result["fallback_card"]
     assert "GET /api/v1/matrix was not available" in result["fallback_card"]
 
 

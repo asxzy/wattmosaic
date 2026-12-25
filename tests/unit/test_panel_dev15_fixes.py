@@ -149,7 +149,7 @@ def test_overview_counts_use_one_topology_universe(dev15: dict) -> None:
         "console.log(JSON.stringify({ banner, first: first ? first.textContent : null }));\n"
     )
     out = run_esm(program, shim=DOM_SHIM)
-    assert out["banner"]["detail"] == "No readings yet — 0 of 38 devices estimated.", out["banner"]
+    assert out["banner"]["detail"] == "1 of 38 devices estimated so far; learning has not accepted a sample yet.", out["banner"]
     first = out["first"] or ""
     assert "Still learning" in first, first
     assert "1 of 38 devices measured yet" in first, first
@@ -827,7 +827,8 @@ def test_diagnostics_engine_card_reads_live_health_when_ha_is_down(dev15: dict) 
     assert "dev.15" in engine or "0.3.0-dev.15" in engine, engine
     assert "dev.13" not in engine, engine
     assert "42 s" in engine or "42s" in engine or "0 min" in engine or "Uptime" in engine, engine
-    assert "Report OK" in engine and "Yes" in engine, engine
+    assert "Report generated" in engine and "Yes" in engine, engine
+    assert "Report OK" not in engine, engine
     # HA card is disconnected while the cached bundle claimed connected.
     ha = out["ha"]
     assert "Disconnected" in ha and "HA connectedConnected" not in ha.replace(" ", ""), ha

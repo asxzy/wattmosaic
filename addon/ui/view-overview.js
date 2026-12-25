@@ -252,7 +252,7 @@ function matrixSummaryCard(model, { fromMatrix = true, snapshot = null } = {}) {
   }
   const unknownText = unknown === null || unknown === undefined ? UNKNOWN_NOT_KNOWN : watts(unknown);
   const foot = fromMatrix
-    ? 'From GET /api/v1/matrix, reconciled with the snapshot. Columns are never summed across readers.'
+    ? 'From the matrix summary, reconciled with the snapshot. Columns are never summed across readers.'
     : 'Derived from the snapshot; GET /api/v1/matrix was not available. Columns are never summed across readers.';
   return card('Matrix summary', [
     kv([
@@ -431,11 +431,17 @@ async function renderOverview(root, signal) {
     );
   }
 
-  const banner = renderStatusBanner(statusBanner(health, status, snapshot, null, null));
-  if (banner) root.append(banner);
-
   const firstRun = overviewFirstRunState(health, status, recon, snapshot);
-  if (firstRun) root.append(firstRun);
+  // One status callout on the Overview (dev.17): the first-run "Still
+  // learning" explanation (counts, Accounted for, Snapshot quality) is
+  // appended inside the banner body instead of stacking a second notice.
+  const firstRunDetail = firstRun && firstRun.children && firstRun.children[1]
+    && firstRun.children[1].children && firstRun.children[1].children[1]
+    ? String(firstRun.children[1].children[1].textContent || '').replace(/^Still learning — /, '')
+    : null;
+  const banner = renderStatusBanner(statusBanner(health, status, snapshot, null, null), firstRunDetail);
+  if (banner) root.append(banner);
+  if (firstRun && (!banner || banner.dataset.merged !== 'true')) root.append(firstRun);
   root.append(overviewStats(health, status, recon, snapshot));
   root.append(overviewHero(recon, health, snapshot));
 
