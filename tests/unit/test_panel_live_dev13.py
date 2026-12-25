@@ -523,8 +523,8 @@ def test_topology13_hierarchy_subtitles_drop_raw_ids_and_edges_read_human(live13
     assert "Main feed → Sub panel" in edge["text"], edge["text"]
     for raw in ("ct_feed", "ct_sub"):
         assert raw not in edge["text"].split("Matrix columns")[0], edge["text"]
-    assert all(not any(raw in (l["title"] or "") for raw in ("ct_feed", "ct_sub")) for l in edge["links"]), edge["links"]
-    assert all(not any(raw in (l["text"] or "") for raw in ("ct_feed", "ct_sub")) for l in edge["links"]), edge["links"]
+    assert all(not any(raw in (lnk["title"] or "") for raw in ("ct_feed", "ct_sub")) for lnk in edge["links"]), edge["links"]
+    assert all(not any(raw in (lnk["text"] or "") for raw in ("ct_feed", "ct_sub")) for lnk in edge["links"]), edge["links"]
     assert edge["links"][0]["href"] == "#/matrix/readers/ct_sub"
 
 
@@ -620,11 +620,59 @@ def test_matrix_grid_card_humanises_without_endpoints(live13: dict) -> None:
         + "console.log(JSON.stringify({ headers: leaves.map((th) => [th.dataset.reader, label(th)]), rows: rows.map(rowLabel) }));\n"
     )
     out = run_esm(program, shim=EVENT_DOM_SHIM)
-    plug3 = [l for i, l in out["headers"] if i in (
+    plug3 = [lbl for i, lbl in out["headers"] if i in (
         "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf",
         "plug_8ccaa2b1f8ee3875fe3a48c3ff222030",
         "plug_f644debde0893800614ce25a2876a514",
     )]
     assert len(plug3) == 3 and len(set(plug3)) == 3, plug3
-    assert all(l.startswith("Plug (") and "…" in l for l in plug3), plug3
-    assert sum(1 for l in out["rows"] if l.startswith("Plug (")) == 3, out["rows"]
+    assert all(lbl.startswith("Plug (") and "…" in lbl for lbl in plug3), plug3
+    assert sum(1 for row_lbl in out["rows"] if row_lbl.startswith("Plug (")) == 3, out["rows"]
+
+
+# --------------------------------------------------------------------------- #
+# P1-7c — Quality: sensor_unavailable labelled, 41 issues in 3 types computed
+# from the payload, raw codes never in titles
+# --------------------------------------------------------------------------- #
+
+
+def test_quality13_groups_real_issue_types_and_hides_raw_codes_from_titles(live13: dict) -> None:
+    _require_node()
+    api = {
+        "/quality": live13["quality"],
+        "/matrix": live13["matrix"],
+        "/endpoints": live13["endpoints"],
+    }
+    program = (
+        _FETCH
+        + "import { renderQuality } from './view-quality.js';\n"
+        + f"globalThis.__api = {lit(api)};\n"
+        + "document.documentElement = document.createElement('div');\n"
+        + "const root = document.createElement('div');\n"
+        + "document.body.append(root);\n"
+        + "await renderQuality(root, new AbortController().signal);\n"
+        + "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        + "const nodes = walk(root);\n"
+        + "const hasClass = (n, cls) => String(n.className || '').split(/\\s+/).includes(cls);\n"
+        + "const issueRows = nodes.filter((n) => hasClass(n, 'issue'));\n"
+        + "const labels = nodes.filter((n) => hasClass(n, 'issue-label')).map((n) => ({ text: n.textContent, title: n.getAttribute && n.getAttribute('title') }));\n"
+        + "const qcIssues = nodes.filter((n) => hasClass(n, 'qc-issue')).map((n) => ({ text: n.textContent, title: n.getAttribute && n.getAttribute('title') }));\n"
+        + "const cardEl = nodes.find((n) => hasClass(n, 'card') && (walk(n).some((c) => c.tagName === 'h2' && c.textContent === 'Issues')));\n"
+        + "const foot = cardEl ? (walk(cardEl).find((c) => hasClass(c, 'card-foot')) || {}).textContent : null;\n"
+        + "const allTitles = nodes.map((n) => n.getAttribute && n.getAttribute('title')).filter(Boolean);\n"
+        + "console.log(JSON.stringify({ rows: issueRows.length, labels, qcIssues, foot, text: root.textContent, allTitles }));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    # 41 issues collapse into 3 groups, computed from the payload.
+    assert out["rows"] == 3, out["labels"]
+    texts = [lbl["text"] for lbl in out["labels"]]
+    assert any(t.startswith("Phase unknown") for t in texts), texts
+    assert any(t.startswith("No sample in the window") for t in texts), texts
+    assert any(t.startswith("Sensor unavailable") for t in texts), texts
+    assert "41 reported issues grouped into 3 types" in (out["foot"] or ""), out["foot"]
+    # Raw codes never live in a title attribute; they stay behind Show codes.
+    assert all((lbl["title"] or "") == "" for lbl in out["labels"]), out["labels"]
+    assert all((q["title"] or "") == "" for q in out["qcIssues"]), out["qcIssues"]
+    raw_codes = ("stale_sample", "missing_sample", "phase_unknown", "sensor_unavailable")
+    assert not any(any(code in t for code in raw_codes) for t in out["allTitles"]), out["allTitles"][:10]
+    assert "sensor_unavailable" not in out["text"]

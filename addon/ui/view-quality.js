@@ -14,7 +14,7 @@ import { buildLabelMaps, displayLabel } from './labels.js';
 // One raw issue string from /quality is shaped like
 //   "<channel>: <code> (<detail>)"
 // e.g. "plug_2b1a...: stale_sample (age=237.7s)".  Split it so the code can
-// stay available (title / Show codes) while the owner sees plain language.
+// stay available behind Show codes while the owner sees plain language.
 const _ISSUE_RE = /^\s*([^:\s]+):\s*([a-z0-9_]+)\s*(?:\(([^)]*)\))?\s*$/i;
 // Engine-wide issues carry no leading channel: "no_channels_available (39 requested)".
 const _ENGINE_ISSUE_RE = /^\s*([a-z0-9_]+)\s*(?:\(([^)]*)\))?\s*$/i;
@@ -48,6 +48,7 @@ function _issueLabel(parts) {
   }
   if (code === 'missing_sample') return 'No sample in the window';
   if (code === 'phase_unknown') return 'Phase unknown';
+  if (code === 'sensor_unavailable') return 'Sensor unavailable';
   if (code === 'no_channels_available') return 'No channels available';
   return titleCase(code.replace(/_/g, ' '));
 }
@@ -161,9 +162,9 @@ function _channelLookup(maps) {
   };
 }
 
-// One grouped issue row: humanised label, raw code in the title attribute, the
-// affected channels (humanised, bounded), and the representative raw string as
-// secondary <code> text when "Show codes" is on.
+// One grouped issue row: humanised label, the affected channels (humanised,
+// bounded), and the representative raw string as secondary <code> text when
+// "Show codes" is on.  Raw codes never appear in a title attribute.
 function _issueRow(group, showCodes, nameOf) {
   const channels = Array.isArray(group.channels) ? group.channels : [];
   const countText = group.count > 1
@@ -189,10 +190,10 @@ function _issueRow(group, showCodes, nameOf) {
   return el('div', { class: 'issue' }, [
     el('span', { class: 'sev', 'aria-hidden': 'true' }),
     el('div', { class: 'txt' }, [
-      el('span', { class: 'issue-label', title: group.raw }, labelText),
+      el('span', { class: 'issue-label' }, labelText),
       channelList,
       showCodes
-        ? el('code', { class: 'issue-code', title: group.raw }, group.raw)
+        ? el('code', { class: 'issue-code' }, group.raw)
         : null,
     ]),
   ]);
@@ -362,7 +363,7 @@ function qualityChannelRow(name, ch, maps = null) {
   const detail = issues.length
     ? el('div', { class: 'qc-detail' }, issues.map((text) => {
         const parts = issueParts(text);
-        return el('span', { class: 'qc-issue', title: parts.raw }, [
+        return el('span', { class: 'qc-issue' }, [
           parts.label,
           show ? el('code', { class: 'issue-code' }, parts.raw) : null,
         ]);
