@@ -241,8 +241,19 @@ class StepMatcher:
         previous = self.owner(evidence_id)
         return None if previous in (None, group_id) else previous
 
-    def is_ambiguous(self, evidence_id: str) -> bool:
-        return bool(self._ambiguous.get(self._canonical(evidence_id)))
+    def is_ambiguous(self, evidence_id: str, group_id: str | None = None) -> bool:
+        """Whether ``evidence_id`` was marked ambiguous (for ``group_id``).
+
+        Ambiguity is group-scoped: a group that contended for a step marks it
+        only for itself (and wildcard marks apply to every group).  With no
+        ``group_id`` the legacy question "did any group mark it?" is answered.
+        """
+        owners = self._ambiguous.get(self._canonical(evidence_id))
+        if not owners:
+            return False
+        if group_id is None:
+            return True
+        return "*" in owners or str(group_id) in owners
 
     def mark_ambiguous(
         self, evidence_ids: Iterable[str], group_id: str | None = None

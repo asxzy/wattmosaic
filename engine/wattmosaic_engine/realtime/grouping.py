@@ -46,10 +46,11 @@ tests supply the K08 fake, production supplies T1's ``TopologyGraph``.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import math
 from bisect import bisect_left, bisect_right, insort_right
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -723,11 +724,20 @@ class GroupingEngine:
         config: GroupConfig | None = None,
         put_group_revision: GroupPersistence | None = None,
         step_matcher: StepMatcher | None = None,
+        mapping: Any | None = None,
+        link_resolver: Any | None = None,
     ) -> None:
         self.versions = versions
         self.repository = repository
         self._put_group = put_group_revision or repository.put_group_revision
         self.topology = topology
+        #: Narrow relevance view for cadence-aware candidate matching.  When
+        #: ``mapping``/``link_resolver`` are supplied, a journal step is only a
+        #: candidate for a group whose HA changes resolve (entity link ->
+        #: mapping subject -> own reader + structural ancestors) to that
+        #: reader.  Without them the old all-readers behaviour stands.
+        self.mapping = mapping
+        self.link_resolver = link_resolver
         self.ring = ring
         self.persist_ha_event = persist_ha_event
         self.on_ready = on_ready
@@ -1430,6 +1440,89 @@ class GroupingEngine:
         onset = candidate.entry.aligned_onset()[0]
         return any(abs(onset - t) <= co for t in other.ha_times)
 
+    # -- relevance filter (Item 23) ---------------------------------------- #
+    @staticmethod
+    def _mapping_lifecycle(mapping: Any, subject: tuple[str, str]) -> str | None:
+        """The observable mapping edge lifecycle for ``subject`` (None if absent)."""
+        getter = getattr(mapping, "edge_lifecycle", None)
+        if callable(getter):
+            try:
+                value = getter(subject)
+            except Exception:  # noqa: BLE001 - a view read must not break intake
+                value = None
+            if value is not None:
+                return str(getattr(value, "value", value))
+        for edge in getattr(mapping, "edges", lambda: ())() or ():
+            if (
+                getattr(edge, "subject_kind", None) == subject[0]
+                and getattr(edge, "subject_id", None) == subject[1]
+            ):
+                return str(getattr(getattr(edge, "lifecycle", None), "value", getattr(edge, "lifecycle", None)))
+        return None
+
+    def _relevant_readers(self, entry: _Entry, at: datetime) -> set[str] | None:
+        """Readers relevant to ``entry``'s HA changes, or ``None`` to keep all.
+
+        A linked subject resolves through the mapping view to its most-specific
+        reader; that reader and its STRUCTURAL CONTAINS ancestors are the scope
+        a step may legitimately explain (the same reachability
+        :mod:`electrical.operator` uses).  Hidden (retired/rejected) mapping
+        edges are never an observable scope.  When no relevance view is wired,
+        or no HA change resolves to an active subject, ``None`` preserves the
+        old all-readers candidate set (an unlinked HA event still groups,
+        persists and evidences, DEC-17/ADR-0038/ADR-0047).
+        """
+        mapping = self.mapping
+        resolver = self.link_resolver
+        if mapping is None or resolver is None or not entry.ha_events:
+            return None
+        # A mapping version with no declared edges carries no scope information
+        # (fresh install / tests): keep the old all-readers candidate set.
+        edges_fn = getattr(mapping, "edges", None)
+        if callable(edges_fn):
+            try:
+                has_mapping_edges = bool(tuple(edges_fn()))
+            except Exception:  # noqa: BLE001 - a view read must not break intake
+                has_mapping_edges = False
+            if not has_mapping_edges:
+                return None
+        subjects: list[tuple[str, str]] = []
+        for event in entry.ha_events:
+            try:
+                links = resolver(event.entity_id, _aware(event.observed_at))
+            except Exception:  # noqa: BLE001 - a link read must not break intake
+                links = ()
+            for link in links or ():
+                if isinstance(link, Mapping):
+                    kind = str(link.get("target_kind") or link.get("kind") or "device")
+                    target = link.get("target_id") or link.get("id")
+                else:
+                    kind, target = str(link[0]), link[1] if len(link) > 1 else None
+                if target:
+                    subjects.append((kind, str(target)))
+        if not subjects:
+            # A mapping version with edges but an unlinked HA change has no
+            # readable scope: it still forms/persists its group, but must not
+            # claim or poison unrelated reader steps (Item 23).
+            return set()
+        readers: set[str] = set()
+        for subject in dict.fromkeys(subjects):
+            own = mapping.most_specific_reader(subject)
+            if own is None:
+                continue
+            lifecycle = self._mapping_lifecycle(mapping, subject)
+            if lifecycle in {"retired", "rejected"}:
+                continue
+            readers.add(str(own))
+            if self.topology is not None:
+                with contextlib.suppress(Exception):
+                    readers.update(
+                        str(a) for a in self.topology.ancestors(str(own), STRUCTURAL_LIFECYCLES)
+                    )
+        # A linked subject with no active mapping edge (absent or retired-only)
+        # has no readable scope: an empty set, never an invented one.
+        return readers
+
     def _attach_candidates(self, entry: _Entry, at: datetime) -> None:
         """Attach every journal step whose cadence-aware window reaches ``at``.
 
@@ -1437,47 +1530,49 @@ class GroupingEngine:
         for one reader, or a step already consumed by another group, is
         **ambiguous**: every candidate stays visible as a sub-event, the reader
         contributes one ``None``/``missing`` delta, and no group attributes the
-        watts (HB §18; never the nearest pick).
+        watts (HB §18; never the nearest pick).  Only readers relevant to this
+        group's HA changes are considered when a relevance view is wired.
         """
         matcher = self.step_matcher
         if matcher is None:
             return
-        found = matcher.candidates_by_reader(at)
+        relevant = self._relevant_readers(entry, at)
+        found = matcher.candidates_by_reader(at, relevant)
         if not found:
             return
+        group_id = entry.group.group_id
         for reader, candidates in found.items():
             pending = [c for c in candidates if not self._entry_has_journal_step(entry, c.entry)]
             if not pending:
                 continue
-            if self.step_matcher is not None:
-                co = timedelta(seconds=self.config.step_coincidence_s)
-                # A step already owned by a resolved group (its HA change
-                # coincides with the step) or by a reader-only group belongs
-                # there; a sequential change must not contend for it.
-                pending = [
-                    c for c in pending if not self._claimed_by_coincident_group(c, at)
-                ]
-                if not pending:
-                    continue
-                near = [c for c in pending if abs(c.entry.aligned_onset()[0] - at) <= co]
-                if near:
-                    pending = near
+            co = timedelta(seconds=self.config.step_coincidence_s)
+            # A step already owned by a resolved group (its HA change
+            # coincides with the step) or by a reader-only group belongs
+            # there; a sequential change must not contend for it.
+            pending = [c for c in pending if not self._claimed_by_coincident_group(c, at)]
+            if not pending:
+                continue
+            near = [c for c in pending if abs(c.entry.aligned_onset()[0] - at) <= co]
+            if near:
+                pending = near
             evidence_ids = [c.entry.evidence_id for c in pending if c.entry.evidence_id]
             conflicts: list[_Entry] = []
             contended = False
             for candidate in pending:
                 if candidate.entry.evidence_id is None:
                     continue
-                other_id = matcher.conflicting_owner(
-                    candidate.entry.evidence_id, entry.group.group_id
-                )
-                if other_id is None or other_id == entry.group.group_id:
+                other_id = matcher.conflicting_owner(candidate.entry.evidence_id, group_id)
+                if other_id is None or other_id == group_id:
                     continue
                 contended = True
                 other = self._entries.get(other_id)
                 if other is not None and other is not entry and self._joinable(other):
                     conflicts.append(other)
-            poisoned = any(matcher.is_ambiguous(c.entry.evidence_id or "") for c in pending)
+            # Ambiguity is group-scoped (Item 23): only a mark for *this* group
+            # (or a wildcard mark) poisons it.
+            poisoned = any(
+                matcher.is_ambiguous(c.entry.evidence_id or "", group_id) for c in pending
+            )
             if contended or poisoned or len(pending) > 1:
                 # Keep every candidate visible as a sub-event (the widened
                 # envelope) before publishing the ambiguity, so the persisted
@@ -1487,9 +1582,21 @@ class GroupingEngine:
                         self._append_sub(entry, sub_event_for(candidate.entry))
                 self._mark_reader_ambiguous(entry, reader, evidence_ids)
                 for other in conflicts:
-                    if not self._joinable(other):
+                    if other is entry or not self._joinable(other):
                         continue  # a closed group's revision is immutable
-                    self._mark_reader_ambiguous(other, reader, evidence_ids)
+                    # Genuine contention for the same step with its evidence
+                    # actually present: both groups become ambiguous (never
+                    # first-come).  Relevance already kept unrelated readers
+                    # out of ``pending``, so this cannot wipe an unrelated
+                    # group's delta (Item 23).
+                    other_ids = [
+                        c.entry.evidence_id
+                        for c in pending
+                        if c.entry.evidence_id
+                    ]
+                    if not other_ids:
+                        continue
+                    self._mark_reader_ambiguous(other, reader, other_ids)
                 continue
             self._attach_journal_step(entry, pending[0].entry)
 
@@ -1517,16 +1624,31 @@ class GroupingEngine:
         if target is None:
             # Beyond the fixed tolerance: a reader step that was delivered
             # first opened a reader-only group, and this change is inside that
-            # reader's cadence-aware window.  Two such groups are ambiguous.
+            # reader's cadence-aware window.  Distinct readers' separate steps
+            # are not contention for one step (Item 23): only when the
+            # candidates share a reader (or the same evidence) is the
+            # assignment ambiguous; otherwise prefer the relevant, closest one.
             candidates = self._reader_only_targets(_aware(event.observed_at))
             if len(candidates) > 1:
+                journal_ids: dict[str, set[str]] = {}
                 for entry in candidates:
-                    self._mark_reader_ambiguous(
-                        entry,
-                        entry.steps[0].reader_id if entry.steps else "",
-                        [s.journal_evidence_id or s.evidence_id for s in entry.steps],
-                    )
-                target = candidates[0]
+                    for s in entry.steps:
+                        if s.journal_evidence_id:
+                            journal_ids.setdefault(s.journal_evidence_id, set()).add(
+                                entry.group.group_id
+                            )
+                shared_evidence = any(len(owners) > 1 for owners in journal_ids.values())
+                shared_reader = len(
+                    {entry.steps[0].reader_id for entry in candidates if entry.steps}
+                ) < len(candidates)
+                if shared_evidence or shared_reader:
+                    for entry in candidates:
+                        self._mark_reader_ambiguous(
+                            entry,
+                            entry.steps[0].reader_id if entry.steps else "",
+                            [s.journal_evidence_id or s.evidence_id for s in entry.steps],
+                        )
+                target = self._pick_reader_only_target(candidates, event, _aware(event.observed_at))
                 reason = CADENCE_LAG_REASON
             elif candidates:
                 target = candidates[0]
@@ -1623,6 +1745,89 @@ class GroupingEngine:
             if near:
                 targets = near
         return targets
+
+    def _pick_reader_only_target(
+        self, candidates: list[_Entry], event: HAEvent, at: datetime
+    ) -> _Entry:
+        """Choose among distinct readers' reader-only groups for one HA change.
+
+        Preference: a candidate whose reader is relevant to the HA change (the
+        same mapping/topology relevance used for steps), then the closest
+        aligned step onset; deterministic tie-break by group id.  Never picks
+        the nearest when two candidates are genuinely the same reader's step
+        (the caller marks those ambiguous first).
+        """
+        relevant = self._relevant_readers_for_ha(event, at)
+        matcher = self.step_matcher
+        co = timedelta(seconds=self.config.step_coincidence_s)
+        if relevant is None:
+            return candidates[0]
+        scored: list[tuple[int, float, str, _Entry]] = []
+        for entry in candidates:
+            reader = entry.steps[0].reader_id if entry.steps else ""
+            distance = co.total_seconds()
+            if matcher is not None and entry.steps:
+                known = entry.steps[0]
+                journal = matcher.journal.find_entry(
+                    event=known.event,
+                    evidence_id=known.journal_evidence_id or known.evidence_id,
+                )
+                onset = (
+                    journal.aligned_onset()[0]
+                    if journal is not None
+                    else _aware(known.event.onset_lo)
+                )
+                distance = abs((onset - at).total_seconds())
+            scored.append(
+                (0 if reader in relevant else 1, distance, entry.group.group_id, entry)
+            )
+        scored.sort(key=lambda item: (item[0], item[1], item[2]))
+        return scored[0][3]
+
+    def _relevant_readers_for_ha(self, event: HAEvent, at: datetime) -> set[str] | None:
+        """Relevance of one HA event, without requiring a live group entry."""
+        mapping = self.mapping
+        resolver = self.link_resolver
+        if mapping is None or resolver is None:
+            return None
+        edges_fn = getattr(mapping, "edges", None)
+        if callable(edges_fn):
+            try:
+                if not tuple(edges_fn()):
+                    return None
+            except Exception:  # noqa: BLE001
+                return None
+        try:
+            links = resolver(event.entity_id, _aware(event.observed_at))
+        except Exception:  # noqa: BLE001
+            return set()
+        subjects: list[tuple[str, str]] = []
+        for link in links or ():
+            if isinstance(link, Mapping):
+                kind = str(link.get("target_kind") or link.get("kind") or "device")
+                target = link.get("target_id") or link.get("id")
+            else:
+                kind, target = str(link[0]), link[1] if len(link) > 1 else None
+            if target:
+                subjects.append((kind, str(target)))
+        if not subjects:
+            return set()
+        readers: set[str] = set()
+        for subject in dict.fromkeys(subjects):
+            own = mapping.most_specific_reader(subject)
+            if own is None or self._mapping_lifecycle(mapping, subject) in {
+                "retired",
+                "rejected",
+            }:
+                continue
+            readers.add(str(own))
+            if self.topology is not None:
+                with contextlib.suppress(Exception):
+                    readers.update(
+                        str(a)
+                        for a in self.topology.ancestors(str(own), STRUCTURAL_LIFECYCLES)
+                    )
+        return readers
 
     def _reader_only_targets(self, at: datetime) -> list[_Entry]:
         """Open reader-only groups whose step is inside the window around ``at``.
@@ -2083,6 +2288,8 @@ class GroupingEngine:
         topology: TopologyView | None,
         *,
         now: datetime,
+        mapping: Any | None = None,
+        link_resolver: Any | None = None,
     ) -> list[EventGroup]:
         """Adopt a newly promoted triple; close every group formed under another.
 
@@ -2102,6 +2309,10 @@ class GroupingEngine:
         now = _aware(now)
         self.versions = versions
         self.topology = topology
+        if mapping is not None:
+            self.mapping = mapping
+        if link_resolver is not None:
+            self.link_resolver = link_resolver
         closed: list[EventGroup] = []
         for entry in self._entries.values():
             if not self._joinable(entry) or entry.group.versions == versions:
