@@ -293,24 +293,32 @@ function matrixReaderDrill(payload, readerId) {
       el('span', { class: 'matrix-drill-raw' }, info.raw),
     ]);
   };
+  // One selected reader: the heading already names it once (human label +
+  // raw secondary), so its single totals row carries only the numbers.
   const rows = readers.map((reader) => {
     const t = totals[reader] || {};
-    return el('tr', {}, [
-      el('th', {}, readerCell(reader)),
+    const tds = [
       el('td', { class: 'num' }, watts(t.measured_w)),
       el('td', { class: 'num' }, watts(t.known_contrib_w)),
       el('td', { class: 'num' }, watts(t.residual_w)),
       el('td', { class: 'num' }, watts(t.unknown_w)),
-    ]);
+    ];
+    return el('tr', {}, one ? tds : [el('th', {}, readerCell(reader)), ...tds]);
   });
+  const headCells = one
+    ? [
+        el('th', { class: 'num' }, 'Measured'), el('th', { class: 'num' }, 'Known'),
+        el('th', { class: 'num' }, 'Residual'), el('th', { class: 'num' }, 'Unknown'),
+      ]
+    : [
+        el('th', {}, 'Reader'), el('th', { class: 'num' }, 'Measured'),
+        el('th', { class: 'num' }, 'Known'), el('th', { class: 'num' }, 'Residual'),
+        el('th', { class: 'num' }, 'Unknown'),
+      ];
   const table = readers.length
     ? el('div', { class: 'table-wrap' }, [
         el('table', { class: 'data' }, [
-          el('thead', {}, el('tr', {}, [
-            el('th', {}, 'Reader'), el('th', { class: 'num' }, 'Measured'),
-            el('th', { class: 'num' }, 'Known'), el('th', { class: 'num' }, 'Residual'),
-            el('th', { class: 'num' }, 'Unknown'),
-          ])),
+          el('thead', {}, el('tr', {}, headCells)),
           el('tbody', {}, rows),
         ]),
       ])
@@ -318,7 +326,7 @@ function matrixReaderDrill(payload, readerId) {
   const selected = one ? _oneLabel('reader', readerId, maps) : null;
   const body = el('div', {}, [
     one
-      ? el('div', { class: 'stat-label matrix-drill-title' }, [
+      ? el('div', { class: 'matrix-drill-title' }, [
           el('span', { class: 'matrix-drill-title-main' }, `Reader · ${selected.label}`),
           selected.isRaw ? null
             : el('span', { class: 'matrix-drill-title-raw' }, selected.raw),
@@ -377,7 +385,7 @@ function matrixRowDrill(payload, rowId) {
     const id = String(rowId);
     const rcells = byRow.get(id) || [];
     const label = rowName(id);
-    body.append(el('div', { class: 'stat-label matrix-drill-title' }, [
+    body.append(el('div', { class: 'matrix-drill-title' }, [
       el('span', { class: 'matrix-drill-title-main' }, label),
       label !== id ? el('span', { class: 'matrix-drill-title-raw' }, id) : null,
     ]));
@@ -391,7 +399,7 @@ function matrixRowDrill(payload, rowId) {
     [...byRow.entries()].sort((a, b) => a[0].localeCompare(b[0])).forEach(([rid, rcells]) => {
       const readers = rcells.map((c) => `${readerText(c.reader_id).label}: ${cellView(c).text}`).join(', ');
       body.append(el('div', { class: 'matrix-row-drill-item' }, [
-        el('div', { class: 'stat-label matrix-drill-title' }, [
+        el('div', { class: 'matrix-drill-title' }, [
           el('span', { class: 'matrix-drill-title-main' }, rowName(rid)),
           rowName(rid) !== rid ? el('span', { class: 'matrix-drill-title-raw' }, rid) : null,
         ]),

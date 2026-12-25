@@ -260,6 +260,14 @@ const modules = JSON.parse(Buffer.from(modulesB64, 'base64').toString('utf8'));
     const close = host.locator('.card button', { hasText: /^Close$/ });
     const closeCount = await close.count();
     const text = await host.innerText().catch(() => '');
+    const title = host.locator('.matrix-drill-title').first();
+    const titleTransform = await title.count()
+      ? await title.evaluate((el) => getComputedStyle(el).textTransform)
+      : null;
+    const drillTh = host.locator('table.data th').first();
+    const drillThTransform = await drillTh.count()
+      ? await drillTh.evaluate((el) => getComputedStyle(el).textTransform)
+      : null;
     return {
       present: true,
       hidden: await host.getAttribute('hidden') !== null,
@@ -267,6 +275,8 @@ const modules = JSON.parse(Buffer.from(modulesB64, 'base64').toString('utf8'));
       cardCount,
       closeCount,
       text,
+      titleTransform,
+      drillThTransform,
     };
   };
   const closeDrill = async () => {
@@ -339,12 +349,21 @@ def test_matrix_drill_mounts_for_cell_reader_row_and_toolbar() -> None:
     assert "Mapping status" in cell["text"] and "confidence" in cell["text"].lower(), cell
     assert result["cellClosed"]["hidden"] is True
 
+    # Cell drill title: human label in its own case (never forced uppercase),
+    # raw ids only as a quiet secondary line.
+    assert cell["titleTransform"] == "none", cell
+
     # Reader drill from the leaf header.
     reader = result["reader"]
     assert reader["present"] and not reader["hidden"] and reader["visible"], reader
     assert reader["closeCount"] == 1, reader
     assert "Reader drill-down" in reader["text"], reader
     assert result["readerId"] and result["readerId"].lower() in reader["text"].lower(), reader
+    # The selected reader is named once (heading); the totals table does not
+    # repeat the same label + raw id in a row.
+    assert reader["text"].lower().count(result["readerId"].lower()) == 1, reader
+    assert reader["titleTransform"] == "none", reader
+    assert reader["drillThTransform"] == "none", reader
     assert result["readerClosed"]["hidden"] is True
 
     # Row drill from the row identity cell.
@@ -352,6 +371,9 @@ def test_matrix_drill_mounts_for_cell_reader_row_and_toolbar() -> None:
     assert row["present"] and not row["hidden"] and row["visible"], row
     assert row["closeCount"] == 1, row
     assert "Row drill-down" in row["text"] and result["rowId"].lower() in row["text"].lower(), row
+    assert row["text"].lower().count(result["rowId"].lower()) == 1, row
+    assert row["titleTransform"] == "none", row
+    assert "(" + result["rowId"].lower() + ")" not in row["text"].lower(), row
     assert result["rowClosed"]["hidden"] is True
 
     # Toolbar buttons open the full lists and Close hides the host again.
@@ -962,6 +984,16 @@ const { html, api, modules } = bundle;
     const leaves = [...document.querySelectorAll('table.matrix-grid thead th')]
       .filter((th) => th.dataset && th.dataset.kind === 'reader');
     const cellSkews = [...document.querySelectorAll('.matrix-cell-skew')];
+    const bodyRows = [...document.querySelectorAll('table.matrix-grid tbody tr')]
+      .filter((tr) => !tr.hidden);
+    const rowHeights = bodyRows.slice(0, 20).map((tr) => Math.round(tr.getBoundingClientRect().height));
+    const nowHead = document.querySelector('table.matrix-grid thead th.matrix-grid-now-head');
+    const nowCell = document.querySelector('table.matrix-grid tbody td.matrix-grid-now');
+    const rawVisible = raw ? Boolean(raw.checkVisibility ? raw.checkVisibility() : raw.getClientRects().length) : null;
+    const skewBadge = skew ? skew.querySelector('.badge') : null;
+    const skewDetails = skew ? skew.querySelector('details') : null;
+    const lede = document.querySelector('#view .page-head .lede');
+    const foot = document.querySelector('#view .card-foot');
     return {
       wrap: wrap ? {
         clientW: wrap.clientWidth, scrollW: wrap.scrollWidth,
@@ -983,10 +1015,24 @@ const { html, api, modules } = bundle;
       })(),
       l1Label: label ? label.textContent : null,
       l1Raw: raw ? raw.textContent : null,
+      l1RawDisplay: raw ? getComputedStyle(raw).display : null,
+      l1RawVisible: rawVisible,
+      labelWhiteSpace: label ? getComputedStyle(label).whiteSpace : null,
+      labelOverflow: label ? getComputedStyle(label).textOverflow : null,
       l1Transform: l1Style ? l1Style.textTransform : null,
       identSticky: identStyle ? identStyle.position : null,
       identLeft: identStyle ? identStyle.left : null,
+      identWidth: ident ? Math.round(ident.getBoundingClientRect().width) : null,
+      nowVisible: Boolean(nowHead && nowHead.checkVisibility({ visibilityProperty: true }))
+        || Boolean(nowCell && nowCell.checkVisibility({ visibilityProperty: true })),
+      nowWidth: nowCell ? Math.round(nowCell.getBoundingClientRect().width) : null,
+      rowHeights,
       skewText: skew ? skew.textContent : null,
+      skewVisibleText: skew ? skew.innerText : null,
+      skewBadgeText: skewBadge ? skewBadge.innerText : null,
+      skewDetailsOpen: skewDetails ? skewDetails.open === true : null,
+      ledeText: lede ? lede.textContent : null,
+      footText: foot ? foot.textContent : null,
       cellSkews: cellSkews.length,
       docOverflow: document.documentElement.scrollWidth > window.innerWidth,
       height: document.documentElement.scrollHeight,
@@ -1045,15 +1091,24 @@ const { html, api, modules } = bundle;
     const btn = document.querySelector('.matrix-cell-btn');
     if (btn) btn.click();
   });
-  await page.waitForTimeout(150);
+  await page.waitForTimeout(300);
   const drill = await page.evaluate(() => {
     const host = document.getElementById('matrix-drill-host');
     const main = host.querySelector('.matrix-drill-title-main');
     const raw = host.querySelector('.matrix-drill-title-raw');
+    const title = host.querySelector('.matrix-drill-title');
+    const topbar = document.querySelector('.topbar').getBoundingClientRect();
+    const mainRect = main ? main.getBoundingClientRect() : null;
+    const drillTh = host.querySelector('table.data th');
     return {
       title: main ? main.textContent : null,
       raw: raw ? raw.textContent : null,
       text: host.innerText.slice(0, 1600),
+      titleTop: mainRect ? Math.round(mainRect.top) : null,
+      topbarBottom: Math.round(topbar.bottom),
+      viewportH: window.innerHeight,
+      titleTransform: title ? getComputedStyle(title).textTransform : null,
+      drillThTransform: drillTh ? getComputedStyle(drillTh).textTransform : null,
     };
   });
   console.log('__RESULT__' + JSON.stringify({ layout, afterScroll, drill, pageErrors }));
@@ -1149,6 +1204,32 @@ def test_matrix_grid_is_bounded_pinned_humanised_and_explains_skew() -> None:
         assert layout["cellSkews"] == 21, (width, layout["cellSkews"])
         # The page is no longer the 17k-wide horizontal overflow.
         assert layout["height"] < 4000, (width, layout["height"])
+        # P11: "Raw IDs: off" means raw ids are not rendered visibly under
+        # every reader header; the span stays in the DOM for AT-12/auditing.
+        assert layout["l1Raw"] == "refoss_main_panel_l1", (width, layout)
+        assert layout["l1RawVisible"] is False, (width, layout)
+        assert layout["l1RawDisplay"] == "none", (width, layout)
+        # The header label stays on one readable line and is clipped with an
+        # ellipsis rather than wrapping five lines tall.
+        assert layout["labelWhiteSpace"] == "nowrap", (width, layout)
+        assert layout["labelOverflow"] == "ellipsis", (width, layout)
+        # Desktop rows are compact (48-64 px), not the 198-255 px text walls.
+        if width >= 1000:
+            assert layout["rowHeights"], layout
+            assert max(layout["rowHeights"]) <= 72, (width, layout["rowHeights"])
+            assert min(layout["rowHeights"]) >= 44, (width, layout["rowHeights"])
+        # Skew is a short visible summary; the version-id dump is closed.
+        assert layout["skewVisibleText"] and "23 of 23 cells from older versions" in layout["skewVisibleText"], (
+            width, layout["skewVisibleText"])
+        assert "topo-173" not in layout["skewVisibleText"], (width, layout["skewVisibleText"])
+        assert layout["skewDetailsOpen"] is False, (width, layout)
+        assert "topo-225" in layout["skewText"] and "map-31" in layout["skewText"]
+        assert "topo-173" in layout["skewText"] and "map-29" in layout["skewText"]
+        # The lede/foot only promise clicks that actually exist: a cell, a
+        # reader column header, or a row name — never arbitrary parent headers.
+        assert "column header" in (layout["ledeText"] or "").lower(), (width, layout["ledeText"])
+        assert "row name" in (layout["ledeText"] or "").lower(), (width, layout["ledeText"])
+        assert "column header" in (layout["footText"] or "").lower(), (width, layout["footText"])
         # Cell drill: human title + raw secondary, readable bounds, skew note.
         drill = result["drill"]
         assert "Cell · " in (drill["title"] or ""), (width, drill["title"])
@@ -1156,6 +1237,11 @@ def test_matrix_grid_is_bounded_pinned_humanised_and_explains_skew() -> None:
         assert "upper bound unknown" in drill["text"], (width, drill["text"][:400])
         assert "0.00 W – —" not in drill["text"], (width, drill["text"][:400])
         assert "older versions" in drill["text"], (width, drill["text"][:600])
+        # The drill opens BELOW the sticky topbar, never behind it.
+        assert drill["titleTop"] is not None and drill["titleTop"] >= drill["topbarBottom"], (
+            width, drill)
+        assert drill["titleTop"] < drill["viewportH"], (width, drill)
+        assert drill["titleTransform"] == "none", (width, drill)
 
 
 def test_matrix_mobile_shows_first_reader_column_and_now_header_never_intercepts() -> None:
@@ -1187,6 +1273,14 @@ def test_matrix_mobile_shows_first_reader_column_and_now_header_never_intercepts
         assert layout["identSticky"] == "sticky", (width, layout)
         assert layout["firstReaderVisible"] is not None and layout["firstReaderVisible"] >= 100, (
             width, layout["firstReaderVisible"], layout)
+        if width <= 480:
+            # At 390 the pinned row name shrinks to ~96 px and the phone drops
+            # the "Now" column entirely so the first reader column is readable.
+            assert layout["identWidth"] <= 100, (width, layout["identWidth"])
+            assert layout["nowVisible"] is False, (width, layout)
+            assert layout["nowWidth"] == 0, (width, layout["nowWidth"])
+            # The first reader column is readable in full beside the pinned name.
+            assert layout["firstReaderVisible"] >= 112, (width, layout["firstReaderVisible"])
         # The Now column is not a sticky overlay: the probe on the first visible
         # reader header hits a reader header, never the Now header/cell.
         probe = result["afterScroll"]["probe"]
@@ -1196,6 +1290,119 @@ def test_matrix_mobile_shows_first_reader_column_and_now_header_never_intercepts
     # At 390 the grid is narrower than the desktop 6,065 px layout.
     mobile = _run_matrix_layout(api, width=390)
     assert mobile["layout"]["tableW"] < 5500, mobile["layout"]["tableW"]
+
+
+_RAW_TOGGLE_SCRIPT = r"""
+const { chromium } = require('playwright');
+const fs = require('fs');
+const [exe, payloadPath, ingress, width, height] = process.argv.slice(1);
+const bundle = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
+const { html, api, modules } = bundle;
+(async () => {
+  const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: Number(width), height: Number(height) } });
+  const pageErrors = [];
+  page.on('pageerror', e => pageErrors.push(e.message));
+  await page.route('**/api/v1/**', route => {
+    const pathname = new URL(route.request().url()).pathname;
+    const key = pathname.slice(pathname.lastIndexOf('/api/v1') + '/api/v1'.length);
+    if (!(key in api) || api[key] === null) {
+      return route.fulfill({ status: 404, contentType: 'application/json',
+        body: JSON.stringify({ error: 'not_found', detail: 'Not Found', retryable: false }) });
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(api[key]) });
+  });
+  for (const [name, source] of Object.entries(modules)) {
+    await page.route('http://panel.test' + ingress + 'ui/' + name, route =>
+      route.fulfill({ status: 200, contentType: 'text/javascript', body: source }));
+  }
+  await page.route('http://panel.test' + ingress, route =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: html }));
+  await page.goto('http://panel.test' + ingress + '#/matrix', { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(900);
+  const rawState = async () => page.evaluate(() => {
+    const raw = [...document.querySelectorAll('table.matrix-grid thead th[data-kind="reader"] .matrix-hdr-raw')];
+    const btns = [...document.querySelectorAll('#view .head-actions button')].map((b) => ({
+      text: b.textContent, disabled: b.disabled, pressed: b.getAttribute('aria-pressed'),
+    }));
+    return {
+      rawCount: raw.length,
+      rawVisible: raw.filter((n) => n.checkVisibility()).length,
+      btnTexts: btns.map((b) => b.text),
+      rawButtonDisabled: (btns.find((b) => /Raw IDs/.test(b.text)) || {}).disabled,
+    };
+  });
+  const initial = await rawState();
+  await page.evaluate(() => window.WattMosaicUI.matrixDebug.enable(true));
+  await page.waitForTimeout(500);
+  const debugOnly = await rawState();
+  await page.evaluate(() => window.WattMosaicUI.matrixDebug.rawIds(true));
+  await page.waitForTimeout(500);
+  const on = await rawState();
+  await page.evaluate(() => window.WattMosaicUI.matrixDebug.rawIds(false));
+  await page.waitForTimeout(500);
+  const off = await rawState();
+  console.log('__RESULT__' + JSON.stringify({ initial, debugOnly, on, off, pageErrors }));
+  await browser.close();
+})().catch(e => { console.error('SCRIPT_FAIL', e); process.exit(2); });
+"""
+
+
+def test_matrix_raw_ids_are_hidden_by_default_and_shown_only_when_enabled() -> None:
+    """P11: "Raw IDs: off" must not print raw ids under every reader header."""
+    if _PW is None:
+        pytest.skip("Playwright / Chromium not available; browser e2e is optional")
+    live = _live_1224()
+    api = {
+        "/health": live["health"],
+        "/status": live["status"],
+        "/snapshot": live["snapshot"],
+        "/devices": live["devices"],
+        "/matrix": live["matrix"],
+        "/endpoints": live["endpoints"],
+        "/residuals": live["residuals"],
+        "/diagnostics": live["diagnostics"],
+        "/quality": live["quality"],
+    }
+    import tempfile
+    node, playwright_dir, exe = _PW
+    index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+    css = (UI_DIR / "app.css").read_text(encoding="utf-8")
+    matrix_css = (UI_DIR / "matrix.css").read_text(encoding="utf-8")
+    ingress = "/api/hassio_ingress/fake-token/"
+    html = (
+        index_html.replace('<link rel="stylesheet" href="ui/app.css">', f"<style>{css}</style>")
+        .replace('<link rel="stylesheet" href="ui/matrix.css">', f"<style>{matrix_css}</style>")
+        .replace('<script type="module" src="ui/main.js"></script>',
+                 f'<script type="module" src="{ingress}ui/main.js"></script>')
+    )
+    modules = {p.name: p.read_text(encoding="utf-8") for p in UI_DIR.glob("*.js")}
+    with tempfile.TemporaryDirectory(prefix="wm-raw-") as tmp:
+        payload_path = Path(tmp) / "bundle.json"
+        payload_path.write_text(
+            json.dumps({"html": html, "api": api, "modules": modules}),
+            encoding="utf-8",
+        )
+        completed = subprocess.run(
+            [node, "-e", _RAW_TOGGLE_SCRIPT, exe, str(payload_path), ingress, "1440", "900"],
+            capture_output=True, text=True,
+            env={"NODE_PATH": playwright_dir, "PATH": "/usr/bin:/bin:/usr/local/bin"},
+            timeout=60,
+        )
+    assert completed.returncode == 0, f"browser script failed: {completed.stderr}"
+    result = json.loads(completed.stdout.split("__RESULT__", 1)[1].strip().splitlines()[0])
+    assert not result["pageErrors"], result["pageErrors"]
+    # Default: Raw IDs off and disabled until Diagnostic is on; none visible.
+    assert result["initial"]["rawCount"] == 41, result["initial"]
+    assert result["initial"]["rawVisible"] == 0, result["initial"]
+    assert result["initial"]["rawButtonDisabled"] is True, result["initial"]
+    # Diagnostic on alone still leaves raw ids off.
+    assert result["debugOnly"]["rawVisible"] == 0, result["debugOnly"]
+    assert result["debugOnly"]["rawButtonDisabled"] is False, result["debugOnly"]
+    # Raw IDs on: every leaf's raw id is visible again.
+    assert result["on"]["rawVisible"] == 41, result["on"]
+    # Toggling back off hides them again.
+    assert result["off"]["rawVisible"] == 0, result["off"]
 
 
 _G_TOPO_SCRIPT = r"""
