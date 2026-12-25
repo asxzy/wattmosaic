@@ -1183,3 +1183,28 @@ pre.code {
   body { background: #fff; color: #000; }
   .card { box-shadow: none; border-color: #ccc; break-inside: avoid; }
 }
+
+/* --- 11. Help view and plain next-step copy (P1-8) ----------------------- */
+
+.next-step {
+  margin-top: 6px; color: var(--text-dim); font-size: 12.5px;
+  line-height: 1.45;
+}
+.next-step-panel {
+  margin: 0 0 16px; padding: 12px 14px;
+  border: 1px solid var(--line); border-left: 3px solid var(--accent);
+  border-radius: var(--r-sm, 8px); background: var(--bg-elev);
+}
+.next-step-panel .next-step { margin-top: 0; color: var(--text); font-size: 13.5px; }
+.next-step-panel .stat-hint { margin-top: 4px; }
+.issue-next { display: block; }
+.help-link { color: var(--accent); font-weight: 550; }
+.help-glossary { margin: 0; }
+.help-term { margin: 0 0 14px; }
+.help-term:last-child { margin-bottom: 0; }
+.help-term dt { font-weight: 600; font-size: 14px; color: var(--text); }
+.help-term dd { margin: 2px 0 0; }
+.help-term dd p { margin: 0; }
+.help-tech { margin-top: 3px !important; }
+.help-steps { margin: 0; padding-left: 18px; display: grid; gap: 10px; font-size: 13.5px; }
+.help-steps li span { color: var(--text-dim); }

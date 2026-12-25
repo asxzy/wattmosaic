@@ -771,7 +771,7 @@ function parseHash() {
   const queryPart = q >= 0 ? raw.slice(q + 1) : '';
   const [section, arg, arg2, arg3] = pathPart.split('/');
   if (section === 'device' && arg) return { view: 'device', deviceId: decodeURIComponent(arg) };
-  const known = ['overview', 'devices', 'topology', 'quality', 'diagnostics', 'matrix', 'debug'];
+  const known = ['overview', 'devices', 'topology', 'quality', 'diagnostics', 'matrix', 'debug', 'help'];
   if (!known.includes(section)) return { view: 'overview', deviceId: null };
   const route = { view: section, deviceId: null };
   // P1-10: deep links into Matrix keep their query and drill sub-route:
@@ -961,6 +961,9 @@ async function render() {
           break;
         case 'debug':
           await slots.renderDebug(root, signal);
+          break;
+        case 'help':
+          await slots.renderHelp(root, signal);
           break;
         default:
           await slots.renderOverview(root, signal);

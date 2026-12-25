@@ -364,10 +364,66 @@ function absentReason(kind, context) {
   return ABSENT_FALLBACK;
 }
 
+// P1-8: a plain "what to do" next step for an unknown / unavailable value,
+// derived from the engine facts.  Each branch names one concrete place in the
+// panel where the owner can act; a silent payload never invents a cause and
+// points at Help instead.  The technical term stays visible elsewhere on the
+// device/Quality card as a secondary hint.
+function absentNextStep(context) {
+  const ctx = _obj(context) || {};
+  const ident = String(ctx.identifiability || '').toLowerCase();
+  const mapping = String(ctx.mapping_status || '').toLowerCase();
+  const status = String(ctx.cell_status || '').toLowerCase();
+  const hasCells = ctx.cell_count !== undefined && ctx.cell_count !== null
+    ? Number(ctx.cell_count) > 0 : null;
+  const stale = ctx.stale === true || ctx.stale === 'true' || Boolean(ctx.stale_reason) || Boolean(ctx.stale_sample);
+  if (ident === 'non_identifiable' || ident === 'group_identifiable' || ctx.group_id) {
+    return {
+      text: 'What to do: confirm placements in Devices so the engine knows which load sits on which circuit.',
+      href: '#/devices',
+      linkText: 'Devices',
+    };
+  }
+  if (ident === 'insufficient_evidence' || String(ctx.reason || '') === 'insufficient_evidence' || String(ctx.unavailable_reason || '') === 'insufficient_evidence') {
+    return {
+      text: 'What to do: wait for learning — more readings let the engine tell this load apart.',
+      href: '#/quality',
+      linkText: 'Check Data quality',
+    };
+  }
+  if (stale) {
+    return {
+      text: 'What to do: check readers in Topology — a stale reader cannot feed an estimate.',
+      href: '#/topology',
+      linkText: 'Topology',
+    };
+  }
+  if (mapping === 'conflicted' || status === 'conflicted') {
+    return {
+      text: 'What to do: confirm placements in Devices — the mapping is conflicted between readers.',
+      href: '#/devices',
+      linkText: 'Devices',
+    };
+  }
+  if (hasCells === false) {
+    return {
+      text: 'What to do: confirm placements in Devices — a load with no mapping cell has no matched reader yet.',
+      href: '#/devices',
+      linkText: 'Devices',
+    };
+  }
+  return {
+    text: 'What to do: open Help for the plain-language guide to this value.',
+    href: '#/help',
+    linkText: 'Help',
+  };
+}
+
 export {
   statusBanner,
   renderStatusBanner,
   haConnected,
   absentReason,
+  absentNextStep,
   ABSENT_FALLBACK,
 };

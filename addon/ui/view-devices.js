@@ -5,7 +5,7 @@
    under /api/hassio_ingress/<token>/.  No build step, no network beyond origin.
    ========================================================================== */
 
-import { absentReason, renderStatusBanner, statusBanner } from './reasons.js';
+import { absentNextStep, absentReason, renderStatusBanner, statusBanner } from './reasons.js';
 import { TIER_ORDER, ago, badge, card, clear, clock, copyWithFallback, describeError, duration, el, emptyState, fetchDevice, get, kWh, kv, label, notify, num, percent, post, sourceTone, statCard, state, statusBadge, tierBadge, tierInfo, titleCase, toneFor, watts } from './core.js';
 import { buildLabelMaps, deviceCellFacts, deviceCellsFor, deviceEntries, deviceEstimate, deviceLabelMap, displayLabel, labelCounts, readerLabelMap } from './labels.js';
 
@@ -280,6 +280,17 @@ function deviceCard(device) {
   else if (d.cell_count === 0 || d.cell_count === undefined) footText.push('Not placed on a circuit yet');
   else if (d.cell_count > 0) footText.push(`${d.cell_count} matrix cell${d.cell_count === 1 ? '' : 's'}`);
   if (d.updated_at) footText.push(ago(d.updated_at));
+  // P1-8: an unknown / unavailable load spells out the plain next step, while
+  // the engine's own reason stays visible above as a secondary hint.
+  const nextStep = !hasPower
+    ? absentNextStep({
+        identifiability: d.identifiability,
+        group_id: d.group_id,
+        cell_count: d.cell_count,
+        mapping_status: d.mapping_status,
+        unavailable_reason: d.unavailable_reason,
+      })
+    : null;
 
   return el(
     'a',
@@ -301,6 +312,9 @@ function deviceCard(device) {
         facts.length ? el('div', { class: 'dc-facts' }, facts) : null,
         reason
           ? el('div', { class: 'dc-reason absent-reason stat-hint' }, reason)
+          : null,
+        nextStep
+          ? el('div', { class: 'next-step stat-hint' }, nextStep.text)
           : null,
         d.operating_stage
           ? el('div', { class: 'stat-hint' }, `Stage: ${titleCase(d.operating_stage)}`)
@@ -449,12 +463,12 @@ async function renderDevice(root, signal) {
       cell_status: cellFacts.status,
       mapping_status: cellFacts.mapping_status,
     });
-    // The row's entry state (when the engine published one) and the matrix
-    // cells that observe this load explain the absence with the engine's own
-    // facts.  Without cells the reason itself is the sentence.
+    // P1-8: the absence is explained in plain words, with the technical term
+    // kept as a secondary hint and a concrete "What to do" line that names the
+    // place to act.  The matrix cell is explained as one load × one reader.
     const cellDetail = cellFacts.cell_count
-      ? `${cellFacts.cell_count} matrix cell${cellFacts.cell_count === 1 ? '' : 's'} observe this load: ${cellFacts.cell_count === 1 ? 'it reports' : 'they report'} ${label(cellFacts.identifiability || 'unknown')} / ${label(cellFacts.status || 'unknown')} — ${reason}.`
-      : `${reason.charAt(0).toUpperCase()}${reason.slice(1)}.`;
+      ? `A matrix cell is one pairing of one load with one reader; ${cellFacts.cell_count} such pairing${cellFacts.cell_count === 1 ? '' : 's'} observe this load and report ${label(cellFacts.identifiability || 'unknown')} / ${label(cellFacts.status || 'unknown')}, so ${String(reason).replace(/^not yet/, 'not yet')}.`
+      : `${reason.charAt(0).toUpperCase()}${reason.slice(1)}. A matrix cell is one pairing of one load with one reader.`;
     const parts = [];
     if (entry && entry.operating_state) {
       parts.push(`Entry state: ${titleCase(String(entry.operating_state))}.`);
@@ -462,12 +476,28 @@ async function renderDevice(root, signal) {
       parts.push('Entry state: unknown.');
     }
     parts.push(cellDetail);
+    const step = absentNextStep({
+      identifiability: cellFacts.identifiability || model.identifiability,
+      group_id: cellFacts.group_id || model.group_id,
+      cell_count: cellFacts.cell_count,
+      cell_status: cellFacts.status,
+      mapping_status: cellFacts.mapping_status,
+      unavailable_reason: model.unavailable_reason,
+    });
     root.append(
       emptyState(
         'No estimate yet for this device',
         `The load is in the active topology, but the engine has not published a power estimate for it yet. ${parts.join(' ')} It appears here once inference produces one.`
       )
     );
+    root.append(el('div', { class: 'next-step-panel' }, [
+      el('p', { class: 'next-step' }, step.text),
+      el('p', { class: 'stat-hint' }, [
+        'Plain-language guide to ',
+        el('a', { class: 'help-link', href: '#/help' }, 'Help'),
+        ' — identifiability means whether this load’s power can be told apart from other loads on the same circuit; bounds are the lowest and highest watts the engine can honestly give.',
+      ]),
+    ]));
     const cardMaps = { devices: maps.devices, readers: maps.readers };
     mainColNoEstimate(root, device, model, cardMaps);
     return;
@@ -475,6 +505,28 @@ async function renderDevice(root, signal) {
 
   const mainCol = el('div', { style: 'display:flex;flex-direction:column;gap:16px' });
   const sideCol = el('div', { class: 'detail-side' });
+
+  // P1-8: an unknown / unavailable estimate names the plain next step right
+  // under its explanation, with a Help link for the terms.
+  const hasResultPower = result && result.power_w !== null && result.power_w !== undefined
+    && Number.isFinite(Number(result.power_w)) && result.power_w_is_placeholder !== true;
+  if (!hasResultPower) {
+    const step = absentNextStep({
+      identifiability: model.identifiability || (result && result.identifiability),
+      group_id: model.group_id || (result && result.group_id),
+      cell_count: model.observed_by ? model.observed_by.length : cellFacts.cell_count,
+      mapping_status: cellFacts.mapping_status,
+      unavailable_reason: result && result.unavailable_reason,
+    });
+    root.append(el('div', { class: 'next-step-panel' }, [
+      el('p', { class: 'next-step' }, step.text),
+      el('p', { class: 'stat-hint' }, [
+        'Plain-language guide to ',
+        el('a', { class: 'help-link', href: '#/help' }, 'Help'),
+        ' — identifiability means whether this load’s power can be told apart from other loads on the same circuit; bounds are the lowest and highest watts the engine can honestly give.',
+      ]),
+    ]));
+  }
 
   mainCol.append(deviceHero(device, result));
   mainCol.append(deviceHistoryCard(device));
@@ -1608,11 +1660,13 @@ function observedByReadersCard(model, maps = null) {
 }
 
 // The v3 estimate card: status, identifiability, bounds, group, provisional.
+// P1-8: the heading leads in plain language; "v3" stays a secondary hint and
+// each technical term is explained beside its value.
 function v3DeviceEstimateCard(model) {
   const m = model || {};
   const bounds = m.bounds || {};
   const nonIdentifiable = m.identifiability === 'non_identifiable';
-  return card('Estimate (v3)', [
+  return card('Estimate', [
     kv([
       ['Status', badge(label(m.status || 'unknown'), m.provisional ? 'warn' : 'info')],
       ['Identifiability', badge(label(m.identifiability || 'unknown'), 'warn')],
@@ -1621,6 +1675,8 @@ function v3DeviceEstimateCard(model) {
       ['Group', m.group_id || '—'],
       ['Provisional', m.provisional ? badge('PROVISIONAL', 'warn') : badge('No', 'mute')],
     ]),
+    el('p', { class: 'stat-hint', style: 'margin-top:10px' },
+      'Identifiability means whether the engine can tell this load’s power apart from other loads on the same circuit. Bounds are the lowest and highest watts it can honestly give.'),
     nonIdentifiable
       ? el('p', { class: 'stat-hint', style: 'margin-top:10px' },
           'This load is not identifiable on its own. Only the group sum has an honest value; no per-device watt is published.')
@@ -1629,7 +1685,7 @@ function v3DeviceEstimateCard(model) {
       ? el('p', { class: 'stat-hint absent-reason' },
           absentReason('card', { identifiability: m.identifiability, group_id: m.group_id }))
       : null,
-  ], { foot: 'Status, identifiability and bounds are published by the engine, not inferred by this panel.' });
+  ], { foot: 'Estimate format v3. Status, identifiability and bounds are published by the engine, not inferred by this panel.' });
 }
 
 // Mapping/model history from /devices/{id}/records and /matrix/rows/{id}, plus

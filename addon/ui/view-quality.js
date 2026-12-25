@@ -177,6 +177,28 @@ function _channelLookup(maps) {
   };
 }
 
+// P1-8: a plain next step beside each issue type, saying who or what can
+// resolve it.  Unknown codes fall back to the generic Help hint.
+function _issueNextStep(code) {
+  const c = String(code || '').toLowerCase();
+  if (c === 'phase_unknown') {
+    return 'What to do: ask your electrician which electrical leg (phase) this circuit is on, then update Topology.';
+  }
+  if (c === 'missing_sample') {
+    return 'What to do: check readers in Topology — no sample arrived from this reader in the window.';
+  }
+  if (c === 'sensor_unavailable') {
+    return 'What to do: check the sensor is powered and connected, then open Topology to confirm the reader.';
+  }
+  if (c === 'stale_sample') {
+    return 'What to do: check the reader is online in Topology so it sends a fresh reading.';
+  }
+  if (c === 'no_channels_available') {
+    return 'What to do: check the reader is online in Topology; none of the requested channels reported a value.';
+  }
+  return 'What to do: open Help for the plain-language guide to this value.';
+}
+
 // One grouped issue row: humanised label, the affected channels (humanised,
 // bounded), and the representative raw string as secondary <code> text when
 // "Show codes" is on.  Raw codes never appear in a title attribute.
@@ -212,6 +234,7 @@ function _issueRow(group, showCodes, nameOf) {
     el('span', { class: 'sev', 'aria-hidden': 'true' }),
     el('div', { class: 'txt' }, [
       el('span', { class: 'issue-label' }, labelText),
+      el('span', { class: 'next-step issue-next' }, _issueNextStep(group.code)),
       channelList,
       showCodes
         ? el('code', { class: 'issue-code' }, group.raw)
@@ -314,8 +337,14 @@ async function renderQuality(root, signal) {
         el('h1', {}, 'Data quality'),
         el('p', { class: 'lede' },
           'Per-channel health and the concrete problems the engine found. A low score is information, not a failure.'),
+        el('p', { class: 'stat-hint' }, [
+          'Each issue names what to do next; ',
+          el('a', { class: 'help-link', href: '#/help' }, 'Help'),
+          ' explains the terms in plain words.',
+        ]),
       ]),
       el('div', { class: 'head-actions' }, [
+        el('a', { class: 'btn btn-sm btn-ghost', href: '#/help' }, 'Help'),
         el('button', { class: 'btn', type: 'button', onclick: () => render() }, 'Re-evaluate view'),
       ]),
     ])
