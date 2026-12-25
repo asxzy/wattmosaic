@@ -1068,7 +1068,7 @@ function versionHistoryCard(topology, modelPayload, versionPayload) {
     return null;
   };
   const numberOf = (v) => (v.version_number ?? v.number ?? null);
-  const topRows = versions.map((v) => {
+  const topRowsFor = (v) => {
     const number = numberOf(v);
     const edgeCount = edgeCountOf(v);
     return [
@@ -1084,7 +1084,17 @@ function versionHistoryCard(topology, modelPayload, versionPayload) {
       v.created_by ? String(v.created_by) : '—',
       v.summary ? String(v.summary) : '—',
     ];
-  });
+  };
+  // The live install has 315 topology versions.  Rendering every one made the
+  // Topology tab a 23,000-px phone page: the active (or newest) record stays
+  // visible, a bounded page of recent history follows, and the rest lives
+  // behind a closed disclosure.
+  const rank = (v) => (String(v.status || '').toLowerCase() === 'active' ? 0 : 1);
+  const ordered = versions.slice().sort((a, b) => rank(a) - rank(b)); // stable
+  const directVersions = ordered.slice(0, 8);
+  const olderVersions = ordered.slice(8);
+  const topRows = directVersions.map(topRowsFor);
+  const olderRows = olderVersions.map(topRowsFor);
 
   const modelRows = models.map((m) => [
     deviceId ? String(deviceId) : '—',
@@ -1117,6 +1127,12 @@ function versionHistoryCard(topology, modelPayload, versionPayload) {
   if (hasTopology) {
     body.push(el('div', { class: 'stat-label' }, 'Topology versions'));
     body.push(table(['Version', 'Number', 'Status', 'Edges', 'Created', 'By', 'Summary'], topRows));
+    if (olderRows.length) {
+      body.push(el('details', { class: 'version-older' }, [
+        el('summary', {}, `Show ${olderRows.length} older version${olderRows.length === 1 ? '' : 's'}`),
+        table(['Version', 'Number', 'Status', 'Edges', 'Created', 'By', 'Summary'], olderRows),
+      ]));
+    }
   }
   if (hasModels) {
     body.push(el('div', { class: 'stat-label', style: hasTopology ? 'margin-top:14px' : null }, 'Model versions'));

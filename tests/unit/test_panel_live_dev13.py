@@ -225,3 +225,36 @@ def test_topology_dev13_plain_error_version_fallback_and_labels(live13: dict) ->
     assert "kitchen plug" in names, names[:20]
     assert "Vec 2 L1" in names, names[:20]
     assert all(n not in ("l1", "l2") for n in names), names[:20]
+
+
+def test_topology_version_history_is_bounded_with_active_first(live13: dict) -> None:
+    """dev.13: 315 topology versions must not make Topology a 23,000-px page."""
+    _require_node()
+    program = (
+        "import { versionHistoryCard } from './view-devices.js';\n"
+        + f"const versions = {lit(live13['topology_versions'])};\n"
+        + "const cardEl = versionHistoryCard(null, null, versions);\n"
+        + "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        + "const nodes = walk(cardEl);\n"
+        + "const details = nodes.filter((n) => n.tagName === 'details');\n"
+        + "const inDetails = new Set();\n"
+        + "const mark = (n) => { for (const c of n.children || []) { inDetails.add(c); mark(c); } };\n"
+        + "details.forEach(mark);\n"
+        + "const directRows = nodes.filter((n) => n.tagName === 'tr' && !inDetails.has(n));\n"
+        + "const closed = details.filter((d) => !(d.attrs && d.attrs.open));\n"
+        + "console.log(JSON.stringify({\n"
+        + "  headerRows: directRows.filter((r) => (r.children || []).some((c) => c.tagName === 'th')).length,\n"
+        + "  directRows: directRows.length,\n"
+        + "  text: cardEl.textContent.slice(0, 900),\n"
+        + "  details: closed.length,\n"
+        + "  detailsText: closed.map((d) => d.textContent.slice(0, 60)),\n"
+        + "}));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    # Active version is first and visible without opening anything.
+    assert "topo-315" in out["text"]
+    assert "Active" in out["text"]
+    # At most a bounded page of rows is rendered directly; the rest is closed.
+    assert out["directRows"] <= 12, out
+    assert out["details"] >= 1, out
+    assert "older version" in " ".join(out["detailsText"]).lower(), out["detailsText"]
