@@ -884,3 +884,41 @@ def test_reset_database_card_is_collapsed_behind_a_closed_warning_disclosure() -
     assert out["detailsContainsButton"] is True, out
     summary = (out["summary"] or "").lower()
     assert "reset database" in summary and ("danger" in summary or "erase" in summary or "warning" in summary), out
+
+
+# --------------------------------------------------------------------------- #
+# 13. Overview Engine card: plain first-run wording, raw backend in details
+# --------------------------------------------------------------------------- #
+
+
+def test_overview_engine_card_avoids_backend_jargon_on_first_run(dev15: dict) -> None:
+    """dev.15: "Inference backend WattMosaicBackend · Inference cycles 0 · Last inference —"."""
+    _require_node()
+    program = (
+        "import { systemCard } from './view-overview.js';\n"
+        f"const health = {lit(dev15['health'])};\n"
+        f"const status = {lit(dev15['status'])};\n"
+        f"const snapshot = {lit(dev15['snapshot'])};\n"
+        "const card = systemCard(health, status, snapshot);\n"
+        "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        "const details = walk(card).filter((n) => n.tagName === 'details');\n"
+        "const primary = (n) => n.tagName === 'details' ? '' : String(n._text || '') + (n.children || []).filter((c) => c instanceof Node).map(primary).join(' ');\n"
+        "console.log(JSON.stringify({\n"
+        "  text: card.textContent,\n"
+        "  primary: primary(card),\n"
+        "  details: details.map((d) => d.textContent),\n"
+        "  detailsOpen: details.filter((d) => d.attrs && d.attrs.open !== undefined).length,\n"
+        "}));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    primary = out["primary"]
+    assert "WattMosaicBackend" not in primary, primary
+    assert "Inference backend" not in primary, primary
+    assert "Inference cycles" not in primary, primary
+    assert "No inference cycle yet" in primary, primary
+    assert "topo-352" in primary, primary
+    assert "Structural" in primary or "structural" in primary, primary
+    assert out["details"], out
+    assert out["detailsOpen"] == 0, out
+    raw = " ".join(out["details"])
+    assert "WattMosaicBackend" in raw, raw

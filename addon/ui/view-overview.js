@@ -962,20 +962,46 @@ function systemCard(health, status, snapshot = null) {
   const versions = (snapshot && snapshot.versions) || {};
   const topologyVersion = topology.version || versions.topology_version_id || null;
   const topologyState = topology.state || topology.status || null;
+  // First-run (dev.15): "Inference backend WattMosaicBackend · Inference
+  // cycles 0 · Last inference —" are engine internals.  The card leads with
+  // what the owner can act on — connection, learning, topology, freshness —
+  // and keeps the backend/cycle counters behind a closed Engine detail.
+  const samplesSeen = learning.samples_seen !== undefined ? Number(learning.samples_seen)
+    : (details.learning_status && details.learning_status.samples_seen !== undefined
+      ? Number(details.learning_status.samples_seen) : null);
+  const learningCell = learning.active
+    ? (samplesSeen === 0
+        ? [badge('Waiting for readings', 'info', { dot: true })]
+        : [badge('Active', 'ok', { dot: true })])
+    : [badge('Idle', 'mute', { dot: true })];
+  const cycles = inference.cycles;
+  const lastRun = health.inference_last_run_at || inference.last_run_at || null;
+  const runCell = lastRun ? ago(lastRun)
+    : (cycles === 0 || cycles === undefined || cycles === null
+        ? 'No inference cycle yet'
+        : `${cycles} cycle${cycles === 1 ? '' : 's'}`);
   const rows = [
     ['Home Assistant', health.ha_connected ? badge('Connected', 'ok', { dot: true }) : badge('Disconnected', 'warn', { dot: true })],
     ['Database', statusBadge(health.database)],
-    ['Queue depth', String(health.queue_depth ?? '—')],
-    ['Inference backend', details.inference_backend || '—'],
-    ['Inference cycles', inference.cycles === undefined ? '—' : String(inference.cycles)],
-    ['Last inference', ago(health.inference_last_run_at)],
-    ['Learning', learning.active ? badge('Active', 'ok', { dot: true }) : badge('Idle', 'mute', { dot: true })],
+    ['Learning', learningCell],
+    ['Last engine update', runCell],
     ['Topology', topologyState ? label(topologyState) : '—'],
     ['Topology version', topologyVersion || '—'],
-    ['Uptime', duration(health.uptime_seconds)],
+    ['Uptime', health.uptime_seconds === undefined || health.uptime_seconds === null ? '—' : duration(health.uptime_seconds)],
+  ];
+  const rawRows = [
+    ['Inference backend', details.inference_backend || '—'],
+    ['Inference cycles', cycles === undefined ? '—' : String(cycles)],
+    ['Queue depth', String(health.queue_depth ?? '—')],
     ['Contract', health.contract_version || '—'],
   ];
-  return card('Engine', [kv(rows)], {
+  return card('Engine', [
+    kv(rows),
+    el('details', { class: 'help-tech-details engine-detail' }, [
+      el('summary', {}, 'Engine detail'),
+      kv(rawRows),
+    ]),
+  ], {
     foot: 'The engine reads Home Assistant; it never switches a device.',
   });
 }
