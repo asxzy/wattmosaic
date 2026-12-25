@@ -314,6 +314,7 @@ function qualityScoreCard(report) {
 }
 
 async function renderQuality(root, signal) {
+  qualityExpanded = false;
   // The channel/issue labels come from the Matrix column tree and the endpoint
   // display names, both already served by the engine; /quality alone carries
   // only raw ids.  If the Overview already cached /matrix this session, reuse
@@ -366,6 +367,14 @@ async function renderQuality(root, signal) {
   );
 }
 
+// On a phone the card stacked all 41 channel rows (~5,265 px).  The first
+// QUALITY_BATCH rows paint visible; the rest stay in the DOM behind one 44 px
+// reveal button (CSS hides the extra rows on a phone only, so desktop and
+// find-in-page still reach every row).  Changing the filter re-renders and
+// collapses the list again.
+const QUALITY_BATCH = 10;
+let qualityExpanded = false;
+
 function qualityChannelsCard(channels, maps = null) {
   const labelMaps = maps || (state.lastMatrix ? buildLabelMaps(state.lastMatrix, state.lastEndpoints || null) : null);
   const filter = state.qualityFilter;
@@ -391,10 +400,25 @@ function qualityChannelsCard(channels, maps = null) {
       el('span', { class: 'spacer' }),
       filterBar,
     ]),
-    el('div', { class: 'card-body flush' },
-      visible.length
+    el('div', { class: `card-body flush${visible.length && !qualityExpanded ? ' quality-list-collapsed' : ''}` }, [
+      ...(visible.length
         ? visible.map(([name, ch]) => qualityChannelRow(name, ch, labelMaps))
-        : emptyState('No channels match', 'Change the filter to see the evaluated channels.')),
+        : [emptyState('No channels match', 'Change the filter to see the evaluated channels.')]),
+      ...(visible.length > QUALITY_BATCH && !qualityExpanded ? [
+        el('button', {
+          class: 'btn quality-more-btn',
+          type: 'button',
+          'aria-expanded': 'false',
+          onclick: (event) => {
+            qualityExpanded = true;
+            const list = event.currentTarget.parentNode;
+            if (list) list.className = 'card-body flush';
+            event.currentTarget.setAttribute('aria-expanded', 'true');
+            event.currentTarget.hidden = true;
+          },
+        }, `Show ${visible.length - QUALITY_BATCH} more channel${visible.length - QUALITY_BATCH === 1 ? '' : 's'}`),
+      ] : []),
+    ]),
   ]);
 }
 

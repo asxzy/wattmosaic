@@ -1198,6 +1198,26 @@ pre.code {
   .device-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
+/* Phone list bounds (dev.16 P1): the first batch paints, the rest stay in the
+   DOM behind a 44 px reveal button.  Desktop keeps every card/row visible. */
+.device-more-btn, .quality-more-btn { display: none; }
+@media (max-width: 760px) {
+  .device-grid.device-grid-collapsed .device-card:nth-child(n+11) { display: none; }
+  .device-more-btn, .quality-more-btn {
+    display: flex; width: 100%; min-height: 44px; grid-column: 1 / -1;
+  }
+  .quality-list-collapsed .qchannel:nth-child(n+11) { display: none; }
+  .quality-more-btn { margin: 10px 12px; width: auto; }
+  /* Compact channel rows on a phone: name + badges + value + score on the
+     first line, the raw id as a quiet secondary line, issues under both. */
+  .qchannel { padding: 8px 12px; }
+  .qchannel .qc-head { gap: 4px 5px; }
+  .qchannel .qc-name { flex: 0 1 auto; font-size: 12.5px; }
+  .qchannel .qc-raw { order: 10; flex: 1 1 100%; font-size: 10.5px; }
+  .qchannel .qc-head .badge { padding: 2px 6px; font-size: 10.5px; }
+  .qchannel .qc-detail { margin-top: 2px; font-size: 11.5px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: .001ms !important;
