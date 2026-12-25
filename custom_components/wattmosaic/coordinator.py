@@ -159,7 +159,11 @@ class WattMosaicCoordinator(DataUpdateCoordinator[WattMosaicData]):
     @property
     def device_names(self) -> dict[str, str]:
         return {
-            device_id: str(meta.get("name") or meta.get("friendly_name") or device_id)
+            device_id: str(
+                meta.get("name")
+                or meta.get("friendly_name")
+                or readable_device_name(device_id)
+            )
             for device_id, meta in self._device_meta.items()
         }
 

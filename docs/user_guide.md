@@ -117,9 +117,10 @@ anything honest to say. Expect this progression — **it is normal, not a fault*
   card does not have to guess. Home Assistant drops `extra_state_attributes`
   for an unavailable entity but keeps capability attributes, so the reason is
   published there; whole-home and group entities carry their own reason too.
-  It appears after a reload that re-registers the entity or, for an existing
-  install, after the next setup — entities restored from a previous Home
-  Assistant run without ever being re-registered keep no reason until then.
+  On setup the integration re-adds registered entities that are absent from
+  the current engine snapshot so they publish the capability even if the
+  engine is not currently reporting that device or group; an entity that has
+  never been registered still has no reason until it is first added.
 
 Open **Open Web UI** on the WattMosaic App (App ingress) to see the same values
 with the evidence behind each one: status, identifiability, bounds, version ids
@@ -187,11 +188,12 @@ which names every engine device), and only when neither exists from a readable
 fallback derived from the id (`Plug 2b1a` / `Load 2b1a`) — never the raw engine
 id. Entity ids and unique ids are not affected by a display-name change:
 existing entities keep `{entry_id}_{device_id}_{key}` and their entity ids.
-Two consequences for an existing installation: (a) a device whose name was
-derived before the engine had a label (or from a stale device slug) keeps its
-old registry `name` until the entity is re-added or the device is edited — the
-integration never renames a device automatically, because HA derives new entity
-ids from a device name; (b) entity ids that were allocated from an older slug
+Two consequences for an existing installation: (a) on setup the integration
+replaces a generated registry `name` (a raw engine id or the readable fallback)
+with the engine label when one is now available, and replaces its own old
+shipped hub name **WattMosaic Engine** with **WattMosaic Integration**; a
+human or user-chosen name (`name_by_user`) is never overwritten and the App
+device is never touched; (b) entity ids that were allocated from an older slug
 (such as `sensor.load_hall_power` for a device now named `Hallway Bathroom Pot
 Light`) stay as they are: renaming an `entity_id` changes the long-term
 statistics key and breaks dashboards, so rename it yourself only if you accept

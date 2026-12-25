@@ -249,3 +249,96 @@ class TestWiring:
         assert "coordinator.device_names.get(device_id) or readable_device_name(device_id)" in sensor
         assert "coordinator.device_names.get(device_id) or readable_device_name(device_id)" in binary
         assert "coordinator.device_names.get(device_id) or device_id" not in binary
+
+
+class TestPlannedDeviceNameUpdate:
+    """Existing human device labels win; only generated names are replaced."""
+
+    def helper(self):
+        return flow.planned_device_name_update
+
+    def test_empty_or_missing_desired_name_never_renames(self) -> None:
+        planned = self.helper()
+        for desired in (None, "", "   "):
+            assert planned(
+                "Load 9c1f",
+                desired,
+                device_id="dev_auto_9c1f00aa",
+            ) is None
+
+    def test_user_label_is_never_overwritten(self) -> None:
+        planned = self.helper()
+        assert planned(
+            "Load 9c1f",
+            "Boiler Burner flame",
+            device_id="dev_auto_9c1f00aa",
+            name_by_user="My Boiler",
+        ) is None
+
+    def test_human_registry_label_is_preserved(self) -> None:
+        planned = self.helper()
+        for current in ("Plug", "Basement Dock Mop drying", "Upper Floor Ventilator Call"):
+            assert planned(
+                current,
+                "Something from the engine",
+                device_id="pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf",
+            ) is None
+
+    def test_raw_id_and_readable_fallback_are_replaced(self) -> None:
+        planned = self.helper()
+        device_id = "dev_auto_9c1f00aa"
+        assert planned(device_id, "Boiler Burner flame", device_id=device_id) == (
+            "Boiler Burner flame"
+        )
+        assert planned(
+            flow.readable_device_name(device_id),
+            "Boiler Burner flame",
+            device_id=device_id,
+        ) == "Boiler Burner flame"
+        assert planned(
+            "pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf",
+            "Plug",
+            device_id="pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf",
+        ) == "Plug"
+
+    def test_plan_is_idempotent_and_allows_hub_default_replacement_only(self) -> None:
+        planned = self.helper()
+        assert planned(
+            "Blocked",
+            "Boiler Burner flame",
+            device_id="dev_auto_9c1f00aa",
+            name_by_user=None,
+        ) is None
+        # The hub's old shipped default is explicitly replaceable; the same
+        # call after the rename is a no-op.
+        assert planned(
+            "WattMosaic Engine",
+            "WattMosaic Integration",
+            replaceable={"WattMosaic Engine"},
+        ) == "WattMosaic Integration"
+        assert planned(
+            "WattMosaic Integration",
+            "WattMosaic Integration",
+            replaceable={"WattMosaic Engine"},
+        ) is None
+
+    def test_coordinator_device_names_never_falls_back_to_raw_id(self) -> None:
+        source = (PACKAGE_DIR / "coordinator.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        cls = next(
+            node for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "WattMosaicCoordinator"
+        )
+        prop = next(
+            node for node in cls.body
+            if isinstance(node, ast.FunctionDef) and node.name == "device_names"
+        )
+        body = ast.unparse(prop)
+        assert "readable_device_name(device_id)" in body
+        assert "or device_id)" not in body
+
+    def test_setup_applies_load_device_names_before_platforms_forward(self) -> None:
+        source = (PACKAGE_DIR / "__init__.py").read_text(encoding="utf-8")
+        apply_at = source.index("async_apply_registry_device_names(")
+        forward_at = source.index("async_forward_entry_setups(")
+        assert apply_at < forward_at

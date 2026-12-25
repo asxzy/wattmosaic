@@ -204,3 +204,262 @@ class TestHubDeviceName:
             assert 'identifiers={(DOMAIN, f"engine_{entry.entry_id}")}' in (
                 PACKAGE_DIR / name
             ).read_text(encoding="utf-8"), name
+
+
+class TestHubRenameIsolation:
+    """Explicitly rename only our own hub device; never the App device."""
+
+    def _load_hub_device(self, monkeypatch, registry):
+        homeassistant = types.ModuleType("homeassistant")
+        const = types.ModuleType("homeassistant.const")
+        # The package only imports ConfigEntry/HomeAssistant as annotations.
+        cfg = types.ModuleType("homeassistant.config_entries")
+        cfg.ConfigEntry = object
+        core = types.ModuleType("homeassistant.core")
+        core.HomeAssistant = object
+        dr = types.ModuleType("homeassistant.helpers.device_registry")
+
+        class DeviceRegistry:
+            async def async_get_or_create(self, **kwargs):
+                return registry.async_get_or_create(**kwargs)
+
+        dr.DeviceRegistry = DeviceRegistry
+        dr.async_get = lambda _hass: registry
+        helpers = types.ModuleType("homeassistant.helpers")
+        helpers.__path__ = []
+        helpers.device_registry = dr
+        homeassistant.__path__ = []
+        homeassistant.const = const
+        homeassistant.config_entries = cfg
+        homeassistant.core = core
+        homeassistant.helpers = helpers
+        for name, module in {
+            "homeassistant": homeassistant,
+            "homeassistant.const": const,
+            "homeassistant.config_entries": cfg,
+            "homeassistant.core": core,
+            "homeassistant.helpers": helpers,
+            "homeassistant.helpers.device_registry": dr,
+        }.items():
+            monkeypatch.setitem(sys.modules, name, module)
+        sys.modules.pop(f"{PACKAGE_NAME}.hub_device", None)
+        return importlib.import_module(f"{PACKAGE_NAME}.hub_device")
+
+    def test_renames_only_hub_identifier_and_leaves_the_app_device(self, monkeypatch) -> None:
+        hub = types.SimpleNamespace(
+            id="hub-id",
+            identifiers={IDENTIFIER},
+            name="WattMosaic Engine",
+            name_by_user=None,
+        )
+        app = types.SimpleNamespace(
+            id="app-id",
+            identifiers={("hassio", "48d0ea68_wattmosaic_engine")},
+            name="WattMosaic Engine",
+            name_by_user=None,
+        )
+
+        class Registry:
+            def __init__(self):
+                self.devices = {hub.id: hub, app.id: app}
+                self.created = []
+                self.updates = []
+
+            def async_get_or_create(self, **kwargs):
+                self.created.append(kwargs)
+                return hub
+
+            def async_update_device(self, device_id, **kwargs):
+                self.updates.append((device_id, kwargs))
+
+        registry = Registry()
+        module = self._load_hub_device(monkeypatch, registry)
+        module.async_create_engine_device(
+            object(),
+            types.SimpleNamespace(entry_id=ENTRY_ID),
+            types.SimpleNamespace(
+                data=types.SimpleNamespace(health={"engine_version": "1.2.3"}),
+                client=types.SimpleNamespace(base_url="http://engine.invalid"),
+            ),
+        )
+        assert registry.created[0]["identifiers"] == {IDENTIFIER}
+        assert registry.created[0]["name"] == "WattMosaic Integration"
+        assert registry.updates == [("hub-id", {"name": "WattMosaic Integration"})]
+
+    def test_preserves_a_user_renamed_hub(self, monkeypatch) -> None:
+        hub = types.SimpleNamespace(
+            id="hub-id",
+            identifiers={IDENTIFIER},
+            name="House Engine",
+            name_by_user="House Engine",
+        )
+
+        class Registry:
+            devices = {hub.id: hub}
+            def async_get_or_create(self, **kwargs):
+                return hub
+            def async_update_device(self, device_id, **kwargs):
+                raise AssertionError("must not overwrite a user-chosen name")
+
+        module = self._load_hub_device(monkeypatch, Registry())
+        module.async_create_engine_device(
+            object(),
+            types.SimpleNamespace(entry_id=ENTRY_ID),
+            types.SimpleNamespace(
+                data=types.SimpleNamespace(health={}),
+                client=types.SimpleNamespace(base_url="http://engine.invalid"),
+            ),
+        )
+
+
+class TestLoadDeviceRenameApplication:
+    """Apply derived load labels through a fake device registry.
+
+    Only entry-owned load devices are touched.  The hub, the App device, the
+    synthetic group devices, devices carrying ``name_by_user`` and devices with
+    an existing human label are left alone.
+    """
+
+    def _load(self, monkeypatch, registry):
+        homeassistant = types.ModuleType("homeassistant")
+        const = types.ModuleType("homeassistant.const")
+        cfg = types.ModuleType("homeassistant.config_entries")
+        cfg.ConfigEntry = object
+        core = types.ModuleType("homeassistant.core")
+        core.HomeAssistant = object
+        dr = types.ModuleType("homeassistant.helpers.device_registry")
+
+        class DeviceRegistry:
+            async def async_get_or_create(self, **kwargs):
+                raise AssertionError("not used here")
+
+        dr.DeviceRegistry = DeviceRegistry
+        dr.async_get = lambda _hass: registry
+        helpers = types.ModuleType("homeassistant.helpers")
+        helpers.__path__ = []
+        helpers.device_registry = dr
+        homeassistant.__path__ = []
+        homeassistant.const = const
+        homeassistant.config_entries = cfg
+        homeassistant.core = core
+        homeassistant.helpers = helpers
+        for name, module in {
+            "homeassistant": homeassistant,
+            "homeassistant.const": const,
+            "homeassistant.config_entries": cfg,
+            "homeassistant.core": core,
+            "homeassistant.helpers": helpers,
+            "homeassistant.helpers.device_registry": dr,
+        }.items():
+            monkeypatch.setitem(sys.modules, name, module)
+        sys.modules.pop(f"{PACKAGE_NAME}.hub_device", None)
+        return importlib.import_module(f"{PACKAGE_NAME}.hub_device")
+
+    def test_applies_only_to_generated_load_names(self, monkeypatch) -> None:
+        hub = types.SimpleNamespace(
+            id="hub-id",
+            identifiers={IDENTIFIER},
+            name="WattMosaic Engine",
+            name_by_user=None,
+            config_entry_id=ENTRY_ID,
+        )
+        app = types.SimpleNamespace(
+            id="app-id",
+            identifiers={("hassio", "48d0ea68_wattmosaic_engine")},
+            name="WattMosaic Engine",
+            name_by_user=None,
+            config_entry_id=None,
+        )
+        raw_load = types.SimpleNamespace(
+            id="raw-id",
+            identifiers={("wattmosaic", f"{ENTRY_ID}_dev_auto_9c1f00aa")},
+            name="dev_auto_9c1f00aa",
+            name_by_user=None,
+            config_entry_id=ENTRY_ID,
+        )
+        fallback_load = types.SimpleNamespace(
+            id="fallback-id",
+            identifiers={("wattmosaic", f"{ENTRY_ID}_pd_from_ha_2b1a")},
+            name="Load 2b1a",
+            name_by_user=None,
+            config_entry_id=ENTRY_ID,
+        )
+        human_load = types.SimpleNamespace(
+            id="human-id",
+            identifiers={("wattmosaic", f"{ENTRY_ID}_pd_from_ha_aaaa")},
+            name="Plug",
+            name_by_user=None,
+            config_entry_id=ENTRY_ID,
+        )
+        user_load = types.SimpleNamespace(
+            id="user-id",
+            identifiers={("wattmosaic", f"{ENTRY_ID}_dev_auto_bbbb")},
+            name="Kitchen",
+            name_by_user="My Kitchen",
+            config_entry_id=ENTRY_ID,
+        )
+        foreign = types.SimpleNamespace(
+            id="foreign-id",
+            identifiers={("wattmosaic", "OTHERENTRY_dev_auto_9c1f00aa")},
+            name="dev_auto_9c1f00aa",
+            name_by_user=None,
+            config_entry_id="OTHERENTRY",
+        )
+
+        class Registry:
+            devices = [hub, app, raw_load, fallback_load, human_load, user_load, foreign]
+
+            def __init__(self):
+                self.updates = []
+
+            def async_update_device(self, device_id, **kwargs):
+                self.updates.append((device_id, kwargs))
+
+        registry = Registry()
+        module = self._load(monkeypatch, registry)
+        names = {
+            "dev_auto_9c1f00aa": "Boiler Burner flame",
+            "pd_from_ha_2b1a": "Plug",
+            "pd_from_ha_aaaa": "Renamed plug",
+            "dev_auto_bbbb": "Engine kitchen",
+        }
+
+        class Coordinator:
+            device_names = names
+
+        module.async_apply_registry_device_names(
+            object(), types.SimpleNamespace(entry_id=ENTRY_ID), Coordinator()
+        )
+        assert registry.updates == [
+            ("raw-id", {"name": "Boiler Burner flame"}),
+            ("fallback-id", {"name": "Plug"}),
+        ]
+
+    def test_no_hub_or_group_identifier_is_renamed(self, monkeypatch) -> None:
+        group = types.SimpleNamespace(
+            id="group-id",
+            identifiers={("wattmosaic", f"{ENTRY_ID}_group_group-1")},
+            name="WattMosaic group group-1",
+            name_by_user=None,
+            config_entry_id=ENTRY_ID,
+        )
+
+        class Registry:
+            devices = [group]
+
+            def __init__(self):
+                self.updates = []
+
+            def async_update_device(self, device_id, **kwargs):
+                self.updates.append((device_id, kwargs))
+
+        registry = Registry()
+        module = self._load(monkeypatch, registry)
+
+        class Coordinator:
+            device_names = {"group-1": "Should not apply"}
+
+        module.async_apply_registry_device_names(
+            object(), types.SimpleNamespace(entry_id=ENTRY_ID), Coordinator()
+        )
+        assert registry.updates == []

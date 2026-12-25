@@ -25,9 +25,12 @@ returns the renames to apply.  :func:`async_migrate_entity_ids` applies them.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Iterable, Mapping
 from typing import Any
+
+_LOGGER = logging.getLogger(__name__)
 
 #: Ordered ``(old_fragment, new_fragment)`` pairs.  Longest first, so
 #: ``_model_estimated_power`` is rewritten before the shorter ``_estimated_power``
@@ -196,6 +199,89 @@ def planned_category_updates(
     return updates
 
 
+def registered_entity_targets(
+    registry_entries: Iterable[Mapping[str, Any]],
+    *,
+    entry_id: str,
+    platform: str,
+) -> list[tuple[str, str, str]]:
+    """Return registry-backed entities this platform should (re-)add.
+
+    Home Assistant restores an entity as a state-machine placeholder from the
+    previous run, but a restored placeholder never executes the entity class.
+    If the engine no longer reports a device or group in the current snapshot,
+    the platform only iterates current ``results`` / ``visible_groups`` and
+    never re-adds it, so its restored state keeps old capabilities (notably
+    without ``unavailable_reason``).  These targets let a platform re-add the
+    registered entity so it runs normal entity code and publishes fresh
+    capabilities while still unavailable.
+
+    ``registry_entries`` are plain rows (the platforms convert HA registry
+    entries to mappings before calling this).  Only the requested entity domain
+    (``platform``) is returned; globals are excluded because the platform always
+    creates them.  Malformed rows, entries belonging to another config entry,
+    another integration, or disabled entries are skipped.  Returns tuples
+    ``("device", device_id, key)`` and ``("group", group_id, "power")``.
+    """
+    from .entity_defs import (
+        DEVICE_BINARY_SENSORS,
+        DEVICE_SENSORS,
+        GROUP_SENSORS,
+    )
+
+    if platform == "sensor":
+        device_keys = tuple(DEVICE_SENSORS)
+    elif platform == "binary_sensor":
+        device_keys = tuple(DEVICE_BINARY_SENSORS)
+    else:
+        return []
+    ordered_keys = sorted(device_keys, key=len, reverse=True)
+    group_keys = tuple(GROUP_SENSORS) if platform == "sensor" else ()
+
+    prefix = f"{entry_id}_"
+    domain_prefix = f"{platform}."
+    targets: list[tuple[str, str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for entry in registry_entries:
+        if not isinstance(entry, Mapping):
+            continue
+        entity_id = entry.get("entity_id")
+        unique_id = entry.get("unique_id")
+        if not isinstance(entity_id, str) or not entity_id.startswith(domain_prefix):
+            continue
+        if not isinstance(unique_id, str) or not unique_id.startswith(prefix):
+            continue
+        row_platform = entry.get("platform")
+        if row_platform not in (None, "", "wattmosaic", platform):
+            continue
+        if entry.get("disabled_by") or entry.get("disabled") is True:
+            continue
+        rest = unique_id[len(prefix) :]
+        if rest.startswith("global_"):
+            continue
+        target: tuple[str, str, str] | None = None
+        if rest.startswith("group_"):
+            for key in sorted(group_keys, key=len, reverse=True):
+                suffix = f"_{key}"
+                if rest.endswith(suffix):
+                    group_id = rest[len("group_") : -len(suffix)]
+                    if group_id:
+                        target = ("group", group_id, key)
+                    break
+        else:
+            for key in ordered_keys:
+                suffix = f"_{key}"
+                if rest.endswith(suffix):
+                    device_id = rest[: -len(suffix)]
+                    if device_id:
+                        target = ("device", device_id, key)
+                    break
+        if target is not None and target not in seen:
+            seen.add(target)
+            targets.append(target)
+    return targets
+
+
 async def async_reconcile_entity_categories(
     hass: Any, entry: Any
 ) -> list[tuple[str, str]]:
@@ -214,7 +300,10 @@ async def async_reconcile_entity_categories(
     try:
         registry = er.async_get(hass)
         entries = list(er.async_entries_for_config_entry(registry, entry.entry_id))
-    except Exception:  # noqa: BLE001 - registry hiccup must not block setup
+    except Exception as err:  # noqa: BLE001 - registry hiccup must not block setup
+        _LOGGER.info(
+            "WattMosaic category reconcile skipped; registry read failed: %s", err
+        )
         return []
     rows = [
         {
@@ -224,15 +313,27 @@ async def async_reconcile_entity_categories(
         }
         for item in entries
     ]
+    planned = planned_category_updates(rows, entry_id=entry.entry_id)
     applied: list[tuple[str, str]] = []
-    for entity_id, category in planned_category_updates(rows, entry_id=entry.entry_id):
+    failed = 0
+    for entity_id, category in planned:
         try:
             registry.async_update_entity(
                 entity_id, entity_category=EntityCategory(category)
             )
-        except Exception:  # noqa: BLE001 - one bad entry must not block startup
+        except Exception as err:  # noqa: BLE001 - one bad entry must not block startup
+            failed += 1
+            _LOGGER.info(
+                "WattMosaic category reconcile failed for %s: %s", entity_id, err
+            )
             continue
         applied.append((entity_id, category))
+    _LOGGER.info(
+        "WattMosaic category reconcile: planned=%d applied=%d failed=%d",
+        len(planned),
+        len(applied),
+        failed,
+    )
     return applied
 
 
@@ -244,22 +345,42 @@ async def async_migrate_entity_ids(hass: Any, entry: Any, *, domain: str) -> lis
     """
     from homeassistant.helpers import entity_registry as er
 
-    registry = er.async_get(hass)
-    entries = [
-        {
-            "entity_id": item.entity_id,
-            "name": item.name,
-            "unique_id": item.unique_id,
-        }
-        for item in er.async_entries_for_config_entry(registry, entry.entry_id)
-    ]
-    taken = {item.entity_id for item in registry.entities.values()}
+    try:
+        registry = er.async_get(hass)
+        entries = [
+            {
+                "entity_id": item.entity_id,
+                "name": item.name,
+                "unique_id": item.unique_id,
+            }
+            for item in er.async_entries_for_config_entry(registry, entry.entry_id)
+        ]
+        taken = {item.entity_id for item in registry.entities.values()}
+    except Exception as err:  # noqa: BLE001 - registry hiccup must not block setup
+        _LOGGER.info(
+            "WattMosaic entity-id migration skipped; registry read failed: %s", err
+        )
+        return []
     renames = planned_renames(entries, existing_entity_ids=taken, domain=domain)
     applied: list[tuple[str, str]] = []
+    failed = 0
     for old, new in renames:
         try:
             registry.async_update_entity(old, new_entity_id=new)
-        except Exception:  # noqa: BLE001 - one bad rename must not block startup
+        except Exception as err:  # noqa: BLE001 - one bad rename must not block startup
+            failed += 1
+            _LOGGER.info(
+                "WattMosaic entity-id migration failed for %s -> %s: %s",
+                old,
+                new,
+                err,
+            )
             continue
         applied.append((old, new))
+    _LOGGER.info(
+        "WattMosaic entity-id migration: planned=%d applied=%d failed=%d",
+        len(renames),
+        len(applied),
+        failed,
+    )
     return applied

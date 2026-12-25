@@ -22,6 +22,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN, HUB_DEVICE_NAME, MANUFACTURER, VERSION
 from .coordinator import WattMosaicCoordinator
 from .entity_defs import DEVICE_BINARY_SENSORS, GLOBAL_BINARY_SENSORS
+from .entity_migration import registered_entity_targets
 from .entity_values import device_values, global_values
 from .flow_logic import readable_device_name
 from .hub_device import via_device_for_entry
@@ -51,6 +52,32 @@ async def async_setup_entry(
         WattMosaicGlobalBinarySensor(coordinator, entry, key) for key in GLOBAL_BINARY_SENSORS
     ]
     known: set[str] = set()
+    known_entities: set[tuple[str, str]] = set()
+
+    def _registered_targets() -> list[tuple[str, str, str]]:
+        from homeassistant.helpers import entity_registry as er
+
+        try:
+            registry = er.async_get(hass)
+            entries = er.async_entries_for_config_entry(registry, entry.entry_id)
+        except Exception as err:  # noqa: BLE001 - registry hiccup must not block setup
+            _LOGGER.info(
+                "WattMosaic binary_sensor refresh skipped; registry read failed: %s",
+                err,
+            )
+            return []
+        rows = [
+            {
+                "entity_id": item.entity_id,
+                "unique_id": item.unique_id,
+                "platform": getattr(item, "platform", None),
+                "disabled_by": getattr(item, "disabled_by", None),
+            }
+            for item in entries
+        ]
+        return registered_entity_targets(
+            rows, entry_id=entry.entry_id, platform="binary_sensor"
+        )
 
     @callback
     def _add_new_devices() -> None:
@@ -61,9 +88,22 @@ async def async_setup_entry(
             if device_id in known:
                 continue
             known.add(device_id)
-            new_entities.extend(
+            for key in DEVICE_BINARY_SENSORS:
+                if (device_id, key) in known_entities:
+                    continue
+                known_entities.add((device_id, key))
+                new_entities.append(
+                    WattMosaicDeviceBinarySensor(coordinator, entry, device_id, key)
+                )
+        # Restored placeholders never execute entity code; re-add registered
+        # entities absent from the current results so they publish fresh state
+        # and capabilities (including unavailable_reason while unavailable).
+        for kind, device_id, key in _registered_targets():
+            if kind != "device" or (device_id, key) in known_entities:
+                continue
+            known_entities.add((device_id, key))
+            new_entities.append(
                 WattMosaicDeviceBinarySensor(coordinator, entry, device_id, key)
-                for key in DEVICE_BINARY_SENSORS
             )
         if new_entities:
             async_add_entities(new_entities)
