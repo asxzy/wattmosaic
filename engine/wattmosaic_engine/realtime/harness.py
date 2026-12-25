@@ -231,6 +231,8 @@ class EngineHarness:
             versions=triple,
             repository=db.repos.evidence,
             topology=core.version_service.topology_view(triple.topology_version_id),
+            mapping=core.version_service.mapping_view(triple.mapping_version_id),
+            link_resolver=core._grouping_link_resolver,
             ring=core.candidate_ring,
             persist_ha_event=core._persist_ha_event,
             on_ready=core.on_group_ready,

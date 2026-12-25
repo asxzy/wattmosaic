@@ -647,6 +647,31 @@ class RuntimeMixin:
         self.last_model_set_change: dict[str, Any] | None = None
         self._last_heartbeat_wall = time.monotonic()
 
+    def _grouping_link_resolver(
+        self, entity_id: str, at: datetime
+    ) -> tuple[tuple[str, str], ...]:
+        """P5 relevance view: the HA entity's linked subjects as of ``at``.
+
+        Mirrors :meth:`_ha_subjects` (DEC-08): ``ha_entity_links`` is the only
+        entity<->subject relation.  A read failure degrades to no links (the
+        old all-readers candidate set), never to a dropped HA event.
+        """
+        entities = getattr(getattr(self.db, "repos", None), "entities", None)
+        if entities is None:
+            return ()
+        try:
+            links = entities.links_for_entity(entity_id, at)
+        except Exception:  # noqa: BLE001 - a link read must not kill grouping
+            log.debug("grouping entity link lookup failed", exc_info=True)
+            return ()
+        return tuple(
+            dict.fromkeys(
+                (str(link.get("target_kind") or "device"), str(link["target_id"]))
+                for link in links
+                if link.get("target_id")
+            )
+        )
+
     def _refresh_step_matching(self) -> None:
         """(Re)build the P3 step journal and the P5 cadence-aware matcher.
 
@@ -757,12 +782,13 @@ class RuntimeMixin:
         # Match/history/evidence sinks are the S16 repositories.
         evidence = db.repos.evidence
         self._refresh_step_matching()
+        current = self.version_service.current()
         self.grouping_engine = GroupingEngine(
-            versions=self.version_service.current(),
+            versions=current,
             repository=evidence,
-            topology=self.version_service.topology_view(
-                self.version_service.current().topology_version_id
-            ),
+            topology=self.version_service.topology_view(current.topology_version_id),
+            mapping=self.version_service.mapping_view(current.mapping_version_id),
+            link_resolver=self._grouping_link_resolver,
             ring=self.candidate_ring,
             persist_ha_event=self._persist_ha_event,
             on_ready=self.on_group_ready,
@@ -909,6 +935,7 @@ class RuntimeMixin:
         # Rebind promotion hooks to the new service (the old wrapper flag lives
         # on the replaced object, so hooks are installed fresh).
         self.bind_promotion_hooks()
+        self._refresh_grouping_versions()
 
     def _build_reconciliation_operator(self) -> Any:
         """A time-scoped H for the current triple, used by L7 reconciliation."""
@@ -1571,12 +1598,19 @@ class RuntimeMixin:
             return
         try:
             triple = service.current()
-            if triple == engine.versions:
+            # A mapping-only promotion leaves the triple's topology/model ids
+            # (or the whole triple) unchanged but replaces the relevance scope;
+            # rebind must therefore also fire when the mapping view changed.
+            mapping = service.mapping_view(triple.mapping_version_id)
+            mapping_changed = mapping is not getattr(engine, "mapping", None)
+            if triple == engine.versions and not mapping_changed:
                 return
             engine.rebind(
                 triple,
                 service.topology_view(triple.topology_version_id),
                 now=self._clock(),
+                mapping=mapping,
+                link_resolver=self._grouping_link_resolver,
             )
         except Exception:  # noqa: BLE001 - a refresh must not undo a promotion
             log.exception("grouping version refresh failed")

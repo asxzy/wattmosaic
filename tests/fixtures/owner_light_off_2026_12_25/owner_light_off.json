@@ -1,0 +1,763 @@
+{
+ "provenance": {
+  "source": "live dev.14 app container, read-only export 2026-12-25T04:33Z",
+  "run": "owner manual light-off 04:27:19-04:28:12Z",
+  "note": "sanitised; no tokens; context ids reduced to suffixes; 16 recorded manual light toggles (owner said 17; garage flicker excluded)"
+ },
+ "owner_toggles": [
+  {
+   "entity_id": "light.great_room_living_room_strip_light",
+   "observed_at": "2026-12-25T04:27:19.724287+00:00",
+   "from_state": "on",
+   "to_state": "off",
+   "context_suffix": "C5980J",
+   "context_parent_id": null,
+   "linked": 0
+  },
+  {
+   "entity_id": "light.kitchen_kitchen_bar_strip_light",
+   "observed_at": "2026-12-25T04:27:25.648255+00:00",
+   "from_state": "on",
+   "to_state": "off",
+   "context_suffix": "K2QKYN",
+   "context_parent_id": null,
+   "linked": 0
+  },
+  {
+   "entity_id": "light.kitchen_kitchen_island_lights",
+   "observed_at": "2026-12-25T04:27:29.318212+00:00",
+   "from_state": "on",
+   "to_state": "off",
+   "context_suffix": "4ZY2MB",
+   "context_parent_id": null,
+   "linked": 0
+  },
+  {
+   "entity_id": "light.kitchen_kitchen_cabinet_strip_light",
+   "observed_at": "2026-12-25T04:27:33.815105+00:00",
+   "from_state": "on",
+   "to_state": "off",
+   "context_suffix": "9HMZ5F",
+   "context_parent_id": null,
+   "linked": 0
+  },
+  {
+   "entity_id": "light.soffit_east",
+   "observed_at": "2026-12-25T04:27:40.535022+00:00",
+   "from_state": "on",
+   "to_state": "off",
+   "context_suffix": "F6WQWS",
+   "context_parent_id": null,
+   "linked": 0
+  },
+  {
+   "entity_id": "light.soffit_south",
+   "observed_at": "2026-12-25T04:27:40.542075+00:00",
+   "from_state": "on",
+   "to_state": "off",
+   "context_suffix": "C5P590",
+   "context_parent_id": null,
+   "linked": 1
+  },
+  {
+   "entity_id": "light.soffit",
+   "observed_at": "2026-12-25T04:27:40.549627+00:00",
+   "from_state": "on",
+   "to_state": "off",
+   "context_suffix": "GFVNHJ",
+   "context_parent_id": null,
+   "linked": 0
+  },
+  {
+   "entity_id": "light.soffit_west",
+   "observed_at": "2026-12-25T04:27:40.550931+00:00",
+   "from_state": "on",
+   "to_state": "off",
+   "context_suffix": "P3SB67",
+   "context_parent_id": null,
+   "linked": 0
+  },
+  {
+   "entity_id": "light.exterior_soffit_east",
+   "observed_at": "2026-12-25T04:27:40.726356+00:00",
+   "from_state": "on",
+   "to_state": "off",
+   "context_suffix": "8D88NY",
+   "context_parent_id": null,
+   "linked": 1
+  },
+  {
+   "entity_id": "light.unknown_model_409a19",
+   "observed_at": "2026-12-25T04:27:44.557215+00:00",
+   "from_state": "on",
+   "to_state": "off",
+   "context_suffix": "MFMZXF",
+   "context_parent_id": null,
+   "linked": 0
+  },
+  {
+   "entity_id": "light.exterior_exterior_front_fixture",
+   "observed_at": "2026-12-25T04:27:46.070667+00:00",
+   "from_state": "on",
+   "to_state": "off",
+   "context_suffix": "96KMF5",
+   "context_parent_id": null,
+   "linked": 0
+  },
+  {
+   "entity_id": "light.unknown_model_40a6a7",
+   "observed_at": "2026-12-25T04:27:48.252682+00:00",
+   "from_state": "on",
+   "to_state": "off",
+   "context_suffix": "STMY5R",
+   "context_parent_id": null,
+   "linked": 1
+  },
+  {
+   "entity_id": "light.exterior_exterior_front_pot_light",
+   "observed_at": "2026-12-25T04:27:52.502951+00:00",
+   "from_state": "on",
+   "to_state": "off",
+   "context_suffix": "0JT52Z",
+   "context_parent_id": null,
+   "linked": 0
+  },
+  {
+   "entity_id": "light.hallway_foyer_main_lights",
+   "observed_at": "2026-12-25T04:28:02.229289+00:00",
+   "from_state": "on",
+   "to_state": "off",
+   "context_suffix": "P955MM",
+   "context_parent_id": null,
+   "linked": 0
+  },
+  {
+   "entity_id": "light.hallway_hallway_bathroom_strip_light",
+   "observed_at": "2026-12-25T04:28:06.318711+00:00",
+   "from_state": "on",
+   "to_state": "off",
+   "context_suffix": "2HCP18",
+   "context_parent_id": null,
+   "linked": 0
+  },
+  {
+   "entity_id": "light.nook_nook_pot_lights",
+   "observed_at": "2026-12-25T04:28:12.603140+00:00",
+   "from_state": "on",
+   "to_state": "off",
+   "context_suffix": "BNHXMR",
+   "context_parent_id": null,
+   "linked": 0
+  }
+ ],
+ "links": [
+  {
+   "entity_id": "light.exterior_soffit_east",
+   "target_id": "dev_auto_exterior_soffit_east",
+   "target_kind": "device",
+   "role": "load_state",
+   "declared_by": "discovery",
+   "valid_from": "2026-12-22T13:45:41.916688+00:00",
+   "valid_until": null
+  },
+  {
+   "entity_id": "light.soffit_south",
+   "target_id": "dev_auto_soffit_south",
+   "target_kind": "device",
+   "role": "load_state",
+   "declared_by": "discovery",
+   "valid_from": "2026-12-22T13:45:41.916688+00:00",
+   "valid_until": null
+  },
+  {
+   "entity_id": "light.unknown_model_40a6a7",
+   "target_id": "dev_auto_unknown_model_40a6a7",
+   "target_kind": "device",
+   "role": "load_state",
+   "declared_by": "discovery",
+   "valid_from": "2026-12-22T13:45:41.916688+00:00",
+   "valid_until": null
+  },
+  {
+   "entity_id": "light.upstairs_hallway_upstairs_hallway_strip_light",
+   "target_id": "dev_auto_upstairs_hallway_upstairs_hallway_strip_light",
+   "target_kind": "device",
+   "role": "load_state",
+   "declared_by": "discovery",
+   "valid_from": "2026-12-25T03:05:41.379686+00:00",
+   "valid_until": null
+  }
+ ],
+ "mapping_edges": [
+  {
+   "mapping_edge_id": "me::dev_auto_basement_laundry_basement_dock_mop_drying->refoss_sub_panel_main_floor_plug",
+   "subject_kind": "device",
+   "subject_id": "dev_auto_basement_laundry_basement_dock_mop_drying",
+   "endpoint_id": "refoss_sub_panel_main_floor_plug",
+   "observability": "inferred",
+   "lifecycle": "retired",
+   "declared_by": "auto_placement",
+   "valid_from": "2026-12-23T23:18:25.726993+00:00",
+   "valid_until": "2026-12-25T03:05:41.379686+00:00"
+  },
+  {
+   "mapping_edge_id": "me::dev_auto_basement_laundry_basement_dock_mop_drying->refoss_sub_panel_main_floor_plug-r2",
+   "subject_kind": "device",
+   "subject_id": "dev_auto_basement_laundry_basement_dock_mop_drying",
+   "endpoint_id": "refoss_sub_panel_main_floor_plug",
+   "observability": "inferred",
+   "lifecycle": "candidate",
+   "declared_by": "auto_placement",
+   "valid_from": "2026-12-25T03:05:41.379686+00:00",
+   "valid_until": null
+  },
+  {
+   "mapping_edge_id": "me::dev_auto_exterior_soffit_east->refoss_main_panel_lights_ct2",
+   "subject_kind": "device",
+   "subject_id": "dev_auto_exterior_soffit_east",
+   "endpoint_id": "refoss_main_panel_lights_ct2",
+   "observability": "inferred",
+   "lifecycle": "retired",
+   "declared_by": "auto_placement",
+   "valid_from": "2026-12-22T13:45:41.916688+00:00",
+   "valid_until": "2026-12-22T13:45:41.916689+00:00"
+  },
+  {
+   "mapping_edge_id": "me::dev_auto_hallway_hallway_bathroom_pot_light->refoss_main_panel_lights_ct2",
+   "subject_kind": "device",
+   "subject_id": "dev_auto_hallway_hallway_bathroom_pot_light",
+   "endpoint_id": "refoss_main_panel_lights_ct2",
+   "observability": "inferred",
+   "lifecycle": "retired",
+   "declared_by": "auto_placement",
+   "valid_from": "2026-12-23T23:18:25.726993+00:00",
+   "valid_until": "2026-12-25T03:05:41.379686+00:00"
+  },
+  {
+   "mapping_edge_id": "me::dev_auto_master_ensuite_bathroom_master_ensuite_bathroom_strip_lights->refoss_main_panel_ensuite_in_floor_heating",
+   "subject_kind": "device",
+   "subject_id": "dev_auto_master_ensuite_bathroom_master_ensuite_bathroom_strip_lights",
+   "endpoint_id": "refoss_main_panel_ensuite_in_floor_heating",
+   "observability": "inferred",
+   "lifecycle": "retired",
+   "declared_by": "auto_placement",
+   "valid_from": "2026-12-22T13:45:41.916688+00:00",
+   "valid_until": "2026-12-22T13:45:41.916689+00:00"
+  },
+  {
+   "mapping_edge_id": "me::dev_auto_office_office_main_lights->refoss_main_panel_lights_ct2",
+   "subject_kind": "device",
+   "subject_id": "dev_auto_office_office_main_lights",
+   "endpoint_id": "refoss_main_panel_lights_ct2",
+   "observability": "inferred",
+   "lifecycle": "retired",
+   "declared_by": "auto_placement",
+   "valid_from": "2026-12-23T23:18:25.726993+00:00",
+   "valid_until": "2026-12-25T03:05:41.379686+00:00"
+  },
+  {
+   "mapping_edge_id": "me::dev_auto_office_office_pot_lights->refoss_main_panel_lights_ct2",
+   "subject_kind": "device",
+   "subject_id": "dev_auto_office_office_pot_lights",
+   "endpoint_id": "refoss_main_panel_lights_ct2",
+   "observability": "inferred",
+   "lifecycle": "retired",
+   "declared_by": "auto_placement",
+   "valid_from": "2026-12-23T23:18:25.726993+00:00",
+   "valid_until": "2026-12-25T03:05:41.379686+00:00"
+  },
+  {
+   "mapping_edge_id": "me::dev_auto_soffit_south->refoss_sub_panel_phantom_screen",
+   "subject_kind": "device",
+   "subject_id": "dev_auto_soffit_south",
+   "endpoint_id": "refoss_sub_panel_phantom_screen",
+   "observability": "inferred",
+   "lifecycle": "retired",
+   "declared_by": "auto_placement",
+   "valid_from": "2026-12-22T13:45:41.916688+00:00",
+   "valid_until": "2026-12-22T13:45:41.916689+00:00"
+  },
+  {
+   "mapping_edge_id": "me::dev_auto_unknown_model_40a6a7->refoss_sub_panel_phantom_screen",
+   "subject_kind": "device",
+   "subject_id": "dev_auto_unknown_model_40a6a7",
+   "endpoint_id": "refoss_sub_panel_phantom_screen",
+   "observability": "inferred",
+   "lifecycle": "retired",
+   "declared_by": "auto_placement",
+   "valid_from": "2026-12-22T13:45:41.916688+00:00",
+   "valid_until": "2026-12-22T13:45:41.916689+00:00"
+  },
+  {
+   "mapping_edge_id": "me::dev_auto_upper_floor_ventilator_call->refoss_sub_panel_upper_floor_hrv",
+   "subject_kind": "device",
+   "subject_id": "dev_auto_upper_floor_ventilator_call",
+   "endpoint_id": "refoss_sub_panel_upper_floor_hrv",
+   "observability": "inferred",
+   "lifecycle": "retired",
+   "declared_by": "auto_placement",
+   "valid_from": "2026-12-23T23:18:25.726993+00:00",
+   "valid_until": "2026-12-25T03:05:41.379686+00:00"
+  },
+  {
+   "mapping_edge_id": "me::dev_auto_upstairs_hallway_upstairs_hallway_strip_light->refoss_main_panel_lights_ct2",
+   "subject_kind": "device",
+   "subject_id": "dev_auto_upstairs_hallway_upstairs_hallway_strip_light",
+   "endpoint_id": "refoss_main_panel_lights_ct2",
+   "observability": "inferred",
+   "lifecycle": "retired",
+   "declared_by": "auto_placement",
+   "valid_from": "2026-12-25T03:05:41.379686+00:00",
+   "valid_until": "2026-12-25T03:14:27.119256+00:00"
+  },
+  {
+   "mapping_edge_id": "me::dev_auto_upstairs_hallway_upstairs_hallway_strip_light->refoss_main_panel_lights_ct2-r2",
+   "subject_kind": "device",
+   "subject_id": "dev_auto_upstairs_hallway_upstairs_hallway_strip_light",
+   "endpoint_id": "refoss_main_panel_lights_ct2",
+   "observability": "direct",
+   "lifecycle": "confirmed",
+   "declared_by": "user",
+   "valid_from": "2026-12-25T03:14:27.119256+00:00",
+   "valid_until": null
+  }
+ ],
+ "reader_steps": [
+  {
+   "evidence_id": "evd-mev-4e9a90c9b5644743-20261225T042104851408Z",
+   "reader_id": "refoss_sub_panel_l1",
+   "window_start": "2026-12-25T04:21:04.851408+00:00",
+   "window_end": "2026-12-25T04:23:51.887422+00:00",
+   "baseline_w": 372.15986947891554,
+   "sigma_w": 10.365625030070712,
+   "delta_w": -137.13799999999998,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-49831099ed0f700d-20261225T042052300097Z",
+   "reader_id": "refoss_main_panel_l2",
+   "window_start": "2026-12-25T04:20:52.300097+00:00",
+   "window_end": "2026-12-25T04:23:52.006160+00:00",
+   "baseline_w": 1264.0731531696492,
+   "sigma_w": 12.854423393801522,
+   "delta_w": -156.69900000000007,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-9c1241b2bdd1ceaa-20261225T042219424486Z",
+   "reader_id": "refoss_main_panel_ensuite_in_floor_heating",
+   "window_start": "2026-12-25T04:22:19.424486+00:00",
+   "window_end": "2026-12-25T04:25:05.458336+00:00",
+   "baseline_w": 1050.903246167884,
+   "sigma_w": 1.0,
+   "delta_w": -12.226999999999862,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-7c138de94177524c-20261225T042303176225Z",
+   "reader_id": "refoss_sub_panel_main_floor_plug",
+   "window_start": "2026-12-25T04:23:03.176225+00:00",
+   "window_end": "2026-12-25T04:26:51.630635+00:00",
+   "baseline_w": 52.47062085073631,
+   "sigma_w": 1.3219775638856273,
+   "delta_w": 3.71537914926369,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 0
+  },
+  {
+   "evidence_id": "evd-mev-a9aa29fd1116f65e-20261225T042318468710Z",
+   "reader_id": "refoss_sub_panel_l1",
+   "window_start": "2026-12-25T04:23:18.468710+00:00",
+   "window_end": "2026-12-25T04:27:03.237371+00:00",
+   "baseline_w": 371.84488469058317,
+   "sigma_w": 8.310322084790931,
+   "delta_w": 91.22950000000003,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 0
+  },
+  {
+   "evidence_id": "evd-mev-6118e522e0d1b76b-20261225T042321899647Z",
+   "reader_id": "refoss_main_panel_l2",
+   "window_start": "2026-12-25T04:23:21.899647+00:00",
+   "window_end": "2026-12-25T04:27:04.724983+00:00",
+   "baseline_w": 1250.440716395465,
+   "sigma_w": 10.61932730640708,
+   "delta_w": 109.12699999999995,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 0
+  },
+  {
+   "evidence_id": "evd-mev-9831f17e539b5a0b-20261225T042451597390Z",
+   "reader_id": "refoss_sub_panel_l1",
+   "window_start": "2026-12-25T04:24:51.597390+00:00",
+   "window_end": "2026-12-25T04:27:50.316551+00:00",
+   "baseline_w": 371.68613536954115,
+   "sigma_w": 8.310322084790931,
+   "delta_w": -77.05600000000004,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-7bd1c06038c229dc-20261225T042408789036Z",
+   "reader_id": "refoss_main_panel_l1",
+   "window_start": "2026-12-25T04:24:08.789036+00:00",
+   "window_end": "2026-12-25T04:27:53.650562+00:00",
+   "baseline_w": 1318.9499295310848,
+   "sigma_w": 5.031587087921333,
+   "delta_w": -8.28300000000013,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-27ca405d4304dffa-20261225T042454406701Z",
+   "reader_id": "refoss_main_panel_l2",
+   "window_start": "2026-12-25T04:24:54.406701+00:00",
+   "window_end": "2026-12-25T04:27:53.653528+00:00",
+   "baseline_w": 1246.3461947268174,
+   "sigma_w": 10.61932730640708,
+   "delta_w": -108.2940000000001,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-1d9ff85cb882c1f3-20261225T042451599014Z",
+   "reader_id": "refoss_sub_panel_main_floor_plug",
+   "window_start": "2026-12-25T04:24:51.599014+00:00",
+   "window_end": "2026-12-25T04:28:38.550097+00:00",
+   "baseline_w": 52.62482828953559,
+   "sigma_w": 1.3219775638856273,
+   "delta_w": -2.0048282895355953,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-84c72c06b4e48a7f-20261225T042622469660Z",
+   "reader_id": "refoss_main_panel_lights_ct2",
+   "window_start": "2026-12-25T04:26:22.469660+00:00",
+   "window_end": "2026-12-25T04:30:07.646458+00:00",
+   "baseline_w": 665.9881418221613,
+   "sigma_w": 1.0,
+   "delta_w": -516.244,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-b61474f0f436fba5-20261225T042638514805Z",
+   "reader_id": "refoss_sub_panel_phantom_screen",
+   "window_start": "2026-12-25T04:26:38.514805+00:00",
+   "window_end": "2026-12-25T04:30:24.210407+00:00",
+   "baseline_w": 95.48044747555741,
+   "sigma_w": 1.0,
+   "delta_w": -64.254,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-c1baff6c4b013a9e-20261225T042638515016Z",
+   "reader_id": "refoss_sub_panel_l2",
+   "window_start": "2026-12-25T04:26:38.515016+00:00",
+   "window_end": "2026-12-25T04:30:24.216953+00:00",
+   "baseline_w": 581.1314766955088,
+   "sigma_w": 3.5691297511884224,
+   "delta_w": -38.51999999999998,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-3901e56620adba12-20261225T042638517044Z",
+   "reader_id": "refoss_sub_panel_soffit_plug",
+   "window_start": "2026-12-25T04:26:38.517044+00:00",
+   "window_end": "2026-12-25T04:30:24.227641+00:00",
+   "baseline_w": 175.2179191618723,
+   "sigma_w": 1.0,
+   "delta_w": -117.702,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-8e8fc695ce1f73ae-20261225T042703953973Z",
+   "reader_id": "refoss_sub_panel_garage_plug",
+   "window_start": "2026-12-25T04:27:03.953973+00:00",
+   "window_end": "2026-12-25T04:30:50.960124+00:00",
+   "baseline_w": 29.280768478738395,
+   "sigma_w": 1.0,
+   "delta_w": 52.036,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-bc88b454aa2da89f-20261225T042720306089Z",
+   "reader_id": "refoss_main_panel_l1",
+   "window_start": "2026-12-25T04:27:20.306089+00:00",
+   "window_end": "2026-12-25T04:30:55.054384+00:00",
+   "baseline_w": 1300.8397109476832,
+   "sigma_w": 5.031587087921333,
+   "delta_w": -27.908999999999992,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-c675923e8af496be-20261225T042720307299Z",
+   "reader_id": "refoss_main_panel_l2",
+   "window_start": "2026-12-25T04:27:20.307299+00:00",
+   "window_end": "2026-12-25T04:30:55.059977+00:00",
+   "baseline_w": 1220.408794726681,
+   "sigma_w": 10.61932730640708,
+   "delta_w": -708.1935,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-ab529e645a4bf23a-20261225T042735353479Z",
+   "reader_id": "refoss_sub_panel_l1",
+   "window_start": "2026-12-25T04:27:35.353479+00:00",
+   "window_end": "2026-12-25T04:31:04.134280+00:00",
+   "baseline_w": 367.3764633402788,
+   "sigma_w": 8.310322084790931,
+   "delta_w": -196.83100000000002,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-d58f03a5904f6c27-20261225T042735354647Z",
+   "reader_id": "refoss_sub_panel_bar_fridge_1",
+   "window_start": "2026-12-25T04:27:35.354647+00:00",
+   "window_end": "2026-12-25T04:31:04.138100+00:00",
+   "baseline_w": 20.190207368917914,
+   "sigma_w": 1.0,
+   "delta_w": -22.039,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-ec3bb8b403fe58ef-20261225T042750745890Z",
+   "reader_id": "refoss_sub_panel_upper_floor_hrv",
+   "window_start": "2026-12-25T04:27:50.745890+00:00",
+   "window_end": "2026-12-25T04:31:35.853094+00:00",
+   "baseline_w": 54.67955669353135,
+   "sigma_w": 1.0,
+   "delta_w": 6.734500000000001,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-8715252989350e4c-20261225T042803929073Z",
+   "reader_id": "refoss_sub_panel_main_floor_plug",
+   "window_start": "2026-12-25T04:28:03.929073+00:00",
+   "window_end": "2026-12-25T04:31:51.495625+00:00",
+   "baseline_w": 52.544047271526786,
+   "sigma_w": 1.3219775638856273,
+   "delta_w": 11.592999999999996,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-301a5c7202af76b6-20261225T042935782047Z",
+   "reader_id": "refoss_sub_panel_main_floor_plug",
+   "window_start": "2026-12-25T04:29:35.782047+00:00",
+   "window_end": "2026-12-25T04:32:20.302976+00:00",
+   "baseline_w": 52.53089620507348,
+   "sigma_w": 1.3219775638856273,
+   "delta_w": -10.454999999999998,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-ee2fca481fe8701f-20261225T043019713717Z",
+   "reader_id": "refoss_main_panel_l2",
+   "window_start": "2026-12-25T04:30:19.713717+00:00",
+   "window_end": "2026-12-25T04:34:04.563318+00:00",
+   "baseline_w": 1151.5067767577175,
+   "sigma_w": 10.61932730640708,
+   "delta_w": -63.34700000000004,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-81230495fac2cd99-20261225T043036560191Z",
+   "reader_id": "refoss_sub_panel_l1",
+   "window_start": "2026-12-25T04:30:36.560191+00:00",
+   "window_end": "2026-12-25T04:34:19.297953+00:00",
+   "baseline_w": 357.8608231375846,
+   "sigma_w": 8.310322084790931,
+   "delta_w": -67.1825,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 0
+  },
+  {
+   "evidence_id": "evd-mev-d0de7b2200c098c8-20261225T043134929285Z",
+   "reader_id": "refoss_sub_panel_main_floor_plug",
+   "window_start": "2026-12-25T04:31:34.929285+00:00",
+   "window_end": "2026-12-25T04:34:35.120156+00:00",
+   "baseline_w": 52.55318425638312,
+   "sigma_w": 1.3219775638856273,
+   "delta_w": 10.127000000000002,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-2e27b0f270a66328-20261225T043235079272Z",
+   "reader_id": "refoss_sub_panel_l1",
+   "window_start": "2026-12-25T04:32:35.079272+00:00",
+   "window_end": "2026-12-25T04:35:20.633774+00:00",
+   "baseline_w": 354.3539328896465,
+   "sigma_w": 8.310322084790931,
+   "delta_w": 90.31199999999998,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 0
+  },
+  {
+   "evidence_id": "evd-mev-7b86449342620821-20261225T043151322577Z",
+   "reader_id": "refoss_main_panel_main_floor_furnace",
+   "window_start": "2026-12-25T04:31:51.322577+00:00",
+   "window_end": "2026-12-25T04:35:20.650220+00:00",
+   "baseline_w": 83.72689454008987,
+   "sigma_w": 1.0,
+   "delta_w": 143.4065,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-d208db519d706aa0-20261225T043204523878Z",
+   "reader_id": "refoss_main_panel_l1",
+   "window_start": "2026-12-25T04:32:04.523878+00:00",
+   "window_end": "2026-12-25T04:35:35.772236+00:00",
+   "baseline_w": 1221.192599317412,
+   "sigma_w": 5.031587087921333,
+   "delta_w": 153.70799999999997,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-fab769b40a031506-20261225T043151251109Z",
+   "reader_id": "refoss_sub_panel_l2",
+   "window_start": "2026-12-25T04:31:51.251109+00:00",
+   "window_end": "2026-12-25T04:35:35.791467+00:00",
+   "baseline_w": 566.1197149609487,
+   "sigma_w": 3.5691297511884224,
+   "delta_w": 150.46600000000007,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-dcc3a001e8857c05-20261225T043219224595Z",
+   "reader_id": "refoss_sub_panel_upper_floor_hrv",
+   "window_start": "2026-12-25T04:32:19.224595+00:00",
+   "window_end": "2026-12-25T04:35:51.335079+00:00",
+   "baseline_w": 50.243984869343066,
+   "sigma_w": 1.0,
+   "delta_w": 142.95,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-8fafd16d71d49130-20261225T043335730386Z",
+   "reader_id": "refoss_sub_panel_l1",
+   "window_start": "2026-12-25T04:33:35.730386+00:00",
+   "window_end": "2026-12-25T04:36:21.502218+00:00",
+   "baseline_w": 350.92942760559595,
+   "sigma_w": 8.310322084790931,
+   "delta_w": -100.755,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-637c6fe948467097-20261225T043351293307Z",
+   "reader_id": "refoss_sub_panel_main_floor_plug",
+   "window_start": "2026-12-25T04:33:51.293307+00:00",
+   "window_end": "2026-12-25T04:36:35.811133+00:00",
+   "baseline_w": 52.71606279852395,
+   "sigma_w": 1.3219775638856273,
+   "delta_w": -10.607,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-bcf6e8ab55097b79-20261225T043335735323Z",
+   "reader_id": "refoss_sub_panel_garage_plug",
+   "window_start": "2026-12-25T04:33:35.735323+00:00",
+   "window_end": "2026-12-25T04:37:02.633571+00:00",
+   "baseline_w": 35.94654969193769,
+   "sigma_w": 1.0,
+   "delta_w": -2.640999999999991,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-4114af17cf78ac1a-20261225T043450861205Z",
+   "reader_id": "refoss_main_panel_l1",
+   "window_start": "2026-12-25T04:34:50.861205+00:00",
+   "window_end": "2026-12-25T04:38:20.718822+00:00",
+   "baseline_w": 1192.0323047926092,
+   "sigma_w": 5.031587087921333,
+   "delta_w": 64.5385,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  },
+  {
+   "evidence_id": "evd-mev-521b7a916984ee5d-20261225T043450862812Z",
+   "reader_id": "refoss_main_panel_l2",
+   "window_start": "2026-12-25T04:34:50.862812+00:00",
+   "window_end": "2026-12-25T04:38:20.726317+00:00",
+   "baseline_w": 1091.0640104683807,
+   "sigma_w": 10.61932730640708,
+   "delta_w": 102.82350000000008,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 0
+  },
+  {
+   "evidence_id": "evd-mev-55cb5f7da0087f42-20261225T042537687258Z",
+   "reader_id": "refoss_main_panel_ensuite_in_floor_heating",
+   "window_start": "2026-12-25T04:25:37.687258+00:00",
+   "window_end": "2026-12-25T04:39:35.390818+00:00",
+   "baseline_w": 1063.3698483492913,
+   "sigma_w": 1.0,
+   "delta_w": -481.3694999999999,
+   "quality_flags_json": "[]",
+   "topology_version_id": "topo-0",
+   "finalized": 1
+  }
+ ],
+ "untouched_device": {
+  "entity_id": "light.upstairs_hallway_upstairs_hallway_strip_light",
+  "target_id": "dev_auto_upstairs_hallway_upstairs_hallway_strip_light"
+ }
+}
