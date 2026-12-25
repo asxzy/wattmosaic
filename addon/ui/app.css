@@ -126,6 +126,8 @@ code, kbd, samp { font-family: var(--mono); font-size: .9em; }
 }
 .skip-link {
   position: absolute; left: 12px; top: -100px; z-index: 100;
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 44px; min-width: 44px; box-sizing: border-box;
   background: var(--accent); color: var(--accent-ink);
   padding: 10px 16px; border-radius: var(--radius-sm); font-weight: 600;
 }
@@ -239,6 +241,10 @@ main:focus { outline: none; }
   border-top: 1px solid var(--line);
 }
 .footer-sep { opacity: .5; }
+.footer a {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 44px; min-width: 44px; box-sizing: border-box;
+}
 
 /* --- 3. primitives ------------------------------------------------------- */
 
@@ -795,7 +801,11 @@ details.error-detail > summary { min-height: 44px; display: inline-flex; align-i
 .hier .hier-label { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
 .hier .hier-row[data-kind="panel"] .hier-label { font-size: 14.5px; font-weight: 680; letter-spacing: -0.01em; }
 .hier .hier-sub { font-size: 11.5px; color: var(--text-mute); font-family: var(--mono); overflow-wrap: anywhere; }
-.hier .hier-link { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.hier .hier-link {
+  display: inline-flex; align-items: center;
+  font-weight: 600; min-width: 44px; min-height: 44px; margin: -3px 0;
+  box-sizing: border-box; overflow-wrap: anywhere;
+}
 .hier .hier-feeds { display: inline-flex; gap: 4px; flex-wrap: wrap; }
 .hier .hier-feeds .chip { font-size: 11px; padding: 1px 7px; }
 .hier .hier-power {
@@ -1202,6 +1212,7 @@ pre.code {
 /* Phone list bounds (dev.16 P1): the first batch paints, the rest stay in the
    DOM behind a 44 px reveal button.  Desktop keeps every card/row visible. */
 .device-more-btn, .quality-more-btn { display: none; }
+.device-more-btn[hidden], .quality-more-btn[hidden] { display: none !important; }
 @media (max-width: 760px) {
   .device-grid.device-grid-collapsed .device-card:nth-child(n+11) { display: none; }
   .device-more-btn, .quality-more-btn {
@@ -1247,7 +1258,11 @@ pre.code {
 .next-step-panel .next-step { margin-top: 0; color: var(--text); font-size: 13.5px; }
 .next-step-panel .stat-hint { margin-top: 4px; }
 .issue-next { display: block; }
-.help-link { color: var(--accent); font-weight: 550; }
+.help-link {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 44px; min-width: 44px; box-sizing: border-box;
+  color: var(--accent); font-weight: 550;
+}
 .help-glossary { margin: 0; }
 .help-term { margin: 0 0 14px; }
 .help-term:last-child { margin-bottom: 0; }

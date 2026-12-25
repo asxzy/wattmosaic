@@ -715,7 +715,8 @@ def test_matrix_headers_humanised_and_provenance_skew_flagged(live: dict[str, di
     # 21 of the 23 published cells render in the grid; every rendered one is
     # marked.  A sample carries its exact older versions.
     assert out["perCell"] == 21, out["perCell"]
-    assert out["perCellText"] and "older: topo-" in out["perCellText"], out["perCellText"]
+    assert out["perCellText"] == "Older version", out["perCellText"]
+    assert "topo-" not in out["perCellText"], out["perCellText"]
 
     # A clean payload carries no skew badge.
     clean = run_esm(
@@ -1096,7 +1097,7 @@ def test_quality_groups_identical_issue_rows_and_humanises_channels(live: dict[s
     methods = {m for m, _ in out["requests"]}
     assert methods == {"GET"}, out["requests"]
     paths = [p.split("?")[0] for _, p in out["requests"]]
-    assert sorted(paths) == ["/endpoints", "/matrix", "/quality"], paths
+    assert sorted(paths) == ["/endpoints", "/health", "/matrix", "/quality"], paths
 
 
 def test_quality_issue_groups_handle_code_only_issues_and_show_codes(live: dict[str, dict]) -> None:
@@ -1297,7 +1298,7 @@ def test_first_banner_plain_copy_and_first_run_links_order() -> None:
     }
     model = _banner_call(health, None, snapshot, {"overall_score": 0.98}, None)
     assert model["headline"] == "Still learning.", model
-    assert model["detail"] == "No readings yet — 0 of 3 loads estimated.", model
+    assert model["detail"] == "1 of 3 loads estimated so far; learning has not accepted a sample yet.", model
     hrefs = [link["href"] for link in model["links"]]
     assert hrefs == ["#/devices", "#/quality", "#/diagnostics"], hrefs
 
