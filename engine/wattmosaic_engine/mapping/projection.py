@@ -308,35 +308,69 @@ def _estimate_confidence(est: Any) -> ConfidenceVectorV3:
 # --------------------------------------------------------------------------- #
 
 
+_CONFIRMED_MAPPING_LIFECYCLES = frozenset({"confirmed", "structural"})
+
+
+def _lifecycle_value(lifecycle: Any | None) -> str | None:
+    if lifecycle is None:
+        return None
+    return _value(lifecycle)
+
+
+def _mapping_view_lifecycle(mapping_view: Any, subject: tuple[str, str]) -> Any | None:
+    """Best-effort lifecycle of a subject's mapping edge (duck-typed)."""
+    if mapping_view is None:
+        return None
+    fn = getattr(mapping_view, "edge_lifecycle", None)
+    if callable(fn):
+        try:
+            value = fn(subject)
+        except Exception:  # pragma: no cover - defensive for odd test doubles
+            value = None
+        if value is not None:
+            return value
+    edges_fn = getattr(mapping_view, "edges", None)
+    if callable(edges_fn):
+        try:
+            edges = tuple(edges_fn())
+        except TypeError:  # pragma: no cover - defensive for odd test doubles
+            edges = ()
+        for edge in edges:
+            if (str(edge.subject_kind), str(edge.subject_id)) == (
+                str(subject[0]),
+                str(subject[1]),
+            ):
+                return edge.lifecycle
+    return None
+
+
 def _observability_and_status(
     entry_meta: EntryMeta,
+    *,
+    mapping_lifecycle: Any | None = None,
 ) -> tuple[Observability, MappingStatus, RelationType | None]:
     """Derive (observability, mapping_status, relation_type) for an H entry.
 
     ``EntryMeta.observability`` (DIRECT / EXPECTED / …) from the operator is the
-    authority.  The mapping status is *independent* of identifiability: it is
-    CONFIRMED for DIRECT/CONFIRMED-edge entries, PROVISIONAL for soft edges and
-    otherwise UNKNOWN.  A MEASURED estimate with a DIRECT entry is CONFIRMED.
+    authority, but only a CONFIRMED mapping edge may yield DIRECT/CONFIRMED
+    (item 30): a candidate/provisional mapping is never DIRECT/CONFIRMED even
+    when stale metadata claims DIRECT.  The mapping status is *independent* of
+    identifiability: CONFIRMED for DIRECT/CONFIRMED-edge entries, PROVISIONAL
+    for soft edges and otherwise UNKNOWN.
     """
     observability = entry_meta.observability
     lifecycle = entry_meta.edge_lifecycle
+    if lifecycle is None and mapping_lifecycle is not None:
+        lifecycle = mapping_lifecycle
     if isinstance(observability, str):
         try:
             observability = Observability(observability)
         except ValueError:
             observability = Observability.UNKNOWN
-    if lifecycle is not None and hasattr(lifecycle, "value"):
-        lifecycle_value = str(lifecycle.value)
-    else:
-        lifecycle_value = str(lifecycle) if lifecycle is not None else None
+    lifecycle_value = _lifecycle_value(lifecycle)
 
     relation_type: RelationType | str | None = None
-    if observability is Observability.DIRECT:
-        # Set precisely by the caller (DIRECT_ENDPOINT for a single-subject
-        # endpoint, CONTAINS otherwise).
-        relation_type = None
-        status = MappingStatus.CONFIRMED
-    elif lifecycle_value == "provisional":
+    if lifecycle_value == "provisional":
         status = MappingStatus.PROVISIONAL
     elif lifecycle_value == "conflicted":
         status = MappingStatus.CONFLICTED
@@ -344,12 +378,25 @@ def _observability_and_status(
         status = MappingStatus.RETIRED
     elif lifecycle_value == "suspected_change":
         status = MappingStatus.SUSPECTED_CHANGE
-    elif lifecycle_value in ("structural", "confirmed"):
+    elif lifecycle_value in _CONFIRMED_MAPPING_LIFECYCLES or lifecycle_value is None:
         # A STRUCTURAL (legacy "confirmed") CONTAINS path makes the EXPECTED
         # ancestor mapping CONFIRMED too (design §8).
-        status = MappingStatus.CONFIRMED
+        status = (
+            MappingStatus.CONFIRMED
+            if observability is Observability.DIRECT
+            else MappingStatus.UNKNOWN
+        )
+        if observability is Observability.DIRECT:
+            relation_type = None
+        elif lifecycle_value in _CONFIRMED_MAPPING_LIFECYCLES:
+            status = MappingStatus.CONFIRMED
+        else:
+            status = MappingStatus.UNKNOWN
     else:
-        status = MappingStatus.UNKNOWN
+        # candidate (and any unknown non-confirmed state) is PROVISIONAL only.
+        status = MappingStatus.PROVISIONAL
+        if observability is Observability.DIRECT:
+            observability = Observability.UNKNOWN
     return observability, status, relation_type
 
 
@@ -444,7 +491,15 @@ def materialise_cells(
         match_state = matches.get(subject_id) or matches.get(key)
         match_state_text = _value(match_state) if match_state is not None else None
 
-        obs, mapping_status, relation_type = _observability_and_status(entry)
+        view_lifecycle = _mapping_view_lifecycle(
+            mapping_view, (kind_text, subject_id)
+        )
+        obs, mapping_status, relation_type = _observability_and_status(
+            entry, mapping_lifecycle=view_lifecycle
+        )
+        if obs is Observability.DIRECT and mapping_status is not MappingStatus.CONFIRMED:
+            # Only a CONFIRMED mapping edge may be DIRECT (item 30).
+            obs = Observability.UNKNOWN
 
         # A MEASURED estimate is DIRECT; otherwise DIRECT_ENDPOINT only when the
         # subject's most-specific reader is this reader (a single-subject endpoint).
@@ -471,8 +526,12 @@ def materialise_cells(
             group_id=group_id,
             identifiability=ident,
         )
-        emitted_point = None if is_group_member else point
-        emitted_status = EstimateStatus.UNKNOWN if is_group_member else estimate_status
+        # An unconfirmed mapping never fabricates a number (item 30, HB §18).
+        unconfirmed = mapping_status is not MappingStatus.CONFIRMED
+        emitted_point = None if (is_group_member or unconfirmed) else point
+        emitted_status = (
+            EstimateStatus.UNKNOWN if (is_group_member or unconfirmed) else estimate_status
+        )
 
         power = _cell_power(
             measurement_status=emitted_status,

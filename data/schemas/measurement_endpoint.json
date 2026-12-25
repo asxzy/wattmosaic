@@ -330,5 +330,5 @@
   "title": "MeasurementEndpoint",
   "type": "object",
   "$id": "https://wattmosaic.local/schemas/measurement_endpoint.json",
-  "x-contract-version": "4.2.0"
+  "x-contract-version": "4.3.0"
 }

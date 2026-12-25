@@ -104,7 +104,7 @@ which survives App updates and is included in HA backups.
 Start the App, then open its **Log** tab. You should see:
 
 ```text
-engine_starting  contract_version=4.2.0
+engine_starting  contract_version=4.3.0
 database_ready   schema_version=<latest>
 ha_connected
 api_listening    host=0.0.0.0 port=8787
@@ -418,7 +418,7 @@ dispatched with `force`, so a published tag is immutable.
 | Database migrations | engine start log | `database_ready schema_version=N` |
 | HA reachable | engine start log | `ha_connected` |
 | API alive | `GET /api/v1/health` | `status: ok`, `ha_connected: true` |
-| Contract match | response header | `X-WattMosaic-Contract-Version: 4.2.0` |
+| Contract match | response header | `X-WattMosaic-Contract-Version: 4.3.0` |
 | Integration loaded | HA logs | `Setting up wattmosaic` |
 | Entities present | HA developer tools | `sensor.wattmosaic_*` |
 | Topology | `GET /api/v1/topology/v3` | `version_id`, `edges` and `discovery` listed |

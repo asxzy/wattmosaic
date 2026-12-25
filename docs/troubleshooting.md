@@ -24,7 +24,7 @@ curl -s -H "X-API-Token: $WM_API_TOKEN" http://localhost:8787/api/v1/quality | j
 If `ha_connected` is `false`, go to §2. If `status` is `degraded`, read the
 `details` object — it names the failing subsystem. If the integration reports a
 contract mismatch, upgrade the engine and integration together: both are at
-**4.2.0** and no 2.x or 3.x form is accepted.
+**4.3.0** and no 2.x or 3.x form is accepted.
 
 ## 2. Engine cannot connect to Home Assistant
 
@@ -99,7 +99,7 @@ migration v025. See [`docs/deployment.md`](deployment.md).
 
 ## 7. Contract / integration mismatch
 
-- Every `/api/v1` response carries `X-WattMosaic-Contract-Version: 4.2.0`. An
+- Every `/api/v1` response carries `X-WattMosaic-Contract-Version: 4.3.0`. An
   integration refusing to start against the engine means the two are on
   different contracts.
 - `/mapping`, `PUT /topology`, `POST /topology/confirm`, `/confidence_tiers` and

@@ -191,7 +191,7 @@
     },
     "DeviceEstimate": {
       "additionalProperties": false,
-      "description": "A first-class estimate of one device or load component.\n\nA non-identifiable member has ``point_w is None`` and justified bounds,\nnever a fabricated number (DEC-19, HB \u00a78.4).\n\n``display_name`` (contract 4.2.0, additive) carries the human label of the\nactive physical device, when one is known.  It is presentation metadata\nonly: it never participates in identifiability, matching or content\nfingerprints, and remains optional for older peers.",
+      "description": "A first-class estimate of one device or load component.\n\nA non-identifiable member has ``point_w is None`` and justified bounds,\nnever a fabricated number (DEC-19, HB \u00a78.4).\n\n``display_name`` (contract 4.2.0, additive) carries the human label of the\nactive physical device, when one is known.  It is presentation metadata\nonly: it never participates in identifiability, matching or content\nfingerprints, and remains optional for older peers.\n\n``unavailable_reason`` (contract 4.3.0, additive) explains why a subject\nhas no point estimate despite a visible mapping or reading (for example\n``shared_ct_mapping_unconfirmed``).  It is absent when honest watts were\npublished and is never a fabricated number (HB \u00a718).",
       "properties": {
         "subject_kind": {
           "enum": [
@@ -317,6 +317,18 @@
           "default": false,
           "title": "Provisional",
           "type": "boolean"
+        },
+        "unavailable_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unavailable Reason"
         }
       },
       "required": [
@@ -981,5 +993,5 @@
   "title": "InferenceSnapshot",
   "type": "object",
   "$id": "https://wattmosaic.local/schemas/inference_snapshot.json",
-  "x-contract-version": "4.2.0"
+  "x-contract-version": "4.3.0"
 }

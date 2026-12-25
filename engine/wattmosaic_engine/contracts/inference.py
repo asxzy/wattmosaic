@@ -129,6 +129,11 @@ class DeviceEstimate(Model):
     active physical device, when one is known.  It is presentation metadata
     only: it never participates in identifiability, matching or content
     fingerprints, and remains optional for older peers.
+
+    ``unavailable_reason`` (contract 4.3.0, additive) explains why a subject
+    has no point estimate despite a visible mapping or reading (for example
+    ``shared_ct_mapping_unconfirmed``).  It is absent when honest watts were
+    published and is never a fabricated number (HB §18).
     """
 
     subject_kind: Literal["device", "component"]
@@ -149,6 +154,10 @@ class DeviceEstimate(Model):
     model_version_id: str | None = None
     updated_at: datetime
     provisional: bool = False
+    #: Why a subject has no point estimate despite a visible mapping/reading
+    #: (e.g. ``shared_ct_mapping_unconfirmed``).  Absent when honest watts were
+    #: published; never a fabricated number (HB §18).
+    unavailable_reason: str | None = None
 
     @model_validator(mode="after")
     def _validate_status_and_identifiability(self) -> DeviceEstimate:

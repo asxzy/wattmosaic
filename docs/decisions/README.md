@@ -2703,3 +2703,18 @@ change (contract 4.2.0, schema 34).
   startup migrated to 34 in 5.7 s with a pre-migration backup, all five
   indexes were created, every pre-existing row count was preserved, and a
   second `apply_migrations` was a no-op.
+
+---
+
+## Shared-CT attribution honesty (contract 4.3.0, item 30)
+
+Only a CONFIRMED mapping edge yields a CONFIRMED/DIRECT matrix cell or a device
+watt value.  Candidate, provisional and conflicted mappings project as
+PROVISIONAL with `None` power; retired/rejected mappings are hidden from the
+observable pairs and the operator.  Inference publishes candidate-mapped lights
+as UNKNOWN with `point_w=None` and `DeviceEstimate.unavailable_reason =
+"shared_ct_mapping_unconfirmed"` (additive contract 4.3.0), never an invented
+number or a zero unknown split; a confirmed mapping resolves watts and
+confidence.  Matrix lifecycle changes refresh affected cells through
+`MatrixUpdater`.  This extends HB §8.4/§18 (DEC-19) without changing topology,
+mapping or model version independence.

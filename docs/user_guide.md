@@ -20,7 +20,7 @@ and the [design spec](../docs/specs/realtime-topology-disaggregation/design.md).
 
 The integration is deliberately thin: it computes nothing. If the engine is not
 running, the integration loads but its entities go `unavailable`. That is by
-design, not a bug. Engine and integration speak **contract 4.2.0** and must be
+design, not a bug. Engine and integration speak **contract 4.3.0** and must be
 upgraded together (a different major version is refused).
 
 ```text
@@ -353,6 +353,13 @@ name similarity. The **mapping matrix** (`/api/v1/matrix` and the panel's Matrix
 view) is a device-by-reader grid with drill-down: each cell carries structured
 mapping and contribution evidence. A proposal stays a candidate until confirmed;
 a wrong confirmation is worse than none, so leave uncertain ones unconfirmed.
+
+Only a confirmed mapping produces a CONFIRMED cell or an individual watt value.
+Lights on a shared lighting circuit stay `None` with an honest
+`shared_ct_mapping_unconfirmed` reason until you confirm which light that circuit
+serves; a confirmed light resolves its watts and confidence. Retired or rejected
+mappings do not appear in the matrix, and confirming or retiring a mapping
+refreshes the affected cells automatically.
 
 ## 7. Learning
 

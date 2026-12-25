@@ -175,23 +175,50 @@ class _FrozenTopologyView:
         return self.edges((TopologyEdgeState.PROVISIONAL,))
 
 
-class _FrozenMappingView:
-    """An immutable :class:`MappingView` over a frozen mapping-edge snapshot."""
+#: Mapping lifecycles that are not observable pairs at all (HB §4.3).
+_HIDDEN_MAPPING_LIFECYCLES = frozenset({"retired", "rejected"})
 
-    __slots__ = ("_edges", "_pairs")
+
+class _FrozenMappingView:
+    """An immutable :class:`MappingView` over a frozen mapping-edge snapshot.
+
+    Retired and rejected edges remain in ``edges()`` (the configuration
+    workflow reads the full edge listing) but are absent from the observable
+    pairs (``subjects_on`` / ``most_specific_reader``), so they never wire a
+    row in the observation operator or a cell in the matrix (item 30).
+    """
+
+    __slots__ = ("_edges", "_pairs", "_lifecycles")
 
     def __init__(self, edges: Sequence[MappingEdge]) -> None:
-        object.__setattr__(self, "_edges", tuple(edges))
+        ordered = tuple(edges)
+        visible = [
+            edge
+            for edge in ordered
+            if _value(edge.lifecycle) not in _HIDDEN_MAPPING_LIFECYCLES
+        ]
+        object.__setattr__(self, "_edges", ordered)
         object.__setattr__(
             self,
             "_pairs",
             MappingProxyType(
-                {(edge.subject_kind, edge.subject_id): edge.endpoint_id for edge in edges}
+                {(edge.subject_kind, edge.subject_id): edge.endpoint_id
+                 for edge in visible}
             ),
+        )
+        lifecycles: dict[tuple[str, str], Any] = {}
+        for edge in visible:
+            key = (edge.subject_kind, edge.subject_id)
+            # A CONFIRMED edge wins over a candidate/provisional duplicate for
+            # the same subject; otherwise the first visible edge is reported.
+            if key not in lifecycles or _value(edge.lifecycle) == "confirmed":
+                lifecycles[key] = edge.lifecycle
+        object.__setattr__(
+            self, "_lifecycles", MappingProxyType(lifecycles)
         )
 
     def edges(self) -> tuple[MappingEdge, ...]:
-        """Every mapping edge of this version.
+        """Every mapping edge of this version (including retired/rejected).
 
         T7's default candidate mapping is "the current mapping view's edges";
         without this read it proposed an *empty* mapping version, so promoting
@@ -204,6 +231,16 @@ class _FrozenMappingView:
 
     def most_specific_reader(self, subject: tuple[str, str]) -> str | None:
         return self._pairs.get((subject[0], subject[1]))
+
+    def edge_lifecycle(self, subject: tuple[str, str]) -> EdgeLifecycleV3 | None:
+        """The observable mapping edge lifecycle for ``subject``, if any."""
+        value = self._lifecycles.get((subject[0], subject[1]))
+        if value is None:
+            return None
+        try:
+            return EdgeLifecycleV3(_value(value))
+        except ValueError:
+            return None
 
 
 # --------------------------------------------------------------------------- #

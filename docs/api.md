@@ -4,7 +4,7 @@ Reference for the HTTP surface exposed by `engine/wattmosaic_engine/api/`.
 This is the interface the Home Assistant integration and any operator tooling use.
 
 - **Base path:** `/api/v1`
-- **Contract version:** `4.2.0` (`wattmosaic_engine.CONTRACT_VERSION`)
+- **Contract version:** `4.3.0` (`wattmosaic_engine.CONTRACT_VERSION`)
 - **Transport:** HTTP/1.1, JSON (`application/json`) except `/metrics`
   (`text/plain; charset=utf-8`)
 - **Bind:** `127.0.0.1:8787` by default (`WM_API_HOST` / `WM_API_PORT`); port `0`
@@ -29,7 +29,7 @@ loopback-only deployments). A missing or wrong token yields:
 
 ```http
 HTTP/1.1 401 Unauthorized
-X-WattMosaic-Contract-Version: 4.2.0
+X-WattMosaic-Contract-Version: 4.3.0
 Content-Type: application/json
 
 {"error": "unauthorized", "detail": "missing or invalid X-API-Token", "retryable": false}
@@ -79,7 +79,7 @@ curl -sS -X POST http://127.0.0.1:8787/api/v1/commands \
 
 ```http
 HTTP/1.1 400 Bad Request
-X-WattMosaic-Contract-Version: 4.2.0
+X-WattMosaic-Contract-Version: 4.3.0
 
 {"error": "bad_request", "detail": "[{\"type\":\"literal_error\",\"loc\":[\"command\"],...}]", "retryable": false}
 ```
@@ -96,7 +96,7 @@ Liveness/readiness without touching the inference path. `status` is one of
 ```json
 {
   "status": "ok",
-  "contract_version": "4.2.0",
+  "contract_version": "4.3.0",
   "engine_version": "0.3.0-dev.7",
   "database": "ok",
   "ha_connected": true,
@@ -145,7 +145,7 @@ Operational summary: engine, database, ingestion and inference counters.
 ```json
 {
   "status": "ok",
-  "contract_version": "4.2.0",
+  "contract_version": "4.3.0",
   "engine_version": "0.3.0-dev.7",
   "started_at": "2026-11-05T23:39:59.100000+00:00",
   "uptime_seconds": 128.4,
@@ -255,7 +255,7 @@ reported per reader, never redistributed across devices. Snapshot schemas are
 ### 3.4 `GET /devices`
 
 Array of `DeviceEstimate` objects from the latest v3 snapshot. `display_name`
-(contract 4.2.0, additive) is the human label of the physical device and is
+(contract 4.3.0, additive) is the human label of the physical device and is
 `null` when none is known.
 
 ```json
@@ -892,7 +892,7 @@ wattmosaic_queue_depth 0
 wattmosaic_uptime_seconds 132.6
 # HELP wattmosaic_contract_info Contract version
 # TYPE wattmosaic_contract_info gauge
-wattmosaic_contract_info{version="4.2.0",engine="0.3.0-dev.7"} 1
+wattmosaic_contract_info{version="4.3.0",engine="0.3.0-dev.7"} 1
 ```
 
 Metrics must never fail a scrape: if the backend cannot produce them, a
@@ -998,7 +998,7 @@ replay the chain in the order it happened (`database.py:671`, `api/server.py:570
     "device_id": "dev_fridge",
     "timestamp": "2026-11-13T12:00:00+00:00",
     "algorithm_version": "disagg@2.0",
-    "contract_version": "4.2.0",
+    "contract_version": "4.3.0",
     "topology_version": 1,
     "revision": 1,
     "previous_record_id": null,
@@ -1298,7 +1298,7 @@ a token is configured (**401** otherwise).
 
 ## 4. Versioning
 
-`CONTRACT_VERSION` (`4.2.0`) follows semantic versioning:
+`CONTRACT_VERSION` (`4.3.0`) follows semantic versioning:
 
 | Change | Version bump |
 | --- | --- |

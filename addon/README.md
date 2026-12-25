@@ -13,7 +13,7 @@ integration.
 | | |
 | --- | --- |
 | Engine version | 0.3.0 |
-| Contract version | 4.2.0 |
+| Contract version | 4.3.0 |
 | API | `http://<hostname>:8787/api/v1` (internal network; see §4) |
 | Ingress panel | yes — **Open Web UI** on the App (no HA sidebar panel is created) |
 | Architectures | `amd64`, `aarch64` |

@@ -1,6 +1,6 @@
 # Interface Contracts (authoritative)
 
-**Contract version: `4.2.0`** — mirrors `engine/wattmosaic_engine/contracts/foundation.py` (re-exported by `engine/wattmosaic_engine/contracts/__init__.py`).
+**Contract version: `4.3.0`** — mirrors `engine/wattmosaic_engine/contracts/foundation.py` (re-exported by `engine/wattmosaic_engine/contracts/__init__.py`).
 
 The `contracts/` package is the single source of truth. JSON schemas are exported
 from it to `data/schemas/` by `tools/dev/export_schemas.py`. No component may
@@ -13,9 +13,9 @@ Contract 3.0 was the **breaking cutover**: engine and integration update
 together across a major version. Legacy contract models, the `/mapping`
 endpoint, v2 forms and the legacy HA confirm endpoint were removed at that
 cutover. Legacy tables were archived by migration v025 and are read-only for one
-release; no down-migration exists. The current contract is **4.2.0**; 4.1.0
+release; no down-migration exists. The current contract is **4.3.0**; 4.1.0
 added optional companion-quantity entity ids to endpoint config revisions
-(ADR-0044) and 4.2.0 adds the optional `DeviceEstimate.display_name` (additive,
+(ADR-0044) and 4.3.0 adds the optional `DeviceEstimate.display_name` (additive,
 default `None`) carrying the human label of the estimate's physical device.
 
 ## 1. Ownership map
@@ -50,7 +50,7 @@ default `None`) carrying the human label of the estimate's physical device.
 
 ### 2.2 Integration → engine (HTTP, `X-API-Token` when configured)
 
-Base path `/api/v1`. Every response carries `X-WattMosaic-Contract-Version: 4.2.0`.
+Base path `/api/v1`. Every response carries `X-WattMosaic-Contract-Version: 4.3.0`.
 Error shape: `ErrorResponse` with HTTP 4xx/5xx.
 
 | Method | Path | Purpose |

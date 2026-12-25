@@ -31,10 +31,13 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 #: 4.0.0 splits the topology state enum from the mapping lifecycle enum.
 #: 4.1.0 adds optional companion-quantity entity ids to endpoint config revisions
 #: (ADR-0044): voltage, current and power-factor entities declared by the
-#: integration, never read from HA's registries by the engine.  Additive change.
-#: 4.2.0 adds the optional ``display_name`` to ``DeviceEstimate`` so an estimate
-#: can carry the human label of its physical device.  Additive change.
-CONTRACT_VERSION = "4.2.0"
+#: integration, never read from HA's registries by the engine.  4.2.0 adds the
+#: optional ``display_name`` to ``DeviceEstimate`` so an estimate can carry the
+#: human label of its physical device.  4.3.0 adds the optional
+#: ``DeviceEstimate.unavailable_reason`` explaining why a subject has no point
+#: estimate despite a visible mapping (e.g. an unconfirmed shared-CT mapping;
+#: never a fabricated watt, HB §18).  Both are additive changes.
+CONTRACT_VERSION = "4.3.0"
 
 __all__: list[str] = [
     # Base, clock and version

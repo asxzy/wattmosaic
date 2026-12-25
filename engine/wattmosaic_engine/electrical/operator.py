@@ -44,6 +44,7 @@ from typing import Any
 import numpy as np
 
 from wattmosaic_engine.contracts import (
+    EdgeLifecycleV3,
     Observability,
     RelationType,
     TopologyEdgeState,
@@ -150,10 +151,29 @@ def _ancestor_ids(reader: str, parent_edge: dict[str, TopologyEdgeV3]) -> set[st
     return {e.source_endpoint_id for e in _path_to_root(reader, parent_edge)}
 
 
+#: Mapping lifecycles that are not observable pairs at all (HB §4.3).
+_HIDDEN_MAPPING_LIFECYCLES = frozenset({"retired", "rejected"})
+
+#: Unconfirmed mapping lifecycles: they may never yield a DIRECT entry or a
+#: CONFIRMED cell.  ``confirmed`` / ``structural`` (and a SUSPECTED_CHANGE edge,
+#: which is still a confirmed mapping whose relationship is under review, so
+#: the learning gate can hold its observation PROVISIONAL) are the confirmed
+#: mappings; a CONFLICTED mapping is not.
+_UNCONFIRMED_MAPPING_LIFECYCLES = frozenset(
+    {"candidate", "provisional", "conflicted"}
+)
+
+
 def _mapping_edge_lifecycle(
     mapping: MappingView, subject: tuple[str, str]
-) -> TopologyEdgeState | None:
-    """The mapping edge's lifecycle when the view exposes it."""
+) -> Any | None:
+    """The mapping edge's lifecycle when the view exposes it.
+
+    Mapping edges use :class:`EdgeLifecycleV3` (which keeps ``confirmed`` and
+    ``candidate``); topology edges use :class:`TopologyEdgeState` (whose value
+    ``structural`` replaces ``confirmed``).  The raw enum/string is returned
+    unchanged so neither vocabulary loses its values.
+    """
     fn = getattr(mapping, "edge_lifecycle", None)
     if callable(fn):
         try:
@@ -161,10 +181,7 @@ def _mapping_edge_lifecycle(
         except Exception:  # pragma: no cover - defensive for odd test doubles
             value = None
         if value is not None:
-            try:
-                return TopologyEdgeState(value)
-            except ValueError:
-                return None
+            return value
     edges_fn = getattr(mapping, "edges", None)
     if callable(edges_fn):
         try:
@@ -175,6 +192,26 @@ def _mapping_edge_lifecycle(
             if (edge.subject_kind, edge.subject_id) == subject:
                 return edge.lifecycle
     return None
+
+
+def _is_confirmed_mapping_lifecycle(lifecycle: Any | None) -> bool:
+    """True for a confirmed mapping (or absent legacy metadata).
+
+    A SUSPECTED_CHANGE edge is an established mapping under review: its
+    observation is still attributable (the learning gate marks it PROVISIONAL,
+    design §9 step 5), and projection separately reports SUSPECTED_CHANGE.
+    """
+    if lifecycle is None:
+        return True
+    return _ev(lifecycle) in {
+        EdgeLifecycleV3.CONFIRMED.value,
+        EdgeLifecycleV3.SUSPECTED_CHANGE.value,
+        "structural",
+    }
+
+
+def _is_hidden_mapping_lifecycle(lifecycle: Any | None) -> bool:
+    return lifecycle is not None and _ev(lifecycle) in _HIDDEN_MAPPING_LIFECYCLES
 
 
 # --------------------------------------------------------------------------- #
@@ -306,7 +343,13 @@ def _build(
     """Build H from scratch.  No clock, no cache, no I/O."""
     readers = tuple(reader_ids)
     reader_index = {reader: i for i, reader in enumerate(readers)}
-    unique_subjects = tuple(dict.fromkeys(subjects))
+    unique_subjects = tuple(
+        subject
+        for subject in dict.fromkeys(subjects)
+        if not _is_hidden_mapping_lifecycle(
+            _mapping_edge_lifecycle(mapping, subject)
+        )
+    )
     subject_index = {subject: j for j, subject in enumerate(unique_subjects)}
 
     parent_edge = _parent_edge_map(topology)
@@ -327,12 +370,19 @@ def _build(
         if own_reader is None or own_reader not in reader_index:
             continue  # subject has no row: absent, never an all-zero guess
         own_row = reader_index[own_reader]
+        mapping_lifecycle = _mapping_edge_lifecycle(mapping, subject)
+        mapping_confirmed = _is_confirmed_mapping_lifecycle(mapping_lifecycle)
 
         # A verified leg carries half the load (a partial observation); an
-        # ordinary endpoint carries all of it (a direct observation).
+        # ordinary endpoint carries all of it (a direct observation).  An
+        # unconfirmed mapping edge is only an UNKNOWN observation: it must
+        # never enter H as DIRECT/CONFIRMED (item 30).
         leg = _leg_coefficient(topology, own_reader)
         base_coeff = 1.0 if leg is None else leg
-        base_obs = Observability.DIRECT if leg is None else Observability.PARTIAL
+        if not mapping_confirmed:
+            base_obs = Observability.UNKNOWN
+        else:
+            base_obs = Observability.DIRECT if leg is None else Observability.PARTIAL
 
         path = _path_to_root(own_reader, parent_edge)  # nearest ancestor first
 
@@ -350,8 +400,17 @@ def _build(
                 edge_ids=edge_ids,
             )
 
-        # (1) The most specific reader observes the subject directly.
-        put(own_row, column, base_coeff, base_obs, None, ())
+        # (1) The most specific reader observes the subject directly.  Only a
+        # CONFIRMED mapping edge carries DIRECT/confirmed metadata; candidates
+        # keep their unconfirmed lifecycle so projection stays honest.
+        put(
+            own_row,
+            column,
+            base_coeff,
+            base_obs,
+            None if mapping_confirmed else mapping_lifecycle,
+            (),
+        )
 
         # (2) STRUCTURAL CONTAINS ancestors see it as EXPECTED with β^path.
         coeff = base_coeff
@@ -366,8 +425,18 @@ def _build(
                 reader_index[ancestor],
                 column,
                 coeff,
-                Observability.PARTIAL if partial else Observability.EXPECTED,
-                TopologyEdgeState.STRUCTURAL,
+                (
+                    Observability.UNKNOWN
+                    if not mapping_confirmed
+                    else Observability.PARTIAL
+                    if partial
+                    else Observability.EXPECTED
+                ),
+                (
+                    mapping_lifecycle
+                    if not mapping_confirmed
+                    else TopologyEdgeState.STRUCTURAL
+                ),
                 tuple(e.edge_id for e in path_slice),
             )
 
@@ -384,8 +453,8 @@ def _build(
                 reader_index[partner],
                 column,
                 base_coeff,
-                Observability.EXPECTED,
-                edge.lifecycle,
+                Observability.UNKNOWN if not mapping_confirmed else Observability.EXPECTED,
+                mapping_lifecycle if not mapping_confirmed else edge.lifecycle,
                 (edge.edge_id,),
             )
 
