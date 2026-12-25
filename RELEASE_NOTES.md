@@ -486,6 +486,26 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.13 — 2026-12-25 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- merge: panel dev.10 defect fixes A-I (item 50)
+- merge: HA integration live-apply surface fixes (item 49)
+- merge: honest shared-CT projection and attribution (item 30), contract 4.3.0
+- docs(release): record live-apply findings for item 34 in Unreleased notes
+- fix(device-names): rename existing hub and generated load device names on setup (item 49)
+- fix(entity-registry): surface category reconcile failures and refresh restored entities (item 49)
+- fix(inference): honest shared-CT projection and attribution
+- fix(panel): group and humanise Data quality issues (dev.10 defect H)
+- fix(panel): humanise Topology labels, split unplaced counts and bound the lists (dev.10 defect G)
+- fix(panel): bound the Matrix grid, humanise headers and drills, flag version skew (dev.10 defect F)
+- fix(panel): stop the Overview contradicting itself (dev.10 defect E)
+- fix(panel): explain device estimates from matrix cells and stop device-detail 404s (dev.10 defects B–D)
+- fix(panel): start the Advanced nav disclosure closed and open it only on demand (dev.10 defects A, I)
+
 ## v0.3.0-dev.12 — 2026-12-24 (development channel)
 
 Automatic development build.
