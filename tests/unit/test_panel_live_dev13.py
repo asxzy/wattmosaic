@@ -121,7 +121,7 @@ def test_overview_matrix_summary_matches_reconciliation_and_explains_zero_accoun
     assert "not yet known — no unknown-load model" in reconcile, reconcile
 
     stats = {s["label"]: s for s in out["stats"]}
-    assert "0%" != stats["Accounted for"]["value"], stats["Accounted for"]
+    assert stats["Accounted for"]["value"] != "0%", stats["Accounted for"]
     assert stats["Accounted for"]["value"] == "<1%", stats["Accounted for"]
     assert "main power" in stats["Accounted for"]["hint"].lower(), stats["Accounted for"]
     # Snapshot quality is reader freshness, not explained power.

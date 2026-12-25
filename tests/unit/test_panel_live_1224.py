@@ -1164,7 +1164,7 @@ def test_ha_down_health_false_overrides_stale_connected_status() -> None:
         assert "no sample has been offered" not in text
         links = model["links"]
         assert len(links) <= 3
-        assert any("Home Assistant" in l["text"] for l in links), links
+        assert any("Home Assistant" in link["text"] for link in links), links
         assert links[0]["href"] != "#/debug", links
         for link in links:
             assert link["href"].startswith("#/"), link
@@ -1205,8 +1205,8 @@ def test_first_banner_plain_copy_and_first_run_links_order() -> None:
     estimated yet" branch stays reachable once some samples exist but no load
     is valued.
     """
-    est = lambda sid, point, status, ident: {
-        "subject_id": sid, "point_w": point, "status": status, "identifiability": ident}
+    def est(sid, point, status, ident):
+        return {"subject_id": sid, "point_w": point, "status": status, "identifiability": ident}
     health = {"status": "ok", "details": {"topology": {"configured": True},
                                           "learning_status": {"samples_seen": 0}}}
     snapshot = {
@@ -1220,7 +1220,7 @@ def test_first_banner_plain_copy_and_first_run_links_order() -> None:
     model = _banner_call(health, None, snapshot, {"overall_score": 0.98}, None)
     assert model["headline"] == "Still learning.", model
     assert model["detail"] == "No readings yet — 0 of 3 loads estimated.", model
-    hrefs = [l["href"] for l in model["links"]]
+    hrefs = [link["href"] for link in model["links"]]
     assert hrefs == ["#/devices", "#/quality", "#/diagnostics"], hrefs
 
     zero = _banner_call(health, None, {**snapshot, "device_estimates": [
@@ -1229,7 +1229,7 @@ def test_first_banner_plain_copy_and_first_run_links_order() -> None:
     ]}, {"overall_score": 0.98}, None)
     assert zero["headline"] == "Still learning."
     assert zero["detail"] == "No readings yet — 0 of 2 loads estimated.", zero
-    assert [l["href"] for l in zero["links"]] == ["#/devices", "#/quality", "#/diagnostics"]
+    assert [link["href"] for link in zero["links"]] == ["#/devices", "#/quality", "#/diagnostics"]
 
     # Once samples exist but no load is valued yet, the Running branch shows.
     running = _banner_call(

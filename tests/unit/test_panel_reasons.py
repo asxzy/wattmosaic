@@ -139,7 +139,7 @@ def test_zero_samples_banner() -> None:
     assert model["tone"] == "info"
     assert model["headline"] == "Still learning."
     assert model["detail"] == "No readings yet. Loads appear here once readers report a sample."
-    assert [l["href"] for l in model["links"]] == ["#/devices", "#/quality", "#/diagnostics"]
+    assert [link["href"] for link in model["links"]] == ["#/devices", "#/quality", "#/diagnostics"]
     _assert_links(model["links"])
 
     # ``samples_ingested`` 0 is equally honest when learning_status is absent.
@@ -298,7 +298,7 @@ def test_real_live_payload_states_and_link_caps() -> None:
     assert overview["tone"] == "info"
     assert overview["headline"] == "Still learning."
     assert overview["detail"] == "No readings yet — 0 of 1 loads estimated."
-    assert [l["href"] for l in overview["links"]] == ["#/devices", "#/quality", "#/diagnostics"]
+    assert [link["href"] for link in overview["links"]] == ["#/devices", "#/quality", "#/diagnostics"]
     _assert_links(overview["links"])
 
     topology = _banner(health, status, None, None, None)

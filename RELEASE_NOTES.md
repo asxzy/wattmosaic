@@ -79,6 +79,40 @@ Quality issue rows. Panel-only fixes, no contract or API change.
   fetched once best-effort with no new polling route) while the raw id stays a
   quiet secondary line.
 
+## Unreleased — panel dev.13 live-review fixes
+
+Second live UI review on a real dev.13 install (three user sims) found two
+P0 trust defects and raw ids left across several views.  Panel-only; no
+contract, API or engine change.
+
+- **HA-disconnected banner and live Diagnostics** (`reasons.js`,
+  `view-diagnostics.js`).  `health.ha_connected:false` now overrides a stale
+  `/status` `ha_connected:true`, the banner says plainly that Home Assistant
+  is not connected with a Home Assistant check link, and Diagnostics fetches
+  `/health` so its Home Assistant row reads the live state instead of the
+  cached support bundle.
+- **First-run state** (`reasons.js`, `view-overview.js`).  With no readings
+  the banner says "Still learning." and "No readings yet — 0 of N loads
+  estimated." with Devices, Data quality and Diagnostics links (Debug never
+  first).
+- **Overview contradictions** (`view-overview.js`).  Matrix summary and
+  Reconciliation read the same `snapshot.reconciliation` figures and labels
+  (Identified / Group / Unknown loads / Measured residual) so they can no
+  longer disagree (Identified — vs 0.30 W).  Under 0.5% Accounted for reads
+  `<1%` rather than 0%; the first-run notice states "Still learning — 1 of 34
+  devices measured yet" and explains that Snapshot quality is reader
+  freshness, not explained power.
+- **Topology errors, versions and labels** (`view-topology.js`,
+  `view-devices.js`).  A failed `GET /topology/v3` shows one plain sentence
+  plus a sanitised one-line technical detail behind a closed `<details>`
+  (never a URL or pydantic dump).  Only on that failure path the panel reads
+  `/topology/versions`, so Status/Version and the Version history card show
+  the active record (`topo-315`, 15 edges) instead of a placeholder row, and
+  endpoint names are humanised from their ids when v3 labels are missing.
+- Tests: new `tests/fixtures/v3_live_2026-12-25/` payloads and
+  `tests/unit/test_panel_live_dev13.py`; `test_diagnostics_raw_capture.py`
+  pins the `engineHealth.raw_capture` row.
+
 ## Unreleased — honest shared lighting CT attribution (contract 4.3.0)
 
 A shared lighting circuit has several candidate-mapped lights and at most one
