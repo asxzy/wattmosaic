@@ -160,6 +160,42 @@ P1 follow-up on the same review:
 - Tests: `test_panel_help_dev13.py`, `test_panel_topology12.py`, and
   extended live dev.13 / matrix e2e / topology v3 / live 12-24 cases.
 
+## Unreleased — grouping joins only physically simultaneous or CT-coincident changes (HB §6.6, §18, DEC-15/19)
+
+A live owner light-off recording (16 manual on→off toggles, 3+ s apart,
+distinct context ids) collapsed into one group carrying every toggle and a
+dozen reader steps, with all numeric deltas wiped to `None`/missing
+(`ambiguous_step`, `temporal_overlap`, `context_id`).  Three fixed-window
+grouping rules chained sequential physical switches, and an `ambiguous_step`
+mark on one group could poison unrelated groups and real numeric CT deltas.
+
+- **Grouping now joins only physical simultaneity or CT step coincidence**
+  (`grouping.py`).  With the cadence-aware step matcher active,
+  `GroupConfig.simultaneity_s` (1.0 s) bounds context/HA-change joins (the
+  five-soffit cluster fired within 0.19 s; the fastest sequential pair was
+  1.51 s), and `GroupConfig.step_coincidence_s` (2.0 s) bounds HA-change to
+  reader-step joins instead of the widened 2×`tolerance_s` or 60 s context
+  spread.  Same-entity bounce keeps its 2×`tolerance_s` join.  A sequential
+  light-off recording now forms 12 groups (11 single lights + the 5-soffit
+  cluster), keeping numeric deltas `complete` on their own groups
+  (l1 -27.91 / l2 -708.19, sub_l1 -196.83 / bar_fridge -22.04, hrv +6.73,
+  main_floor_plug +11.59); pure `form_groups` and existing pinned grouping
+  tests are unchanged.  Adds the sanitised `tests/fixtures/owner_light_off_2026_12_25/`
+  fixture (provenance README) and failing-first replay
+  `tests/unit/test_grouping_owner_light_off_2026_12_25.py`.
+- **`ambiguous_step` is group-scoped and relevance-filtered** (`step_matching.py`,
+  `grouping.py`, `core/runtime.py`, `realtime/harness.py`).  A step mark for
+  group A no longer poisons group B; only a genuinely contended relevant step
+  marks both groups.  The runtime and harness wire an optional relevance view
+  (mapping + entity-link resolver) so journal steps are filtered to the linked
+  subject's most-specific reader and its structural CONTAINS ancestors,
+  skipping retired/rejected edges; no view, mapping or linked subject keeps
+  the old candidate set, and an unlinked HA event still groups, persists and
+  evidences.  Reader-only targets keep distinct readers' numeric deltas and
+  join the relevant/closest HA change; already-ambiguous readers stay
+  ambiguous; mapping-only promotions refresh the relevance view.  Tests:
+  `tests/unit/test_grouping_ambiguous_step_fix.py` (failing-first on `6a93a2d`).
+
 ## Unreleased — honest shared lighting CT attribution (contract 4.3.0)
 
 A shared lighting circuit has several candidate-mapped lights and at most one
