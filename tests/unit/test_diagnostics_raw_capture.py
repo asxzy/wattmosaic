@@ -76,7 +76,7 @@ def test_report_engine_health_threads_raw_capture() -> None:
 def test_panel_renders_raw_capture_row() -> None:
     source = VIEW_DIAGNOSTICS.read_text(encoding="utf-8")
     assert "'Raw CT capture'" in source
-    assert "rawCaptureText(health.raw_capture)" in source
+    assert "rawCaptureText(engineHealth.raw_capture)" in source
     # The helper itself lives in core.js now, because the Debug trace view shows
     # the same setting; both views import it rather than describing it twice.
     assert "rawCaptureText" in source.split("} from './core.js';")[0]

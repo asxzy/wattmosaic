@@ -1012,16 +1012,24 @@ function versionHistoryCard(topology, modelPayload, versionPayload) {
         ? bundle.topology_versions
         : [];
   records.forEach(add);
-  if (topology && typeof topology === 'object' && (topology.version !== undefined || topology.status !== undefined)) {
+  const topoVersion = topology && typeof topology === 'object'
+    ? (topology.version ?? null) : null;
+  const topoVersionId = topology && typeof topology === 'object'
+    ? (topology.version_id ?? null) : null;
+  if (topoVersion !== null || topoVersionId !== null) {
     // Only add the live topology when the version list does not already carry
-    // its version number, so the same version is never shown twice.
+    // its version number or id, so the same version is never shown twice.
     const already = versions.some(
-      (v) => v && v.version_number !== undefined && topology.version !== undefined
-        && Number(v.version_number) === Number(topology.version)
+      (v) => v && (
+        (topoVersion !== null && v.version_number !== undefined && v.version_number !== null
+          && Number(v.version_number) === Number(topoVersion))
+        || (topoVersionId !== null && String(v.version_id ?? '') === String(topoVersionId))
+      )
     );
     if (!already) {
       add({
-        version_number: topology.version,
+        version_id: topoVersionId,
+        version_number: topoVersion,
         status: topology.status,
         created_at: topology.created_at,
         edge_count: topology.edge_count,
@@ -1043,19 +1051,40 @@ function versionHistoryCard(topology, modelPayload, versionPayload) {
   });
   if (!models.length && modelList.active) models.push(modelList.active);
 
-  const topRows = versions.map((v) => [
-    v.version_id !== undefined && v.version_id !== null
-      ? String(v.version_id)
-      : v.version_number !== undefined && v.version_number !== null
-        ? `v${v.version_number}`
-        : '—',
-    v.version_number === undefined || v.version_number === null ? '—' : String(v.version_number),
-    v.status ? statusBadge(v.status) : '—',
-    v.edge_count === undefined || v.edge_count === null ? '—' : String(v.edge_count),
-    v.created_at ? ago(v.created_at) : '—',
-    v.created_by ? String(v.created_by) : '—',
-    v.summary ? String(v.summary) : '—',
-  ]);
+  // /topology/versions publishes {version_id, number, status, edge_ids_json,
+  // created_at}; older payloads publish {version_number, edge_count, ...}.
+  // Read both shapes so the history is real and never a row of dashes.
+  const edgeCountOf = (v) => {
+    if (v.edge_count !== undefined && v.edge_count !== null) return v.edge_count;
+    if (Array.isArray(v.edge_ids)) return v.edge_ids.length;
+    if (typeof v.edge_ids_json === 'string' && v.edge_ids_json) {
+      try {
+        const parsed = JSON.parse(v.edge_ids_json);
+        return Array.isArray(parsed) ? parsed.length : null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  };
+  const numberOf = (v) => (v.version_number ?? v.number ?? null);
+  const topRows = versions.map((v) => {
+    const number = numberOf(v);
+    const edgeCount = edgeCountOf(v);
+    return [
+      v.version_id !== undefined && v.version_id !== null
+        ? String(v.version_id)
+        : number !== null
+          ? `v${number}`
+          : '—',
+      number === null ? '—' : String(number),
+      v.status ? statusBadge(v.status) : '—',
+      edgeCount === null ? '—' : String(edgeCount),
+      v.created_at ? ago(v.created_at) : '—',
+      v.created_by ? String(v.created_by) : '—',
+      v.summary ? String(v.summary) : '—',
+    ];
+  });
 
   const modelRows = models.map((m) => [
     deviceId ? String(deviceId) : '—',
