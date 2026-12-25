@@ -504,6 +504,10 @@ function topologyModel({ v3 = null, endpoints = null, tree = null, health = null
     structural_edge_count: v3Ok ? edges.filter(edgeStructural).length : (healthStructural !== null ? healthStructural : 0),
     device_count: !_absent(stats.devices) ? Number(stats.devices)
       : (!_absent(healthTopology.devices) ? Number(healthTopology.devices) : null),
+    // P1-12: the number of devices Home Assistant knows (health) versus the
+    // number placed on a circuit in this topology (tree stats) and the number
+    // of measurement endpoints shown below.  Three different sets, explained.
+    ha_device_count: _absent(healthTopology.devices) ? null : Number(healthTopology.devices),
     primary_display_tree: v3 && Array.isArray(v3.primary_display_tree) ? v3.primary_display_tree : [],
     reader_labels: readerLabels,
   };
@@ -561,16 +565,35 @@ function topologySummary(topology, tree) {
   const unplacedDevices = stats ? (Number(stats.unplaced_devices) || 0) : 0;
   const unplacedCircuits = stats ? (Number(stats.unplaced_circuits) || 0) : 0;
   const unplaced = unplacedDevices + unplacedCircuits;
-  const unplacedParts = [];
-  if (unplacedDevices) {
-    unplacedParts.push(`${unplacedDevices} unplaced device${unplacedDevices === 1 ? '' : 's'}`);
-  }
-  if (unplacedCircuits) {
-    unplacedParts.push(`${unplacedCircuits} unplaced measurement${unplacedCircuits === 1 ? '' : 's'}`);
-  }
-  const unplacedHint = unplacedParts.length
-    ? `${unplacedParts.join(' · ')} — shown, never dropped`
+  // P1-12: state the split in the payload's own terms — "0 devices /
+  // 15 measurements unplaced" — so an unplaced measurement is never read as
+  // another missing device under the Devices tile.  Only claim a zero when the
+  // engine actually published tree stats.
+  const unplacedHint = stats
+    ? `${unplacedDevices} device${unplacedDevices === 1 ? '' : 's'} / ${unplacedCircuits} measurement${unplacedCircuits === 1 ? '' : 's'} unplaced${unplaced ? ' — shown, never dropped' : ''}`
     : 'each placed once';
+
+  // P1-12: one line relating the three numbers a reader sees across tabs:
+  // devices Home Assistant knows, devices placed on a circuit here, and the
+  // measurement endpoints listed below.  Tokens the payload does not carry
+  // stay absent rather than guessed.
+  const haDevices = topology.ha_device_count;
+  const endpoints = topology.endpoint_count || channels.length;
+  const placed = stats && stats.devices !== undefined ? Number(stats.devices) : null;
+  const countPairs = [];
+  if (haDevices !== null && haDevices !== undefined && !Number.isNaN(haDevices)) {
+    countPairs.push(`${haDevices} devices in Home Assistant`);
+  }
+  if (placed !== null && !Number.isNaN(placed)) {
+    countPairs.push(`${placed} placed on circuits`);
+  }
+  if (endpoints) {
+    countPairs.push(`${endpoints} measurement endpoints`);
+  }
+  const countsNote = countPairs.length
+    ? el('p', { class: 'stat-hint topo-counts-note' },
+        `${countPairs.join(' · ')} (endpoints are the CTs and smart plugs).`)
+    : null;
 
   // OD-51: a candidate topology is dynamic and authoritative for inference
   // and learning — never a gate.  Show its published confidence as status,
@@ -586,7 +609,7 @@ function topologySummary(topology, tree) {
 
   return frag([
     configured,
-    el('div', { class: 'grid cols-5', style: 'margin-bottom:16px' }, [
+    el('div', { class: 'grid cols-5 topo-stats', style: 'margin-bottom:16px' }, [
       statCard('Panels', panels, { hint: panels === '1' ? 'distribution board' : 'distribution boards' }),
       statCard('Circuits', circuits, {
         hint: `${counts.main} feed · ${counts.branch} branch · ${counts.unknown} unknown`,
@@ -603,6 +626,7 @@ function topologySummary(topology, tree) {
           : (topology.version !== null && topology.version !== undefined ? (topology.version_id || '') : ''),
       }),
     ]),
+    countsNote,
   ]);
 }
 
@@ -834,19 +858,16 @@ function legacyRoots(topology) {
     .filter(Boolean);
 }
 
-// Default: the first panel is open to depth 2 — the panel, its group nodes
-// and the circuits inside them are visible, while every deeper branch starts
-// collapsed.  Other panels start collapsed.
+// Default: the first panel is open to depth 1 — the panel row and its direct
+// circuits are visible, while every nested panel/branch and device list starts
+// collapsed.  Other panels start collapsed.  P1-12: opening to depth 2 put all
+// 24 hierarchy rows on the first phone paint; Expand all is one tap away and
+// the filter searches the whole tree.
 function defaultOpenSet(nodes) {
   const ids = new Set();
   const first = nodes[0];
   if (!first) return ids;
-  const walk = (node, depth) => {
-    if (depth >= 2) return;
-    if ((node.children || []).length) ids.add(nodeKey(node));
-    for (const child of node.children || []) walk(child, depth + 1);
-  };
-  walk(first, 0);
+  if ((first.children || []).length) ids.add(nodeKey(first));
   return ids;
 }
 
@@ -974,6 +995,8 @@ function topologyHierarchyCard(topology, tree) {
   });
 
   // One short announcement per user action, instead of the whole tree.
+  // P1-12: the row count is visible (a quiet line above the tree) rather than
+  // clipped to a 1 px screen-reader box, where it looked like cut-off text.
   const status = el('p', { class: 'hier-status', role: 'status' });
   const announce = (text) => { status.textContent = text; };
 
@@ -1477,10 +1500,11 @@ function _channelRow(ch) {
       // the entity id stay as quiet monospace lines for auditing.
       el('div', { class: 'ch-name' }, humanName),
       showRaw ? el('div', { class: 'ch-sub' }, ch.ct_id) : null,
-      el('div', { class: 'ch-sub' }, ch.entity_id || ch.ct_id),
-      ch.parent_ct_id
-        ? el('div', { class: 'ch-sub' }, `parent: ${ch.parent_ct_id}`)
-        : null,
+      // P1-12: the entity id (and circuit parent) share one quiet secondary
+      // line so a phone row is ~70 px, not three wrapped monospace lines.
+      el('div', { class: 'ch-sub ch-ids' },
+        [ch.entity_id || (showRaw ? null : ch.ct_id), ch.parent_ct_id ? `parent: ${ch.parent_ct_id}` : null]
+          .filter(Boolean).join(' · ')),
     ]),
     el('div', { class: 'ch-tags' }, [
       badge(label(ch.ct_type), ctTone(ch.ct_type)),
@@ -1521,10 +1545,13 @@ function topologyChannelsCard(topology, err = null) {
         technicalDetail(err),
       ])
     : emptyState('No measurement endpoints', 'The engine has no measurement endpoints yet.');
+  // P1-12: on a phone each endpoint row is ~120 px tall, so ten direct rows
+  // push the page far past a reasonable height.  Five stay visible and the
+  // rest sit behind the disclosure (which stays >= 44 px tall to tap).
   const rows = channels.length
     ? _boundedList(
         channels,
-        10,
+        5,
         'topo-more-channels',
         (more) => `Show ${more} more endpoint${more === 1 ? '' : 's'} (${channels.length} total)`,
         _channelRow

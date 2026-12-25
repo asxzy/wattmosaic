@@ -632,12 +632,25 @@ table.data td.num, table.data th.num { text-align: right; font-variant-numeric: 
 .topo-more-channels, .topo-more-edges {
   border-top: 1px solid var(--line);
 }
+/* P1-12: disclosure summaries are real tap targets (>= 44 px tall). */
 .topo-more-channels > summary, .topo-more-edges > summary {
   display: flex; align-items: center; gap: 6px;
   color: var(--text-dim); cursor: pointer; list-style: none;
-  font-size: 13px; padding: 10px 18px;
+  font-size: 13px; padding: 10px 18px; min-height: 44px; box-sizing: border-box;
 }
-.topo-more-edges > summary { padding: 10px 2px; }
+.topo-more-edges > summary { padding: 10px 2px; min-height: 44px; }
+details.version-older > summary {
+  display: flex; align-items: center; gap: 6px; list-style: none; cursor: pointer;
+  padding: 10px 2px; min-height: 44px; box-sizing: border-box;
+  font-size: 13px; color: var(--text-dim);
+}
+details.version-older > summary::-webkit-details-marker { display: none; }
+details.version-older > summary::before { content: "▸"; font-size: 10px; color: var(--text-mute); }
+details.version-older[open] > summary::before { content: "▾"; }
+details.version-older > summary:hover { color: var(--text); }
+.v3-conflicts > summary { min-height: 44px; box-sizing: border-box; }
+details.error-detail > summary { min-height: 44px; display: inline-flex; align-items: center; }
+.topo-counts-note { margin: -6px 0 16px; }
 .topo-more-channels > summary::-webkit-details-marker,
 .topo-more-edges > summary::-webkit-details-marker { display: none; }
 .topo-more-channels > summary::before,
@@ -680,10 +693,11 @@ table.data td.num, table.data th.num { text-align: right; font-variant-numeric: 
  * ------------------------------------------------------------------------ */
 
 .hier { font-size: 13.5px; }
-/* One short sentence per action; visually hidden but announced. */
+/* One short sentence per action, announced and visible as a quiet row count
+   (P1-12: it used to be clipped into a 1 px box and read as cut-off text). */
 .hier-status {
-  position: absolute; width: 1px; height: 1px; overflow: hidden;
-  clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; margin: -1px;
+  margin: 0; padding: 8px 18px 4px; font-size: 12px; color: var(--text-mute);
+  overflow-wrap: anywhere;
 }
 .hier ul.hier-list { list-style: none; margin: 0; padding: 0; }
 .hier ul.hier-list:not(.hier-root) {
@@ -1208,3 +1222,30 @@ pre.code {
 .help-tech { margin-top: 3px !important; }
 .help-steps { margin: 0; padding-left: 18px; display: grid; gap: 10px; font-size: 13.5px; }
 .help-steps li span { color: var(--text-dim); }
+
+/* P1-12: on a phone the five Topology summary tiles sit two per row instead
+   of five stacked, so the counts stay visible without a 600 px tall grid. */
+.channel-row .ch-ids { overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .topo-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px !important; }
+  .topo-stats .stat { padding: 8px 10px; gap: 2px; }
+  .topo-stats .stat-label { font-size: 11px; }
+  .topo-stats .stat-value { font-size: 1.15rem; }
+  .topo-stats .stat-hint { font-size: 11.5px; line-height: 1.3; }
+  .topo-counts-note { margin: -6px 0 10px; font-size: 12px; line-height: 1.4; }
+  .channel-row { padding: 8px 14px; gap: 8px 10px; }
+  .channel-row .ch-name { line-height: 1.25; }
+  .channel-row .ch-tags { margin-top: 0; }
+  #topology-hierarchy .card-head { padding: 10px 12px; gap: 6px; }
+  #topology-hierarchy .card-head .hier-filter { width: 100%; }
+  #topology-hierarchy .card-body { padding: 10px 10px 6px; }
+  #topology-hierarchy .card-foot { padding: 10px 14px; font-size: 12px; line-height: 1.4; }
+  #topology-hierarchy .hier-status { padding: 6px 12px 2px; }
+  .hier .hier-row { min-height: 28px; padding: 2px 4px 2px 0; }
+  .page-head { padding-bottom: 10px; }
+  .page-head .lede { font-size: 13px; line-height: 1.4; }
+  .status-banner { padding: 10px 12px; margin-bottom: 10px; }
+  .status-banner p { font-size: 12.5px; line-height: 1.4; }
+  .status-banner-links { margin-top: 4px; gap: 8px; }
+  .topo-more-channels > summary { padding: 8px 14px; }
+}

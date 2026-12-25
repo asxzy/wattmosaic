@@ -1223,8 +1223,25 @@ const { html, api, modules } = bundle;
       cls: d.className,
       open: d.open,
       summary: (d.querySelector('summary') || {}).textContent || '',
+      summaryH: Math.round(((d.querySelector('summary') || {getBoundingClientRect: () => ({height: 0})}).getBoundingClientRect()).height),
       visibleChildren: [...d.children].filter((c) => c.tagName !== 'summary' && c.checkVisibility()).length,
     }));
+    const hs = document.querySelector('#topology-hierarchy .hier-status');
+    const hsBox = hs ? hs.getBoundingClientRect() : {width: 0, height: 0};
+    const hsStyle = hs ? getComputedStyle(hs) : null;
+    const clipped = [];
+    for (const el of document.querySelectorAll('#view *')) {
+      if (el.childElementCount || !el.textContent.trim()) continue;
+      if (el.closest('.table-wrap, pre')) continue;
+      const cs = getComputedStyle(el);
+      const br = el.getBoundingClientRect();
+      if (br.width === 0 || br.height === 0) continue;
+      const overflowX = el.scrollWidth > el.clientWidth + 1 && cs.overflowX !== 'visible';
+      const overflowY = el.scrollHeight > el.clientHeight + 1 && cs.overflowY !== 'visible';
+      const offRight = br.right > window.innerWidth + 0.5 && cs.position !== 'fixed';
+      const rectClip = cs.clip && cs.clip !== 'auto' && cs.clip !== 'rect(0px, 0px, 0px, 0px)';
+      if (overflowX || overflowY || offRight || rectClip) clipped.push({ cls: el.className, text: el.textContent.trim().slice(0, 40) });
+    }
     const chanNames = [...document.querySelectorAll('#topology-channels .channel-row .ch-name')]
       .slice(0, 6).map((n) => n.textContent);
     const roots = [...document.querySelectorAll('#topology-hierarchy .hier-row[data-kind="circuit"] .hier-label')]
@@ -1235,16 +1252,23 @@ const { html, api, modules } = bundle;
       .map((a) => a.textContent)).size;
     const statHints = [...document.querySelectorAll('#view .stat-card .stat-hint, #view .stat .stat-hint')]
       .map((n) => n.textContent);
+    const countsNote = (document.querySelector('#view .topo-counts-note') || {}).textContent || '';
     return {
       docHeight: doc.scrollHeight,
       docOverflow: doc.scrollWidth > window.innerWidth,
       bodyOverflow: document.body.scrollWidth > window.innerWidth,
       details,
+      hierStatus: hs ? {
+        text: hs.textContent, w: Math.round(hsBox.width), h: Math.round(hsBox.height),
+        clip: hsStyle.clip, position: hsStyle.position,
+      } : null,
+      clipped,
       chanNames,
       roots,
       linkTexts,
       uniqueLinks,
       statHints,
+      countsNote,
       visibleChannels: visibleRows('#topology-channels .channel-row'),
       visibleEdges: visibleRows('#topology-edges .topo-v3-edge'),
       channelsCardH: Math.round((card('#topology-channels') || {getBoundingClientRect: () => ({height: 0})}).getBoundingClientRect().height),
@@ -1330,9 +1354,15 @@ def test_topology_is_bounded_humanised_and_links_name_their_reader() -> None:
         "/topology/tree": live["topology_tree"],
         "/topology/v3": live["topology_v3"],
     }
+    # P1-12: the first panel opens to its direct circuits, five direct endpoint
+    # rows stay visible and the rest sit behind closed 44 px disclosures.  The
+    # live dev.13 390 px ceiling (< ~3,500 px) is asserted against the live13
+    # payload in ``test_panel_topology12.py``; this older fixture is taller at
+    # 320 px because its channel names are longer, so only the relative bound
+    # is checked here.
     for width, max_height, max_edges, max_channels in (
-        (320, 10000, 2600, 2000),
-        (1440, 5000, 1600, 1200),
+        (320, 7500, 2600, 2000),
+        (1440, 3500, 1600, 1200),
     ):
         result = _run_topo_page(api, width=width)
         assert not result["pageErrors"], (width, result["pageErrors"])
@@ -1344,18 +1374,32 @@ def test_topology_is_bounded_humanised_and_links_name_their_reader() -> None:
         assert "Refoss main panel L2" in before["roots"], (width, before["roots"])
         assert all(n and n not in ("l1", "l2") for n in before["chanNames"]), (
             width, before["chanNames"])
-        # The Devices tile splits the two unplaced sets.
+        # P1-12: the Devices tile states the split in the payload's own terms.
         hints = " | ".join(before["statHints"])
-        assert "2 unplaced devices" in hints and "10 unplaced measurements" in hints, (width, hints)
+        assert "2 devices / 10 measurements unplaced" in hints, (width, hints)
+        assert "10 unplaced measurements" not in hints, (width, hints)
         assert "12 unplaced" not in hints, (width, hints)
+        # P1-12: the three counts are related in one line.
+        assert before["countsNote"] and "34 devices in Home Assistant" in before["countsNote"], (
+            width, before["countsNote"])
+        assert "23 placed on circuits" in before["countsNote"] and "45 measurement endpoints" in before["countsNote"], (
+            width, before["countsNote"])
         # Bounded lists: only the first rows show; the rest sit behind closed
         # disclosures that are keyboard/playwright-openable.
-        assert before["visibleChannels"] == 10, (width, before["visibleChannels"])
+        assert before["visibleChannels"] == 5, (width, before["visibleChannels"])
         by_cls = {d["cls"]: d for d in before["details"]}
         assert by_cls["topo-more-channels"]["open"] is False, (width, by_cls)
         assert by_cls["topo-more-edges"]["open"] is False, (width, by_cls)
         assert by_cls["v3-conflicts"]["open"] is False, (width, by_cls)
         assert "45 total" in by_cls["topo-more-channels"]["summary"], (width, by_cls)
+        # P1-12: the disclosures are real tap targets, the row count is visible
+        # (not clipped to a 1 px box) and no text is cut off.
+        assert by_cls["topo-more-channels"]["summaryH"] >= 44, (width, by_cls["topo-more-channels"])
+        assert by_cls["topo-more-edges"]["summaryH"] >= 44, (width, by_cls["topo-more-edges"])
+        assert by_cls["v3-conflicts"]["summaryH"] >= 44, (width, by_cls["v3-conflicts"])
+        assert before["hierStatus"]["text"].endswith("rows shown."), (width, before["hierStatus"])
+        assert before["hierStatus"]["w"] > 20 and before["hierStatus"]["h"] > 8, (width, before["hierStatus"])
+        assert before["clipped"] == [], (width, before["clipped"])
         assert before["edgesCardH"] < max_edges, (width, before["edgesCardH"])
         assert before["channelsCardH"] < max_channels, (width, before["channelsCardH"])
         # Every edge link text names the edge; it is not the same 16 chars 72×.

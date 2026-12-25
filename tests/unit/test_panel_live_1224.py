@@ -906,13 +906,16 @@ def test_topology_endpoint_names_are_human_and_counts_are_split_honestly(live: d
     assert "Refoss main panel L1" in l1["name"] or "refoss_main_panel_l1" in l1["name"], l1
     assert any("refoss_main_panel_l1" in s for s in l1["subs"]), l1
     assert any("sensor.server_room_refoss_main_panel_ct1_power" in s for s in l1["subs"]), l1
-    # The 10 endpoints shown directly all have a readable name, never a bare phase.
-    assert out["directChannelCount"] == 10, out["directChannelCount"]
+    # P1-12: the direct endpoint rows all have a readable name, never a bare
+    # phase.  Five stay visible on first paint; the rest are behind the
+    # disclosure (a phone row is ~120 px tall).
+    assert out["directChannelCount"] == 5, out["directChannelCount"]
     assert all(name and name not in ("l1", "l2") for name in out["directNames"]), out["directNames"]
-    # The Devices tile no longer claims 10 unplaced measurements as devices.
+    # P1-12: the Devices tile states the split in the payload's own terms.
     summary = out["summaryText"]
     assert "12 unplaced" not in summary, summary
-    assert "2 unplaced devices" in summary and "10 unplaced measurements" in summary, summary
+    assert "2 devices / 10 measurements unplaced" in summary, summary
+    assert "10 unplaced measurements" not in summary, summary
     # Both unplaced groups are still listed in the hierarchy.
     assert any("UNPLACED MEASUREMENTS" in g for g in out["groups"]), out["groups"]
     assert any("UNPLACED DEVICES" in g for g in out["groups"]), out["groups"]
@@ -964,9 +967,12 @@ def test_topology_summary_labels_unplaced_split_in_summary_card(live: dict[str, 
         "console.log(JSON.stringify({ text: out.textContent }));\n"
     )
     text = run_esm(program, shim=EVENT_DOM_SHIM)["text"]
-    assert "2 unplaced devices" in text, text
-    assert "10 unplaced measurements" in text, text
+    # P1-12: same split wording as a live dev.13 payload with zero unplaced
+    # devices; "2 unplaced devices · 10 unplaced measurements" read as two
+    # separate callouts instead of one honest statement under DEVICES 23.
+    assert "2 devices / 10 measurements unplaced" in text, text
     assert "12 unplaced" not in text, text
+    assert "10 unplaced measurements" not in text, text
     # Panels, circuits and devices still report the tree's numbers.
     assert "23" in text and "41" in text
 

@@ -1352,8 +1352,10 @@ function versionHistoryCard(topology, modelPayload, versionPayload) {
   // behind a closed disclosure.
   const rank = (v) => (String(v.status || '').toLowerCase() === 'active' ? 0 : 1);
   const ordered = versions.slice().sort((a, b) => rank(a) - rank(b)); // stable
-  const directVersions = ordered.slice(0, 8);
-  const olderVersions = ordered.slice(8);
+  // P1-12: the active version and one prior row keep the card compact on a
+  // phone; every older version stays one tap away behind the disclosure.
+  const directVersions = ordered.slice(0, 2);
+  const olderVersions = ordered.slice(2);
   const topRows = directVersions.map(topRowsFor);
   const olderRows = olderVersions.map(topRowsFor);
 
