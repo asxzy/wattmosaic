@@ -1259,3 +1259,9 @@ pre.code {
   .status-banner-links { margin-top: 4px; gap: 8px; }
   .topo-more-channels > summary { padding: 8px 14px; }
 }
+
+.reset-disclosure { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+.reset-disclosure summary { cursor: pointer; font-weight: 600; color: var(--text); }
+.reset-disclosure summary:hover { color: var(--danger, #b42318); }
+.reset-disclosure-body { margin-top: 10px; }
+.reset-disclosure[open] { border-color: var(--danger, #b42318); }

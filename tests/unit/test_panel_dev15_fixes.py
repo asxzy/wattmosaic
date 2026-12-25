@@ -778,3 +778,109 @@ def test_help_glossary_adds_plain_terms_and_moves_raw_enums_behind_disclosure() 
         assert raw not in out["primary"], raw
     assert out["detailsCount"] >= 1, out
     assert out["detailsOpen"] == 0, out
+
+
+# --------------------------------------------------------------------------- #
+# 11. Diagnostics Engine card uses live /health + /status, not the cached bundle
+# --------------------------------------------------------------------------- #
+
+
+def test_diagnostics_engine_card_reads_live_health_when_ha_is_down(dev15: dict) -> None:
+    """dev.15: Engine card said "Status OK · Learning Active" beside an HA-down banner."""
+    _require_node()
+    down_health = {
+        **dev15["health"], "status": "degraded", "ha_connected": False,
+        "details": {**dev15["health"].get("details", {}), "ha_state": "disconnected"},
+        "inference_last_run_at": None, "uptime_seconds": 42,
+    }
+    down_status = {**dev15["status"], "status": "degraded", "ha_connected": False}
+    report = {
+        **dev15["diagnostics"],
+        "engine_health": {"status": "ok", "engine_version": "0.3.0-dev.13",
+                          "learning_active": True, "uptime_seconds": 9999},
+        "home_assistant": {**dev15["diagnostics"].get("home_assistant", {}),
+                           "connected": True, "state": "connected"},
+    }
+    api = {"/diagnostics": report, "/status": down_status, "/health": down_health}
+    program = (
+        _FETCH_STUB
+        + "import { renderDiagnostics } from './view-diagnostics.js';\n"
+        + f"globalThis.__api = {lit(api)};\n"
+        + "const root = document.createElement('div');\n"
+        + "document.body.append(root);\n"
+        + "await renderDiagnostics(root, new AbortController().signal);\n"
+        + "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        + "const cards = walk(root).filter((n) => n.tagName === 'section' && String(n.className || '').includes('card'));\n"
+        + "const byTitle = (t) => cards.find((c) => walk(c).some((k) => k.tagName === 'h2' && k.textContent === t));\n"
+        + "const bodyText = (c) => c ? c.textContent : null;\n"
+        + "console.log(JSON.stringify({\n"
+        + "  engine: bodyText(byTitle('Engine')),\n"
+        + "  ha: bodyText(byTitle('Home Assistant and storage')),\n"
+        + "}));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    engine = out["engine"]
+    assert engine and "Degraded" in engine, engine
+    assert "StatusOK" not in engine.replace(" ", ""), engine
+    assert "LearningActive" not in engine.replace(" ", ""), engine
+    assert "LearningPaused" in engine.replace(" ", "") or "no sample has been offered yet" in engine.lower(), engine
+    assert "dev.15" in engine or "0.3.0-dev.15" in engine, engine
+    assert "dev.13" not in engine, engine
+    assert "42 s" in engine or "42s" in engine or "0 min" in engine or "Uptime" in engine, engine
+    assert "Report OK" in engine and "Yes" in engine, engine
+    # HA card is disconnected while the cached bundle claimed connected.
+    ha = out["ha"]
+    assert "Disconnected" in ha and "HA connectedConnected" not in ha.replace(" ", ""), ha
+
+
+def test_diagnostics_engine_card_stays_ok_on_a_healthy_live_engine(dev15: dict) -> None:
+    _require_node()
+    report = {**dev15["diagnostics"],
+              "engine_health": {**dev15["diagnostics"].get("engine_health", {}), "status": "ok",
+                                "learning_active": True, "engine_version": "0.3.0-dev.15"}}
+    api = {"/diagnostics": report, "/status": dev15["status"], "/health": dev15["health"]}
+    program = (
+        _FETCH_STUB
+        + "import { renderDiagnostics } from './view-diagnostics.js';\n"
+        + f"globalThis.__api = {lit(api)};\n"
+        + "const root = document.createElement('div');\n"
+        + "document.body.append(root);\n"
+        + "await renderDiagnostics(root, new AbortController().signal);\n"
+        + "console.log(JSON.stringify({ text: root.textContent }));\n"
+    )
+    text = run_esm(program, shim=EVENT_DOM_SHIM)["text"]
+    assert "StatusOK" in text.replace(" ", "") or "OK" in text, text[:1500]
+    assert "0.3.0-dev.15" in text, text[:1500]
+    assert "Degraded" not in text, text[:1500]
+
+
+# --------------------------------------------------------------------------- #
+# 12. Reset database danger zone is collapsed in a closed native disclosure
+# --------------------------------------------------------------------------- #
+
+
+def test_reset_database_card_is_collapsed_behind_a_closed_warning_disclosure() -> None:
+    _require_node()
+    program = (
+        "import { resetDatabaseCard } from './view-diagnostics.js';\n"
+        "const card = resetDatabaseCard();\n"
+        "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        "const nodes = walk(card);\n"
+        "const details = nodes.filter((n) => n.tagName === 'details');\n"
+        "const summary = nodes.find((n) => n.tagName === 'summary');\n"
+        "const button = nodes.find((n) => n.id === 'reset-db-button' || (n.tagName === 'button' && n.textContent === 'Reset database'));\n"
+        "console.log(JSON.stringify({\n"
+        "  detailsCount: details.length,\n"
+        "  open: details.map((d) => d.attrs && d.attrs.open !== undefined),\n"
+        "  summary: summary ? summary.textContent : null,\n"
+        "  hasButton: Boolean(button),\n"
+        "  detailsContainsButton: Boolean(button && details.some((d) => walk(d).includes(button))),\n"
+        "}));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    assert out["detailsCount"] == 1, out
+    assert out["open"] == [False], out
+    assert out["hasButton"] is True, out
+    assert out["detailsContainsButton"] is True, out
+    summary = (out["summary"] or "").lower()
+    assert "reset database" in summary and ("danger" in summary or "erase" in summary or "warning" in summary), out
