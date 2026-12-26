@@ -7,7 +7,7 @@
 
 import { ago, api, badge, card, clear, copyWithFallback, describeError, duration, el, get, kv, label, notice, notify, num, percent, post, rawCaptureText, render, state, statusBadge, titleCase } from './core.js';
 import { eventEvidenceCard, suspectedChangesCard } from './view-devices.js';
-import { haConnected, renderStatusBanner, statusBanner } from './reasons.js';
+import { haConnected, persistedObservationSummary, renderStatusBanner, statusBanner } from './reasons.js';
 
 /* --- Diagnostics ------------------------------------------------------ */
 
@@ -75,10 +75,27 @@ async function renderDiagnostics(root, signal) {
   const learningActiveNow = liveLearning && typeof liveLearning.active === 'boolean'
     ? liveLearning.active
     : Boolean(engineHealth.learning_active);
+  const learningPersisted = liveLearning && typeof liveLearning.persisted === 'object'
+    ? liveLearning.persisted : null;
+  const persistedSummary = persistedObservationSummary(learningPersisted);
+  const persistedUnavailable = Boolean(learningPersisted && learningPersisted.available === false);
+  const truthfulSummary = persistedSummary || (learningSummary
+    && !/no sample has been offered yet|no sample has been offered/i.test(learningSummary)
+    ? learningSummary : null)
+    || (persistedUnavailable
+      ? 'Persisted learning observations are unavailable; no learning history can be reported.'
+      : null);
   const learningCell = learningActiveNow
     ? (learningSamples === 0
-        ? [badge('Waiting for readings', 'info', { dot: true }),
-           learningSummary ? ` ${learningSummary}` : ' Learning is running; no sample has been offered yet.']
+        ? (persistedSummary
+            ? [String(liveLearning && liveLearning.effective_state || '') === 'blocked'
+              ? badge('Blocked', 'warn', { dot: true })
+              : badge('Active', 'ok', { dot: true }),
+              ` ${persistedSummary}`]
+            : [badge('Waiting for readings', 'info', { dot: true }),
+               learningSummary && !persistedUnavailable
+                 ? ` ${learningSummary}`
+                 : ` ${truthfulSummary || 'Learning is running; no sample has been offered yet.'}`])
         : [badge('Active', 'ok', { dot: true })])
     : [badge('Paused', 'mute', { dot: true })];
   const db = report.database || {};
@@ -125,7 +142,7 @@ async function renderDiagnostics(root, signal) {
                 ? badge('Unhealthy', 'bad')
                 : badge('Unknown', 'mute')],
           ['Schema current', db.schema_current ? 'Yes' : 'No'],
-          ['Models learned', String(models.count ?? 0)],
+          ['Models learned', models.count !== undefined && models.count !== null ? String(models.count) : (models.available === false ? '—' : '0')],
         ]),
       ]),
     ])

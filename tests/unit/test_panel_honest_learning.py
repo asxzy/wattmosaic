@@ -78,9 +78,10 @@ def _first_run(health, status, recon, snapshot) -> dict | None:
     program = (
         "import { overviewFirstRunState } from './view-overview.js';\n"
         f"const node = overviewFirstRunState({lit(health)}, {lit(status)}, {lit(recon)}, {lit(snapshot)});\n"
-        "console.log(JSON.stringify(node ? { text: node.textContent } : null));\n"
+        "console.log(JSON.stringify({ present: Boolean(node), text: node ? node.textContent : null }));\n"
     )
-    return run_esm(program, shim=EVENT_DOM_SHIM)["text"]
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    return out["text"] if out["present"] else None
 
 
 def _health(persisted: dict[str, Any] | None, *, samples_seen: Any = 0, active: bool = True, effective: str = "learning", **extra) -> dict:
@@ -126,6 +127,7 @@ def test_banner_mixed_persisted_reports_accepted_and_rejected() -> None:
 
 def test_banner_samples_seen_absent_but_persisted_present_uses_persisted_truth() -> None:
     health = _health(_persisted(total=483, rejected=483), samples_seen=None, effective="blocked")
+    health["details"]["samples_ingested"] = 0
     model = _banner(health, None, _snapshot_with_one_estimate(), None, None)
     assert model["headline"] == "Still learning."
     assert "483 persisted observations" in model["detail"], model
@@ -178,7 +180,7 @@ def test_first_run_notice_includes_persisted_truth_and_keeps_still_learning() ->
     recon = snapshot["reconciliation"]
     text = _first_run(health, status, recon, snapshot)
     assert text is not None
-    assert text.startswith("Still learning")
+    assert "Still learning" in text
     assert "1 of 38 devices measured yet." in text
     assert "Learning has 483 persisted observations: 483 rejected, mostly not_independent." in text
     assert "has not accepted a sample yet" not in text

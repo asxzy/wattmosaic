@@ -9,7 +9,7 @@ import { slots } from './slots.js';
 import { SOURCE_SWATCH, ago, badge, card, duration, el, emptyState, get, kv, label, notice, num, percent, render, setConnection, setFooter, sourceTone, statCard, state, statusBadge, tierBadge, titleCase, toneFor, watts } from './core.js';
 import { cellView } from './matrix-model.js';
 import { buildLabelMaps, deviceEntries, deviceEstimate, displayLabel, labelCounts } from './labels.js';
-import { absentReason, estimateCounts, haConnected, renderStatusBanner, statusBanner } from './reasons.js';
+import { absentReason, estimateCounts, haConnected, persistedLearning, persistedObservationSummary, renderStatusBanner, statusBanner } from './reasons.js';
 
 /* ====================================================================== *
  *  U2 — v3 overview model (pure, node-testable).
@@ -555,6 +555,13 @@ function overviewFirstRunState(health, status, recon, snapshot) {
   const parts = [
     `Still learning — ${measured} of ${deviceTotal} device${deviceTotal === 1 ? '' : 's'} measured yet.`,
   ];
+  const persisted = persistedLearning(health, status);
+  const persistedSummary = persistedObservationSummary(persisted);
+  if (persistedSummary) {
+    parts.push(persistedSummary);
+  } else if (persisted && persisted.available === false) {
+    parts.push('Persisted learning observations are unavailable; no learning history can be reported.');
+  }
   if (r.identified !== null || r.group !== null) {
     const explained = (Number(r.identified) || 0) + (Number(r.group) || 0);
     if (main !== null && main > 0) {
@@ -973,10 +980,16 @@ function systemCard(health, status, snapshot = null) {
   const samplesSeen = learning.samples_seen !== undefined ? Number(learning.samples_seen)
     : (details.learning_status && details.learning_status.samples_seen !== undefined
       ? Number(details.learning_status.samples_seen) : null);
+  const persisted = persistedLearning(health, status);
+  const persistedObserved = Boolean(persistedObservationSummary(persisted));
   const learningCell = learning.active
-    ? (samplesSeen === 0
-        ? [badge('Waiting for readings', 'info', { dot: true })]
-        : [badge('Active', 'ok', { dot: true })])
+    ? (persistedObserved
+        ? [String(learning.effective_state || (details.learning_status || {}).effective_state || '') === 'blocked'
+          ? badge('Blocked', 'warn', { dot: true })
+          : badge('Active', 'ok', { dot: true })]
+        : (samplesSeen === 0
+          ? [badge('Waiting for readings', 'info', { dot: true })]
+          : [badge('Active', 'ok', { dot: true })]))
     : [badge('Idle', 'mute', { dot: true })];
   const cycles = inference.cycles;
   const lastRun = health.inference_last_run_at || inference.last_run_at || null;

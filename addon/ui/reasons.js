@@ -52,6 +52,58 @@ const _learning = (health, status) =>
   _obj(_obj(status)?.learning) ||
   null;
 
+// Durable persisted learning-observation evidence, additive on the learning
+// status (``persisted``).  Health is authoritative; the nested backend status
+// and the /status learning block are fallbacks for partial payloads.
+function persistedLearning(health, status) {
+  const h = _obj(health);
+  const st = _obj(status);
+  const candidates = [
+    _obj(_obj(_obj(h)?.details)?.learning_status)?.persisted,
+    _obj(_obj(_obj(_obj(st)?.inference)?.backend_status)?.learning_status)?.persisted,
+    _obj(_obj(st)?.learning)?.persisted,
+  ];
+  for (const candidate of candidates) {
+    const p = _obj(candidate);
+    if (p) return p;
+  }
+  return null;
+}
+
+const _persistedCount = (p, key) => {
+  const n = Number(_obj(p)?.[key]);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
+};
+
+// True only when the persisted block is available AND reports at least one
+// observation.  A missing/unavailable block is not zero and never claims so.
+function persistedObservationCount(p) {
+  const block = _obj(p);
+  if (!block || block.available !== true) return null;
+  const total = Number(block.total);
+  if (!Number.isFinite(total) || total <= 0) return 0;
+  return total;
+}
+
+// One plain sentence for persisted observations, or null when none exist.
+function persistedObservationSummary(p) {
+  const total = persistedObservationCount(p);
+  if (!total) return null;
+  const confirmed = _persistedCount(p, 'confirmed');
+  const rejected = _persistedCount(p, 'rejected');
+  const provisional = _persistedCount(p, 'provisional');
+  const parts = [];
+  if (confirmed > 0) parts.push(`${confirmed} confirmed`);
+  if (rejected > 0) parts.push(`${rejected} rejected`);
+  if (provisional > 0) parts.push(`${provisional} provisional`);
+  const dominant = rejected > 0 && typeof p.dominant_rejection_reason === 'string'
+    ? p.dominant_rejection_reason
+    : null;
+  const tail = dominant ? `, mostly ${dominant}` : '';
+  const body = parts.length ? `: ${parts.join(', ')}${tail}` : '';
+  return `Learning has ${total} persisted observation${total === 1 ? '' : 's'}${body}.`;
+}
+
 // Whether Home Assistant is connected, with the most direct evidence winning.
 // ``health.ha_connected:false`` is authoritative even when a stale ``/status``
 // still says true; the diagnostics report is the next best fact, and
@@ -231,12 +283,28 @@ function statusBanner(health, status, snapshot, quality, diagnostics) {
   if ((samplesSeen !== null && samplesSeen === 0) || (ingested !== null && ingested === 0)) {
     // First-run banner in plain words.  The Home Assistant disconnection case
     // already returned above, so the engine is connected (or silent) here; the
-    // counts come from the snapshot when one exists, never invented.
+    // counts come from the snapshot when one exists, never invented.  When
+    // persisted learning observations exist, say what is true about them
+    // instead of claiming no sample was offered (the since-start counter reset
+    // on the last engine restart).
     const firstCounts = _estimateCounts(snapshot, h);
     const loads = firstCounts.loads;
     const estimated = firstCounts.estimated || 0;
+    const persisted = persistedLearning(h, st);
+    const persistedSummary = persistedObservationSummary(persisted);
+    const persistedUnavailable = Boolean(_obj(persisted) && persisted.available === false);
+    const observedNote = persistedSummary
+      || (persistedUnavailable
+        ? 'Persisted learning observations are unavailable; no learning history can be reported.'
+        : null);
     let detail;
-    if (loads !== null && loads > 0 && estimated > 0) {
+    if (observedNote) {
+      if (loads !== null && loads > 0) {
+        detail = `${estimated} of ${loads} ${firstCounts.noun} estimated so far. ${observedNote}`;
+      } else {
+        detail = observedNote;
+      }
+    } else if (loads !== null && loads > 0 && estimated > 0) {
       detail = `${estimated} of ${loads} ${firstCounts.noun} estimated so far; learning has not accepted a sample yet.`;
     } else if (loads !== null && loads > 0) {
       detail = `No readings yet — 0 of ${loads} ${firstCounts.noun} estimated.`;
@@ -252,7 +320,9 @@ function statusBanner(health, status, snapshot, quality, diagnostics) {
   }
 
   // 4. Inference backend running without learned load models.
-  if (_modelsUnavailable(h, diagnostics) || (diag && _obj(diag.models) && diag.models.reason === 'no model registry wired')) {
+  const diagModels = _obj(diag && diag.models);
+  if (_modelsUnavailable(h, diagnostics)
+    || (diagModels && diagModels.available !== true && diagModels.reason === 'no model registry wired')) {
     return {
       tone: 'warn',
       headline: 'The inference backend is running without learned load models.',
@@ -457,6 +527,9 @@ export {
   statusBanner,
   renderStatusBanner,
   haConnected,
+  persistedLearning,
+  persistedObservationCount,
+  persistedObservationSummary,
   absentReason,
   absentNextStep,
   ABSENT_FALLBACK,
