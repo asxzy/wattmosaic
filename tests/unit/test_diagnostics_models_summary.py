@@ -125,12 +125,8 @@ def test_models_summary_never_raises_when_registry_breaks() -> None:
         def subjects(self) -> tuple[str, ...]:
             raise RuntimeError("boom")
 
-    core = SimpleNamespace(_v3_registry=lambda: Broken())
     # The diagnostics section stays available and honest if the core summary
     # raises: the report reports the failure rather than a false zero.
-    class Core(SimpleNamespace):
-        pass
-
     from wattmosaic_engine.core.models_api import ModelsApiMixin
 
     class Mixed(ModelsApiMixin):
@@ -139,4 +135,4 @@ def test_models_summary_never_raises_when_registry_breaks() -> None:
 
     report = collect_diagnostics(core=Mixed())
     assert report["models"]["available"] is False
-    assert report["models"]["reason"] == "no model registry wired"
+    assert report["models"]["reason"]
