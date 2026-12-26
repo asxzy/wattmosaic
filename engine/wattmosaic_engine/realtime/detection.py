@@ -128,6 +128,8 @@ class DetectorConfig:
     z_score_cap: float = 8.0
     q_min_pre_post: int = 2
     pre_window_s: float = 30.0
+    # Retained for configuration compatibility only: it no longer pads the
+    # emitted onset (the envelope now spans last-pre to trigger sample).
     onset_padding_s: float = 30.0
 
     # Minimum observations before the detector trusts σ (P2 recomputes its MAD
@@ -193,6 +195,7 @@ class _ReaderSM:
     last_pre: WindowSample | None = None
     first_post: WindowSample | None = None
     onset_lo: datetime | None = None
+    onset_hi: datetime | None = None
     last_sample_at: datetime | None = None
     last_level_at: datetime | None = None
     last_level: float | None = None
@@ -580,13 +583,12 @@ class ChangeDetector:
         sigma: float,
     ) -> None:
         last_pre = sm.last_pre
-        onset_lo = (last_pre.observed_at if last_pre else sample_at) - timedelta(
-            seconds=self.config.onset_padding_s
-        )
+        onset_lo = last_pre.observed_at if last_pre else sample_at
         sm.state = DetectorState.SUSPECT
         sm.baseline_at_suspect = baseline
         sm.sigma_at_suspect = sigma
         sm.onset_lo = _aware(onset_lo)
+        sm.onset_hi = _aware(sample_at)
         sm.first_post = None
         sm.last_level = value
         sm.last_level_at = sample_at
@@ -812,6 +814,7 @@ class ChangeDetector:
         sm.settling_values.append(value)
         sm.first_post = None
         sm.onset_lo = None
+        sm.onset_hi = None
         sm.post_count = 0
         self._reset_cusum(sm)
         self._clear_drift(sm)
@@ -1107,6 +1110,7 @@ class ChangeDetector:
         sm.settling_sigma = None
         sm.first_post = None
         sm.onset_lo = None
+        sm.onset_hi = None
         sm.post_count = 0
         sm.reversal_start = None
         sm.reversal_last_pre = None
@@ -1151,8 +1155,9 @@ class ChangeDetector:
         self, reader: str, sm: _ReaderSM, sample_at: datetime
     ) -> tuple[list[tuple[datetime, float]], list[tuple[datetime, float]]]:
         onset_lo = sm.onset_lo or sample_at
-        onset_hi = sm.first_post.observed_at if sm.first_post else sample_at
+        onset_hi = sm.onset_hi or (sm.first_post.observed_at if sm.first_post else sample_at)
         pre_window = timedelta(seconds=max(self.config.pre_window_s, 2.0 * self._cadence_s(reader)))
+        # The closed window includes the last pre-step sample at ``onset_lo``.
         pre = [
             (s.observed_at, s.active_power_w)
             for s in self.store.window(reader, onset_lo - pre_window, onset_lo)
@@ -1167,5 +1172,5 @@ class ChangeDetector:
 
     def _onset_bounds(self, sm: _ReaderSM, sample_at: datetime) -> tuple[datetime, datetime]:
         onset_lo = sm.onset_lo or sample_at
-        onset_hi = sm.first_post.observed_at if sm.first_post else sample_at
+        onset_hi = sm.onset_hi or (sm.first_post.observed_at if sm.first_post else sample_at)
         return _aware(onset_lo), _aware(onset_hi)

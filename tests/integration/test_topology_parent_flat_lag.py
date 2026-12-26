@@ -177,17 +177,21 @@ async def test_a_net_zero_parent_window_with_opposite_step_is_neutral(tmp_path: 
     now = [T0]
     core = _core(tmp_path, now)
     _seed(core)
-    # An opposite -500 step inside the parent's pre window makes that window
-    # non-flat even though the wide-window move nets to ~0.  The old code read
-    # the net-zero as conflict; P6 requires neutral (neither support nor
-    # conflict) when the parent's own window proves it was not flat.
+    # An opposite -500 step inside the parent's anchored span makes the
+    # wide-window move net to ~0 even though the parent was not flat.  The old
+    # code read the net-zero as conflict; P6 requires neutral (neither support
+    # nor conflict) when the parent's own window proves it was not flat.
+    # Item 64: the onset envelope is now one cadence wide (last pre sample to
+    # trigger sample), so the anchored span around the child's step moved; the
+    # opposite step sits at STEP_S - 20 (inside the new pre window
+    # [STEP_S - 36, STEP_S - 6]) rather than the old padded STEP_S - 70.
     await _feed_history(
         core,
         now,
         feed_lag_s=0.0,
         other_load_at=None,
         until_s=STEP_S + 400.0,
-        opposite_step_at=STEP_S - 70.0,
+        opposite_step_at=STEP_S - 20.0,
     )
     assert core._t5_steps.get(BRANCH)  # noqa: SLF001
     core._fold_group_ledger(_group(core, onset_s=STEP_S + 90.0))  # noqa: SLF001
