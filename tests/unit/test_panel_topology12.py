@@ -48,8 +48,8 @@ def _summary_text(folder: Path) -> str:
 def test_topology_summary_states_unplaced_split_in_payload_terms_live13() -> None:
     """live13: 0 unplaced devices / 15 unplaced measurements is not '15 unplaced measurements'."""
     text = _summary_text(LIVE13)
-    assert "0 devices / 15 measurements unplaced" in text, text
-    assert "15 unplaced measurements" not in text, text
+    assert "0 devices / 15 measurement circuits unplaced" in text, text
+    assert "15 unplaced measurements" not in text and "15 unplaced measurement circuits" in text, text
     assert "0 unplaced devices" not in text, text
     # Counts themselves stay the engine's numbers.
     assert "23" in text and "45" in text
@@ -58,7 +58,7 @@ def test_topology_summary_states_unplaced_split_in_payload_terms_live13() -> Non
 def test_topology_summary_states_unplaced_split_in_payload_terms_live24() -> None:
     """live24: 2 unplaced devices / 10 unplaced measurements uses the same split wording."""
     text = _summary_text(LIVE24)
-    assert "2 devices / 10 measurements unplaced" in text, text
+    assert "2 devices / 10 measurement circuits unplaced" in text, text
     assert "12 unplaced" not in text, text
     assert "10 unplaced measurements" not in text, text
     assert "2 unplaced devices" not in text, text
@@ -304,7 +304,7 @@ const { html, api, modules } = bundle;
     assert out["hierStatus"]["text"].endswith("rows shown."), out["hierStatus"]
     assert out["hierStatus"]["w"] > 20 and out["hierStatus"]["h"] > 8, out["hierStatus"]
     assert out["clipped"] == [], out["clipped"]
-    assert "0 devices / 15 measurements unplaced" in out["body"]
+    assert "0 devices / 15 measurement circuits unplaced" in out["body"]
     assert "15 unplaced measurements" not in out["body"]
     assert "34 devices in Home Assistant" in out["counts"]
     assert "23 placed on circuits" in out["counts"]

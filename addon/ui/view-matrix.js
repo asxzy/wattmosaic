@@ -408,6 +408,17 @@ function matrixGridCard(payload, onDrill, context, onRow) {
     el('div', { class: 'matrix-filter-count', id: 'matrix-filter-count' },
       `${loadRows} load row${loadRows === 1 ? '' : 's'} · ${leaves.length} reader${leaves.length === 1 ? '' : 's'} · ${cells.length} cell${cells.length === 1 ? '' : 's'}`),
     skewBadge ? el('div', { class: 'matrix-provenance-skew' }, [skewBadge, skewDetails]) : null,
+    // Dev.18 finding 4: whichever "stale" meaning shows (an older-version cell
+    // or a reader with no recent sample), explain it in one plain line with the
+    // Help glossary link.  Hidden when no stale cell or reader is present.
+    (skew || stale.size)
+      ? el('p', { class: 'stat-hint matrix-stale-note' }, [
+          skew ? '“Older version” = cell computed under an older topology or mapping version. ' : '',
+          stale.size ? 'A “stale” reader has not reported recently. ' : '',
+          el('a', { class: 'help-link', href: '#/help' }, 'Help'),
+          ' explains stale.',
+        ])
+      : null,
     notice,
     matrixLegend(),
     el('div', { class: 'table-wrap matrix-grid-wrap' }, [
@@ -433,7 +444,7 @@ function matrixGridCard(payload, onDrill, context, onRow) {
       statCard('Residual', fmt(total.residual_w), { hint: 'Residual at the main reader(s)' }),
     ]),
   ], {
-    foot: 'Columns come from the topology (domain → panel → subpanel → circuit → reader). "Now" is each load’s current published estimate (hidden on phones to keep a reader column readable). A cell shows its contribution (or interval) and confidence; select a cell for its mapping status, observability, matched events and evidence age. Select a reader column header for that reader’s totals, or a row name for that row’s readers. "·" means this reader does not observe the load. Group members never get a share of the group value.',
+    foot: 'Columns come from the topology (domain → panel → subpanel → circuit → reader). Cells are reader-level measurements; select a cell for its mapping status and evidence, a reader column header for that reader’s totals, or a row name for that row’s readers. "·" means this reader does not observe the load. Group members never get a share of the group value.',
   });
 }
 

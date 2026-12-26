@@ -448,7 +448,12 @@ function absentNextStep(context) {
   };
 }
 
+// Public name for the one shared estimate-count builder used by the banners
+// and the Overview first-run notice.
+const estimateCounts = _estimateCounts;
+
 export {
+  estimateCounts,
   statusBanner,
   renderStatusBanner,
   haConnected,

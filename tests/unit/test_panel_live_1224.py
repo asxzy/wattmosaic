@@ -762,7 +762,9 @@ def test_matrix_reader_and_row_drills_use_labels_and_keep_raw_ids(live: dict[str
     _require_node()
     matrix = live["matrix"]
     program = (
+        "import { state } from './core.js';\n"
         "import { matrixReaderDrill, matrixRowDrill } from './matrix-drill.js';\n"
+        "state.matrix.showRawIds = true;\n"
         f"const m = {lit(matrix)};\n"
         "console.log(JSON.stringify({\n"
         "  reader: matrixReaderDrill(m, 'refoss_main_panel_l1').textContent,\n"
@@ -920,8 +922,8 @@ def test_topology_endpoint_names_are_human_and_counts_are_split_honestly(live: d
     # P1-12: the Devices tile states the split in the payload's own terms.
     summary = out["summaryText"]
     assert "12 unplaced" not in summary, summary
-    assert "2 devices / 10 measurements unplaced" in summary, summary
-    assert "10 unplaced measurements" not in summary, summary
+    assert "2 devices / 10 measurement circuits unplaced" in summary, summary
+    assert "10 unplaced measurements" not in summary and "10 unplaced measurement" not in summary.replace("10 unplaced measurement circuits", ""), summary
     # Both unplaced groups are still listed in the hierarchy.
     assert any("UNPLACED MEASUREMENTS" in g for g in out["groups"]), out["groups"]
     assert any("UNPLACED DEVICES" in g for g in out["groups"]), out["groups"]
@@ -949,7 +951,7 @@ def test_topology_endpoint_names_are_human_and_counts_are_split_honestly(live: d
     methods = {m for m, _ in out["requests"]}
     assert methods == {"GET"}, out["requests"]
     paths = {p.split("?")[0] for _, p in out["requests"]}
-    assert paths <= {"/topology/v3", "/endpoints", "/topology/tree", "/status", "/health"}, paths
+    assert paths <= {"/topology/v3", "/endpoints", "/topology/tree", "/status", "/health", "/snapshot"}, paths
 
 
 def test_topology_image_link_text_names_the_reader(live: dict[str, dict]) -> None:
@@ -976,7 +978,7 @@ def test_topology_summary_labels_unplaced_split_in_summary_card(live: dict[str, 
     # P1-12: same split wording as a live dev.13 payload with zero unplaced
     # devices; "2 unplaced devices · 10 unplaced measurements" read as two
     # separate callouts instead of one honest statement under DEVICES 23.
-    assert "2 devices / 10 measurements unplaced" in text, text
+    assert "2 devices / 10 measurement circuits unplaced" in text, text
     assert "12 unplaced" not in text, text
     assert "10 unplaced measurements" not in text, text
     # Panels, circuits and devices still report the tree's numbers.
@@ -1097,7 +1099,7 @@ def test_quality_groups_identical_issue_rows_and_humanises_channels(live: dict[s
     methods = {m for m, _ in out["requests"]}
     assert methods == {"GET"}, out["requests"]
     paths = [p.split("?")[0] for _, p in out["requests"]]
-    assert sorted(paths) == ["/endpoints", "/health", "/matrix", "/quality"], paths
+    assert sorted(paths) == ["/endpoints", "/health", "/matrix", "/quality", "/snapshot"], paths
 
 
 def test_quality_issue_groups_handle_code_only_issues_and_show_codes(live: dict[str, dict]) -> None:

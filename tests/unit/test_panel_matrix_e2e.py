@@ -283,6 +283,7 @@ const modules = bundle.modules;
       text,
       titleTransform,
       drillThTransform,
+      rawHidden: await host.locator('.matrix-drill-title-raw[hidden], .matrix-drill-raw[hidden]').count(),
     };
   };
   const closeDrill = async () => {
@@ -364,10 +365,11 @@ def test_matrix_drill_mounts_for_cell_reader_row_and_toolbar() -> None:
     assert reader["present"] and not reader["hidden"] and reader["visible"], reader
     assert reader["closeCount"] == 1, reader
     assert "Reader drill-down" in reader["text"], reader
-    assert result["readerId"] and result["readerId"].lower() in reader["text"].lower(), reader
-    # The selected reader is named once (heading); the totals table does not
-    # repeat the same label + raw id in a row.
-    assert reader["text"].lower().count(result["readerId"].lower()) == 1, reader
+    # dev.18: raw ids are hidden by default; the human column label leads and
+    # the raw id stays in the DOM (title/main hidden span) until Raw IDs is on.
+    assert "Reader · " in reader["text"], reader
+    assert result["readerId"] and result["readerId"].lower() not in reader["text"].lower(), reader
+    assert reader["rawHidden"] >= 1, reader
     assert reader["titleTransform"] == "none", reader
     assert reader["drillThTransform"] == "none", reader
     assert result["readerClosed"]["hidden"] is True
@@ -376,8 +378,9 @@ def test_matrix_drill_mounts_for_cell_reader_row_and_toolbar() -> None:
     row = result["row"]
     assert row["present"] and not row["hidden"] and row["visible"], row
     assert row["closeCount"] == 1, row
-    assert "Row drill-down" in row["text"] and result["rowId"].lower() in row["text"].lower(), row
-    assert row["text"].lower().count(result["rowId"].lower()) == 1, row
+    assert "Row drill-down" in row["text"], row
+    assert result["rowId"].lower() not in row["text"].lower(), row
+    assert row["rawHidden"] >= 1, row
     assert row["titleTransform"] == "none", row
     assert "(" + result["rowId"].lower() + ")" not in row["text"].lower(), row
     assert result["rowClosed"]["hidden"] is True
@@ -1610,7 +1613,7 @@ def test_topology_is_bounded_humanised_and_links_name_their_reader() -> None:
             width, before["chanNames"])
         # P1-12: the Devices tile states the split in the payload's own terms.
         hints = " | ".join(before["statHints"])
-        assert "2 devices / 10 measurements unplaced" in hints, (width, hints)
+        assert "2 devices / 10 measurement circuits unplaced" in hints, (width, hints)
         assert "10 unplaced measurements" not in hints, (width, hints)
         assert "12 unplaced" not in hints, (width, hints)
         # P1-12: the three counts are related in one line.

@@ -363,6 +363,8 @@ table.data.matrix-grid tbody th.matrix-grid-identity {
   font-size: 13.5px; font-weight: 600; color: var(--text); line-height: 1.3;
 }
 .matrix-drill-title-main { font-weight: 600; overflow-wrap: anywhere; }
+.matrix-drill-title-raw[hidden] { display: none; }
+.matrix-drill-raw[hidden] { display: none; }
 .matrix-drill-title-raw {
   font-family: var(--mono);
   font-size: 10.5px;

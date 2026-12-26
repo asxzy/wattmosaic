@@ -198,7 +198,7 @@ function matrixPivotCard(mapping, ctx) {
       el('div', { class: 'stat-label' }, 'Cell detail'),
       kv([
         ['Status', label(status)],
-        ['Observability', label(c.observability || 'unknown')],
+        ['How observed', label(c.observability || 'unknown')],
         ['Relation', c.relation_type ? label(c.relation_type) : '—'],
         ['Contribution', contributionOf(c)],
         ['Bounds', bounds],
@@ -405,7 +405,7 @@ function matrixCellsCard(mapping, ctx) {
               el('th', {}, 'Reader'),
               el('th', {}, 'Status'),
               el('th', {}, 'Why no estimate'),
-              el('th', {}, 'Observability'),
+              el('th', {}, 'How observed'),
               el('th', {}, 'Relation'),
               el('th', { class: 'num' }, 'Estimate'),
               el('th', { class: 'num' }, 'Bounds'),
@@ -478,6 +478,8 @@ function matrixHeaderRowEls(columns, lead, onReaderClick, showRawIds = false) {
         title: String(humanLabel),
       };
       if (clickable) {
+        props.role = 'button';
+        props['aria-label'] = `Reader column: ${humanLabel}`;
         props.onclick = () => onReaderClick(String(cell.readerId));
         props.onkeydown = (e) => {
           if (e && (e.key === 'Enter' || e.key === ' ')) onReaderClick(String(cell.readerId));
@@ -580,6 +582,7 @@ function matrixCompactCell(cell) {
   const reason = hasValue ? '' : _absentReasonForCell(cell, view);
   const tip = [
     view.text,
+    'Reader-level measurement (what this reader sees)',
     meta,
     reason ? `No estimate: ${reason}` : '',
     view.relation ? `Relation: ${label(view.relation)}` : '',
