@@ -1,5 +1,31 @@
 # Release Notes
 
+## Unreleased — dev.20: grouping matcher step-to-group window
+
+A narrow-envelope step (P3's one-cadence onset interval from dev.19) can still
+span several sequential HA changes faster than a CT cadence, so the grouping
+matcher's near-filter could leave it ambiguous across a rapid-toggle run.
+No contract or schema change (contract stays 4.3.0, schema 35).
+
+- **Nearest sequential toggle for narrow steps** (`realtime/grouping.py`
+  `_open_step_targets`).  Narrowness is computed from the step's own aligned
+  envelope (width <= 2 x reader cadence), and the existing near-filter (HA
+  change inside the step envelope +/- `step_coincidence_s`) still runs first.
+  When more than one candidate survives and the envelope is narrow, the step
+  now targets deterministically the candidate whose HA change is nearest the
+  trigger (`onset_hi`) -- but only when a coincident group exists or the broad
+  window holds a run of rapid toggles (more than two candidates).  In the
+  owner replay this cuts `ambiguous_step` groups from 12 to 0 (31 total groups:
+  12 HA-bearing, 16 reader sub-events).
+- **Ambiguity kept where it is real (HB §18).**  Exactly two non-coincident
+  candidates and wide or absent envelopes remain ambiguous; genuine
+  same-reader contention (several candidate steps of one reader for the same
+  change) still stays ambiguous at attach time.  Grouping policy from item 61
+  is unchanged (simultaneity 1.0 s / step coincidence 2.0 s).
+- **Still open (not changed here).**  The 0.0 s-width settling reversal
+  sub-event observed in the dev.19 live check is a detector-side shape and is
+  not addressed by this grouping change.
+
 ## Unreleased — dev.19: narrower step-detector onset envelope
 
 A step transition's onset envelope is now dated from the last pre-step sample
