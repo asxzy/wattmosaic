@@ -164,10 +164,36 @@ def test_owner_fixture_keeps_absent_links_and_retired_edges_none() -> None:
     assert len(toggles) == 16
     toggled = {t["entity_id"] for t in toggles}
     linked = {link["entity_id"]: link for link in data["links"]}
-    # Only 3 toggled lights have an entity link; the other 13 are absent (None).
+    # Only these 3 toggled lights have an entity link; the other 13 are absent
+    # (None).  Lock the exact names so an accidental heuristic that links a
+    # 14th is caught, and an accidental drop of one of the 3 is caught too.
     linked_toggled = toggled & set(linked)
-    assert len(linked_toggled) == 3
-    assert len(toggled - linked_toggled) == 13
+    assert linked_toggled == {
+        "light.exterior_soffit_east",
+        "light.soffit_south",
+        "light.unknown_model_40a6a7",
+    }
+    assert toggled - linked_toggled == {
+        "light.exterior_exterior_front_fixture",
+        "light.exterior_exterior_front_pot_light",
+        "light.great_room_living_room_strip_light",
+        "light.hallway_foyer_main_lights",
+        "light.hallway_hallway_bathroom_strip_light",
+        "light.kitchen_kitchen_bar_strip_light",
+        "light.kitchen_kitchen_cabinet_strip_light",
+        "light.kitchen_kitchen_island_lights",
+        "light.nook_nook_pot_lights",
+        "light.soffit",
+        "light.soffit_east",
+        "light.soffit_west",
+        "light.unknown_model_409a19",
+    }
+    assert all(
+        link["declared_by"] == "discovery"
+        and link["role"] == "load_state"
+        and link["valid_until"] is None
+        for link in data["links"]
+    )
     # Each linked toggled device had ONLY retired placeholder mapping edges:
     # no active edge means no readable scope (None), never an invented watts.
     active_by_subject: dict[str, list[dict[str, Any]]] = {}
@@ -177,11 +203,25 @@ def test_owner_fixture_keeps_absent_links_and_retired_edges_none() -> None:
     for entity_id in linked_toggled:
         subject = linked[entity_id]["target_id"]
         assert subject not in active_by_subject
+        assert any(
+            edge["subject_id"] == subject
+            and edge["lifecycle"] == "retired"
+            and edge["valid_until"] is not None
+            and edge["valid_until"] > edge["valid_from"]
+            for edge in data["mapping_edges"]
+        ), f"{entity_id} should have honest retired placeholder history"
     # The untouched upstairs hallway strip is never in the toggle set and keeps
     # its own active edge; a group it is not part of must not estimate it.
     untouched = data["untouched_device"]
     assert untouched["entity_id"] not in toggled
     assert untouched["target_id"] in active_by_subject
+    assert all(
+        edge["declared_by"] == "user" and edge["lifecycle"] == "confirmed"
+        for edge in active_by_subject[untouched["target_id"]]
+    )
+    # No toggle or link is silently duplicated in the recorded fixture.
+    assert len({t["context_suffix"] for t in toggles}) == 16
+    assert len({link["entity_id"] for link in data["links"]}) == len(data["links"])
     # Every recorded step has a numeric delta or explicit None, never a silent 0
     # invented from a missing value; every 04:27 window starts after 04:19.
     for step in data["reader_steps"]:

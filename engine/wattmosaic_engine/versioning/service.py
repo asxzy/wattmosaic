@@ -1161,17 +1161,23 @@ class VersionService:
             self._map,
         )
 
-    def retire_auto_placement_mapping_edges(self, *, at: datetime | None = None) -> list[str]:
-        """Retire every in-force ``auto_placement`` edge, append-only.
+    def retire_auto_placement_mapping_edges(
+        self, *, at: datetime | None = None, ids: Sequence[str] | None = None
+    ) -> list[str]:
+        """Retire in-force ``auto_placement`` edges, append-only.
 
-        Auto placement is a standing inference that each apply run replaces
-        wholesale; its previous edges are withdrawn (``lifecycle='retired'`` and
-        a ``valid_until``) rather than deleted or left in force, and never
-        touch a non-auto (user/inference) edge.  ``valid_until`` is clamped
-        strictly past ``valid_from`` so a row that started at (or after) the
-        supplied instant still carries a valid half-open interval; the active
-        mapping version is not changed here (the caller appends one referencing
-        the kept edges).  Returns the retired ``mapping_edge_id`` values.
+        Auto placement is a standing inference; when its plan changes only the
+        auto edges that were removed or moved are withdrawn (``lifecycle='retired'``
+        and a ``valid_until``) rather than deleted or left in force.  A non-auto
+        (user/inference) edge is never touched.  By default every in-force auto
+        edge is retired (the wholesale withdrawal used when nothing was placed);
+        pass ``ids`` to restrict retirement to those exact auto edges -- an empty
+        ``ids`` retires nothing, and non-auto, unknown or already-closed ids are
+        ignored.  ``valid_until`` is clamped strictly past ``valid_from`` so a row
+        that started at (or after) the supplied instant still carries a valid
+        half-open interval; the active mapping version is not changed here (the
+        caller appends one referencing the kept edges).  Returns the retired
+        ``mapping_edge_id`` values in deterministic order.
         """
         instant = at if at is not None else self._clock()
         rows = self._conn_fetchall(
@@ -1181,6 +1187,9 @@ class VersionService:
             (),
             self._map,
         )
+        if ids is not None:
+            wanted = {str(edge_id) for edge_id in ids}
+            rows = [row for row in rows if str(row["mapping_edge_id"]) in wanted]
         retired: list[str] = []
         for row in rows:
             start = _as_utc(row["valid_from"])
