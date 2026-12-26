@@ -75,7 +75,8 @@ Source of truth: `engine/wattmosaic_engine/config/settings.py`.
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `WM_HA_URL` (alias `HA_URL`, `HA_HOST`) | — | `http://host:8123`; a bare host gets `http://` and `:8123`. |
-| `WM_HA_TOKEN` (alias `HA_TOKEN`) | — | Long-lived **user** token. Falls back to `SUPERVISOR_TOKEN` in App mode. |
+| `WM_HA_TOKEN` (alias `HA_TOKEN`) | — | Long-lived **user** token. In App mode empty when the Supervisor Unix socket is used; legacy `SUPERVISOR_TOKEN` is only a fallback on old Supervisors / standalone Docker. |
+| `WM_HA_WS_SOCKET` | *(unset)* | Unix socket path for the Home Assistant WebSocket (`/core/websocket`). Set by `addon/run.sh` to the root-run bridge (`/run/wm/supervisor.sock`); no token is needed because the Supervisor authenticates the socket mount. |
 | `WM_HA_VERIFY_SSL` | `true` | Only disable for a trusted self-signed local instance. |
 | `WM_API_HOST` | `127.0.0.1` (image) | Keep on loopback so only the gateway is reachable. |
 | `WM_API_PORT` | `8788` (image) | Engine port. Must differ from the gateway port. |
@@ -103,22 +104,36 @@ Source of truth: `engine/wattmosaic_engine/config/settings.py`.
 | `WM_GATEWAY_TRUSTED_INGRESS_IPS` | `172.30.32.2` | Supervisor address(es), comma-separated. |
 | `WM_DROP_PRIVILEGES` | `true` | `run.sh` drops from root to UID 10001. |
 | `WM_OPTIONS_FILE` | `/data/options.json` | Override for testing only. |
+| `WM_SUPERVISOR_SOCKET` | *(unset)* | Supervisor Unix socket path read by `addon/discovery.py` (self-info + discovery). Set by `run.sh` to the same bridge path; the Supervisor's root-only socket is never exported to uid 10001 code. |
+| `WM_SUPERVISOR_BRIDGE_SOCKET` | `/run/wm/supervisor.sock` | Where the root-run bridge listens (tests may override). |
+| `WM_SUPERVISOR_URL` | `http://supervisor` | Legacy TCP fallback for discovery when no socket is reachable. |
 
 `HA_URL`/`HA_HOST` are accepted so a `.env` copied from `.env.example` works
 unchanged.
 
 ### 2.4 Token strategy on Home Assistant OS
 
-| `ha_token` option | `homeassistant_api` | Effective URL | Effective token |
-| --- | --- | --- | --- |
-| set | any | `ha_url` | your user token |
-| empty | `true` | `http://supervisor/core` | `SUPERVISOR_TOKEN` |
-| empty | `false` | `ha_url` | — (start refuses) |
+Home Assistant deprecates the Supervisor token over TCP (Removal 2027.6.0), so
+the App sets `supervisor_api_tcp: false` in `addon/config.yaml`: the Supervisor
+**no longer injects** `SUPERVISOR_TOKEN` / `HASSIO_TOKEN`. Supervisor and Core
+access goes through the mounted Unix socket
+`/run/supervisor/api/supervisor.sock` (raw HTTP + Core `/core/websocket`).
+Because that socket is `0600 root:root`, `run.sh` (root, before its privilege
+drop) starts a tiny relay `addon/supervisor_proxy.py` on
+`/run/wm/supervisor.sock` (0600, owned uid 10001); the engine, gateway and
+discovery only ever see the bridge path.
 
-`SUPERVISOR_TOKEN` only works against the Supervisor proxy, which is why
-`run.sh` rewrites the URL when it falls back. A manually pasted user token in
-`ha_token` is the least-privilege option: create a dedicated read-only HA user and
-a long-lived token for it.
+| `ha_token` option | Supervisor socket | Effective transport | Effective token |
+| --- | --- | --- | --- |
+| set | any | `ha_url` over TCP | your user token |
+| empty | present, default `ha_url` | bridge socket, `ws://localhost/core/websocket` | none (mount auth) |
+| empty | absent, `SUPERVISOR_TOKEN` present (old Supervisor) | `http://supervisor/core` | legacy `SUPERVISOR_TOKEN` |
+| empty | absent, no token | `ha_url` | — (start refuses with a socket/token error) |
+
+A manually pasted user token in `ha_token` remains the least-privilege option
+and never uses the Supervisor socket. Discovery (`addon/discovery.py`) uses
+`GET /addons/self/info` and `POST /discovery` over the same socket with no
+credential, falling back to the legacy TCP token when the bridge is missing.
 
 ---
 

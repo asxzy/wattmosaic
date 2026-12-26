@@ -75,7 +75,7 @@ copy() {
 
 # App metadata and entrypoint assets.
 for f in config.yaml Dockerfile run.sh gateway.py healthcheck.py discovery.py \
-         constraints.txt icon.png logo.png README.md; do
+         supervisor_proxy.py constraints.txt icon.png logo.png README.md; do
   copy "${REPO_ROOT}/addon/${f}" "${STAGE}/${f}"
 done
 
@@ -107,10 +107,10 @@ find "${STAGE}" -name '*.py[co]' -delete 2>/dev/null || true
 # the point of staging and breaks the offline/no-registry install path.
 sed -i.bak '/^image: /d' "${STAGE}/config.yaml" && rm -f "${STAGE}/config.yaml.bak"
 
-chmod 0755 "${STAGE}/run.sh" "${STAGE}/discovery.py"
+chmod 0755 "${STAGE}/run.sh" "${STAGE}/discovery.py" "${STAGE}/supervisor_proxy.py"
 
 # Sanity checks: the build context must be self-sufficient.
-required=(config.yaml Dockerfile run.sh gateway.py healthcheck.py discovery.py
+required=(config.yaml Dockerfile run.sh gateway.py healthcheck.py discovery.py supervisor_proxy.py
           constraints.txt icon.png logo.png pyproject.toml README.md
           ui/index.html ui/app.css ui/matrix.css ui/main.js ui/core.js ui/mark.svg
           engine/wattmosaic_engine/main.py)

@@ -36,7 +36,14 @@ may refuse the first attempts.  The publisher retries for a bounded time, logs a
 single warning if it gives up, and exits 0.  The App must start either way.
 
 Configuration (environment):
-    SUPERVISOR_TOKEN        required; supplied by the Supervisor
+    WM_SUPERVISOR_SOCKET    optional; path to the Supervisor Unix socket bridge
+                            (e.g. /run/wm/supervisor.sock, exported by
+                            run.sh). When set and reachable, self-info and
+                            discovery go over raw HTTP on that socket with no
+                            credential (the mount is the auth, item 73).
+    SUPERVISOR_TOKEN        legacy TCP fallback when the socket is unavailable;
+                            only injected by Supervisors where
+                            supervisor_api_tcp is not false
     WM_DISCOVERY_ENABLED    default true ("false" disables publishing)
     WM_DISCOVERY_HOST       optional override for the announced host
     WM_DISCOVERY_PORT       default 8787 (the gateway's ingress port)
@@ -51,6 +58,7 @@ Usage:
 from __future__ import annotations
 
 import contextlib
+import http.client
 import json
 import os
 import re
@@ -63,6 +71,64 @@ from typing import Any
 
 SUPERVISOR_URL = os.environ.get("WM_SUPERVISOR_URL", "http://supervisor").rstrip("/")
 TOKEN = os.environ.get("SUPERVISOR_TOKEN", "")
+#: Unix socket path (item 73).  ``run.sh`` points this at the root-run bridge
+#: (addon/supervisor_proxy.py) because the Supervisor's own socket is root-only.
+SOCKET_PATH = os.environ.get("WM_SUPERVISOR_SOCKET", "").strip()
+
+
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    """One HTTP/1.1 request over an AF_UNIX stream socket."""
+
+    def __init__(self, path: str, timeout: float = 5.0) -> None:
+        super().__init__("localhost", timeout=timeout)
+        self._unix_path = path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self._unix_path)
+        self.sock = sock
+
+
+def _socket_reachable() -> bool:
+    """True when the configured Supervisor socket bridge accepts a connection."""
+    if not SOCKET_PATH:
+        return False
+    try:
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            probe.settimeout(1.0)
+            probe.connect(SOCKET_PATH)
+        finally:
+            probe.close()
+    except OSError:
+        return False
+    return True
+
+
+def _socket_request(
+    method: str,
+    path: str,
+    *,
+    body: bytes | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float = 5.0,
+) -> tuple[int, bytes]:
+    """One request over the Supervisor Unix socket.  Raises OSError on transport."""
+    conn = _UnixHTTPConnection(SOCKET_PATH, timeout=timeout)
+    try:
+        conn.request(method, path, body=body, headers=headers or {})
+        response = conn.getresponse()
+        return response.status, response.read()
+    finally:
+        with contextlib.suppress(OSError):
+            conn.close()
+
+
+def _socket_auth_headers() -> dict[str, str]:
+    # Over the Unix socket the Supervisor authenticates the mount; keep the
+    # Bearer header only when a legacy token happens to exist.
+    return {"Authorization": f"Bearer {TOKEN}"} if TOKEN else {}
 
 #: Default gateway ingress port (``ingress_port`` in config.yaml).
 DEFAULT_PORT = "8787"
@@ -158,8 +224,34 @@ def log(message: str, level: str = "info") -> None:
 # --------------------------------------------------------------------------- #
 
 
+def _parse_self_info(raw: bytes) -> dict[str, Any]:
+    try:
+        payload = json.loads(raw or b"{}")
+    except ValueError:
+        return {}
+    data = payload.get("data") if isinstance(payload, dict) else None
+    return data if isinstance(data, dict) else {}
+
+
+def _self_info_socket() -> dict[str, Any] | None:
+    """Self info over the Unix socket, or ``None`` when the transport failed."""
+    try:
+        status, raw = _socket_request(
+            "GET", "/addons/self/info", headers=_socket_auth_headers(), timeout=5.0
+        )
+    except (OSError, http.client.HTTPException):
+        return None
+    if not 200 <= status < 300:
+        return None
+    return _parse_self_info(raw)
+
+
 def _supervisor_self_info() -> dict[str, Any]:
     """Return this App's Supervisor record, or ``{}`` when unavailable."""
+    if SOCKET_PATH:
+        info = _self_info_socket()
+        if info is not None:
+            return info
     if not TOKEN:
         return {}
     request = urllib.request.Request(
@@ -168,11 +260,10 @@ def _supervisor_self_info() -> dict[str, Any]:
     )
     try:
         with urllib.request.urlopen(request, timeout=5) as response:  # noqa: S310
-            payload = json.loads(response.read() or b"{}")
+            raw = response.read()
     except (urllib.error.URLError, OSError, ValueError):
         return {}
-    data = payload.get("data") if isinstance(payload, dict) else None
-    return data if isinstance(data, dict) else {}
+    return _parse_self_info(raw)
 
 
 def announced_host() -> str:
@@ -243,8 +334,36 @@ def wait_for_gateway(deadline: float) -> bool:
         time.sleep(2)
 
 
+def _publish_socket(message: dict[str, Any]) -> bool | None:
+    """POST discovery over the Unix socket.
+
+    ``True``/``False`` when the Supervisor answered; ``None`` when the transport
+    failed so the caller can fall back to the legacy TCP token path.
+    """
+    body = json.dumps(message).encode("utf-8")
+    headers = {"Content-Type": "application/json", **_socket_auth_headers()}
+    try:
+        status, raw = _socket_request(
+            "POST", "/discovery", body=body, headers=headers, timeout=10.0
+        )
+    except (OSError, http.client.HTTPException) as err:
+        log(f"supervisor socket unreachable: {type(err).__name__}", "warning")
+        return None
+    if 200 <= status < 300:
+        return True
+    detail = raw.decode("utf-8", "replace").strip()[:200]
+    log(f"supervisor rejected discovery: HTTP {status} {detail}".strip(), "warning")
+    return False
+
+
 def publish(message: dict[str, Any]) -> bool:
     """POST one discovery message.  Returns whether the Supervisor accepted it."""
+    if SOCKET_PATH:
+        result = _publish_socket(message)
+        if result is not None:
+            return result
+        if not TOKEN:
+            return False
     body = json.dumps(message).encode("utf-8")
     request = urllib.request.Request(
         f"{SUPERVISOR_URL}/discovery",
@@ -279,11 +398,16 @@ def main(argv: list[str]) -> int:
     if not _enabled():
         log("discovery disabled by WM_DISCOVERY_ENABLED")
         return 0
-    if not TOKEN and not dry_run:
-        # Not running under the Supervisor (plain Docker, CI, a laptop).  That is
-        # a supported deployment; there is simply nothing to announce.
-        log("SUPERVISOR_TOKEN is unset; not running under the Supervisor, skipping")
-        return 0
+    if not dry_run and not TOKEN:
+        # No legacy token.  Either the Supervisor socket bridge is reachable
+        # (item 73), or this is a plain Docker / CI / laptop deployment where
+        # there is nothing to announce.
+        if not SOCKET_PATH:
+            log("SUPERVISOR_TOKEN is unset; not running under the Supervisor, skipping")
+            return 0
+        if not _socket_reachable():
+            log("supervisor socket unavailable and SUPERVISOR_TOKEN unset; skipping")
+            return 0
 
     message = discovery_message()
     if not message["config"].get("host"):

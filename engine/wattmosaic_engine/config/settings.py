@@ -215,6 +215,11 @@ class EngineConfig:
     ha_url: str = "http://homeassistant.local:8123"
     ha_token: str = field(default="", repr=False)
     ha_verify_ssl: bool = True
+    #: Optional Unix socket path (item 73) to reach Home Assistant's Supervisor
+    #: proxy when no token is injected (``supervisor_api_tcp: false``).  The
+    #: engine dials the Core WebSocket at ``/core/websocket`` over this socket;
+    #: ``ha_token`` may then be empty.  Empty means normal TCP + token.
+    ha_ws_socket: str = ""
 
     # Engine HTTP API
     api_host: str = "0.0.0.0"
@@ -446,6 +451,7 @@ class EngineConfig:
             host = f"http://{host}"
         cfg.ha_url = _with_default_port(host).rstrip("/")
         cfg.ha_token = get("WM_HA_TOKEN", "HA_TOKEN", "HA_LONG_LIVED_TOKEN", default="") or ""
+        cfg.ha_ws_socket = get("WM_HA_WS_SOCKET", default="") or ""
         cfg.ha_verify_ssl = _bool(get("WM_HA_VERIFY_SSL"), True)
         cfg.api_host = get("WM_API_HOST", default=cfg.api_host) or cfg.api_host
         cfg.api_port = int(get("WM_API_PORT", default=str(cfg.api_port)) or cfg.api_port)
@@ -644,7 +650,7 @@ class EngineConfig:
         problems: list[str] = []
         if not self.ha_url.startswith(("http://", "https://")):
             problems.append("ha_url must be an http(s) URL")
-        if not self.ha_token:
+        if not self.ha_token and not self.ha_ws_socket:
             problems.append("HA token is not configured (HA_TOKEN)")
         if self.api_port <= 0 or self.api_port > 65535:
             problems.append("api_port out of range")
@@ -861,6 +867,7 @@ class EngineConfig:
         return {
             "ha_url": self.ha_url,
             "ha_token": ("***" if self.ha_token else ""),
+            "ha_ws_socket": self.ha_ws_socket,
             "api_host": self.api_host,
             "api_port": self.api_port,
             "api_token": ("***" if self.api_token else ""),

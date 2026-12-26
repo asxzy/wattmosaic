@@ -78,7 +78,7 @@ Open the app → **Configuration**:
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `ha_url` | `http://homeassistant:8123` | Home Assistant base URL. |
-| `ha_token` | *(empty)* | Long-lived **user** token (Profile → Security). If empty, the app uses its own `SUPERVISOR_TOKEN` through the Core proxy. |
+| `ha_token` | *(empty)* | Long-lived **user** token (Profile → Security). If empty, the app uses the Supervisor Unix socket bridge (`/run/wm/supervisor.sock` → Core `/core/websocket`); no Supervisor token is injected (`supervisor_api_tcp: false`). Old Supervisors without the socket fall back to `SUPERVISOR_TOKEN` over TCP. |
 | `api_token` | *(empty)* | Shared secret the WattMosaic integration sends as `X-API-Token`. **Set this.** |
 | `learning_enabled` | `true` | Automatic learning. Inference keeps running when disabled. |
 | `stale_after_s` | `120` | Age at which a reading is stale: excluded from learning, confidence reduced. |
@@ -212,9 +212,13 @@ Install `custom_components/wattmosaic` in Home Assistant, then
   (`172.30.32.0/23`); anything else is refused, including a host port you
   publish yourself. Set `api_token` whenever the engine must be reachable from
   outside that network.
-- `SUPERVISOR_TOKEN` is an administrator-grade credential for the Core proxy.
-  The engine only reads; still, prefer a dedicated read-only user token in
-  `ha_token` if your policy requires it.
+- With `supervisor_api_tcp: false` the Supervisor no longer injects
+  `SUPERVISOR_TOKEN`/`HASSIO_TOKEN`. Supervisor/Core access goes through the
+  mounted Unix socket, bridged by the root-started `supervisor_proxy.py`
+  (0600, owned uid 10001; payloads/headers are never logged). On older
+  Supervisors the legacy `SUPERVISOR_TOKEN` over TCP is still accepted as a
+  fallback. Prefer a dedicated read-only user token in `ha_token` if your
+  policy requires it.
 - The ingress panel is static files inside the image (`addon/ui/`), served only
   to a trusted ingress peer. Direct clients get a JSON descriptor at `/` and
   `401` for `/ui/*`, so the panel cannot be enumerated from a published port.
@@ -229,7 +233,7 @@ Install `custom_components/wattmosaic` in Home Assistant, then
 
 | Symptom | Check |
 | --- | --- |
-| App stops immediately | Log shows `no Home Assistant token` → set `ha_token` or leave empty with `homeassistant_api: true`. |
+| App stops immediately | Log shows `no Home Assistant token` → set `ha_token`, or ensure the Supervisor socket is mounted (`supervisor_api_tcp: false`, `homeassistant_api: true`). |
 | `no Home Assistant URL` | Set `ha_url` (or `WM_HA_URL`). |
 | Panel loads, data missing | The panel calls `/api/v1` through the gateway, which injects the token for ingress peers. An empty `api_token` is fine for ingress. Check the engine log and `/healthz` instead. |
 | Panel is blank | The image has no `ui/` directory (stale or hand-built image), or the CSP blocked an asset. Check the browser console; `/healthz` should still answer. |
