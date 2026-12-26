@@ -5,7 +5,7 @@
    under /api/hassio_ingress/<token>/.  No build step, no network beyond origin.
    ========================================================================== */
 
-import { card, el, emptyState, kv, label, percent, watts } from './core.js';
+import { card, el, emptyState, kv, label, percent, state, watts } from './core.js';
 import { cellProvenanceSkew, cellView, matrixLedgerList, matrixVersions, rowTree } from './matrix-model.js';
 import { deviceLabelMap, displayLabel, labelCounts, readerLabelMap } from './labels.js';
 
@@ -53,7 +53,7 @@ function matrixSourceLedgerCard(devices, snapshot, mapping) {
         'No source ledger published',
         'The engine names the sources it consumed after the first inference cycle. No source list has been published yet.'
       );
-  return card('Internal process — source ledger', [body], {
+  return card('What the engine used — source ledger', [body], {
     foot: 'Every source and reason here is published by the engine, never inferred by the panel. A source the engine did not consume is marked unused with its own reason.',
   });
 }
@@ -83,7 +83,7 @@ function matrixIdentifiabilityCard(devices, snapshot) {
   (Array.isArray(snapResults) ? snapResults : []).forEach((r) => add(r, r && r.device_id));
 
   if (!byGroup.size) {
-    return card('Internal process — identifiability', [
+    return card('Group ranges — identifiability', [
       emptyState(
         'No group ranges',
         'The engine has not published an identifiability group range. A device with its own measurement needs no range.'
@@ -103,7 +103,7 @@ function matrixIdentifiabilityCard(devices, snapshot) {
       el('span', { class: 'group-range-members' }, `Group total of: ${shown}`),
     ]);
   });
-  return card('Internal process — identifiability', rows, {
+  return card('Group ranges — identifiability', rows, {
     foot: 'NON_IDENTIFIABLE: the reader observes only the group SUM. The range is that sum’s honest floor and cap — the engine does not fabricate a per-device split, so the 0 W placeholder is never shown as a measurement.',
   });
 }
@@ -128,12 +128,20 @@ function _confidenceComponents(confidence) {
     : el('p', { class: 'stat-hint' }, 'No confidence components published.');
 }
 
+const _rawIdsOn = () => Boolean(state && state.matrix && state.matrix.showRawIds);
+
 function _evidenceRefs(refs) {
   const list = Array.isArray(refs) ? refs : [];
   if (!list.length) return el('p', { class: 'stat-hint' }, 'No evidence references published.');
-  return el('div', { class: 'matrix-evidence-refs' }, list.map((r) => el('span', {
-    class: 'chip', title: String((r && r.kind) || 'evidence'),
-  }, `${String((r && r.kind) || 'evidence')}: ${String((r && r.id) || '—')}`)));
+  const rawOn = _rawIdsOn();
+  return el('div', { class: 'matrix-evidence-refs' }, list.map((r) => {
+    const kind = String((r && r.kind) || 'evidence');
+    const id = String((r && r.id) || '—');
+    return el('span', { class: 'chip', title: rawOn ? `${kind}: ${id}` : kind }, [
+      `${kind}: `,
+      el('span', { class: 'matrix-drill-raw matrix-drill-evidence-id', hidden: !rawOn }, id),
+    ]);
+  }));
 }
 
 function _drillShell(title, body) {
@@ -173,10 +181,11 @@ function _oneLabel(kind, id, maps, rawId = null) {
 // A drill title: "Cell · Soffit East × Refoss main panel L2", with the raw ids
 // appended as a quiet secondary line when they differ from the labels.
 function _titleWithRaw(title, rawParts) {
-  return el('div', { class: 'matrix-drill-title' }, [
+  const hasRaw = Boolean(rawParts && rawParts.length);
+  return el('div', { class: 'matrix-drill-title', title: hasRaw ? rawParts.join(' × ') : undefined }, [
     el('span', { class: 'matrix-drill-title-main' }, title),
-    rawParts && rawParts.length
-      ? el('span', { class: 'matrix-drill-title-raw' }, rawParts.join(' × '))
+    hasRaw
+      ? el('span', { class: 'matrix-drill-title-raw', hidden: !_rawIdsOn() }, rawParts.join(' × '))
       : null,
   ]);
 }
@@ -272,7 +281,7 @@ function matrixCellDrill(cell, payload, context = null) {
       el('div', { class: 'stat-label' }, 'Mapping & power'),
       kv([
         ['Mapping status', label(mapping.mapping_status || 'unknown')],
-        ['Observability', label(mapping.observability || 'unknown')],
+        ['How the reader observes it', label(mapping.observability || 'unknown')],
         ['Relation', mapping.relation_type ? label(mapping.relation_type) : '—'],
         ['Measurement status', label(power.measurement_status || 'unknown')],
         ['Estimate', '—'],
@@ -304,6 +313,8 @@ function matrixCellDrill(cell, payload, context = null) {
         : null,
       el('p', { class: 'stat-hint matrix-cell-no-estimate', style: 'margin-top:10px' },
         `No device-level estimate has been published for this load yet; this cell is per-reader evidence only, so no device grade or bounds are shown here. ${intervalNote}`),
+      el('p', { class: 'stat-hint matrix-cell-reconcile' },
+        'The grid cell number is a reader-level measurement (what this reader sees); a device-level estimate is published separately for the load when one exists.'),
       _evidenceRefs(prov.evidence_refs),
       el('div', { class: 'stat-label', style: 'margin-top:10px' }, 'Confidence components'),
       _confidenceComponents(c.confidence),
@@ -345,7 +356,7 @@ function matrixCellDrill(cell, payload, context = null) {
     el('div', { class: 'stat-label' }, 'Mapping & power'),
     kv([
       ['Mapping status', label(mapping.mapping_status || 'unknown')],
-      ['Observability', label(mapping.observability || 'unknown')],
+      ['How the reader observes it', label(mapping.observability || 'unknown')],
       ['Relation', mapping.relation_type ? label(mapping.relation_type) : '—'],
       ['Measurement status', label(power.measurement_status || 'unknown')],
       ['Estimate', view.value],
@@ -375,6 +386,8 @@ function matrixCellDrill(cell, payload, context = null) {
       ? el('p', { class: 'stat-hint matrix-cell-skew-note' },
           `This cell was computed on older versions (topology ${skew.cellTopo || '—'} / mapping ${skew.cellMap || '—'}) than the matrix header now serves (topology ${skew.topo || '—'} / mapping ${skew.map || '—'}).`)
       : null,
+    el('p', { class: 'stat-hint matrix-cell-reconcile' },
+      'The grid cell number is a reader-level measurement (what this reader sees); the device-level estimate for this load is shown on its device page. A cell interval is reader-level evidence, never a device bound.'),
     _evidenceRefs(prov.evidence_refs),
     el('div', { class: 'stat-label', style: 'margin-top:10px' }, 'Confidence components'),
     _confidenceComponents(c.confidence),
@@ -393,12 +406,13 @@ function matrixReaderDrill(payload, readerId) {
   const readers = one
     ? (Object.prototype.hasOwnProperty.call(totals, String(readerId)) ? [String(readerId)] : [])
     : Object.keys(totals).sort();
+  const rawOn = _rawIdsOn();
   const readerCell = (reader, raw) => {
     const info = _oneLabel('reader', raw || reader, maps);
     if (info.isRaw) return info.raw;
-    return el('span', { class: 'matrix-drill-labelled' }, [
+    return el('span', { class: 'matrix-drill-labelled', title: info.raw }, [
       info.label,
-      el('span', { class: 'matrix-drill-raw' }, info.raw),
+      el('span', { class: 'matrix-drill-raw', hidden: !rawOn }, info.raw),
     ]);
   };
   // One selected reader: the heading already names it once (human label +
@@ -436,12 +450,13 @@ function matrixReaderDrill(payload, readerId) {
     one
       ? el('div', { class: 'matrix-drill-title' }, [
           el('span', { class: 'matrix-drill-title-main' }, `Reader · ${selected.label}`),
-          selected.isRaw ? null
-            : el('span', { class: 'matrix-drill-title-raw' }, selected.raw),
+          selected.isRaw
+            ? null
+            : el('span', { class: 'matrix-drill-title-raw', hidden: !rawOn }, selected.raw),
         ])
       : null,
     el('p', { class: 'stat-hint' },
-      'A reader column shows its own measured total, known contributions and unexplained residual. Columns are never summed.'),
+      'A reader column shows its own measured total, known contributions and unexplained residual. Columns are never summed. These are reader-level measurements, not per-device estimates.'),
     table,
   ]);
   return _drillShell('Reader drill-down', body);
@@ -471,13 +486,22 @@ function matrixRowDrill(payload, rowId) {
     const info = _oneLabel('device', raw, maps);
     return info.label;
   };
+  const rawOn = _rawIdsOn();
   const readerText = (readerId) => {
     const info = _oneLabel('reader', readerId, maps);
+    const node = info.isRaw
+      ? info.raw
+      : el('span', { title: info.raw }, [
+          rawOn ? `${info.label} (${info.raw})` : info.label,
+          rawOn ? null : el('span', { class: 'matrix-drill-raw', hidden: true }, info.raw),
+        ]);
     return {
-      label: info.isRaw ? info.raw : `${info.label} (${info.raw})`,
+      label: info.isRaw ? info.raw : (rawOn ? `${info.label} (${info.raw})` : info.label),
       raw: info.raw,
+      node,
     };
   };
+
   const byRow = new Map();
   cells.forEach((c) => {
     if (!c || !c.row_id) return;
@@ -487,31 +511,39 @@ function matrixRowDrill(payload, rowId) {
   const one = rowId !== undefined && rowId !== null && String(rowId) !== '';
   const body = el('div', {}, [
     el('p', { class: 'stat-hint' },
-      'A row shows its observed readers and mapping history. A group row represents its members; it does not identify them individually.'),
+      'A row shows its observed readers and mapping history. A group row represents its members; it does not identify them individually. Each reader line is a reader-level measurement; the device-level estimate for this row is published separately on its device page.'),
   ]);
   if (one) {
     const id = String(rowId);
     const rcells = byRow.get(id) || [];
     const label = rowName(id);
-    body.append(el('div', { class: 'matrix-drill-title' }, [
+    body.append(el('div', { class: 'matrix-drill-title', title: label !== id ? id : undefined }, [
       el('span', { class: 'matrix-drill-title-main' }, label),
-      label !== id ? el('span', { class: 'matrix-drill-title-raw' }, id) : null,
+      label !== id ? el('span', { class: 'matrix-drill-title-raw', hidden: !rawOn }, id) : null,
     ]));
     if (!rcells.length) {
       body.append(el('p', { class: 'stat-hint' }, 'No cells published for this row.'));
     } else {
-      const readers = rcells.map((c) => `${readerText(c.reader_id).label}: ${cellView(c).text}`).join(', ');
-      body.append(el('div', { class: 'stat-hint' }, readers));
+      const readerLine = el('div', { class: 'stat-hint' }, rcells.flatMap((c, i) => [
+        i ? ', ' : null,
+        readerText(c.reader_id).node,
+        `: ${cellView(c).text}`,
+      ].filter((x) => x !== null)));
+      body.append(readerLine);
     }
   } else {
     [...byRow.entries()].sort((a, b) => a[0].localeCompare(b[0])).forEach(([rid, rcells]) => {
-      const readers = rcells.map((c) => `${readerText(c.reader_id).label}: ${cellView(c).text}`).join(', ');
+      const readerLine = el('div', { class: 'stat-hint' }, rcells.flatMap((c, i) => [
+        i ? ', ' : null,
+        readerText(c.reader_id).node,
+        `: ${cellView(c).text}`,
+      ].filter((x) => x !== null)));
       body.append(el('div', { class: 'matrix-row-drill-item' }, [
-        el('div', { class: 'matrix-drill-title' }, [
+        el('div', { class: 'matrix-drill-title', title: rowName(rid) !== rid ? rid : undefined }, [
           el('span', { class: 'matrix-drill-title-main' }, rowName(rid)),
-          rowName(rid) !== rid ? el('span', { class: 'matrix-drill-title-raw' }, rid) : null,
+          rowName(rid) !== rid ? el('span', { class: 'matrix-drill-title-raw', hidden: !rawOn }, rid) : null,
         ]),
-        el('div', { class: 'stat-hint' }, readers),
+        readerLine,
       ]));
     });
   }

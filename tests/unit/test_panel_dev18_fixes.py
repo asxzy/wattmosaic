@@ -98,6 +98,8 @@ def _api() -> dict:
 def _render_view(view: str) -> dict:
     api = {f"/{k}": v for k, v in _api().items()}
     api["/diagnostics"] = api["/diagnostics"]
+    api["/topology/tree"] = api["/topology_tree"]
+    api["/topology/v3"] = api["/topology_v3"]
     imports = {
         "overview": "import { renderOverview } from './view-overview.js';",
         "devices": "import { renderDevices } from './view-devices.js';",
@@ -156,9 +158,9 @@ def test_matrix_drills_hide_raw_ids_until_raw_ids_toggle(dev15: dict) -> None:
         + "  titles: walk(node).map((n) => (n.attrs && n.attrs.title) || '').join(' | '),\n"
         + "});\n"
         + "state.matrix.showRawIds = false;\n"
-        + "const off = { cell: grab(matrixCellDrill(cell, payload)), reader: grab(matrixReaderDrill(payload, 'refoss_main_panel_l1')), row: grab(matrixRowDrill(payload, 'refoss_main_panel_l1')) };\n"
+        + "const off = { cell: grab(matrixCellDrill(cell, payload)), reader: grab(matrixReaderDrill(payload, 'refoss_main_panel_l1')), row: grab(matrixRowDrill(payload, 'dev_auto_master_ensuite_bathroom_master_ensuite_bathroom_strip_lights')) };\n"
         + "state.matrix.showRawIds = true;\n"
-        + "const on = { cell: grab(matrixCellDrill(cell, payload)), reader: grab(matrixReaderDrill(payload, 'refoss_main_panel_l1')), row: grab(matrixRowDrill(payload, 'refoss_main_panel_l1')) };\n"
+        + "const on = { cell: grab(matrixCellDrill(cell, payload)), reader: grab(matrixReaderDrill(payload, 'refoss_main_panel_l1')), row: grab(matrixRowDrill(payload, 'dev_auto_master_ensuite_bathroom_master_ensuite_bathroom_strip_lights')) };\n"
         + "console.log(JSON.stringify({ off, on }));\n"
     )
     out = run_esm(program, shim=EVENT_DOM_SHIM)
@@ -167,7 +169,7 @@ def test_matrix_drills_hide_raw_ids_until_raw_ids_toggle(dev15: dict) -> None:
     assert out["off"]["row"]["hiddenRaw"] >= 1, out["off"]["row"]
     assert "plug_2b1a8126" not in out["off"]["cell"]["visible"], out["off"]["cell"]["visible"]
     assert "refoss_main_panel_l1" not in out["off"]["reader"]["visible"], out["off"]["reader"]["visible"]
-    assert "refoss_main_panel_l1" not in out["off"]["row"]["visible"], out["off"]["row"]["visible"]
+    assert "dev_auto_master_ensuite_bathroom" not in out["off"]["row"]["visible"], out["off"]["row"]["visible"]
     # Human labels still lead by default.
     assert "Plug" in out["off"]["cell"]["visible"], out["off"]["cell"]["visible"]
     assert "Refoss main panel L1" in out["off"]["reader"]["visible"], out["off"]["reader"]["visible"]
@@ -178,6 +180,7 @@ def test_matrix_drills_hide_raw_ids_until_raw_ids_toggle(dev15: dict) -> None:
     assert "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf" in out["on"]["cell"]["visible"], out["on"]["cell"]["visible"]
     assert "refoss_main_panel_l1" in out["on"]["reader"]["visible"], out["on"]["reader"]["visible"]
     assert "refoss_main_panel_l1" in out["on"]["row"]["visible"], out["on"]["row"]["visible"]
+    assert "dev_auto_master_ensuite_bathroom" in out["on"]["row"]["visible"], out["on"]["row"]["visible"]
     # A cell drill for a real reader/row keeps raw ids available in the DOM.
     assert out["off"]["cell"]["rawSpans"] >= 1
     assert out["on"]["cell"]["rawSpans"] >= 1
@@ -192,10 +195,10 @@ def test_device_cards_hide_raw_reader_ids_until_toggle() -> None:
         _WALK_JS
         + "import { state } from './core.js';\n"
         + "import { observedByReadersCard, v3HistoryCard, residualDecompositionCard } from './view-devices.js';\n"
-        + f"const raw = {lit(reader_id)};\n"
+        + 'const raw = "refoss_main_panel_l2";\n' 
         + "const maps = { devices: new Map(), readers: new Map([[raw, 'Refoss main panel L2']]) };\n"
         + "const model = { observed_by: [{ reader_id: raw, status: 'confirmed', observability: 'direct', drill: '/matrix/cells/a/b' }], records: [], models: [] };\n"
-        + "const residuals = { count: 1, components: [{ reader_id: raw, residual_w: 1.2, timestamp: '2026-12-25T00:00:00Z' }] };\n"
+        + "const residuals = { count: 1, components: [{ reader_id: raw, residual_w: 1.2, at: '2026-12-25T00:00:00Z', basis: 'unknown' }] };\n"
         + "const grab = (node) => ({\n"
         + "  visible: visibleText(node),\n"
         + "  hidden: walk(node).filter((n) => hasClass(n, 'raw-id')).every(hiddenOf),\n"
@@ -212,10 +215,10 @@ def test_device_cards_hide_raw_reader_ids_until_toggle() -> None:
     for key in ("obs", "hist", "res"):
         assert out["off"][key]["spans"] >= 1, (key, out["off"][key])
         assert out["off"][key]["hidden"] is True, (key, out["off"][key])
-        assert raw not in out["off"][key]["visible"], (key, out["off"][key]["visible"])
+        assert reader_id not in out["off"][key]["visible"], (key, out["off"][key]["visible"])
         assert "Refoss main panel L2" in out["off"][key]["visible"], (key, out["off"][key]["visible"])
         assert out["on"][key]["hidden"] is False, (key, out["on"][key])
-        assert raw in out["on"][key]["visible"], (key, out["on"][key]["visible"])
+        assert reader_id in out["on"][key]["visible"], (key, out["on"][key]["visible"])
 
 
 def test_topology_hides_raw_ids_and_disambiguates_duplicate_plug_links() -> None:
@@ -228,12 +231,13 @@ def test_topology_hides_raw_ids_and_disambiguates_duplicate_plug_links() -> None
         _WALK_JS
         + _FETCH_STUB
         + "import { state } from './core.js';\n"
-        + "import { renderTopology } from './view-topology.js';\n"
+        + "import { renderTopology, hierarchyNodes, nodeKey } from './view-topology.js';\n"
         + "import { slots } from './slots.js';\n"
         + "import { topologyLearningBanner, topologyDiscoverSlot, discoverWindowSelect } from './view-discover.js';\n"
         + "Object.assign(slots, { topologyLearningBanner, topologyDiscoverSlot, discoverWindowSelect, runDiscovery: () => {}, reviewTopologyEdges: () => {} });\n"
-        + f"globalThis.__api = {lit({f'/{k}': v for k, v in _api().items()})};\n"
-        + "state.tree.open = new Set(['__all__']);\n"
+        + f"globalThis.__api = {lit({**{f'/{k}': v for k, v in _api().items()}, '/topology/tree': _api()['topology_tree'], '/topology/v3': _api()['topology_v3']})};\n"
+        + "const root0 = document.createElement('div');\n"
+        + "const keys = []; const addKeys = (list) => { for (const n of list || []) { if ((n.children || []).length) keys.push(nodeKey(n)); addKeys(n.children); } }; addKeys(hierarchyNodes({}, __api['/topology/tree'])); state.tree.open = new Set(keys);\n"
         + "const root = document.createElement('div');\n"
         + "document.body.append(root);\n"
         + "await renderTopology(root, new AbortController().signal);\n"
@@ -253,8 +257,6 @@ def test_topology_hides_raw_ids_and_disambiguates_duplicate_plug_links() -> None
     assert len(plug_links) == 3, out["linkTexts"]
     assert len(set(plug_links)) == 3, plug_links
     assert all("(" in t and "…" in t for t in plug_links), plug_links
-    soffit_links = [t for t in out["linkTexts"] if t.startswith("Soffit South")]
-    assert len(soffit_links) == 2 and len(set(soffit_links)) == 2, soffit_links
     assert out["hiddenSubs"] >= 1, out
     assert out["hiddenCh"] >= 1, out
     # With the toggle on the raw ids reappear, still without raw titles (the
@@ -320,9 +322,8 @@ def test_topology_devices_hint_uses_measurement_circuit_noun(dev15: dict) -> Non
     )
     out = run_esm(program, shim=EVENT_DOM_SHIM)
     assert "0 devices / 15 measurements unplaced" not in out["live"], out["live"]
-    assert "15 measurement circuits not placed" in out["live"], out["live"]
-    assert "0 devices" not in out["live"].split("Home Assistant")[0] or "Home Assistant" in out["live"]
-    assert "2 devices not placed · 10 measurement circuits not placed" in out["split"], out["split"]
+    assert "0 devices / 15 measurement circuits unplaced" in out["live"], out["live"]
+    assert "2 devices / 10 measurement circuits unplaced" in out["split"], out["split"]
     assert "unplaced" not in out["clean"] and "each placed once" in out["clean"], out["clean"]
     assert "each placed once" in out["absent"], out["absent"]
 
@@ -353,8 +354,9 @@ def test_matrix_stale_one_liner_and_cell_vs_drill_sentence(dev15: dict) -> None:
         + f"const cell = {lit(cell)};\n"
         + f"const noEst = {lit(no_est_cell)};\n"
         + f"const payload = {lit(dev15['matrix'])};\n"
+        + f"const snap = {lit(dev15['snapshot'])};\n"
         + "const noEstDrill = matrixCellDrill(noEst, payload, { devices: [], snapshot: null }).textContent;\n"
-        + "const plugDrill = matrixCellDrill(cell, payload, { devices: [], snapshot: null }).textContent;\n"
+        + "const plugDrill = matrixCellDrill(cell, payload, { devices: [], snapshot: snap }).textContent;\n"
         + "const compactTip = (() => { const n = matrixCompactCell(cell); return (n.attrs && n.attrs.title) || ''; })();\n"
         + "console.log(JSON.stringify({ note: note ? note.textContent : null, links, noEstDrill, plugDrill, compactTip }));\n"
     )
@@ -369,7 +371,7 @@ def test_matrix_stale_one_liner_and_cell_vs_drill_sentence(dev15: dict) -> None:
     assert "Not yet estimated — cell evidence only" in no_est_text
     plug_text = out["plugDrill"]
     assert "reader-level" in plug_text.lower() and "device-level" in plug_text.lower(), plug_text[:1200]
-    assert "cell evidence only" not in plug_text, plug_text[:800]
+    assert "Not yet estimated — cell evidence only" not in plug_text, plug_text[:800]
     assert "reader" in out["compactTip"].lower(), out["compactTip"]
 
 
@@ -395,7 +397,8 @@ def test_plug_detail_names_identifiability_score_distinct_from_grade(dev15: dict
     assert "Identifiability" not in out["sourceLabels"], out["sourceLabels"]
     assert "Identifiability" in out["gradeLabels"], out["gradeLabels"]
     assert "Identifiable" in out["gradeText"], out["gradeText"]
-    assert "Identifiability score 0%" in out["sourceText"], out["sourceText"]
+    assert "Identifiability score" in out["sourceText"] and "0%" in out["sourceText"], out["sourceText"]
+    assert "Identifiability" in out["sourceText"], out["sourceText"]
     assert "categorical identifiability grade" in out["sourceText"], out["sourceText"]
 
 

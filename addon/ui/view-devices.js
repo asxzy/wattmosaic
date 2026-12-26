@@ -5,22 +5,33 @@
    under /api/hassio_ingress/<token>/.  No build step, no network beyond origin.
    ========================================================================== */
 
-import { absentNextStep, absentReason, renderStatusBanner, statusBanner } from './reasons.js';
+import { absentNextStep, absentReason, estimateCounts, renderStatusBanner, statusBanner } from './reasons.js';
 import { TIER_ORDER, ago, badge, card, clear, clock, copyWithFallback, describeError, duration, el, emptyState, fetchDevice, get, kWh, kv, label, notify, num, percent, post, sourceTone, statCard, state, statusBadge, tierBadge, tierInfo, titleCase, toneFor, watts } from './core.js';
 import { buildLabelMaps, deviceCellFacts, deviceCellsFor, deviceEntries, deviceEstimate, deviceLabelMap, displayLabel, labelCounts, readerLabelMap } from './labels.js';
 
 /* --- Devices ---------------------------------------------------------- */
 
+// Raw engine ids are auditing detail: hidden by default (still in the DOM and
+// in the element title tooltip) and revealed by the shared Raw IDs switch.
+const _showRawIds = () => Boolean(state && state.matrix && state.matrix.showRawIds);
+
+function _rawIdSpan(raw) {
+  const value = String(raw);
+  return el('span', { class: 'raw-id', title: value, hidden: !_showRawIds() }, value);
+}
+
+
 // The Devices tab reads the v3 DeviceEstimate list plus the active Matrix rows
 // (the load list and its human labels) and the endpoint list.  Every request is
 // tolerant: an older engine without /matrix still shows the estimates it has.
 async function renderDevices(root, signal) {
-  const [devices, matrix, endpoints, health, status] = await Promise.all([
+  const [devices, matrix, endpoints, health, status, snapshot] = await Promise.all([
     get('/devices', signal).catch(() => []),
     get('/matrix', signal).catch(() => null),
     get('/endpoints', signal).catch(() => null),
     get('/health', signal).catch(() => null),
     get('/status', signal).catch(() => null),
+    get('/snapshot', signal).catch(() => null),
   ]);
   if (signal.aborted) return;
   const entries = deviceEntries(devices, matrix, endpoints);
@@ -37,7 +48,7 @@ async function renderDevices(root, signal) {
     ])
   );
 
-  const banner = renderStatusBanner(statusBanner(health, status, null, null, null));
+  const banner = renderStatusBanner(statusBanner(health, status, snapshot, null, null));
   if (banner) root.append(banner);
 
   if (!entries.length) {
@@ -800,7 +811,7 @@ const _CONFIDENCE_DIM_LABELS = [
   ['event_association', 'Event association'],
   ['model_fit', 'Model fit'],
   ['topology_consistency', 'Topology consistency'],
-  ['identifiability', 'Identifiability'],
+  ['identifiability', 'Identifiability score'],
   ['sample_coverage', 'Sample coverage'],
   ['freshness', 'Freshness'],
 ];
@@ -896,7 +907,7 @@ function deviceSourceCard(result, model = null) {
     && m.v3 === true
     && String(m.status || '').toLowerCase() === 'measured';
   if (noteConfidenceIdent) {
-    rows.push(['Identifiability score', 'The Identifiability 0% above is the engineering confidence score component for this reader association — separate from the categorical identifiability grade ("Identifiable"), which says the load can be told apart on the circuit.']);
+    rows.push(['Identifiability score', 'The Identifiability score above is the engineering confidence score component for this reader association — separate from the categorical identifiability grade ("Identifiable"), which says the load can be told apart on the circuit.']);
   }
   // Legacy result fields are shown only when the payload actually carries
   // them: a v3 estimate publishes no sample count or measurement age, and an
@@ -1091,7 +1102,7 @@ function residualDecompositionCard(payload, maps = null) {
     if (hasReaders) {
       const text = displayLabel('reader', raw, maps, { duplicates: counts });
       if (text && text !== raw) {
-        return el('span', {}, [text, el('span', { class: 'raw-id' }, raw)]);
+        return el('span', { title: raw }, [text, _rawIdSpan(raw)]);
       }
     }
     return raw;
@@ -1224,7 +1235,7 @@ function mappingMatrixCard(payload) {
               el('th', {}, 'Device'),
               el('th', {}, 'Reader'),
               el('th', {}, 'Status'),
-              el('th', {}, 'Observability'),
+              el('th', {}, 'How observed'),
               el('th', { class: 'num' }, 'Contribution'),
               el('th', { class: 'num' }, 'Bounds'),
               el('th', {}, 'Relation'),
@@ -1703,7 +1714,7 @@ function observedByReadersCard(model, maps = null) {
     if (!maps || raw === '—') return raw;
     const text = displayLabel('reader', raw, maps, { duplicates: maps.counts || labelCounts(maps) });
     if (!text || text === raw) return raw;
-    return el('span', {}, [text, el('span', { class: 'raw-id' }, raw)]);
+    return el('span', { title: raw }, [text, _rawIdSpan(raw)]);
   };
   return card('Observed by readers', rows.length ? rows.map((r) =>
     el('div', { class: 'device-observer-row' }, [
@@ -1763,7 +1774,7 @@ function v3DeviceEstimateCard(model) {
       ? el('p', { class: 'stat-hint absent-reason' },
           absentReason('card', { identifiability: m.identifiability, group_id: m.group_id }))
       : null,
-  ], { foot: 'Estimate format v3. Status, identifiability and bounds are published by the engine, not inferred by this panel.' });
+  ], { foot: 'Status, identifiability and bounds are published by the engine (v3 estimate format), not inferred by this panel.' });
 }
 
 // Mapping/model history from /devices/{id}/records and /matrix/rows/{id}, plus
@@ -1775,7 +1786,7 @@ function v3HistoryCard(model, maps = null) {
     if (!maps || raw === '—') return raw;
     const text = displayLabel('reader', raw, maps, { duplicates: maps.counts || labelCounts(maps) });
     if (!text || text === raw) return raw;
-    return el('span', {}, [text, el('span', { class: 'raw-id' }, raw)]);
+    return el('span', { title: raw }, [text, _rawIdSpan(raw)]);
   };
   const recordRows = (m.records || []).slice(0, 12).map((r) => [
     _str(r && (r.record_id || r.id)) || '—',
@@ -1798,7 +1809,7 @@ function v3HistoryCard(model, maps = null) {
     el('div', { class: 'stat-label' }, 'Inference records'),
     table(['Record', 'Reason', 'When'], recordRows, 'No event inference records published.'),
     el('div', { class: 'stat-label', style: 'margin-top:14px' }, 'Mapping cells'),
-    table(['Reader', 'Status', 'Observability'], cellRows, 'No mapping cells published.'),
+    table(['Reader', 'Status', 'How observed'], cellRows, 'No mapping cells published.'),
     el('div', { class: 'stat-label', style: 'margin-top:14px' }, 'Model versions'),
     table(['Version', 'Status', 'Type'], modelRows, 'No model versions published.'),
   ], { foot: 'History is append-only. A rejected or candidate version is never shown as active.' });

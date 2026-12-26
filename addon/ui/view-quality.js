@@ -5,7 +5,7 @@
    under /api/hassio_ingress/<token>/.  No build step, no network beyond origin.
    ========================================================================== */
 
-import { renderStatusBanner, statusBanner } from './reasons.js';
+import { estimateCounts, renderStatusBanner, statusBanner } from './reasons.js';
 import { ago, badge, card, el, emptyState, get, kWh, label, percent, render, state, statusBadge, titleCase, watts } from './core.js';
 import { buildLabelMaps, displayLabel } from './labels.js';
 
@@ -346,11 +346,12 @@ async function renderQuality(root, signal) {
   // deep link onto #/quality still names readers instead of printing raw ids.
   const cachedMatrix = state.lastMatrix || null;
   const cachedEndpoints = state.lastEndpoints || null;
-  const [report, matrix, endpoints, health] = await Promise.all([
+  const [report, matrix, endpoints, health, snapshot] = await Promise.all([
     get('/quality', signal),
     cachedMatrix ? Promise.resolve(cachedMatrix) : get('/matrix', signal).catch(() => null),
     cachedEndpoints ? Promise.resolve(cachedEndpoints) : get('/endpoints', signal).catch(() => null),
     get('/health', signal).catch(() => null),
+    get('/snapshot', signal).catch(() => null),
   ]);
   if (signal.aborted) return;
   state.lastMatrix = matrix || cachedMatrix;
@@ -376,7 +377,7 @@ async function renderQuality(root, signal) {
     ])
   );
 
-  const banner = renderStatusBanner(statusBanner(health, null, null, report, null));
+  const banner = renderStatusBanner(statusBanner(health, null, snapshot, report, null));
   if (banner) root.append(banner);
 
   const channels = Object.entries(report.channels || {});

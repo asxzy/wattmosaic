@@ -8,10 +8,15 @@
 import { slots } from './slots.js';
 import { STRINGS, ago, badge, card, clear, describeError, el, emptyState, frag, get, label, notice, notify, percent, post, render, sourceTone, statCard, state, statusBadge, toneFor, watts } from './core.js';
 import { suspectedChangesCard, versionHistoryCard } from './view-devices.js';
-import { shortId } from './labels.js';
-import { renderStatusBanner, statusBanner } from './reasons.js';
+import { buildLabelMaps, displayLabel, shortId } from './labels.js';
+import { estimateCounts, renderStatusBanner, statusBanner } from './reasons.js';
 
 /* --- Topology --------------------------------------------------------- */
+
+// Raw engine ids are auditing detail: hidden by default (kept in the DOM and
+// in the row title tooltip) and revealed by the shared Raw IDs switch.
+const _showRawIds = () => Boolean(state && state.matrix && state.matrix.showRawIds);
+
 
 // The hierarchy is painted from GET /api/v1/topology/tree.  This file never
 // derives the tree again — not from names, not from ct_id prefixes, not from
@@ -130,12 +135,13 @@ async function renderTopology(root, signal) {
     (data) => ({ ok: true, data, err: null }),
     (err) => ({ ok: false, data: null, err })
   );
-  const [v3Result, endpointsResult, treeResult, status, health] = await Promise.all([
+  const [v3Result, endpointsResult, treeResult, status, health, snapshot] = await Promise.all([
     settle(get(V3_PATH, signal)),
     settle(get(ENDPOINTS_PATH, signal)),
     settle(get(TREE_PATH, signal)),
     get('/status', signal).catch(() => null),
     get('/health', signal).catch(() => null),
+    get('/snapshot', signal).catch(() => null),
   ]);
   // P0 (dev.13): when /topology/v3 fails the version may still be read from
   // /topology/versions, so the Version tile and history are real rather than
@@ -157,7 +163,7 @@ async function renderTopology(root, signal) {
 
   clear(root);
   root.append(topologyHead(topology.configured === false ? null : topology));
-  const banner = renderStatusBanner(statusBanner(health, status, null, null, null));
+  const banner = renderStatusBanner(statusBanner(health, status, snapshot, null, null));
   if (banner) root.append(banner);
 
   // "No topology configured" means the engine has no measurement endpoint at
@@ -197,7 +203,10 @@ async function renderTopology(root, signal) {
 
   // The hierarchy is the subject of this tab, so it gets the full width: a
   // tree squeezed into half a page forces every ct_id to wrap.
-  root.append(topologyHierarchyCard(topology, tree));
+  root.append(topologyHierarchyCard(topology, tree, {
+    matrix: (state.lastMatrix || null),
+    endpoints: endpointsResult.ok ? endpointsResult.data : (state.lastEndpoints || null),
+  }));
 
   // Additive B4-UIb cards: the topology's version and any suspected
   // configuration changes the audit pass detected.  Both read only payloads
@@ -565,12 +574,14 @@ function topologySummary(topology, tree) {
   const unplacedDevices = stats ? (Number(stats.unplaced_devices) || 0) : 0;
   const unplacedCircuits = stats ? (Number(stats.unplaced_circuits) || 0) : 0;
   const unplaced = unplacedDevices + unplacedCircuits;
-  // P1-12: state the split in the payload's own terms — "0 devices /
-  // 15 measurements unplaced" — so an unplaced measurement is never read as
-  // another missing device under the Devices tile.  Only claim a zero when the
-  // engine actually published tree stats.
+  // P1-12 / dev.18: state the split in the payload's own terms and give the
+  // 15 unplaced measurements their own noun — measurement circuits — so they
+  // are never read as 15 missing devices under the Devices tile.  Only claim a
+  // zero when the engine actually published tree stats.
   const unplacedHint = stats
-    ? `${unplacedDevices} device${unplacedDevices === 1 ? '' : 's'} / ${unplacedCircuits} measurement${unplacedCircuits === 1 ? '' : 's'} unplaced${unplaced ? ' — shown, never dropped' : ''}`
+    ? (unplaced
+        ? `${unplacedDevices} device${unplacedDevices === 1 ? '' : 's'} / ${unplacedCircuits} measurement circuit${unplacedCircuits === 1 ? '' : 's'} unplaced — shown, never dropped`
+        : 'each placed once')
     : 'each placed once';
 
   // P1-12: one line relating the three numbers a reader sees across tabs:
@@ -590,10 +601,11 @@ function topologySummary(topology, tree) {
   if (endpoints) {
     countPairs.push(`${endpoints} measurement endpoints`);
   }
-  // P1-12: a reader must be able to relate Home Assistant's device count to
-  // the topology's placed count and to the unplaced circuits.  Say the
-  // difference in the payload's own numbers: devices HA knows that are not
-  // placed here yet, and unplaced measurements being circuits, not devices.
+  // P1-12 / dev.18: a reader must be able to relate Home Assistant's device
+  // count to the topology's placed count and to the unplaced circuits.  Say
+  // the difference in the payload's own numbers: devices HA knows that are not
+  // placed here yet, and unplaced measurements being measurement circuits,
+  // not devices.
   let relate = '';
   if (placed !== null && !Number.isNaN(placed)
     && haDevices !== null && haDevices !== undefined && !Number.isNaN(haDevices)) {
@@ -603,7 +615,7 @@ function topologySummary(topology, tree) {
     }
   }
   if (unplacedCircuits > 0) {
-    relate += ` Tree stats count ${unplacedCircuits} unplaced circuit measurement${unplacedCircuits === 1 ? '' : 's'} — ${unplacedCircuits === 1 ? 'a circuit' : 'circuits'}, not ${unplacedCircuits === 1 ? 'a device' : 'devices'}.`;
+    relate += ` Tree stats count ${unplacedCircuits} unplaced measurement circuit${unplacedCircuits === 1 ? '' : 's'} — ${unplacedCircuits === 1 ? 'a circuit' : 'circuits'}, not ${unplacedCircuits === 1 ? 'a device' : 'devices'}.`;
   }
   const countsNote = countPairs.length
     ? el('p', { class: 'stat-hint topo-counts-note' },
@@ -631,7 +643,7 @@ function topologySummary(topology, tree) {
       }),
       statCard('Devices', devices, {
         hint: unplacedHint,
-        tone: unplaced ? 'warn' : null,
+        tone: unplacedDevices ? 'warn' : null,
       }),
       statCard('Status', label(topology.status), { tone: toneFor(topology.status) }),
       statCard('Version', topology.version !== null && topology.version !== undefined
@@ -1000,7 +1012,7 @@ async function moveCircuit(readerId, parentId, http = post) {
   });
 }
 
-function topologyHierarchyCard(topology, tree) {
+function topologyHierarchyCard(topology, tree, labelSources = null) {
   const body = el('div', {
     id: 'topology-hierarchy-body',
     class: 'hier',
@@ -1021,10 +1033,21 @@ function topologyHierarchyCard(topology, tree) {
   // change while the card is on screen.
   const rawNodes = hierarchyNodes(topology, tree);
   const readerLabels = (topology && topology.reader_labels) || new Map();
+  // Duplicate display names (three "Plug" fixtures, two "Soffit South") get
+  // the same short-id suffix the Devices cards, Matrix rows and Overview use,
+  // so each link is distinguishable without showing a raw id.
+  const labelMaps = labelSources
+    ? buildLabelMaps(labelSources.matrix, labelSources.endpoints)
+    : buildLabelMaps(null, labelSources && labelSources.endpoints ? labelSources.endpoints : null);
+  const counts = labelMaps.counts;
   const relabel = (nodes) => (Array.isArray(nodes) ? nodes.map((node) => {
     if (!node || typeof node !== 'object') return node;
     const kids = Array.isArray(node.children) ? relabel(node.children) : node.children;
     let label = node.label;
+    if (String(node.kind || '') === 'device' && node.device_id && node.label) {
+      const dup = displayLabel('device', node.device_id, { devices: new Map([[String(node.device_id), String(node.label)]]), readers: new Map() }, { duplicates: counts });
+      if (dup && dup !== String(node.label)) return { ...node, label: dup, raw_label: label, children: kids };
+    }
     if (String(node.kind || '') === 'circuit' && node.reader_id && readerLabels.get) {
       const human = readerLabels.get(String(node.reader_id));
       if (human) {
@@ -1035,7 +1058,8 @@ function topologyHierarchyCard(topology, tree) {
           && String(node.subtitle) !== String(label)
           ? node.subtitle
           : String(node.reader_id);
-        return { ...node, label: human, subtitle: rawSub, raw_label: label, children: kids };
+        const humanDup = displayLabel('reader', String(node.reader_id), { readers: new Map([[String(node.reader_id), human]]), devices: new Map() }, { duplicates: counts });
+        return { ...node, label: humanDup || human, subtitle: rawSub, raw_label: label, children: kids };
       }
     }
     return kids === node.children ? node : { ...node, children: kids };
@@ -1401,8 +1425,9 @@ function hierarchyRow(node, depth, expanded, key, ctx, childCount) {
     for (const item of nodeBadges(node)) row.append(item);
     const feeds = Array.isArray(node.feed_ct_ids) ? node.feed_ct_ids : [];
     if (feeds.length) {
+      const rawOn = _showRawIds();
       row.append(
-        el('span', { class: 'hier-feeds', title: 'Feed CTs' },
+        el('span', { class: 'hier-feeds', hidden: !rawOn },
           feeds.map((id) => el('span', { class: 'chip chip-ct' }, String(id))))
       );
     }
@@ -1415,7 +1440,13 @@ function hierarchyRow(node, depth, expanded, key, ctx, childCount) {
     // Only show the subtitle when it adds something: the engine may set both
     // to the ct_id, and printing it twice is pure noise.
     if (node.subtitle && String(node.subtitle) !== String(name)) {
-      row.append(el('span', { class: 'hier-sub' }, node.subtitle));
+      const rawSub = String(node.reader_id || node.subtitle);
+      const isRawSub = String(node.subtitle) === rawSub;
+      const rawOn = _showRawIds();
+      row.append(el('span', {
+        class: 'hier-sub',
+        hidden: isRawSub && !rawOn,
+      }, node.subtitle));
     }
     // The engine's placement tree carries no CT role; a badge reading
     // "Unknown" on every row is noise, so only a declared role is shown.
@@ -1443,7 +1474,10 @@ function hierarchyRow(node, depth, expanded, key, ctx, childCount) {
     const measured = measurement === 'measured' && hasPowerValue(node);
     if (node.device_id) {
       row.append(
-        el('a', { class: 'hier-link', href: `#/device/${encodeURIComponent(node.device_id)}` }, name)
+        el('a', {
+          class: 'hier-link',
+          href: `#/device/${encodeURIComponent(node.device_id)}`,
+        }, name)
       );
     } else {
       row.append(el('span', { class: 'hier-label' }, name));
@@ -1508,18 +1542,24 @@ const GLYPHS = { panel: '▤', group: '▫', circuit: '◉', device: '◆' };
 function _channelRow(ch) {
   const humanName = ch.name && ch.name !== ch.phase ? ch.name : ch.ct_id;
   const showRaw = humanName !== ch.ct_id;
+  const rawOn = _showRawIds();
+  const idParts = [ch.entity_id || (showRaw ? null : ch.ct_id), ch.parent_ct_id ? `parent: ${ch.parent_ct_id}` : null]
+    .filter(Boolean);
   return el('div', { class: 'channel-row', dataset: { type: ch.ct_type } }, [
     el('span', { class: 'sw', 'aria-hidden': 'true' }),
     el('div', { class: 'ch-main' }, [
       // The primary label is the human channel name; the raw endpoint id and
-      // the entity id stay as quiet monospace lines for auditing.
+      // the entity id stay as quiet monospace lines for auditing, behind the
+      // shared Raw IDs switch and in the row tooltip.
       el('div', { class: 'ch-name' }, humanName),
-      showRaw ? el('div', { class: 'ch-sub' }, ch.ct_id) : null,
+      showRaw
+        ? el('div', { class: 'ch-sub', hidden: !rawOn }, ch.ct_id)
+        : null,
       // P1-12: the entity id (and circuit parent) share one quiet secondary
       // line so a phone row is ~70 px, not three wrapped monospace lines.
-      el('div', { class: 'ch-sub ch-ids' },
-        [ch.entity_id || (showRaw ? null : ch.ct_id), ch.parent_ct_id ? `parent: ${ch.parent_ct_id}` : null]
-          .filter(Boolean).join(' · ')),
+      idParts.length
+        ? el('div', { class: 'ch-sub ch-ids', hidden: !rawOn }, idParts.join(' · '))
+        : null,
     ]),
     el('div', { class: 'ch-tags' }, [
       badge(label(ch.ct_type), ctTone(ch.ct_type)),

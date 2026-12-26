@@ -9,7 +9,7 @@ import { slots } from './slots.js';
 import { SOURCE_SWATCH, ago, badge, card, duration, el, emptyState, get, kv, label, notice, num, percent, render, setConnection, setFooter, sourceTone, statCard, state, statusBadge, tierBadge, titleCase, toneFor, watts } from './core.js';
 import { cellView } from './matrix-model.js';
 import { buildLabelMaps, deviceEntries, deviceEstimate, displayLabel, labelCounts } from './labels.js';
-import { absentReason, haConnected, renderStatusBanner, statusBanner } from './reasons.js';
+import { absentReason, estimateCounts, haConnected, renderStatusBanner, statusBanner } from './reasons.js';
 
 /* ====================================================================== *
  *  U2 — v3 overview model (pure, node-testable).
@@ -23,6 +23,13 @@ import { absentReason, haConnected, renderStatusBanner, statusBanner } from './r
  * ====================================================================== */
 
 const _absent = (value) => value === null || value === undefined;
+// Raw engine ids are auditing detail: hidden by default (still in the DOM and
+// in the element title tooltip) and revealed by the shared Raw IDs switch.
+const _showRawIds = () => Boolean(state && state.matrix && state.matrix.showRawIds);
+const _rawIdSpan = (raw) => {
+  const value = String(raw);
+  return el('span', { class: 'raw-id', title: value, hidden: !_showRawIds() }, value);
+};
 const _text = (value) => (_absent(value) || value === '' ? null : String(value));
 
 // The eight HB §19.3 categories have distinct status text.  A cell's status
@@ -204,9 +211,9 @@ function _numberRow(item) {
     dataset: { status: String(item.status_text).toLowerCase().replace(/\s+/g, '_') },
   };
   const idNode = item.raw_id && String(item.raw_id) !== String(item.id)
-    ? el('span', { class: 'v3-number-id' }, [
+    ? el('span', { class: 'v3-number-id', title: String(item.raw_id) }, [
         item.id,
-        el('span', { class: 'raw-id' }, String(item.raw_id)),
+        _rawIdSpan(item.raw_id),
       ])
     : el('span', { class: 'v3-number-id' }, item.id);
   if (item.plain) {
@@ -534,20 +541,11 @@ function overviewFirstRunState(health, status, recon, snapshot) {
   if (haConnected(health, status, null) === false) return null;
   const snap = snapshot || {};
   const r = _reconciliation(recon, snap);
-  const topo = (health && health.details && health.details.topology) || {};
-  const estimates = Array.isArray(snap.device_estimates) ? snap.device_estimates : null;
-  const deviceTotal = Number.isFinite(Number(topo.devices)) && Number(topo.devices) > 0
-    ? Number(topo.devices)
-    : (estimates ? estimates.length : null);
+  // One shared count builder: the notice's number always equals the banner's.
+  const firstCounts = estimateCounts(snapshot, health);
+  const deviceTotal = firstCounts.loads;
   if (!deviceTotal) return null;
-  const measured = estimates
-    ? estimates.filter((e) => {
-        if (!e || e.point_w === null || e.point_w === undefined) return false;
-        const ident = String(e.identifiability || '').toLowerCase();
-        if (ident === 'non_identifiable' || ident === 'group_identifiable' || ident === 'insufficient_evidence') return false;
-        return String(e.status || '').toLowerCase() !== 'unknown' && Number.isFinite(Number(e.point_w));
-      }).length
-    : 0;
+  const measured = firstCounts.estimated === null ? 0 : firstCounts.estimated;
   const main = r.main;
   const accounted = r.accounted;
   // Only the first-run state: fewer than half the measured mains explained.
@@ -1066,7 +1064,7 @@ function deviceMiniRow(device, result, maps = null) {
       el('div', { class: 'sub' }, [
         badge(label(source), sourceTone(source)),
         tierBadge(adapted.confidence_tier),
-        showRaw ? el('span', { class: 'raw-id' }, rawId) : null,
+        showRaw ? _rawIdSpan(rawId) : null,
       ]),
     ]),
     el('div', { class: 'bar' }, [

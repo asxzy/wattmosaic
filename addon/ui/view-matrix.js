@@ -408,6 +408,11 @@ function matrixGridCard(payload, onDrill, context, onRow) {
     el('div', { class: 'matrix-filter-count', id: 'matrix-filter-count' },
       `${loadRows} load row${loadRows === 1 ? '' : 's'} · ${leaves.length} reader${leaves.length === 1 ? '' : 's'} · ${cells.length} cell${cells.length === 1 ? '' : 's'}`),
     skewBadge ? el('div', { class: 'matrix-provenance-skew' }, [skewBadge, skewDetails]) : null,
+    el('p', { class: 'stat-hint matrix-stale-note' }, [
+      'A cell marked “Older version” is stale: it was computed on an older topology or mapping version than the header, and a reader shown as “stale” has not reported recently. Older cells are still shown so nothing is hidden; ',
+      el('a', { class: 'help-link', href: '#/help' }, 'Help'),
+      ' explains what stale means.',
+    ]),
     notice,
     matrixLegend(),
     el('div', { class: 'table-wrap matrix-grid-wrap' }, [
