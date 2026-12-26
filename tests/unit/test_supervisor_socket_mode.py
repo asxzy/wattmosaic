@@ -77,7 +77,8 @@ class TestConfigSocketMode:
                 "WM_HA_URL": "http://homeassistant:8123",
                 "WM_HA_TOKEN": "",
                 "WM_HA_WS_SOCKET": SOCKET,
-            }
+            },
+            dotenv_path="/nonexistent.env",
         )
         assert cfg.ha_ws_socket == SOCKET
         assert cfg.ha_token == ""
@@ -89,7 +90,8 @@ class TestConfigSocketMode:
                 "WM_HA_URL": "http://homeassistant:8123",
                 "WM_HA_TOKEN": "",
                 "WM_HA_WS_SOCKET": "",
-            }
+            },
+            dotenv_path="/nonexistent.env",
         )
         problems = cfg.validate()
         assert any("token" in p.lower() for p in problems), problems
@@ -100,7 +102,8 @@ class TestConfigSocketMode:
                 "WM_HA_URL": "http://homeassistant:8123",
                 "WM_HA_TOKEN": "redaction-test-engine-token",
                 "WM_HA_WS_SOCKET": SOCKET,
-            }
+            },
+            dotenv_path="/nonexistent.env",
         )
         redacted = cfg.redacted()
         assert redacted["ha_ws_socket"] == SOCKET
@@ -113,7 +116,8 @@ class TestConfigSocketMode:
                 "WM_HA_URL": "http://homeassistant:8123",
                 "WM_HA_TOKEN": "",
                 "WM_HA_WS_SOCKET": SOCKET,
-            }
+            },
+            dotenv_path="/nonexistent.env",
         )
         redacted = cfg.redacted()
         assert redacted["ha_ws_socket"] == SOCKET
