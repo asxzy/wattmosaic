@@ -653,6 +653,7 @@ section "Runtime smoke test (run.sh --print-config)"
 # ---------------------------------------------------------------------------
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/wm-validate.XXXXXX")"
 cleanup() {
+  rm -f "/tmp/wm-validate-supervisor-$$.sock"
   [[ "${KEEP}" -eq 1 ]] && { echo "kept ${TMP_DIR}"; return; }
   rm -rf "${TMP_DIR}"
 }
@@ -762,7 +763,10 @@ fi
 cat >"${TMP_DIR}/options-supervisor.json" <<'JSON'
 {"ha_url": "http://homeassistant:8123", "ha_token": "", "api_token": ""}
 JSON
-SUP_SOCK="${TMP_DIR}/supervisor.sock"
+# macOS caps AF_UNIX paths at ~104 bytes; mktemp's path is too long, so the
+# stand-in Supervisor socket is bound in /tmp and removed by cleanup.
+SUP_SOCK="/tmp/wm-validate-supervisor-$$.sock"
+rm -f "${SUP_SOCK}"
 "${PY}" - "${SUP_SOCK}" <<'PYSOCK'
 import socket
 import sys
@@ -771,7 +775,18 @@ sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 sock.bind(sys.argv[1])
 sock.listen(1)
 PYSOCK
+# A fake `id` reporting root exercises the App container branch (bridge path
+# only, never the root-only Supervisor socket) on a developer machine.
+mkdir -p "${TMP_DIR}/fakebin"
+REAL_ID="$(command -v id)"
+cat >"${TMP_DIR}/fakebin/id" <<EOF
+#!/usr/bin/env bash
+if [[ "\${1:-}" == "-u" ]]; then echo 0; exit 0; fi
+exec "${REAL_ID}" "\$@"
+EOF
+chmod +x "${TMP_DIR}/fakebin/id"
 SOCKET_OUT="$(
+  PATH="${TMP_DIR}/fakebin:${PATH}" \
   smoke_run \
   WM_OPTIONS_FILE="${TMP_DIR}/options-supervisor.json" \
   SUPERVISOR_SOCKET="${SUP_SOCK}" \

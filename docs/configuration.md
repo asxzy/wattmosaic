@@ -276,8 +276,11 @@ discovery layer.
 | `WM_DISCOVERY_SERVICE` | `wattmosaic` | Announced service name; must equal the integration domain. |
 | `WM_DISCOVERY_WAIT_S` | `120` | How long to wait for `/healthz` before announcing anyway. |
 
-Outside the Supervisor there is no `SUPERVISOR_TOKEN`, so the publisher logs one
-line and exits 0 — it never blocks startup.
+Outside the Supervisor there is neither a Supervisor Unix socket nor a legacy
+`SUPERVISOR_TOKEN`, so the publisher logs one line and exits 0 — it never blocks
+startup. Inside the App it uses `WM_SUPERVISOR_SOCKET` (the bridge exported by
+`run.sh`) with no credential, and falls back to `SUPERVISOR_TOKEN` over TCP only
+when the bridge is unreachable (old Supervisors).
 
 ## Integration options
 

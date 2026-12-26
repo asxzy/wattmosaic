@@ -19,11 +19,10 @@ from pathlib import Path
 
 import pytest
 import yaml
-
 from wattmosaic_engine.config.settings import EngineConfig
 from wattmosaic_engine.ingestion.ha_source import (
-    HASource,
     MAX_FRAME_BYTES,
+    HASource,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

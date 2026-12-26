@@ -257,11 +257,21 @@ if [[ -z "${WM_HA_TOKEN}" && -z "${HA_TOKEN:-}" ]]; then
   if [[ -n "${WM_HA_WS_SOCKET:-}" ]]; then
     # Caller supplied already-bridged socket paths (tests, developer setups).
     SOCKET_MODE=1
-  elif [[ "${WM_HA_URL}" == "${DEFAULT_HA_URL}" && "$(id -u)" -eq 0 && -S "${SUPERVISOR_UPSTREAM}" ]]; then
-    SOCKET_MODE=1
-    START_SUPERVISOR_BRIDGE=1
-    WM_HA_WS_SOCKET="${BRIDGE_SOCKET}"
-    WM_SUPERVISOR_SOCKET="${BRIDGE_SOCKET}"
+  elif [[ "${WM_HA_URL}" == "${DEFAULT_HA_URL}" && -S "${SUPERVISOR_UPSTREAM}" ]]; then
+    if [[ "$(id -u)" -eq 0 ]]; then
+      # App container: root starts the relay; uid 10001 sees only the bridge.
+      SOCKET_MODE=1
+      START_SUPERVISOR_BRIDGE=1
+      WM_HA_WS_SOCKET="${BRIDGE_SOCKET}"
+      WM_SUPERVISOR_SOCKET="${BRIDGE_SOCKET}"
+    else
+      # Non-root (developer setup / WM_DROP_PRIVILEGES=false as a normal
+      # user): no bridge can be started; hand the mounted socket path
+      # straight to the processes (they must be able to open it).
+      SOCKET_MODE=1
+      WM_HA_WS_SOCKET="${SUPERVISOR_UPSTREAM}"
+      WM_SUPERVISOR_SOCKET="${SUPERVISOR_UPSTREAM}"
+    fi
   fi
 fi
 if [[ "${SOCKET_MODE}" -eq 1 ]]; then

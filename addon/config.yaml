@@ -6,7 +6,8 @@
 # environment variable the engine reads (see engine/wattmosaic_engine/config/settings.py):
 #
 #   ha_url                 -> WM_HA_URL
-#   ha_token               -> WM_HA_TOKEN      (fallback: SUPERVISOR_TOKEN)
+#   ha_token               -> WM_HA_TOKEN      (empty = Supervisor Unix socket bridge;
+#                                                 legacy fallback: SUPERVISOR_TOKEN)
 #   api_token              -> WM_API_TOKEN
 #   learning_enabled       -> WM_LEARNING_ENABLED
 #   stale_after_s          -> WM_STALE_AFTER_S
@@ -68,9 +69,10 @@ panel_icon: "mdi:home-lightning-bolt"
 panel_admin: true
 
 # No host networking: the app runs on the Supervisor's internal Docker network,
-# reaches Core through the Supervisor proxy at http://supervisor/core (or
-# http://homeassistant:8123 with a user token), and is reached by the
-# integration on the Supervisor/internal network (see the hostname note above).
+# reaches Core through the Supervisor Unix socket /run/supervisor/api/supervisor.sock
+# (bridged to uid 10001 by addon/supervisor_proxy.py) or http://homeassistant:8123
+# with a user token, and is reached by the integration on the
+# Supervisor/internal network (see the hostname note above).
 host_network: false
 
 # Capability flags consumed by the Supervisor (2026.12+):
@@ -93,9 +95,10 @@ supervisor_api_tcp: false
 # connection details already filled in. The Supervisor refuses any service name
 # not listed here (supervisor/api/discovery.py), so this list is the permission.
 #
-# The service name must equal the integration domain. addon/run.sh posts
-# {"service": "wattmosaic", "config": {"host": ..., "port": ...}} to
-# http://supervisor/discovery once the engine is up.
+# The service name must equal the integration domain. addon/discovery.py posts
+# {"service": "wattmosaic", "config": {"host": ..., "port": ...}} to the
+# Supervisor's /discovery over the Unix socket bridge (legacy TCP fallback)
+# once the engine is up.
 discovery:
   - wattmosaic
 
