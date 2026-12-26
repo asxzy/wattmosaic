@@ -365,7 +365,7 @@ def test_matrix_stale_one_liner_and_cell_vs_drill_sentence(dev15: dict) -> None:
     assert note, out
     assert "Older version" in note and "stale" in note.lower(), note
     assert "reader" in note.lower() and ("out of date" in note.lower() or "not reported" in note.lower() or "older" in note.lower()), note
-    assert any(l["href"] == "#/help" for l in out["links"]), out["links"]
+    assert any(link["href"] == "#/help" for link in out["links"]), out["links"]
     no_est_text = out["noEstDrill"]
     assert "reader-level" in no_est_text.lower() and "device-level" in no_est_text.lower(), no_est_text[:1200]
     assert "Not yet estimated — cell evidence only" in no_est_text
