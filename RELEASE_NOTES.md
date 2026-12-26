@@ -1,5 +1,34 @@
 # Release Notes
 
+## Unreleased — dev.19: narrower step-detector onset envelope
+
+A step transition's onset envelope is now dated from the last pre-step sample
+to the trigger (first changed) sample — one reader cadence wide — instead of
+the previous 30 s padded span that reached backward from the last pre sample
+and forward to the sample after the trigger.  No contract or schema change
+(contract stays 4.3.0, schema 35).
+
+- **Narrow onset envelope** (`realtime/detection.py`).  `_open_suspect` sets
+  `onset_lo` to the last pre-step sample's timestamp without subtracting
+  `onset_padding_s`, and a new `_ReaderSM.onset_hi` records the trigger
+  sample's timestamp; `_onset_bounds` and `_pre_post_samples` return that same
+  envelope.  `onset_hi` is cleared with `onset_lo` on reset, confirm and
+  abort.  `onset_padding_s` stays in `DetectorConfig` for configuration
+  compatibility only and no longer widens the emitted onset.  On a 3 s
+  cadence the emitted span shrinks from 36.0 s to 3.0 s; on a 15.7 s cadence
+  from 61.4 s to 15.7 s.  Why: three-second sequential toggles should not
+  overlap each other's onset windows and read as one ambiguous change.
+- **Integration test anchor** (`tests/integration/test_topology_parent_flat_lag.py`).
+  The opposite-step test that makes the parent's wide-window move net to ~0
+  now places the opposite step at `STEP_S - 20` (inside the new anchored
+  pre window) rather than `STEP_S - 70` (inside the old padded span); the
+  neutral outcome (support = 1, conflict = 0) is unchanged.
+- **Honest limit (unchanged here).**  A full 36-step owner replay can still
+  report `ambiguous_step` from the grouping matcher's step-to-group cadence
+  window (`grouping.py` `_open_step_targets`, ~72 s half-window), not from
+  the detector envelope.  That grouping window is tracked separately and is
+  deliberately not changed in this release.
+
 ## Unreleased — dev.18: shared-CT untouched devices, discovery apply no-op and panel polish
 
 The dev.17 live checks and the 2026-12-25 owner light-off run left three
