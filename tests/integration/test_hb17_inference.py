@@ -305,6 +305,11 @@ def test_step7_fridge_step_without_ha_is_an_unknown_competitor() -> None:
     # competitor on the affected readers; no fabricated device is published.
     unknown_scopes = {e.scope_reader_id for e in result.unknown_estimates}
     assert unknown_scopes
+    # The mapping-only fridge must not receive a numeric (including 0 W) point.
+    assert all(
+        e.point_w is None and e.status == "unknown"
+        for e in result.device_estimates
+    )
 
 
 # --------------------------------------------------------------------------- #

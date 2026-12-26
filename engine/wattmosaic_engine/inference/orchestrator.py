@@ -16,6 +16,13 @@ or ``storage`` (architecture §4).
 
 Null policy (HB §18): an absent reading, delta, sigma or residual stays
 ``None``.  Nothing here coerces a missing measurement into ``0.0``.
+
+No-fabricated-zero rule: a device with no genuine evidence for the event (no
+event-bearing candidate source and no model support) is never given a numeric
+estimate, **not even ``0.0 W``**.  An untouched mapping-only device publishes no
+point (or an honest UNKNOWN with ``None``), never a filler zero; a genuine zero
+estimate is only allowed when it is actually measured or estimated from
+evidence.
 """
 
 from __future__ import annotations
@@ -31,6 +38,7 @@ from pydantic import Field
 
 from wattmosaic_engine.contracts import (
     Bounds,
+    CandidateSource,
     ConfidenceVectorV3,
     DeltaPrior,
     DeviceEstimate,
@@ -110,6 +118,74 @@ _UNCONFIRMED_MAPPING_LIFECYCLES = frozenset(
 )
 #: The reason a subject with an unconfirmed mapping has no angle estimate.
 UNCONFIRMED_MAPPING_REASON = "shared_ct_mapping_unconfirmed"
+
+#: Candidate sources that carry evidence this event is about the subject
+#: (HB §7.1 sources 1, 2, 3, 5, 6, 8, 9).  Mapping-only and topology-only
+#: sources merely say the subject is visible on an affected reader; they never
+#: prove the subject caused this delta, so an untouched device with only those
+#: sources must not be solved or published (Item 63).
+_EVENT_EVIDENCE_SOURCES = frozenset(
+    {
+        CandidateSource.HA_STATE.value,
+        CandidateSource.HA_ATTRIBUTE.value,
+        CandidateSource.LEARNED_PROFILE.value,
+        CandidateSource.PLUG.value,
+        CandidateSource.UNKNOWN_PROFILE.value,
+        CandidateSource.DELAYED_RESPONSE.value,
+        CandidateSource.DEVICE_GROUP.value,
+    }
+)
+
+
+def _has_model_support(
+    models: ModelSetView,
+    subject_id: str,
+    at: Any,
+    cache: dict[str, bool],
+) -> bool:
+    """Whether the relevant model set has a known power prediction for a subject.
+
+    Only ``predict`` is called (never ``transition_prior``: a candidate with no
+    genuine HA transition has no transition to look up and must not get a
+    fabricated one).  The probe tries the context at ``at`` first and then each
+    classifiable steady level, because a real :class:`FixedSpec` needs a known
+    level to return a prediction while a prior-backed fake answers any context.
+    Results are cached per call so repeated candidates stay deterministic and
+    avoid extra registry reads.
+    """
+    if subject_id in cache:
+        return cache[subject_id]
+    supported = False
+    try:
+        prediction = models.predict(subject_id, PredictionContext(at=at))
+        supported = _finite(getattr(prediction, "mean_w", None)) is not None
+    except Exception:  # noqa: BLE001 - a broken model gives no support
+        supported = False
+    if not supported:
+        for level in _CLASSIFIABLE_LEVELS:
+            try:
+                prediction = models.predict(
+                    subject_id, PredictionContext(at=at, level=level)
+                )
+            except Exception:  # noqa: BLE001 - a broken model gives no support
+                continue
+            if _finite(getattr(prediction, "mean_w", None)) is not None:
+                supported = True
+                break
+    cache[subject_id] = supported
+    return supported
+
+
+def _has_event_evidence(candidate: Any) -> bool:
+    """True when a candidate source says this event concerns the subject.
+
+    ``HA_STATE`` / ``HA_ATTRIBUTE`` / ``PLUG`` / learned or unknown profile /
+    delayed response / device group are event evidence.  ``PRIOR_MAPPING`` and
+    ``TOPOLOGY_VISIBLE`` only describe visibility, never responsibility.
+    """
+    return any(
+        _name(source) in _EVENT_EVIDENCE_SOURCES for source in candidate.sources
+    )
 
 
 def _unconfirmed_mapping_subjects(operator: ObservationOperator) -> set[str]:
@@ -445,6 +521,11 @@ def infer_group(
     declarations; when ``attrs_by_subject`` is omitted it is derived from the
     HA events linked to each subject.  All are pure values, so the call stays
     deterministic and replayable.
+
+    No-fabricated-zero rule: a device with only mapping/topology visibility and
+    no event evidence or model support is excluded from the solve and gets no
+    numeric estimate, not even ``0.0 W`` (absent/UNKNOWN is ``None``).  A zero
+    point is only published when genuinely measured or estimated from evidence.
     """
     at = clock()
 
@@ -501,17 +582,40 @@ def infer_group(
     rejected_ids = {result.candidate_id for result in evidence.values() if result.rejected}
     scored = [candidate for candidate in scored if candidate.candidate_id not in rejected_ids]
     unconfirmed_subjects = _unconfirmed_mapping_subjects(operator)
-    # An unconfirmed mapping edge is never solved/attributed watts (item 30):
-    # it still appears as an UNKNOWN estimate with an honest reason below, but
-    # its candidate column is excluded from the joint solve.
-    solve_candidates = [
-        candidate
-        for candidate in scored
-        if not (
-            _name(candidate.subject_kind) in ("device", "component")
-            and candidate.subject_id in unconfirmed_subjects
-        )
-    ]
+    # Mapping-only / topology-visible candidates describe what is *visible* on
+    # the affected readers, not what changed.  An untouched device must not be
+    # solved or published just because its mapping edge exists: it enters the
+    # solve only with event evidence (HA state/attribute, plug, profile,
+    # delayed response, device group), model support, or a group-level
+    # CONFIRMED evidence bundle.  A CONFIRMED group with no sub-events is the
+    # L7 replay/reconciliation shape: it is immutable group-level evidence
+    # (the delta is confirmed), not an open runtime group that still needs a
+    # sub-event to prove which subject moved.  A runtime group (which always
+    # carries its sub-events, even after CONFIRMED) stays gated, and a
+    # PROVISIONAL/DETECTED/UNRESOLVED group with no sub-events stays gated
+    # too.  Candidates remain in ``result.candidates`` (HB §7.1).
+    group_level_evidence = (
+        not group.sub_events
+        and _name(group.status) == EventGroupStatus.CONFIRMED.value
+    )
+    model_support_cache: dict[str, bool] = {}
+    solve_candidates = []
+    for candidate in scored:
+        is_device = _name(candidate.subject_kind) in ("device", "component")
+        if is_device and candidate.subject_id in unconfirmed_subjects:
+            # An unconfirmed mapping edge is never solved/attributed watts
+            # (item 30): it is emitted UNKNOWN with an honest reason below.
+            continue
+        if (
+            is_device
+            and not group_level_evidence
+            and not _has_event_evidence(candidate)
+            and not _has_model_support(
+                models, candidate.subject_id, at, model_support_cache
+            )
+        ):
+            continue
+        solve_candidates.append(candidate)
     solved_candidate_ids = {
         candidate.subject_id
         for candidate in solve_candidates

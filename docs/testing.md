@@ -90,6 +90,7 @@ Safety invariants are asserted directly, including:
 | over-attribution | attributed total exceeds main beyond tolerance |
 | nested double count | the claimed main reproduces `root + sub` structurally |
 | null publication | non-identifiable/unknown estimates publish `None`, never a fabricated 0 W |
+| no fabricated zero | a device with only mapping/topology visibility and no event evidence or model support (an untouched device) gets no numeric estimate at all, not even `0.0 W`; a zero estimate must come from genuine evidence |
 
 ## 3. What the tests cannot prove
 
