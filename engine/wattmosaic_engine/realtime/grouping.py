@@ -1744,6 +1744,27 @@ class GroupingEngine:
             ]
             if near:
                 targets = near
+            narrow = (step_hi - step_lo).total_seconds() <= 2.0 * matcher.cadence_for(
+                reader
+            ).seconds
+            if len(targets) > 1 and narrow and (near or len(targets) > 2):
+                # A narrow-envelope step (P3's physical onset interval) can
+                # still span several sequential HA changes faster than the CT
+                # cadence.  Assign it deterministically to the HA change
+                # nearest the trigger (onset_hi) only when a coincident group
+                # exists or the broad window holds a run of rapid toggles;
+                # with exactly two non-coincident candidates the step falls
+                # between them and both stay ambiguous (never the nearest
+                # pick, HB §18).  Several candidate steps of one reader for
+                # the same change also stay ambiguous when the step attaches.
+                def _distance(entry: _Entry) -> tuple[float, str]:
+                    nearest = min(
+                        (abs((at - step_hi).total_seconds()) for at in entry.ha_times),
+                        default=float("inf"),
+                    )
+                    return nearest, entry.group.group_id
+
+                targets = [min(targets, key=_distance)]
         return targets
 
     def _pick_reader_only_target(
