@@ -609,16 +609,21 @@ Response (frozen shape; `accepted`, `refused`, `groups`, `withheld` and
 - `accepted[].applied` reflects whether *that* device was actually written.
   When the write is declined (opt-in disabled, or `apply: false`) the analysis is
   still returned, with a `detail` explaining the refusal.
-- Applying is idempotent over prior auto placements (ADR-0049). Each run that
-  writes retires the previous `auto_placement` mapping edges and open discovery
-  `load_state` links append-only (they keep their rows, lifecycle `retired` /
-  `valid_until`), reuses a matching discovery link instead of appending a second
-  open one, never touches user/non-auto edges or discovery `power_measurement`
-  links, and skips auto-placing a subject that already has an in-force user
-  edge. A later `apply: true` run whose plan or short-circuit is empty withdraws
-  the prior auto state; `apply: false`, `apply` omitted or the opt-in off writes
-  nothing. When a mapping version was appended the response carries the additive
-  `mapping_version_id`.
+- Applying is idempotent over prior auto placements (ADR-0049, ADR-0051). The
+  active `auto_placement` mapping edges are converged by diff: an unchanged
+  subject keeps its existing row in place, while only removed or moved subjects
+  are retired append-only (they keep their rows, lifecycle `retired` /
+  `valid_until`) and only new/moved subjects get a fresh collision-free row. A
+  matching discovery `load_state` link is reused instead of appending a second
+  open one, and a dropped fixture's stale open discovery link is closed
+  append-only; user/non-auto edges and discovery `power_measurement` links are
+  never touched, and a subject that already has an in-force user edge is not
+  auto-placed. An unchanged `apply: true` run is a true no-op: `applied` is
+  still `true`, but no mapping version, `mapping_version_id`, system event,
+  promotion hook or background job is produced. A later `apply: true` run whose
+  plan or short-circuit is empty withdraws the prior auto state; `apply: false`,
+  `apply` omitted or the opt-in off writes nothing. When a mapping version was
+  appended the response carries the additive `mapping_version_id`.
 - `groups` is always present. It is empty when there is nothing to report; it is
   not emptied by `include_groups: false`, which suppresses only the tier-B
   aggregate fit. A group is **evidence only**: its members' individual wattages

@@ -2578,14 +2578,15 @@ after the fact.
 
 **Decision.**
 
-1. **Prior auto state is retired, never deleted or overwritten.** Each applying
-   run retires every in-force `declared_by="auto_placement"` mapping edge via
+1. **Prior auto state is retired, never deleted or overwritten.** Auto edges
+   that a later run removes or moves are retired via
    `VersionService.retire_auto_placement_mapping_edges` (`lifecycle='retired'`,
-   `valid_until` clamped strictly past `valid_from`; no filter on non-auto rows)
-   and closes open discovery `load_state` links through
-   `EntitiesRepository.close_discovery_load_state_links` (clamped `valid_until`,
-   keeping the newest matching link). Rows survive as history; active versions
-   and their digests are appended never edited.
+   `valid_until` clamped strictly past `valid_from`; no filter on non-auto rows);
+   the unchanged apply is a true no-op under ADR-0051, and only a whole-state
+   withdrawal retires every in-force auto edge. Discovery `load_state` links are
+   reconciled through `EntitiesRepository.close_discovery_load_state_links`
+   (clamped `valid_until`, keeping the newest matching link). Rows survive as
+   history; active versions and their digests are appended never edited.
 2. **A new auto edge is declared, not replaced.** New rows use
    `declare_mapping_edge_row` with a collision-free id: the canonical
    `me::<device>-><reader>` when free, otherwise the next free `-rN` suffix in
@@ -2614,8 +2615,9 @@ in-force mapping edge per subject, no orphan in-force auto edges, and no
 duplicate open discovery links. User mappings, historical versions and
 attachment history are preserved, and the validator holds on a dirty live copy
 after startup migration. The cost is one extra append-only mapping version per
-changing run (already the normal pattern) and healed rows marked `retired` /
-closed rather than removed, which the validator accepts as history.
+changing run (already the normal pattern), and an unchanged run is a no-op
+(ADR-0051); healed rows are marked `retired` / closed rather than removed,
+which the validator accepts as history.
 
 **Verification.**
 
@@ -2718,3 +2720,78 @@ number or a zero unknown split; a confirmed mapping resolves watts and
 confidence.  Matrix lifecycle changes refresh affected cells through
 `MatrixUpdater`.  This extends HB §8.4/§18 (DEC-19) without changing topology,
 mapping or model version independence.
+
+---
+
+## ADR-0051 — An unchanged discovery apply is a true no-op; auto-placement mapping is converged by diff
+
+**Status:** Accepted · 2026-12-26 · Related ADR-0049 (idempotent apply), ADR-0044 (auto placement), HB §4.3 / §14 / §18
+
+**Context.** ADR-0049 stopped orphan edges and duplicate links, but the apply
+path still retired *every* in-force `auto_placement` edge and re-declared fresh
+`-rN` rows on every `apply=true` run. An unchanged re-run therefore appended a
+new mapping version, retired and recreated every auto edge (1 µs placeholder
+intervals), logged another `system_events` row, and fired the promotion hooks
+(reconciliation and self-heal). On a real install the 2026-12-25 04:27Z
+light-off run showed the consequence: only 3 of 16 toggled lights had a link,
+and each of those 3 remained bridged only by retired placeholder rows while
+open links stayed behind; the other 13 were never linked because no individual
+placement cleared the auto-place floor (solo history or grouping/shared-CT
+ambiguity), which is an honest refusal and not something to paper over.
+
+**Decision.**
+
+1. **Diff desired vs current active auto state.** `_apply_auto_placement_mapping`
+   snapshots the active version's in-force `auto_placement` rows by subject and
+   compares them with `mapping_edges_for_plan`. An unchanged subject keeps the
+   existing row in place (same id, original `valid_from`, evidence and
+   lifecycle): no retire, no re-declare. A removed subject's auto row and a
+   moved subject's old-`endpoint_id` auto row are retired append-only through
+   `retire_auto_placement_mapping_edges(ids=...)`; only genuinely new or moved
+   subjects are declared with a collision-free `-rN` id via
+   `declare_mapping_edge_row` at `valid_from = at`. `ids=[]` retires nothing;
+   non-auto, unknown or already-closed ids are ignored.
+2. **Unchanged apply writes nothing.** When the diff has no retire, no new row,
+   and the active version's ids equal the desired ids, apply returns `None`
+   without proposing/promoting a mapping version, without writing
+   `mapping_version_id`, without a `system_events` row and without firing
+   promotion hooks, listeners or background jobs. `applied` stays `True` for
+   the accepted plan so the UI still reports the buttons succeeded.
+3. **Links are reconciled, not churned.** `_apply_discovery_link` returns
+   whether it actually changed anything (inserted or closed a duplicate); a pure
+   reuse returns `False`. After applying a non-empty plan, open discovery
+   `load_state` links for entities outside the accepted fixture set are closed
+   append-only (clamped `valid_until`), while non-discovery links and discovery
+   `power_measurement` links are never touched. Every accepted fixture keeps an
+   in-force discovery `load_state` link and an active CANDIDATE mapping edge
+   that projects as a PROVISIONAL cell with `point_w=None`.
+4. **User declarations win.** A subject with an in-force non-auto edge is never
+   given an auto edge, a non-auto edge is never retired, and a user-declared
+   edge survives later plan changes.
+5. **The owner 04:27 fixture is locked to honest absence.** Discovery
+   `plan_placements` refuses unplaceable fixtures with explicit reasons and
+   never loosens thresholds or invents heuristics to reach a count. The
+   recorded 3 linked lights stay the only linked toggled ones; the 13 unlinked
+   lights need solo history or upstream grouping/shared-CT fixes
+   (item 63/64) before discovery can place them. Tests pin the exact 3 linked
+   names, the exact 13 absent ids, zero active edges on linked toggled
+   devices, retired placeholder history, and the preserved untouched hallway
+   user edge.
+
+**Consequences.** Re-applying an unchanged discovery is free: no new mapping
+version, no 1 µs retire/recreate churn, no coalesced events, and no background
+work. A changed plan retires only what changed. The live install's remaining
+honest gaps (13 unlinked lights, stale placeholder edges healed by v033) are
+not hidden by the apply path.
+
+**Verification.**
+
+* `tests/unit/test_discovery_apply_idempotent.py` — repeated apply is a true
+  no-op (no new version/edge/event/promotion/background job), selective
+  retirement by `ids`, same plan twice at same/later clock, changed CT retires
+  only the moved auto row, shrinking plan closes only the dropped discovery
+  link (power and user links kept), user edge survives plan changes, collision
+  suffixes `-r2`/`-r3` without rewriting history, and active candidate edges
+  project PROVISIONAL with `point_w=None`.
+* `tests/unit/test_grouping_owner_light_off_2026_12_25.py` — exact 3/13 owner
+  fixture honesty.
