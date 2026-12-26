@@ -244,7 +244,8 @@ class TestProxyRelay:
             with contextlib.suppress(ConnectionResetError):
                 assert await reader.read(10) == b""
             writer.close()
-            await writer.wait_closed()
+            with contextlib.suppress(ConnectionResetError):
+                await writer.wait_closed()
             # The bridge is still serving; re-create upstream and connect again.
             upstream_server = await _echo_upstream(upstream)
             try:
