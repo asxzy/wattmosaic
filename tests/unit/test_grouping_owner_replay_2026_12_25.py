@@ -300,9 +300,9 @@ def test_sequential_toggles_3s_cadence_narrow_envelopes_keep_own_deltas(
     assert len(groups) == 2
     for group in groups:
         assert "ambiguous_step" not in group.grouping_reasons
-    flat = {d.reader_id: d.delta_w for g in groups for d in g.reader_deltas}
+    flat = [d.delta_w for g in groups for d in g.reader_deltas]
     # Both clean numeric deltas survive on their own groups.
-    assert sorted(v for v in flat.values() if v is not None) == [-100.0, -50.0]
+    assert sorted(v for v in flat if v is not None) == [-100.0, -50.0]
 
 
 def test_genuine_same_reader_contention_stays_ambiguous(tmp_path: Any) -> None:
