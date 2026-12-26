@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..learning.reporting import build_learning_status
+from ..learning.reporting import build_learning_status, read_persisted_summary
 
 
 class LearningMixin:
@@ -97,6 +97,7 @@ class LearningMixin:
                     raw = {}
                 if isinstance(raw, dict):
                     snapshot = raw
+        persisted = read_persisted_summary(getattr(self, "database", None))
         status = build_learning_status(
             enabled=enabled,
             active=active,
@@ -104,6 +105,7 @@ class LearningMixin:
             samples_accepted=int(snapshot.get("samples_accepted", 0) or 0),
             samples_rejected=int(snapshot.get("samples_rejected", 0) or 0),
             rejection_reasons=snapshot.get("rejection_reasons") or {},
+            persisted=persisted,
         )
         if worker is not None:
             status["worker"] = (

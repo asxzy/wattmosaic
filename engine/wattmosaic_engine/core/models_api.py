@@ -4,6 +4,7 @@ Owned by L1 after X03 (model registry)."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from ..api.facade import InvalidRequest, NotFound
@@ -34,6 +35,97 @@ class ModelsApiMixin:
             return None
         self._model_registry_v3 = registry
         return registry
+
+    def models_summary(self) -> dict[str, Any]:
+        """Report the live v3 model registry and its active model set.
+
+        Backs the diagnostics ``models`` section.  A wired registry is
+        available even when it is empty (an honest zero model count and the
+        content-derived empty model-set id), never "no model registry wired".
+        Only a missing/broken registry falls back; the caller turns that into
+        the unavailable reason.
+
+        Reads the registry's active set (already memoised per subject) so a
+        diagnostics call stays cheap; no full version scan is needed.
+        """
+        try:
+            registry = self._v3_registry()
+        except Exception:  # noqa: BLE001 - a broken registry is unavailable
+            registry = None
+        if registry is None:
+            return {"available": False, "reason": "no model registry wired"}
+        try:
+            set_view = registry.active_set() if callable(
+                getattr(registry, "active_set", None)
+            ) else registry
+            model_set = str(getattr(set_view, "model_set_id", None) or "")
+            if not model_set:
+                fresh = getattr(registry, "refresh", None)
+                if callable(fresh):
+                    model_set = str(fresh() or "")
+            if not model_set:
+                model_set = str(getattr(registry, "model_set_id", "") or "")
+            active_versions = getattr(set_view, "versions", None)
+            if not isinstance(active_versions, Mapping):
+                active_versions = {}
+            subjects_fn = getattr(registry, "subjects", None)
+            subjects = tuple(sorted(subjects_fn())) if callable(subjects_fn) else ()
+            devices: dict[str, Any] = {}
+            for subject_id in subjects:
+                version = (
+                    active_versions.get(subject_id)
+                    if active_versions
+                    else None
+                )
+                if version is None:
+                    getter = getattr(registry, "active_version", None)
+                    if callable(getter):
+                        version = getter(subject_id)
+                if version is None:
+                    continue
+                devices[str(subject_id)] = self._model_summary_entry(version)
+            return {
+                "available": True,
+                "count": len(devices),
+                "version_count": len(devices),
+                "model_set_id": model_set,
+                "subjects": list(subjects),
+                "devices": devices,
+            }
+        except Exception:  # noqa: BLE001 - report unavailable, never a fabricated zero
+            return {"available": False, "reason": "model registry unavailable"}
+
+    @staticmethod
+    def _model_summary_entry(version: Any) -> dict[str, Any]:
+        """The panel's per-device model row, derived from a v3 version."""
+        def _get(name: str, default: Any = None) -> Any:
+            if isinstance(version, Mapping):
+                return version.get(name, default)
+            return getattr(version, name, default)
+
+        model_class = _get("model_class")
+        model_type = str(getattr(model_class, "value", model_class) or "").lower() or None
+        basis = _get("basis")
+        basis_text = str(getattr(basis, "value", basis)) if basis is not None else None
+        spec = _get("spec")
+        sample_count: int | None = None
+        if spec is not None:
+            levels = getattr(spec, "levels", None)
+            if isinstance(levels, Mapping) and levels:
+                counts = [int(getattr(stat, "n", 0) or 0) for stat in levels.values()]
+                sample_count = max(counts) if counts else None
+        created = _get("created_at")
+        return {
+            "version_id": _get("version_id"),
+            "version": _get("number"),
+            "model_type": model_type,
+            "model_class": model_type,
+            "basis": basis_text,
+            "status": "active",
+            "sample_count": sample_count,
+            "confidence": None,
+            "created_at": created.isoformat() if hasattr(created, "isoformat") else created,
+        }
 
     def models_v3(self, subject_id: str) -> dict[str, Any]:
         """Return a subject's append-only model versions and lifecycle events.

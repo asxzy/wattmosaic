@@ -153,11 +153,28 @@ class DiagnosticsApiMixin:
         """
         backend = self.inference_backend
         if backend is None:
+            from ..learning.reporting import (
+                _persisted_block,
+                read_persisted_summary,
+            )
+
+            persisted = _persisted_block(
+                read_persisted_summary(getattr(self, "db", None))
+            )
+            summary = "No inference backend is installed."
+            if persisted.get("available") and persisted.get("total"):
+                summary += (
+                    f" {persisted['total']} persisted learning observations exist "
+                    f"({persisted['confirmed']} confirmed, {persisted['rejected']} rejected)."
+                )
             return {
                 "enabled": False,
                 "active": False,
                 "effective_state": "off",
-                "summary": "No inference backend is installed.",
+                "summary": summary,
+                "counters_scope": "since_start",
+                "persisted": persisted,
+                "newest_observation_at": persisted.get("newest_observation_at"),
             }
         status_fn = getattr(backend, "learning_status", None)
         if not callable(status_fn):
@@ -264,6 +281,9 @@ class DiagnosticsApiMixin:
                 "active": learning_active,
                 "effective_state": learning_status.get("effective_state"),
                 "summary": learning_status.get("summary"),
+                "counters_scope": learning_status.get("counters_scope"),
+                "persisted": learning_status.get("persisted"),
+                "newest_observation_at": learning_status.get("newest_observation_at"),
                 # Informational only (OD-51): a dynamic topology is authoritative
                 # for learning with reduced confidence, never a block/remedy.
                 "topology_note": learning_status.get("topology_note"),

@@ -100,6 +100,81 @@ class LearningRepository(Repository):
             row["attributes"] = json.loads(row["attributes_json"])
         return out
 
+    def persisted_summary(self) -> dict[str, Any] | None:
+        """Aggregate the persisted learning observations for honest status.
+
+        Returns ``None`` when the table cannot be read (a missing table, a
+        closed database or any SQL error).  ``None`` means *unavailable* — a
+        caller must report it as such and never fabricate zero.  An empty table
+        is available with every total zero and ``newest_observation_at=None``.
+
+        ``total``/``confirmed``/``rejected``/``provisional`` count persisted
+        rows by outcome.  ``group_only`` counts confirmed rows kept only as
+        group evidence (never trainable), so ``trainable_confirmed`` is the
+        confirmed device-observation count the learner can train on.  Rejection
+        reasons tally only ``rejected`` rows; a missing reason is labelled
+        ``rejected_no_reason`` so the tally still sums.
+        """
+        try:
+            with self._lock:
+                rows = self._conn.execute(
+                    """SELECT status, rejection_reason, attributes_json, created_at
+                       FROM learning_observations"""
+                ).fetchall()
+        except Exception:  # noqa: BLE001 - unavailable is None, never zero
+            return None
+
+        total = confirmed = rejected = provisional = group_only = 0
+        newest: str | None = None
+        reasons: dict[str, int] = {}
+        for row in rows:
+            total += 1
+            status = str(row["status"] or "").strip().lower()
+            if status == "confirmed":
+                confirmed += 1
+            elif status == "rejected":
+                rejected += 1
+            elif status == "provisional":
+                provisional += 1
+            if status == "rejected":
+                raw = row["rejection_reason"]
+                label = str(raw).strip().lower() if raw is not None else ""
+                label = label or "rejected_no_reason"
+                reasons[label] = reasons.get(label, 0) + 1
+            is_group = False
+            try:
+                attrs = json.loads(row["attributes_json"] or "{}")
+                is_group = bool(attrs.get("group_only")) if isinstance(attrs, dict) else False
+            except (TypeError, ValueError):
+                is_group = False
+            if status == "confirmed" and is_group:
+                group_only += 1
+            stamp = row["created_at"]
+            if stamp is not None:
+                text = str(stamp)
+                if newest is None or text > newest:
+                    newest = text
+
+        ordered = dict(sorted(reasons.items(), key=lambda item: (-item[1], item[0])))
+        dominant: str | None = None
+        dominant_count = 0
+        if ordered:
+            dominant, dominant_count = next(iter(ordered.items()))
+        return {
+            "available": True,
+            "reason": None,
+            "total": total,
+            "confirmed": confirmed,
+            "trainable_confirmed": max(0, confirmed - group_only),
+            "rejected": rejected,
+            "provisional": provisional,
+            "group_only": group_only,
+            "rejection_reasons": ordered,
+            "dominant_rejection_reason": dominant,
+            "dominant_rejection_count": dominant_count,
+            "newest_observation_at": newest,
+        }
+
     def dirty_subjects(self) -> list[tuple[str, str]]:
         """Subjects with a confirmed observation newer than their active version.
 
