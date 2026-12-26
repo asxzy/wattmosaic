@@ -440,14 +440,53 @@ def _transition_sign(candidate: CandidateHypothesis) -> str:
     return "any"
 
 
+def _observing_readers(
+    operator: ObservationOperator,
+    columns: tuple[int, ...],
+    candidates: list[tuple[str, float]],
+) -> set[str]:
+    """Readers whose row actually observes one of ``columns`` in ``operator``.
+
+    A subject mapped to a lighting CT is *not* observed by the panel's HRV
+    reader or a garage plug; those readers' negative deltas say nothing about
+    whether this subject switched.  Only a reader with a non-zero coefficient
+    in the candidate's column (its own mapped reader, a sharing partner, or a
+    CONTAINS ancestor) can contradict its transition sign.
+    """
+    observing: set[str] = set()
+    if not columns:
+        return observing
+    H = np.asarray(operator.H, dtype=float)
+    if H.ndim != 2:
+        return observing
+    for row_index, row in enumerate(operator.rows):
+        if row_index >= H.shape[0]:
+            break
+        for column in columns:
+            if column >= H.shape[1]:
+                continue
+            if abs(float(H[row_index, column])) > 1e-9:
+                observing.add(row.reader_id)
+                break
+    return observing
+
+
 def _term_b(
-    group: EventGroup, candidate: CandidateHypothesis, prior: DeltaPrior | None
+    group: EventGroup,
+    candidate: CandidateHypothesis,
+    prior: DeltaPrior | None,
+    *,
+    operator: ObservationOperator | None = None,
+    columns: tuple[int, ...] = (),
 ) -> tuple[float, bool, str | None]:
     """Sign agreement.  Returns ``(nats, hard_reject, reason)``.
 
     A sign disagreement is a *hard rejection* only for a confirmed consumer
-    with an ON transition and a ΔY clearly negative beyond 3σ (I2 step 4).
-    Every other disagreement is a penalty.
+    with an ON transition and a ΔY clearly negative beyond 3σ **on a reader
+    that observes that candidate** (I2 step 4).  A negative delta on an
+    unrelated reader in the same group (an HRV, a sub-panel, a plug) never
+    rejects the candidate; it only contributes to the penalty when it bears on
+    the candidate's sign.  Every other disagreement is a penalty.
     """
     sign = prior.sign if prior is not None else _transition_sign(candidate)
     signed = [
@@ -457,6 +496,16 @@ def _term_b(
     ]
     if not signed or sign == "any":
         return _NEUTRAL, False, None
+    observing: set[str] | None = None
+    if operator is not None and columns:
+        # A reader only bears on this candidate's sign when its operator row
+        # actually observes the candidate column (its own mapped reader, a
+        # sharing partner, or a CONTAINS ancestor).  Unrelated readers in the
+        # same group are other loads, not a contradiction of this transition.
+        observing = _observing_readers(operator, columns, signed)
+        signed = [(rd, d) for rd, d in signed if rd.reader_id in observing]
+        if not signed:
+            return _NEUTRAL, False, None
     expected = 1.0 if sign == "pos" else -1.0
     agreeing = [abs(d) for _, d in signed if d * expected > 0]
     disagreeing = [(rd, d) for rd, d in signed if d * expected < 0]
@@ -477,6 +526,11 @@ def _term_b(
     on_transition = (candidate.transition or "").lower() in ("on", "start", "open")
     clearly_negative = False
     for rd, d in disagreeing:
+        # Without an observable column set (no operator supplied / candidate
+        # not in the operator) keep the strict group-wide rule; with one, the
+        # list is already scoped to readers that observe the candidate.
+        if observing is not None and rd.reader_id not in observing:
+            continue
         sigma = _sigma(rd)
         if d < 0.0 and sigma is not None and d < -3.0 * sigma:
             clearly_negative = True
@@ -651,7 +705,9 @@ def score_candidate(
     prior = models.transition_prior(candidate.subject_id, transition, attrs) if transition else None
     deltas = list(facts.deltas)
 
-    term_b, hard_reject, reason = _term_b(group, candidate, prior)
+    term_b, hard_reject, reason = _term_b(
+        group, candidate, prior, operator=operator, columns=columns
+    )
     fit = 0.0 if hard_reject else temporal_fit(inputs, response, onset_u)
     raw: dict[str, float] = {
         "A": _NEUTRAL if hard_reject else _term_a(inputs, response, onset_u),
