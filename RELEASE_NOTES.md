@@ -861,6 +861,22 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.22 — 2026-12-26 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.22 release notes (inference term B scope + honest learning status)
+- Merge feat-honest-learning-status: honest persisted learning status, diagnostics models summary, panel copy
+- Merge fix-inference-regression-no: scope term B sign disagreement to readers observing the candidate
+- fix(inference): scope term B sign disagreement to readers observing the candidate
+- test(inference): dev.18 regression — unrelated reader negative must not reject confirmed-mapped light
+- fix(panel): state persisted learning evidence instead of no-sample copy
+- fix(diagnostics): report the live v3 model registry in models summary
+- fix(learning): report persisted observations in learning status
+- test(learning): pin persisted learning status, diagnostics registry and panel copy (RED)
+
 ## v0.3.0-dev.21 — 2026-12-26 (development channel)
 
 Automatic development build.
