@@ -29,7 +29,6 @@ import pytest
 from wattmosaic_engine.contracts import (
     CandidateHypothesis,
     CandidateSource,
-    DeltaPrior,
     EdgeEvidence,
     EdgeLifecycleV3,
     EstimateStatus,
