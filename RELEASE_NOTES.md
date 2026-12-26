@@ -791,6 +791,19 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.20 — 2026-12-26 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.20 release notes (grouping matcher narrow-envelope step target)
+- merge: item 68 grouping matcher step-to-group window (dev.20)
+- fix(grouping): keep two non-coincident narrow-step targets ambiguous
+- fix(grouping): narrow-envelope steps pick nearest sequential toggle
+- test(grouping): tighten owner replay numeric-delta assertion
+- test(grouping): failing-first owner replay with narrow onset envelopes
+
 ## v0.3.0-dev.19 — 2026-12-26 (development channel)
 
 Automatic development build.
