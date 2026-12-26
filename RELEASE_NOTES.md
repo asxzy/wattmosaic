@@ -736,6 +736,25 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.18 — 2026-12-26 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.18 release notes (shared-CT untouched devices, discovery apply no-op, panel polish)
+- merge: panel dev.18 polish (raw ids default-hidden, shared counts, matrix clarity, accessibility)
+- merge: inference no longer attributes shared-CT power to untouched devices
+- merge: discovery apply no-op and converged auto placement (ADR-0051)
+- docs(placement): ADR-0051 no-op apply and converged auto placement
+- fix(placement): converge auto-placement mapping instead of churning on every apply
+- fix(panel): tighten matrix footer and stale line; compact phone banner
+- fix(panel): explain stale only when stale cells or readers show; lint test
+- fix(panel): dev.18 polish — raw ids default-hidden, shared counts, matrix clarity
+- test(panel): dev.18 failing-first coverage for polish findings
+- fix(inference): stop attributing shared-CT power to untouched devices
+- test(inference): pin untouched shared-CT device never gets invented watts
+
 ## v0.3.0-dev.17 — 2026-12-25 (development channel)
 
 Automatic development build.
