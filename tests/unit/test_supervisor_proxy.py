@@ -14,6 +14,7 @@ without leaving a socket behind, and no payload/header logging.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib.util
 import os
 import shutil
@@ -237,7 +238,11 @@ class TestProxyRelay:
             reader, writer = await asyncio.open_unix_connection(str(listen))
             writer.write(b"x")
             await writer.drain()
-            assert await reader.read(10) == b""
+            # Linux may reset the Unix stream if the relay closes it with the
+            # probe byte still unread; either way the client gets no data and
+            # the bridge keeps serving.
+            with contextlib.suppress(ConnectionResetError):
+                assert await reader.read(10) == b""
             writer.close()
             await writer.wait_closed()
             # The bridge is still serving; re-create upstream and connect again.
