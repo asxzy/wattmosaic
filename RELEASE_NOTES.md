@@ -819,6 +819,21 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.21 — 2026-12-26 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- test(addon): ignore reset while closing probe client on Linux
+- test(addon): tolerate Linux Unix-socket reset on closed upstream probe
+- docs(release): dev.21 release notes (Supervisor Unix socket transport)
+- test(addon): isolate Supervisor socket config tests from repo .env
+- merge: item 73 Supervisor Unix socket transport (dev.21)
+- docs(addon): Supervisor Unix socket transport notes; gate checks and lint (item 73)
+- feat(addon): Supervisor Unix socket bridge, socket websocket, discovery over socket (item 73)
+- test(addon): failing-first tests for Supervisor Unix socket mode (item 73)
+
 ## v0.3.0-dev.20 — 2026-12-26 (development channel)
 
 Automatic development build.
