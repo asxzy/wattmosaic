@@ -1318,8 +1318,9 @@ pre.code {
   .hier .hier-row .hier-toggle-spacer { align-self: center; }
   .page-head { padding-bottom: 10px; }
   .page-head .lede { font-size: 13px; line-height: 1.4; }
-  .status-banner { padding: 10px 12px; margin-bottom: 10px; }
-  .status-banner p { font-size: 12.5px; line-height: 1.4; }
+  .status-banner { padding: 5px 12px; margin-bottom: 10px; }
+  .status-banner strong { line-height: 1.2; }
+  .status-banner p { font-size: 12.5px; line-height: 1.22; }
   .status-banner-links { margin-top: 4px; gap: 8px; }
   .topo-more-channels > summary { padding: 8px 14px; }
 }

@@ -413,11 +413,10 @@ function matrixGridCard(payload, onDrill, context, onRow) {
     // Help glossary link.  Hidden when no stale cell or reader is present.
     (skew || stale.size)
       ? el('p', { class: 'stat-hint matrix-stale-note' }, [
-          skew ? '“Older version” = a cell computed before the current topology or mapping version. ' : '',
-          stale.size ? 'A reader marked “stale” has not reported recently. ' : '',
-          'Cells built on older versions are still shown so nothing is hidden; ',
+          skew ? '“Older version” = cell computed under an older topology or mapping version. ' : '',
+          stale.size ? 'A “stale” reader has not reported recently. ' : '',
           el('a', { class: 'help-link', href: '#/help' }, 'Help'),
-          ' explains what stale means.',
+          ' explains stale.',
         ])
       : null,
     notice,
@@ -445,7 +444,7 @@ function matrixGridCard(payload, onDrill, context, onRow) {
       statCard('Residual', fmt(total.residual_w), { hint: 'Residual at the main reader(s)' }),
     ]),
   ], {
-    foot: 'Columns come from the topology (domain → panel → subpanel → circuit → reader). "Now" is each load’s current published estimate (hidden on phones to keep a reader column readable). A cell shows its contribution (or interval) and confidence; select a cell for its mapping status, observability, matched events and evidence age. Select a reader column header for that reader’s totals, or a row name for that row’s readers. "·" means this reader does not observe the load. Group members never get a share of the group value.',
+    foot: 'Columns come from the topology (domain → panel → subpanel → circuit → reader). Cells are reader-level measurements; select a cell for its mapping status and evidence, a reader column header for that reader’s totals, or a row name for that row’s readers. "·" means this reader does not observe the load. Group members never get a share of the group value.',
   });
 }
 
