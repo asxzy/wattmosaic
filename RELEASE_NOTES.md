@@ -1,5 +1,45 @@
 # Release Notes
 
+## Unreleased — dev.18: shared-CT untouched devices, discovery apply no-op and panel polish
+
+The dev.17 live checks and the 2026-12-25 owner light-off run left three
+groups of defects, one per area.  No contract or schema change (contract stays
+4.3.0, schema 35).
+
+- **Shared-CT inference no longer leaks watts or a fabricated 0.0 W onto an
+  untouched device** (`inference/orchestrator.py`).  A device that is only
+  mapped or visible on a shared CT (no event/HA sub-event, no model support and
+  no confirmed group-level evidence bundle) is gated out of the event solve
+  instead of being solved from the circuit's total.  In the owner light-off
+  run the untouched upstairs strip had been published as -516 W / -708 W /
+  0.0 W on the shared lighting CT; it now gives no numeric estimate at all
+  (absent, never 0, HB §18).  Item-30 unconfirmed-mapping UNKNOWN behaviour and
+  the unknown-scope solve for event-driven groups are preserved.
+- **Discovery apply is a true no-op when nothing changed and auto-placement
+  mapping is converged by diff** (`core/discovery_api.py`,
+  `versioning/service.py`, ADR-0051).  An unchanged `apply: true` run no longer
+  retires and re-declares every `auto_placement` edge (the 1 µs placeholder
+  retire/recreate churn, a fresh mapping version, a `system_events` row and
+  promotion hooks every time); unchanged edges keep their row in place, only
+  removed/moved subjects are retired append-only via
+  `retire_auto_placement_mapping_edges(ids=...)`, only new/moved ones are
+  declared collision-free, and a dropped fixture's stale discovery
+  `load_state` link is closed while user and discovery `power_measurement`
+  links are never touched.  Honest note from the light-off run: 13 toggled
+  lights remain unlinked — discovery refuses to place them without solo
+  history or a shared-CT/grouping answer, and that refusal is kept rather than
+  papered over.
+- **Panel dev.18 polish** (`addon/ui/*`).  Raw engine ids are hidden by default
+  outside the shared Raw IDs toggle (Matrix drills, device-detail chips and
+  mapping/history, Topology hierarchy/feeds/channels, Overview residual and
+  top consumers) while staying in titles for auditing; the estimate-count
+  builder is shared so the Overview notice and status banner always agree;
+  Topology explains "measurement circuits" (not missing devices) and
+  disambiguates duplicate Plug labels; Matrix adds a stale note and explains
+  cell-vs-drill reconciliation; Plug identifiability wording is explained;
+  Matrix headers are `role=button` with 44 px targets and the phone banner is
+  compacted.
+
 ## Unreleased — panel dev.17 live-review leftovers (dev.16 persona confirmation)
 
 The dev.16 persona confirmation on the live install left a short list of
