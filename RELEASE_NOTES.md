@@ -765,6 +765,18 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.19 — 2026-12-26 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.19 release notes (narrower step-detector onset envelope)
+- merge: item 64 narrower step-detector onset envelope (dev.19)
+- test(topology): anchor the opposite-step window to the narrowed onset envelope
+- fix(detection): onset envelope spans last pre sample to trigger sample
+- test(detection): failing-first narrow onset envelope tests
+
 ## v0.3.0-dev.18 — 2026-12-26 (development channel)
 
 Automatic development build.
