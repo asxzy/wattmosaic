@@ -7,10 +7,14 @@
 #   2. Map options -> the WM_* environment variables the engine reads.
 #   3. Apply documented defaults; options win over the environment, which wins
 #      over built-in defaults (so Docker .env keeps working unchanged).
-#   4. Resolve the Home Assistant token (option -> env -> SUPERVISOR_TOKEN).
+#   4. Resolve the Home Assistant connection: a Supervisor Unix socket bridge
+#      when the Supervisor mounts /run/supervisor/api/supervisor.sock (item 73,
+#      supervisor_api_tcp: false), else the legacy SUPERVISOR_TOKEN over TCP,
+#      else an explicit ha_token/ha_url.
 #   5. Prepare /data and drop privileges when started as root.
-#   6. Start the small auth/ingress gateway on the ingress port, then exec the
-#      engine in the foreground so it is PID 1 and receives SIGTERM directly.
+#   6. Start the root-run Supervisor socket bridge (if any), the small
+#      auth/ingress gateway on the ingress port, and then exec the engine in
+#      the foreground so it is PID 1 and receives SIGTERM directly.
 #
 # Secrets are never echoed. The only place a token may appear is the process
 # environment, which the engine reads and never logs (EngineConfig.redacted()).
@@ -31,6 +35,8 @@ readonly VENV_BIN="/opt/venv/bin/wattmosaic-engine"
 readonly SERVICE_UID=10001
 readonly SERVICE_GID=10001
 readonly DEFAULT_HA_URL="http://homeassistant:8123"
+readonly SUPERVISOR_SOCKET_UPSTREAM_DEFAULT="/run/supervisor/api/supervisor.sock"
+readonly SUPERVISOR_BRIDGE_SOCKET_DEFAULT="/run/wm/supervisor.sock"
 
 # Option (config.yaml schema key) | environment variable the engine reads |
 # default.  scripts/validate_addon.sh parses this table and compares it with
@@ -220,18 +226,65 @@ if [[ "${HA_URL_FROM_OPTIONS}" -eq 0 && "${HA_URL_FROM_ENV}" -eq 1 ]]; then
   export WM_HA_URL
 fi
 
-# --- token resolution ------------------------------------------------------
+# --- connection resolution (item 73) ---------------------------------------
+# Home Assistant deprecates SUPERVISOR_TOKEN over TCP (removal 2027.6.0); the
+# App sets `supervisor_api_tcp: false` in config.yaml so the Supervisor no
+# longer injects it.  Supervisor/Core access instead goes through the mounted
+# socket /run/supervisor/api/supervisor.sock (raw HTTP + Core /core/websocket).
+#
+# That socket is 0600 root:root, while the engine/gateway/discovery run as uid
+# 10001.  run.sh starts as root, so it launches addon/supervisor_proxy.py as a
+# tiny relay on /run/wm/supervisor.sock (0600, owned 10001) and exports THAT
+# path; the original SUPERVISOR_SOCKET path is never handed to uid 10001 code.
+#
+# Precedence:
+#   1. explicit ha_token / HA_TOKEN / WM_HA_TOKEN  -> unchanged TCP path;
+#   2. Supervisor socket mounted and no explicit token, default ha_url
+#      -> socket mode (no SUPERVISOR_TOKEN needed; legacy token ignored);
+#   3. legacy SUPERVISOR_TOKEN                     -> Core proxy over TCP;
+#   4. neither                                     -> fail closed below.
+# A non-default ha_url (standalone user config) never switches to the socket.
+#
+# The App always supplies ha_url (its default is http://homeassistant:8123), so
+# the trigger is "the effective URL is still the default", not "no option was
+# given" — otherwise the Supervisor path could never fire in App mode.
+SUPERVISOR_UPSTREAM="${SUPERVISOR_SOCKET:-${SUPERVISOR_SOCKET_UPSTREAM_DEFAULT}}"
+BRIDGE_SOCKET="${WM_SUPERVISOR_BRIDGE_SOCKET:-${SUPERVISOR_BRIDGE_SOCKET_DEFAULT}}"
+SOCKET_MODE=0
+START_SUPERVISOR_BRIDGE=0
+
+if [[ -z "${WM_HA_TOKEN}" && -z "${HA_TOKEN:-}" ]]; then
+  if [[ -n "${WM_HA_WS_SOCKET:-}" ]]; then
+    # Caller supplied already-bridged socket paths (tests, developer setups).
+    SOCKET_MODE=1
+  elif [[ "${WM_HA_URL}" == "${DEFAULT_HA_URL}" && "$(id -u)" -eq 0 && -S "${SUPERVISOR_UPSTREAM}" ]]; then
+    SOCKET_MODE=1
+    START_SUPERVISOR_BRIDGE=1
+    WM_HA_WS_SOCKET="${BRIDGE_SOCKET}"
+    WM_SUPERVISOR_SOCKET="${BRIDGE_SOCKET}"
+  fi
+fi
+if [[ "${SOCKET_MODE}" -eq 1 ]]; then
+  # run.sh owns the Supervisor socket path; only the bridge path (or an
+  # explicit WM_HA_WS_SOCKET) is visible to uid 10001 processes.
+  [[ -z "${WM_SUPERVISOR_SOCKET:-}" ]] && WM_SUPERVISOR_SOCKET="${WM_HA_WS_SOCKET}"
+  export WM_HA_WS_SOCKET WM_SUPERVISOR_SOCKET
+else
+  # Unset rather than empty so --print-config shows <unset> and no stale path
+  # from a previous run leaks into the child.
+  unset WM_HA_WS_SOCKET WM_SUPERVISOR_SOCKET || true
+fi
+
 # Direct access to http://homeassistant:8123 needs a *user* long-lived token.
 # SUPERVISOR_TOKEN is the Supervisor's own credential and is only accepted by
 # the Core proxy (http://supervisor/core), so when we fall back to it we also
 # switch the URL to the proxy. This requires `homeassistant_api: true`.
-#
-# The App always supplies ha_url (its default is http://homeassistant:8123), so
-# the trigger is "the effective URL is still the default", not "no option was
-# given" — otherwise the fallback could never fire in App mode.
 if [[ -z "${WM_HA_TOKEN}" ]]; then
   if [[ -n "${HA_TOKEN:-}" ]]; then
     WM_HA_TOKEN="${HA_TOKEN}"
+  elif [[ "${SOCKET_MODE}" -eq 1 ]]; then
+    # Socket mode: no token is needed; the Supervisor authenticates the mount.
+    log "no ha_token option: using the Supervisor Unix socket bridge"
   elif [[ -n "${SUPERVISOR_TOKEN:-}" ]]; then
     WM_HA_TOKEN="${SUPERVISOR_TOKEN}"
     if [[ "${WM_HA_URL}" == "${DEFAULT_HA_URL}" ]]; then
@@ -286,8 +339,8 @@ if [[ "${WM_GATEWAY_ENABLED}" == "true" && "${WM_API_PORT}" == "${WM_GATEWAY_POR
   die "WM_API_PORT and WM_GATEWAY_PORT must differ (both ${WM_API_PORT})" 2
 fi
 
-if [[ -z "${WM_HA_TOKEN}" ]]; then
-  die "no Home Assistant token: set the 'ha_token' option, HA_TOKEN/WM_HA_TOKEN, or grant SUPERVISOR_TOKEN" 2
+if [[ -z "${WM_HA_TOKEN}" && "${SOCKET_MODE}" -ne 1 ]]; then
+  die "no Home Assistant token: set the 'ha_token' option, HA_TOKEN/WM_HA_TOKEN, or provide the Supervisor socket (${SUPERVISOR_UPSTREAM})" 2
 fi
 
 if [[ -z "${WM_HA_URL}" ]]; then
@@ -317,7 +370,8 @@ if [[ "${PRINT_CONFIG}" == "1" ]]; then
     esac
     printf '%-28s = %s\n' "${env_name}" "${shown}"
   done
-  for extra in WM_HA_VERIFY_SSL WM_API_HOST WM_API_PORT WM_GATEWAY_PORT \
+  for extra in WM_HA_VERIFY_SSL WM_HA_WS_SOCKET WM_SUPERVISOR_SOCKET \
+               WM_API_HOST WM_API_PORT WM_GATEWAY_PORT \
                WM_GATEWAY_ENABLED WM_GATEWAY_TRUSTED_INGRESS_IPS WM_DROP_PRIVILEGES \
                WM_DISCOVERY_ENABLED WM_DISCOVERY_HOST WM_DISCOVERY_PORT \
                WM_DISCOVERY_SERVICE; do
@@ -379,8 +433,39 @@ fi
 run_as_service rm -f "${DB_DIR}/.wm-write-test" 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
-# 5/6. Start the gateway, then exec the engine so it is PID 1.
+# 5/6. Start the Supervisor socket bridge (root, before the privilege drop),
+#      then the gateway, then exec the engine so it is PID 1.
 # ---------------------------------------------------------------------------
+if [[ "${START_SUPERVISOR_BRIDGE}" -eq 1 ]]; then
+  # Root starts the relay; uid 10001 code only ever sees the bridge socket.
+  # No payloads or headers are logged by the proxy (or here).
+  python3 "${APP_DIR}/supervisor_proxy.py" \
+    --upstream "${SUPERVISOR_UPSTREAM}" --listen "${BRIDGE_SOCKET}" \
+    --uid "${SERVICE_UID}" --gid "${SERVICE_GID}" &
+  BRIDGE_PID=$!
+  BRIDGE_WAIT=0
+  while [[ ! -S "${BRIDGE_SOCKET}" && "${BRIDGE_WAIT}" -lt 30 ]]; do
+    sleep 0.1
+    BRIDGE_WAIT=$((BRIDGE_WAIT + 1))
+  done
+  if [[ ! -S "${BRIDGE_SOCKET}" ]]; then
+    log "Supervisor socket bridge did not start at ${BRIDGE_SOCKET} (upstream ${SUPERVISOR_UPSTREAM})" warn
+    kill "${BRIDGE_PID}" 2>/dev/null || true
+    unset WM_HA_WS_SOCKET WM_SUPERVISOR_SOCKET || true
+    SOCKET_MODE=0
+    if [[ -n "${SUPERVISOR_TOKEN:-}" ]]; then
+      WM_HA_TOKEN="${SUPERVISOR_TOKEN}"
+      if [[ "${WM_HA_URL}" == "${DEFAULT_HA_URL}" ]]; then
+        WM_HA_URL="http://supervisor/core"
+      fi
+      export WM_HA_TOKEN WM_HA_URL
+      log "falling back to legacy SUPERVISOR_TOKEN over TCP" warn
+    else
+      die "Supervisor socket bridge unavailable (${SUPERVISOR_UPSTREAM}) and no Home Assistant token configured" 2
+    fi
+  fi
+fi
+
 log "starting engine db=${WM_DATABASE_PATH} upstream=${WM_API_HOST}:${WM_API_PORT} gateway=${WM_GATEWAY_ENABLED}:${WM_GATEWAY_PORT} uid=$(id -u)"
 
 if [[ "${WM_GATEWAY_ENABLED}" == "true" ]]; then

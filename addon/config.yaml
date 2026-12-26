@@ -73,12 +73,20 @@ panel_admin: true
 # integration on the Supervisor/internal network (see the hostname note above).
 host_network: false
 
-# Grants SUPERVISOR_TOKEN access to the Core REST/WebSocket API through
-# http://supervisor/core. addon/run.sh uses that proxy when ha_token is empty,
-# so the app still works without a manually pasted user token. Read-only by
-# construction: the engine never issues service calls.
+# Capability flags consumed by the Supervisor (2026.12+):
+#   homeassistant_api: true   - Core REST/WebSocket remains reachable through
+#                               the Supervisor proxy on the mounted Unix socket.
+#   supervisor_api_tcp: false - Do not inject SUPERVISOR_TOKEN/HASSIO_TOKEN.
+#                               Supervisor access (self info, discovery) goes
+#                               through /run/supervisor/api/supervisor.sock,
+#                               bridged for uid 10001 by run.sh
+#                               (supervisor_proxy.py). SUPERVISOR_TOKEN over TCP
+#                               is deprecated by Home Assistant (removal
+#                               2027.6.0); older Supervisors ignore this key.
+# Read-only by construction: the engine never issues service calls.
 homeassistant_api: true
 hassio_api: false
+supervisor_api_tcp: false
 
 # App-install discovery: the app tells the Supervisor it is running for this
 # Home Assistant, and Home Assistant offers to add the integration with the

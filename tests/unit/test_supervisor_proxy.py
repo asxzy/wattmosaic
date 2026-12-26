@@ -17,9 +17,10 @@ import asyncio
 import importlib.util
 import json
 import os
-import socket
+import shutil
 import stat
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -41,6 +42,16 @@ def _load_proxy():
 def proxy():
     assert PROXY_PATH.exists(), "addon/supervisor_proxy.py is missing"
     return _load_proxy()
+
+
+@pytest.fixture()
+def sock_dir():
+    """A short directory: macOS caps AF_UNIX paths at ~104 bytes."""
+    path = Path(tempfile.mkdtemp(prefix="wmp", dir="/tmp"))
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
 
 
 async def _echo_upstream(path: Path) -> asyncio.AbstractServer:
@@ -70,9 +81,9 @@ async def _roundtrip(sock_path: Path, payload: bytes) -> bytes:
 
 
 class TestProxyRelay:
-    async def test_relays_raw_bytes_both_directions(self, proxy, tmp_path: Path) -> None:
-        upstream = tmp_path / "upstream.sock"
-        listen = tmp_path / "wm" / "bridge.sock"
+    async def test_relays_raw_bytes_both_directions(self, proxy, sock_dir: Path) -> None:
+        upstream = sock_dir / "u.sock"
+        listen = sock_dir / "b.sock"
         upstream_server = await _echo_upstream(upstream)
         server = await proxy.start_server(
             str(upstream), str(listen), uid=None, gid=None
@@ -88,9 +99,9 @@ class TestProxyRelay:
             upstream_server.close()
             await upstream_server.wait_closed()
 
-    async def test_multiple_concurrent_connections(self, proxy, tmp_path: Path) -> None:
-        upstream = tmp_path / "upstream.sock"
-        listen = tmp_path / "bridge.sock"
+    async def test_multiple_concurrent_connections(self, proxy, sock_dir: Path) -> None:
+        upstream = sock_dir / "u.sock"
+        listen = sock_dir / "b.sock"
         upstream_server = await _echo_upstream(upstream)
         server = await proxy.start_server(str(upstream), str(listen))
         try:
@@ -104,14 +115,14 @@ class TestProxyRelay:
             await upstream_server.wait_closed()
 
     async def test_websocket_upgrade_through_the_bridge(
-        self, proxy, tmp_path: Path
+        self, proxy, sock_dir: Path
     ) -> None:
         """The engine connects with websockets over Unix socket; upgrade works."""
         import websockets
         from websockets.asyncio.server import unix_serve
 
-        upstream = tmp_path / "upstream.sock"
-        listen = tmp_path / "bridge.sock"
+        upstream = sock_dir / "u.sock"
+        listen = sock_dir / "b.sock"
         seen_paths: list[str] = []
 
         async def handler(ws) -> None:
@@ -135,10 +146,10 @@ class TestProxyRelay:
             await upstream_server.wait_closed()
 
     async def test_listen_socket_is_0600_and_owned_when_requested(
-        self, proxy, tmp_path: Path
+        self, proxy, sock_dir: Path
     ) -> None:
-        upstream = tmp_path / "upstream.sock"
-        listen = tmp_path / "bridge.sock"
+        upstream = sock_dir / "u.sock"
+        listen = sock_dir / "b.sock"
         upstream_server = await _echo_upstream(upstream)
         calls: list[tuple] = []
 
@@ -163,10 +174,10 @@ class TestProxyRelay:
             await upstream_server.wait_closed()
 
     async def test_chown_failure_is_not_fatal(
-        self, proxy, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, proxy, sock_dir: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        upstream = tmp_path / "upstream.sock"
-        listen = tmp_path / "bridge.sock"
+        upstream = sock_dir / "u.sock"
+        listen = sock_dir / "b.sock"
         upstream_server = await _echo_upstream(upstream)
 
         def deny(path, uid, gid):
@@ -189,10 +200,10 @@ class TestProxyRelay:
             await upstream_server.wait_closed()
 
     async def test_removes_stale_socket_file_at_startup(
-        self, proxy, tmp_path: Path
+        self, proxy, sock_dir: Path
     ) -> None:
-        upstream = tmp_path / "upstream.sock"
-        listen = tmp_path / "bridge.sock"
+        upstream = sock_dir / "u.sock"
+        listen = sock_dir / "b.sock"
         listen.write_text("stale")
         upstream_server = await _echo_upstream(upstream)
         server = await proxy.start_server(str(upstream), str(listen))
@@ -205,19 +216,19 @@ class TestProxyRelay:
             await upstream_server.wait_closed()
 
     async def test_missing_upstream_fails_without_creating_listen_socket(
-        self, proxy, tmp_path: Path
+        self, proxy, sock_dir: Path
     ) -> None:
-        upstream = tmp_path / "missing.sock"
-        listen = tmp_path / "bridge.sock"
+        upstream = sock_dir / "missing.sock"
+        listen = sock_dir / "b.sock"
         with pytest.raises(FileNotFoundError):
             await proxy.start_server(str(upstream), str(listen))
         assert not listen.exists()
 
     async def test_upstream_going_away_does_not_kill_the_bridge(
-        self, proxy, tmp_path: Path
+        self, proxy, sock_dir: Path
     ) -> None:
-        upstream = tmp_path / "upstream.sock"
-        listen = tmp_path / "bridge.sock"
+        upstream = sock_dir / "u.sock"
+        listen = sock_dir / "b.sock"
         upstream_server = await _echo_upstream(upstream)
         server = await proxy.start_server(str(upstream), str(listen))
         try:
@@ -242,10 +253,10 @@ class TestProxyRelay:
             await server.wait_closed()
 
     async def test_payload_and_headers_are_not_logged(
-        self, proxy, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self, proxy, sock_dir: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        upstream = tmp_path / "upstream.sock"
-        listen = tmp_path / "bridge.sock"
+        upstream = sock_dir / "u.sock"
+        listen = sock_dir / "b.sock"
         upstream_server = await _echo_upstream(upstream)
         server = await proxy.start_server(str(upstream), str(listen))
         try:
@@ -268,14 +279,14 @@ class TestProxyRelay:
 
 class TestProxyMain:
     def test_missing_upstream_exits_nonzero_with_clear_log(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self, sock_dir: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         proxy = _load_proxy()
-        listen = tmp_path / "bridge.sock"
+        listen = sock_dir / "b.sock"
         rc = proxy.main(
             [
                 "--upstream",
-                str(tmp_path / "missing.sock"),
+                str(sock_dir / "missing.sock"),
                 "--listen",
                 str(listen),
             ]

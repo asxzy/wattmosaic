@@ -82,6 +82,7 @@ required_files=(
   addon/gateway.py
   addon/healthcheck.py
   addon/discovery.py
+  addon/supervisor_proxy.py
   addon/ui/index.html
   addon/ui/app.css
   addon/ui/matrix.css
@@ -247,6 +248,12 @@ if not (wd.startswith(("http://[HOST]:", "https://[HOST]:", "tcp://[HOST]:", "[P
     errors.append("watchdog %r must use a [HOST] URL template" % wd)
 if cfg.get("host_network") is not False:
     errors.append("host_network must be false (internal network + ingress)")
+# Item 73: Supervisor tokens over TCP are deprecated (removal 2027.6.0); the
+# app must opt out so the Supervisor stops injecting SUPERVISOR_TOKEN/HASSIO_TOKEN.
+if cfg.get("supervisor_api_tcp") is not False:
+    errors.append("supervisor_api_tcp must be false (Supervisor Unix socket only)")
+if cfg.get("homeassistant_api") is not True:
+    errors.append("homeassistant_api must stay true (Core through the Supervisor proxy)")
 
 # Prebuilt image.  The Supervisor pulls exactly ``<image>:<version>`` and only
 # substitutes ``{arch}``, so the name must be tagless and the repository must
@@ -457,7 +464,7 @@ done
 # ---------------------------------------------------------------------------
 section "Python modules"
 # ---------------------------------------------------------------------------
-for module in addon/gateway.py addon/healthcheck.py scripts/generate_icons.py; do
+for module in addon/gateway.py addon/healthcheck.py addon/discovery.py addon/supervisor_proxy.py scripts/generate_icons.py; do
   if OUT="$("${PY}" -m py_compile "${module}" 2>&1)"; then
     pass "py_compile ${module}"
   else
@@ -665,7 +672,7 @@ smoke_run() {
   local name
   while IFS= read -r name; do
     case "${name}" in
-      HA_*|WM_*|SUPERVISOR_TOKEN) scrub+=(-u "${name}") ;;
+      HA_*|WM_*|SUPERVISOR_TOKEN|SUPERVISOR_SOCKET|HASSIO_TOKEN) scrub+=(-u "${name}") ;;
     esac
   done < <(env | cut -d= -f1)
   # bash 3.2 aborts on `"${empty[@]}"` under `set -u`; the `+` guard expands to
@@ -749,21 +756,50 @@ else
   fail "run.sh redacts tokens" "${SMOKE_OUT}"
 fi
 
-# Token fallback: no ha_token option, SUPERVISOR_TOKEN present -> proxy URL.
+# Supervisor Unix socket mode (item 73): no ha_token, no SUPERVISOR_TOKEN, a
+# Supervisor socket present -> the engine gets the bridge socket path, an empty
+# token and the unchanged default ha_url.
 cat >"${TMP_DIR}/options-supervisor.json" <<'JSON'
 {"ha_url": "http://homeassistant:8123", "ha_token": "", "api_token": ""}
 JSON
-FALLBACK_OUT="$(
+SUP_SOCK="${TMP_DIR}/supervisor.sock"
+"${PY}" - "${SUP_SOCK}" <<'PYSOCK'
+import socket
+import sys
+
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.bind(sys.argv[1])
+sock.listen(1)
+PYSOCK
+SOCKET_OUT="$(
   smoke_run \
   WM_OPTIONS_FILE="${TMP_DIR}/options-supervisor.json" \
+  SUPERVISOR_SOCKET="${SUP_SOCK}" \
+  WM_SUPERVISOR_BRIDGE_SOCKET="/run/wm/validate-bridge.sock" \
+  WM_DATABASE_PATH="${TMP_DIR}/data/wattmosaic.db"
+)"
+if grep -q 'WM_HA_URL * = http://homeassistant:8123' <<<"${SOCKET_OUT}" \
+   && grep -q 'WM_HA_WS_SOCKET * = /run/wm/validate-bridge.sock' <<<"${SOCKET_OUT}" \
+   && grep -q 'WM_HA_TOKEN * = (empty)' <<<"${SOCKET_OUT}" \
+   && ! grep -q "${SUP_SOCK}" <<<"${SOCKET_OUT}"; then
+  pass "Supervisor socket mode needs no token and exports only the bridge path"
+else
+  fail "Supervisor socket mode" "${SOCKET_OUT}"
+fi
+
+# Legacy fallback: no socket, no ha_token, SUPERVISOR_TOKEN present -> Core proxy.
+LEGACY_OUT="$(
+  smoke_run \
+  WM_OPTIONS_FILE="${TMP_DIR}/options-supervisor.json" \
+  SUPERVISOR_SOCKET="${TMP_DIR}/missing.sock" \
   SUPERVISOR_TOKEN="validation-supervisor-token" \
   WM_DATABASE_PATH="${TMP_DIR}/data/wattmosaic.db"
 )"
-if grep -q 'WM_HA_URL * = http://supervisor/core' <<<"${FALLBACK_OUT}" \
-   && grep -q 'WM_HA_TOKEN * = \*\*\*set' <<<"${FALLBACK_OUT}"; then
-  pass "SUPERVISOR_TOKEN fallback switches ha_url to the Core proxy"
+if grep -q 'WM_HA_URL * = http://supervisor/core' <<<"${LEGACY_OUT}" \
+   && grep -q 'WM_HA_TOKEN * = \*\*\*set' <<<"${LEGACY_OUT}"; then
+  pass "legacy SUPERVISOR_TOKEN fallback switches ha_url to the Core proxy when no socket exists"
 else
-  fail "SUPERVISOR_TOKEN fallback" "${FALLBACK_OUT}"
+  fail "legacy SUPERVISOR_TOKEN fallback" "${LEGACY_OUT}"
 fi
 
 # Invalid numeric option must be rejected, not silently coerced. (options.json
@@ -805,7 +841,7 @@ STAGE_PARENT="${TMP_DIR}/dist"
 if OUT="$(bash scripts/package_addon.sh --out "${STAGE_PARENT}" 2>&1)"; then
   pass "package_addon.sh stages a self-contained app"
   STAGE="${STAGE_PARENT}/wattmosaic_engine"
-  for f in config.yaml Dockerfile run.sh gateway.py healthcheck.py constraints.txt \
+  for f in config.yaml Dockerfile run.sh gateway.py healthcheck.py discovery.py supervisor_proxy.py constraints.txt \
            pyproject.toml README.md ui/index.html ui/app.css ui/matrix.css ui/main.js ui/core.js ui/mark.svg \
            engine/wattmosaic_engine/main.py; do
     if [[ -e "${STAGE}/${f}" ]]; then pass "staged ${f}"; else fail "staged ${f}"; fi

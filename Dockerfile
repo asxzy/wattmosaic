@@ -70,10 +70,10 @@ RUN groupadd --gid 10001 wattmosaic \
  && install -d -o 10001 -g 10001 -m 0750 /data /app
 
 COPY --from=builder /opt/venv /opt/venv
-COPY addon/run.sh addon/gateway.py addon/healthcheck.py addon/discovery.py /app/
+COPY addon/run.sh addon/gateway.py addon/healthcheck.py addon/discovery.py addon/supervisor_proxy.py /app/
 COPY addon/ui /app/ui
 
-RUN chmod 0755 /app/run.sh /app/gateway.py /app/healthcheck.py /app/discovery.py
+RUN chmod 0755 /app/run.sh /app/gateway.py /app/healthcheck.py /app/discovery.py /app/supervisor_proxy.py
 
 WORKDIR /app
 VOLUME ["/data"]

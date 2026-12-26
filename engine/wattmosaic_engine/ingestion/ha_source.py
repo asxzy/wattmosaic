@@ -455,6 +455,7 @@ class HASource:
         emit_measurement_events: bool = False,
         request_timeout_s: float = 30.0,
         connect_factory: Callable[..., Any] | None = None,
+        socket_path: str | None = None,
         backoff_base_s: float = BACKOFF_BASE_S,
         backoff_max_s: float = BACKOFF_MAX_S,
         backoff_jitter: float = BACKOFF_JITTER,
@@ -467,10 +468,17 @@ class HASource:
         candidate_ring: Any | None = None,
         ha_event_domains: Iterable[str] | None = None,
     ) -> None:
-        if not token:
-            raise ValueError("HASource requires a long-lived access token")
+        socket_path = (socket_path or "").strip() or None
+        if not token and not socket_path:
+            raise ValueError(
+                "HASource requires a long-lived access token (or a Supervisor Unix socket)"
+            )
         self.base_url = base_url.rstrip("/")
         self._token = token
+        #: Supervisor Unix socket (item 73).  When set, the Core WebSocket is
+        #: dialled at ``/core/websocket`` over that socket (the Supervisor
+        #: authenticates the mount, so an empty token is normal).
+        self._socket_path = socket_path
         self.verify_ssl = verify_ssl
         self.stale_after_s = float(stale_after_s)
         self.allow_entities = tuple(allow_entities or ())
@@ -669,6 +677,7 @@ class HASource:
             config.ha_url,
             config.ha_token,
             verify_ssl=config.ha_verify_ssl,
+            socket_path=getattr(config, "ha_ws_socket", "") or None,
             stale_after_s=config.stale_after_s,
             ha_event_domains=getattr(config, "ha_event_domains", None),
             # WM_DISABLED_SENSORS globs; the runtime adds the matched
@@ -1067,6 +1076,10 @@ class HASource:
             await ws.close()
 
     def _ws_url(self) -> str:
+        if self._socket_path:
+            # The Supervisor's Unix socket routes /core/* to Home Assistant
+            # Core; the URI path is what the socket's HTTP server sees.
+            return "ws://localhost/core/websocket"
         url = self.base_url
         if url.startswith("https://"):
             url = "wss://" + url[len("https://") :]
@@ -1095,6 +1108,10 @@ class HASource:
             "close_timeout": 10,
             "open_timeout": 15,
         }
+        if self._socket_path:
+            return websockets.unix_connect(
+                path=self._socket_path, uri=self._ws_url(), **kwargs
+            )
         ctx = self._ssl_context()
         if ctx is not None:
             kwargs["ssl"] = ctx
