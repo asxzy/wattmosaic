@@ -1,5 +1,33 @@
 # Release Notes
 
+## Unreleased — dev.21: Supervisor Unix socket transport (item 73/76)
+
+The Home Assistant App no longer uses the deprecated Supervisor token over TCP.
+The App declares `supervisor_api_tcp: false`, so the Supervisor stops injecting
+`SUPERVISOR_TOKEN`/`HASSIO_TOKEN`, and Supervisor/Core access moves to the
+mounted Supervisor Unix socket (`/run/supervisor/api/supervisor.sock`). No
+contract or schema change (contract stays 4.3.0, schema 35).
+
+- **Root-run socket relay** (`addon/supervisor_proxy.py`).  The Supervisor
+  socket is `0600 root:root`, so `addon/run.sh` (still root, before its
+  privilege drop) starts a tiny asyncio relay on `/run/wm/supervisor.sock`
+  (0600, chowned to uid/gid 10001) and forwards raw bytes to the upstream
+  socket; payloads, headers and tokens are never logged, and uid 10001
+  processes only ever see the bridge path.
+- **Engine WebSocket over the socket** (`WM_HA_WS_SOCKET`,
+  `ingestion/ha_source.py`).  When the bridge exists and `ha_token` is empty,
+  the engine dials `ws://localhost/core/websocket` via `websockets.unix_connect`
+  with an empty token (the mount is the authentication) and keeps the 64 MiB
+  frame cap.
+- **Discovery over the socket** (`addon/discovery.py`).  `GET /addons/self/info`
+  and `POST /discovery` use raw HTTP over the bridge socket with no credential,
+  falling back to the legacy TCP token only when the socket is unreachable or
+  on older Supervisors.
+- **Compatibility preserved.**  An explicit `ha_token` option or custom `ha_url`
+  never switches to socket mode; standalone Docker, a missing Supervisor socket
+  on an old Supervisor, and an absent socket without any token (clear startup
+  error) behave as before.
+
 ## Unreleased — dev.20: grouping matcher step-to-group window
 
 A narrow-envelope step (P3's one-cadence onset interval from dev.19) can still
