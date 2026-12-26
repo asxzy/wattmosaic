@@ -1744,6 +1744,24 @@ class GroupingEngine:
             ]
             if near:
                 targets = near
+            narrow = (step_hi - step_lo).total_seconds() <= 2.0 * matcher.cadence_for(
+                reader
+            ).seconds
+            if len(targets) > 1 and narrow:
+                # A narrow-envelope step (P3's physical onset interval) still
+                # spanning several sequential HA changes is one physical change
+                # inside a single CT reading interval: assign deterministically
+                # to the HA change nearest the trigger (onset_hi).  Only several
+                # candidate steps of one reader for the same change remain
+                # ambiguous (handled when the step attaches to the group).
+                def _distance(entry: _Entry) -> tuple[float, str]:
+                    nearest = min(
+                        (abs((at - step_hi).total_seconds()) for at in entry.ha_times),
+                        default=float("inf"),
+                    )
+                    return nearest, entry.group.group_id
+
+                targets = [min(targets, key=_distance)]
         return targets
 
     def _pick_reader_only_target(

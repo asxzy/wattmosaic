@@ -204,8 +204,22 @@ def test_owner_replay_narrow_envelopes_have_no_matcher_window_ambiguity(
     assert ambiguous == [], [
         (g.opened_at.isoformat(), g.grouping_reasons) for g in ambiguous
     ]
-    # Sequential toggles stay distinct groups (the 5-light cluster is one).
-    assert 12 <= len(groups) <= 16
+    # Sequential toggles stay distinct groups: the 16 recorded toggles form 12
+    # HA-bearing groups because only the 0.19 s five-light cluster merges into
+    # one group.  (Reader steps that are outside every HA envelope form their
+    # own reader-only groups, so the total group count includes those.)
+    ha_groups = [
+        group
+        for group in groups
+        if any(str(sub.kind) == "ha_state" for sub in group.sub_events)
+    ]
+    assert len(ha_groups) == 12
+    assert sum(
+        1
+        for group in groups
+        for sub in group.sub_events
+        if str(sub.kind) == "ha_state"
+    ) == 16
     with_numeric = [g for g in groups if any(d.delta_w is not None for d in g.reader_deltas)]
     assert with_numeric, "the clean recorded steps must keep their numeric deltas"
     # The clean owner-window steps keep their numeric values (never nulled by a
