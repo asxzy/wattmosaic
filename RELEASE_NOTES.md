@@ -1,5 +1,47 @@
 # Release Notes
 
+## Unreleased — dev.22: inference term B scope + honest learning status (item 72/77)
+
+Confirmed-mapped lights toggle back into numeric device estimates, and the
+learning status, diagnostics and panel now report the persisted observations
+instead of claiming none exist. No contract or schema change (contract stays
+4.3.0, schema 35).
+
+- **Inference: term B sign checks scoped to observing readers**
+  (`inference/evidence.py` `_term_b`).  A reader's signed delta is only
+  treated as a sign disagreement (hard reject / penalty for term B) when that
+  reader actually observes the candidate column: its own mapped CT, a sharing
+  partner, or a `CONTAINS` ancestor.  An unrelated reader turning negative no
+  longer rejects a confirmed-mapped candidate, so the vanity (rev5) toggle
+  produces a numeric `ESTIMATED` device estimate again (52.3625 W in the
+  live shape, previously none).  An own-reader clearly-negative ON still
+  hard-rejects, and when the operator/columns carry no coefficient the old
+  group-wide rule is kept.
+- **Honest where evidence is missing (HB §18).**  Own-CT-negative closet stays
+  unattributed; the retired-mapping office pot with garage plug -2.282 W stays
+  no numeric; missing delta/sigma stays `None`.
+- **Learning status from persisted rows** (`storage/repositories/learning.py`
+  `persisted_summary()`, `learning/reporting.py` `build_learning_status(...,
+  persisted=...)`, `backend/learning.py`, `core/diagnostics_api.py`).
+  Additive fields only: `counters_scope: "since_start"`, top-level
+  `newest_observation_at`, and `persisted: {available, reason, total,
+  confirmed, trainable_confirmed, rejected, provisional, group_only,
+  rejection_reasons, dominant_rejection_reason, dominant_rejection_count,
+  newest_observation_at}`.  When the DB, table or connection is unavailable
+  the persisted block is `None` with a reason, never zeros.  The blocked
+  state reflects the persisted tally.
+- **Diagnostics `models` reports the live v3 registry** (`core/models_api.py`
+  `models_summary()`).  `available: true` even for an empty registry
+  (`model_set_id mset-e3b0c44298fc`, `count` 0, `version_count`, `subjects`,
+  `devices`); the old fallback is kept only when the registry is absent, so
+  "no model registry wired" is no longer reported on a healthy engine.
+- **Panel states persisted learning evidence** (`addon/ui/reasons.js`,
+  `view-overview.js`, `view-diagnostics.js`).  The banner and first-run notice
+  show persisted observation counts and the dominant rejection reason (or the
+  unavailable sentence) instead of "learning has not accepted a sample yet" /
+  "no sample has been offered yet" while observations exist; "Still learning"
+  remains while accounted < 0.5.
+
 ## Unreleased — dev.21: Supervisor Unix socket transport (item 73/76)
 
 The Home Assistant App no longer uses the deprecated Supervisor token over TCP.
