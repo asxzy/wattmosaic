@@ -19,6 +19,7 @@ from .reporting import (
     DYNAMIC_TOPOLOGY_QUALITIES,
     LearningAccounting,
     build_learning_status,
+    read_persisted_summary,
 )
 from .sample_filter import GateDecision, GateInputs, GateRejection, evaluate_gate
 from .stages import current_stage, recognize_stages, segment_cycle, stage_distinguishable
@@ -53,6 +54,7 @@ __all__ = [
     "evaluate_promotion_v2",
     "observation_for_estimate",
     "per_class_accepts",
+    "read_persisted_summary",
     "recognize_stages",
     "segment_cycle",
     "split_by_observation_id",

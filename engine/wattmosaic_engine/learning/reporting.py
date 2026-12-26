@@ -40,7 +40,7 @@ remedy, and ``blocked`` now reflects only observed rejections.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 #: ``effective_state`` values.  Deliberately distinct from the HA binary state:
@@ -180,6 +180,125 @@ class LearningAccounting:
         }
 
 
+#: Default reason when no persisted summary can be read.  The status reports
+#: ``available: False`` with this text and never a fabricated zero.
+PERSISTED_UNAVAILABLE_REASON = "persisted learning observations are unavailable"
+
+
+def _persisted_block(persisted: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Normalise a persisted-observations summary without inventing zeros.
+
+    ``persisted`` is the mapping from
+    :meth:`LearningRepository.persisted_summary` (or an explicit unavailable
+    object).  ``None`` means the DB could not be read: every count is ``None``
+    and the caller must say unavailable, never ``0``.
+    """
+    if persisted is None:
+        return {
+            "available": False,
+            "reason": PERSISTED_UNAVAILABLE_REASON,
+            "total": None,
+            "confirmed": None,
+            "trainable_confirmed": None,
+            "rejected": None,
+            "provisional": None,
+            "group_only": None,
+            "rejection_reasons": None,
+            "dominant_rejection_reason": None,
+            "dominant_rejection_count": None,
+            "newest_observation_at": None,
+        }
+    if persisted.get("available") is False:
+        reason = str(persisted.get("reason") or PERSISTED_UNAVAILABLE_REASON)
+        return {
+            "available": False,
+            "reason": reason,
+            "total": None,
+            "confirmed": None,
+            "trainable_confirmed": None,
+            "rejected": None,
+            "provisional": None,
+            "group_only": None,
+            "rejection_reasons": None,
+            "dominant_rejection_reason": None,
+            "dominant_rejection_count": None,
+            "newest_observation_at": None,
+        }
+
+    def _count(key: str) -> int:
+        raw = persisted.get(key, 0)
+        try:
+            return max(0, int(raw or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    raw_reasons = persisted.get("rejection_reasons")
+    reasons = {
+        str(key): int(value)
+        for key, value in (raw_reasons or {}).items()
+        if isinstance(key, str) and int(value) > 0
+    } if isinstance(raw_reasons, Mapping) else {}
+    dominant: str | None = None
+    dominant_count = 0
+    if reasons:
+        dominant, dominant_count = min(
+            reasons.items(), key=lambda item: (-item[1], item[0])
+        )
+    newest = persisted.get("newest_observation_at")
+    total = _count("total")
+    confirmed = _count("confirmed")
+    rejected = _count("rejected")
+    group_only = _count("group_only")
+    trainable = _count("trainable_confirmed")
+    if "trainable_confirmed" not in persisted:
+        trainable = max(0, confirmed - group_only)
+    return {
+        "available": True,
+        "reason": None,
+        "total": total,
+        "confirmed": confirmed,
+        "trainable_confirmed": trainable,
+        "rejected": rejected,
+        "provisional": _count("provisional"),
+        "group_only": group_only,
+        "rejection_reasons": reasons,
+        "dominant_rejection_reason": dominant,
+        "dominant_rejection_count": dominant_count,
+        "newest_observation_at": str(newest) if newest else None,
+    }
+
+
+def read_persisted_summary(database: Any) -> Mapping[str, Any] | None:
+    """Read the persisted observation summary from a database, or ``None``.
+
+    Never raises: a missing database, repository or table means *unavailable*
+    (``None``), which the status reports honestly rather than as zero rows.
+    """
+    if database is None:
+        return None
+    try:
+        repos = getattr(database, "repos", None)
+        if repos is None:
+            return None
+        learning = repos.learning
+        reader = getattr(learning, "persisted_summary", None)
+        if not callable(reader):
+            return None
+        summary = reader()
+    except Exception:  # noqa: BLE001 - unavailable is None, never a crash
+        return None
+    return summary if isinstance(summary, Mapping) else None
+
+
+def _blocked_tally(seen: int, accepted: int) -> bool:
+    if seen and accepted == 0:
+        return True
+    if seen >= ALMOST_ALL_MIN_SAMPLES:
+        rate = accepted / seen
+        return rate <= (1.0 - ALMOST_ALL_REJECTED)
+    return False
+
+
 def build_learning_status(
     *,
     enabled: bool,
@@ -189,15 +308,23 @@ def build_learning_status(
     samples_rejected: int = 0,
     rejection_reasons: dict[str, int] | None = None,
     topology_quality: str | None = None,
+    persisted: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Derive the honest learning status from the counters and the topology.
+
+    ``samples_*`` and ``rejection_reasons`` are the **since-start** in-memory
+    counters (``counters_scope: "since_start"``); they reset on every restart.
+    ``persisted`` is the aggregate of the append-only ``learning_observations``
+    table and is reported under the additive ``persisted`` key.  When it is
+    absent/unreadable the status says so (``available: False`` with a reason,
+    every count ``None``) instead of claiming zero observations.
 
     ``topology_quality`` is what the sample filter stamps on each sample
     (``integration._topology_quality``).  Since OD-51 (2026-11-18) a candidate
     topology no longer blocks learning: it is authoritative, with a reduced
     confidence.  A dynamic topology therefore adds an informational
     ``topology_note`` but never forces ``blocked``.  ``blocked`` reflects only
-    observed rejections.
+    observed rejections (in-memory or persisted).
     """
     seen = max(0, int(samples_seen))
     accepted = min(max(0, int(samples_accepted)), seen)
@@ -216,6 +343,15 @@ def build_learning_status(
 
     quality = str(topology_quality).strip().lower() if topology_quality else None
     rate = (accepted / seen) if seen else None
+    persisted_info = _persisted_block(persisted)
+    p_available = bool(persisted_info["available"])
+    p_total = int(persisted_info["total"] or 0) if p_available else None
+    p_confirmed = int(persisted_info["confirmed"] or 0) if p_available else None
+    p_trainable = (
+        int(persisted_info["trainable_confirmed"] or 0) if p_available else None
+    )
+    p_rejected = int(persisted_info["rejected"] or 0) if p_available else None
+    p_dominant = persisted_info["dominant_rejection_reason"] if p_available else None
 
     state = STATE_LEARNING
     blocked_by: str | None = None
@@ -232,26 +368,66 @@ def build_learning_status(
     elif not active:
         state = STATE_OFF
         summary = "Learning is paused; no samples are collected or trained."
-    elif (
-        (seen and accepted == 0)
-        or (
-            seen >= ALMOST_ALL_MIN_SAMPLES
-            and rate is not None
-            and rate <= (1.0 - ALMOST_ALL_REJECTED)
+    else:
+        from_memory = _blocked_tally(seen, accepted)
+        from_persisted = bool(
+            p_available
+            and p_total
+            and _blocked_tally(int(p_total), int(p_trainable or 0))
         )
-    ):
-        state = STATE_BLOCKED
-        blocked_by = "observed_rejections"
+        if from_memory or from_persisted:
+            state = STATE_BLOCKED
+            blocked_by = "observed_rejections"
 
     if state == STATE_BLOCKED:
-        share = "100%" if accepted == 0 else f"{(1 - (rate or 0.0)) * 100:.0f}%"
-        top = f", mostly {dominant}" if dominant else ""
-        summary = (
-            f"Learning is running but {share} of samples are rejected "
-            f"({rejected} of {seen}){top}; no model can be trained from them."
-        )
+        if p_available and p_total:
+            # A persisted tally is durable across restarts; report it as the
+            # primary evidence and keep the since-start tally honest as well.
+            top = f", mostly {p_dominant}" if p_dominant else ""
+            if p_confirmed:
+                summary = (
+                    f"Learning is running but {p_rejected} of {p_total} persisted "
+                    f"observations were rejected ({p_confirmed} confirmed){top}; "
+                    f"{p_trainable} trainable confirmed observation"
+                    f"{'' if p_trainable == 1 else 's'}."
+                )
+            else:
+                summary = (
+                    f"Learning is running but {p_rejected} of {p_total} persisted "
+                    f"observations were rejected{top}; no model can be trained from them."
+                )
+        else:
+            share = "100%" if accepted == 0 else f"{(1 - (rate or 0.0)) * 100:.0f}%"
+            top = f", mostly {dominant}" if dominant else ""
+            summary = (
+                f"Learning is running but {share} of samples are rejected "
+                f"({rejected} of {seen}){top}; no model can be trained from them."
+            )
     elif state == STATE_LEARNING:
-        if seen == 0:
+        if p_available and p_total:
+            top = f", mostly {p_dominant}" if p_dominant and p_rejected else ""
+            if p_confirmed:
+                summary = (
+                    f"Learning is running; {p_total} persisted observations: "
+                    f"{p_confirmed} confirmed, {p_rejected} rejected{top}."
+                )
+            else:
+                summary = (
+                    f"Learning is running; {p_total} persisted observations: "
+                    f"{p_rejected} rejected{top}."
+                )
+        elif p_available is False:
+            reason = str(persisted_info["reason"] or PERSISTED_UNAVAILABLE_REASON)
+            if seen == 0:
+                summary = (
+                    f"Learning is running; {reason}; since-start sample counters are zero."
+                )
+            else:
+                summary = (
+                    f"Learning is running and accepting samples "
+                    f"({accepted} of {seen} accepted, {(rate or 0.0) * 100:.0f}%)."
+                )
+        elif seen == 0:
             summary = "Learning is running; no sample has been offered yet."
         else:
             summary = (
@@ -263,6 +439,7 @@ def build_learning_status(
         "enabled": bool(enabled),
         "active": bool(active),
         "effective_state": state,
+        # Since-start in-memory counters (historical keys kept for consumers).
         "samples_seen": seen,
         "samples_accepted": accepted,
         "samples_rejected": rejected,
@@ -270,6 +447,10 @@ def build_learning_status(
         "rejection_reasons": reasons,
         "dominant_rejection_reason": dominant,
         "dominant_rejection_count": dominant_count,
+        "counters_scope": "since_start",
+        # Durable, append-only evidence from ``learning_observations``.
+        "persisted": persisted_info,
+        "newest_observation_at": persisted_info["newest_observation_at"],
         "blocked_by": blocked_by,
         "topology_quality": quality,
         "summary": summary,
