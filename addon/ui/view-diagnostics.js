@@ -11,6 +11,71 @@ import { haConnected, persistedObservationSummary, renderStatusBanner, statusBan
 
 /* --- Diagnostics ------------------------------------------------------ */
 
+function _readinessSubjects(readiness) {
+  return (readiness && Array.isArray(readiness.subjects)) ? readiness.subjects : [];
+}
+
+function _readinessEntry(subject, required) {
+  const e = (subject && typeof subject === 'object') ? subject : {};
+  const subjectId = String(e.subject_id || 'subject');
+  const independent = Number(e.independent_events || 0);
+  const need = Number(e.required_events || required);
+  const reason = e.reason ? String(e.reason) : null;
+  let suffix = '';
+  if (e.blocked_by_validation === true) {
+    suffix = ` (failed validation: ${reason || 'blocked_by_validation'})`;
+  } else if (e.has_active_model === true) {
+    suffix = ' (active model)';
+  }
+  return `${subjectId} ${independent}/${need}${suffix}`;
+}
+
+// One honest sentence for confirmed evidence with no promoted model yet.
+// Mirrors the engine's ``_no_model_sentence``: a subject that reached the
+// DEC-32 independent-event bar but failed validation is reported with its
+// real validation reason and is never described as "awaiting" the gate.
+function promotionReadinessSentence(learning) {
+  const readiness = (learning && learning.promotion_readiness
+    && typeof learning.promotion_readiness === 'object')
+    ? learning.promotion_readiness : null;
+  if (!readiness || readiness.available !== true) return null;
+  const subjects = _readinessSubjects(readiness);
+  if (!subjects.length) return null;
+  const required = Number(readiness.required_events || 5);
+  const blockedSubjects = subjects.filter((s) => s && typeof s === 'object'
+    && s.blocked_by_validation === true && !s.has_active_model);
+  const awaitingSubjects = subjects.filter((s) => s && typeof s === 'object'
+    && !s.has_active_model && !s.blocked_by_validation && s.ready !== true);
+  const readySubjects = subjects.filter((s) => s && typeof s === 'object'
+    && !s.has_active_model && s.ready === true && !s.blocked_by_validation);
+  const countOr = (value, fallback) => (
+    typeof value === 'number' && Number.isFinite(value) ? value : fallback);
+  const awaiting = countOr(readiness.awaiting_count, awaitingSubjects.length);
+  const blocked = countOr(readiness.blocked_count, blockedSubjects.length);
+  const ready = countOr(readiness.ready_count, readySubjects.length);
+  if (awaiting <= 0 && blocked <= 0 && ready <= 0) return null;
+  const parts = [];
+  if (awaiting > 0) {
+    const listed = awaitingSubjects.length ? awaitingSubjects : subjects;
+    const top = listed.slice(0, 3).map((s) => _readinessEntry(s, required)).join(', ');
+    parts.push(`${awaiting} subject${awaiting === 1 ? ' is' : 's are'} awaiting the promotion gate `
+      + `(${required} independent confirmed events per subject; highest readiness: ${top})`);
+  }
+  if (blocked > 0) {
+    const listed = blockedSubjects.slice(0, 3)
+      .map((s) => _readinessEntry(s, required)).join(', ');
+    parts.push(`${blocked} subject${blocked === 1 ? '' : 's'} reached ${required} independent `
+      + `confirmed events but failed validation${listed ? ` (${listed})` : ''}`);
+  }
+  if (ready > 0) {
+    parts.push(`${ready} subject${ready === 1 ? '' : 's'} reached ${required} independent `
+      + 'confirmed events and pending promotion');
+  }
+  const total = Number(learning && learning.persisted && learning.persisted.total || 0);
+  return `No model version yet: ${parts.join('; ')}.`
+    + (total > 0 ? ` Learning has ${total} persisted observation${total === 1 ? '' : 's'}.` : '');
+}
+
 // Raw CT capture (ADR-0042) is described by the shared ``rawCaptureText`` in
 // core.js: the Debug trace view shows the same setting, and one helper keeps
 // the two surfaces from describing it differently.
@@ -79,22 +144,7 @@ async function renderDiagnostics(root, signal) {
     ? liveLearning.persisted : null;
   const persistedSummary = persistedObservationSummary(learningPersisted);
   const persistedUnavailable = Boolean(learningPersisted && learningPersisted.available === false);
-  const readiness = (liveLearning && liveLearning.promotion_readiness && typeof liveLearning.promotion_readiness === 'object')
-    ? liveLearning.promotion_readiness : null;
-  const readinessSentence = (() => {
-    if (!readiness || readiness.available !== true) return null;
-    const awaiting = Number(readiness.awaiting_count || 0);
-    const required = Number(readiness.required_events || 5);
-    if (awaiting <= 0 || !Array.isArray(readiness.subjects) || !readiness.subjects.length) return null;
-    const top = readiness.subjects.slice(0, 3).map((s) => {
-      const e = (s && typeof s === 'object') ? s : {};
-      return `${String(e.subject_id || 'subject')} ${Number(e.independent_events || 0)}/${Number(e.required_events || required)}`;
-    }).join(', ');
-    const total = Number(liveLearning && liveLearning.persisted && liveLearning.persisted.total || 0);
-    return `No model version yet: ${awaiting} subject${awaiting === 1 ? ' is' : 's are'} awaiting the promotion gate `
-      + `(${required} independent confirmed events per subject; highest readiness: ${top}).`
-      + (total > 0 ? ` Learning has ${total} persisted observation${total === 1 ? '' : 's'}.` : '');
-  })();
+  const readinessSentence = promotionReadinessSentence(liveLearning);
   const truthfulSummary = persistedSummary || (learningSummary
     && !/no sample has been offered yet|no sample has been offered/i.test(learningSummary)
     ? learningSummary : null)
@@ -376,7 +426,7 @@ function modelsTable(models) {
               || 'No model has been learned yet. Learning needs repeated, validated cycles.'),
             ...(readiness && readiness.available === true && Array.isArray(readiness.subjects) && readiness.subjects.length
               ? [el('p', { class: 'stat-hint' }, `Promotion readiness (${readiness.required_events ?? 5} independent confirmed events required per subject): `
-                  + readiness.subjects.map((s) => `${s.subject_id} ${s.independent_events}/${s.required_events ?? readiness.required_events}`).join(', ') + '.')]
+                  + readiness.subjects.map((s) => _readinessEntry(s, Number(readiness.required_events || 5))).join(', ') + '.')]
               : []),
           ]),
     ],
@@ -487,6 +537,7 @@ export {
   openResetDatabaseDialog,
   closeResetDatabaseDialog,
   confirmResetDatabase,
+  promotionReadinessSentence,
   modelsTable,
   channelHealthCard,
   errorsCard,

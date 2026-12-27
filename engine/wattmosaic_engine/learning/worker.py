@@ -443,7 +443,13 @@ class LearningWorker:
             active=self._active_pairs(),
         )
         self.last_cycle_at = self.clock()
-        self.last_report = report
+        # ``last_report`` is the most recent job-level attempt, not merely the
+        # most recent cycle: an empty idle cycle must not erase the reason a
+        # blocked/rejected promotion gave (`per_class_criterion_failed:...`).
+        # Before any job has run it stays None so "no job yet" is distinct from
+        # an empty trained list.
+        if trained:
+            self.last_report = report
         self._running = False
         return report
 
@@ -634,7 +640,8 @@ class LearningWorker:
     # -- diagnostics --------------------------------------------------------- #
     def status(self) -> dict[str, Any]:
         """A small, honest status dict (no measurements guessed as 0)."""
-        active_ids = [version_id for _, version_id in self._active_pairs()]
+        active_pairs = self._active_pairs()
+        active_ids = [version_id for _, version_id in active_pairs]
         return {
             "dirty_subjects": [f"{kind}:{sid}" for kind, sid in self.dirty_subjects],
             "jobs_run": self.jobs_run,
@@ -656,9 +663,11 @@ class LearningWorker:
                     }
                     for stats in self.last_report.trained
                 ],
+                # The retained trained entries are the last attempt's; the
+                # active list is always current so it cannot go stale.
                 "active": [
                     {"subject_id": subject_id, "version_id": version_id}
-                    for subject_id, version_id in self.last_report.active
+                    for subject_id, version_id in active_pairs
                 ],
             },
             "model_set_id": make_model_set_id(active_ids) if active_ids else None,
