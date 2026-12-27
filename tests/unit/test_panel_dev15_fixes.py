@@ -152,7 +152,10 @@ def test_overview_counts_use_one_topology_universe(dev15: dict) -> None:
     assert out["banner"]["detail"] == "1 of 38 devices estimated so far; learning has not accepted a sample yet.", out["banner"]
     first = out["first"] or ""
     assert "Still learning" in first, first
-    assert "1 of 38 devices measured yet" in first, first
+    # dev.30: the banner owns the estimate count; the notice adds only
+    # accounted-for %, quality and the what-to-do line.
+    assert "measured yet" not in first, first
+    assert "Accounted for says 0%" in first, first
     assert "0 of 2 loads" not in out["banner"]["detail"], out["banner"]
 
 
@@ -252,7 +255,9 @@ def test_reconciliation_explains_components_need_not_sum_to_main(dev15: dict) ->
     )
     out = run_esm(program, shim=DOM_SHIM)
     text = out["text"]
-    assert "Main (L1 + L2)" in text and "4,095 W" in text, text
+    # dev.30 F3: the figure covers every root CT (both panels), not L1 + L2.
+    assert "Measured mains (all root CTs)" in text and "4,095 W" in text, text
+    assert "Main (L1 + L2)" not in text, text
     assert "Unknown loads" in text and "102 W" in text, text
     assert "Measured residual" in text and "4,016 W" in text, text
     assert "Published parts total 4,118 W against Main 4,095 W (23.5 W more)" in text, text

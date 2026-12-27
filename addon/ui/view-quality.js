@@ -190,25 +190,64 @@ function _channelLookup(maps) {
 }
 
 // P1-8: a plain next step beside each issue type, saying who or what can
-// resolve it.  Unknown codes fall back to the generic Help hint.
+// resolve it.  Only point at a control that exists: the reader list lives in
+// Topology, phase has no editor yet, and unknown codes fall back to Help.
 function _issueNextStep(code) {
   const c = String(code || '').toLowerCase();
+  if (c === 'age_high') {
+    return {
+      text: "What to do: Check this reader's integration or cable — it has not reported recently. Open Topology to see the reader and its last reading.",
+      href: '#/topology',
+      linkText: 'Open Topology',
+    };
+  }
   if (c === 'phase_unknown') {
-    return 'What to do: ask your electrician which electrical leg (phase) this circuit is on, then update Topology.';
+    return {
+      text: 'What to do: Phase (electrical leg) is not known for this circuit; the engine still reads its power. There is no phase control in this panel yet.',
+    };
   }
   if (c === 'missing_sample') {
-    return 'What to do: check readers in Topology — no sample arrived from this reader in the window.';
+    return {
+      text: 'What to do: check readers in Topology — no sample arrived from this reader in the window.',
+      href: '#/topology',
+      linkText: 'Open Topology',
+    };
   }
   if (c === 'sensor_unavailable') {
-    return 'What to do: check the sensor is powered and connected, then open Topology to confirm the reader.';
+    return {
+      text: 'What to do: check the sensor is powered and connected, then open Topology to confirm the reader.',
+      href: '#/topology',
+      linkText: 'Open Topology',
+    };
   }
   if (c === 'stale_sample') {
-    return 'What to do: check the reader is online in Topology so it sends a fresh reading.';
+    return {
+      text: 'What to do: check the reader is online in Topology so it sends a fresh reading.',
+      href: '#/topology',
+      linkText: 'Open Topology',
+    };
   }
   if (c === 'no_channels_available') {
-    return 'What to do: check the reader is online in Topology; none of the requested channels reported a value.';
+    return {
+      text: 'What to do: check the reader is online in Topology; none of the requested channels reported a value.',
+      href: '#/topology',
+      linkText: 'Open Topology',
+    };
   }
-  return 'What to do: open Help for the plain-language guide to this value.';
+  return { text: 'What to do: open Help for the plain-language guide to this value.' };
+}
+
+// Render a next step: a plain sentence plus, when the remedy points at a page
+// that can act, a link to it.  Kept inside .next-step so the row stays one
+// readable line for screen readers and tests.
+function _nextStepNode(code) {
+  const step = _issueNextStep(code);
+  if (!step.href) return el('span', { class: 'next-step issue-next' }, step.text);
+  return el('span', { class: 'next-step issue-next' }, [
+    step.text,
+    ' ',
+    el('a', { class: 'help-link', href: step.href }, step.linkText || 'Open'),
+  ]);
 }
 
 // One grouped issue row: humanised label, the affected channels (humanised,
@@ -246,7 +285,7 @@ function _issueRow(group, showCodes, nameOf) {
     el('span', { class: 'sev', 'aria-hidden': 'true' }),
     el('div', { class: 'txt' }, [
       el('span', { class: 'issue-label' }, labelText),
-      el('span', { class: 'next-step issue-next' }, _issueNextStep(group.code)),
+      _nextStepNode(group.code),
       channelList,
       showCodes
         ? el('code', { class: 'issue-code' }, group.raw)
@@ -294,8 +333,9 @@ function qualityIssuesCard(issues, showCodes, maps = null) {
 // channels that published a numeric value in the window; readers with no
 // sample at all still contribute to the audited total and are named in the
 // footnote.
-function qualityScoreCard(report) {
+function qualityScoreCard(report, options = null) {
   const data = report || {};
+  const haDown = Boolean(options && options.haDown);
   const score = Number(data.overall_score);
   const tone = score >= 0.85 ? 'ok' : score >= 0.6 ? 'warn' : 'bad';
   const channels = Object.values(data.channels || {});
@@ -305,6 +345,11 @@ function qualityScoreCard(report) {
       || (ch.value_kwh !== null && ch.value_kwh !== undefined))).length;
   const missing = Math.max(0, channels.length - measured);
   const line = `${channels.length} channels audited (${measured} measured this cycle) · score ${percent(score, 0)} · ${ago(data.timestamp)}`;
+  // With Home Assistant disconnected the audit is the last reading, not live
+  // data: say so beside the score so it never reads as the current state.
+  const staleLine = haDown
+    ? 'This score is based on the last reading before Home Assistant disconnected.'
+    : null;
   // The score is the mean of the channels that published a value.  A channel
   // with no sample is an open issue but is not part of that mean, so a high
   // score beside open issues is not a contradiction.  Say that in one line
@@ -324,6 +369,7 @@ function qualityScoreCard(report) {
         el('div', {}, [
           el('h2', {}, 'Overall channel health'),
           el('p', { class: 'stat-hint' }, line),
+          staleLine ? el('p', { class: 'stat-hint quality-ha-down' }, staleLine) : null,
           el('div', { style: 'display:flex;gap:8px;margin-top:10px;flex-wrap:wrap' }, [
             statusBadge(score >= 0.85 ? 'good' : score >= 0.6 ? 'degraded' : 'bad'),
             issues.length ? badge(`${issues.length} open issues`, 'warn') : badge('No issues', 'ok'),
@@ -383,7 +429,15 @@ async function renderQuality(root, signal) {
   const channels = Object.entries(report.channels || {});
   const issues = report.issues || [];
 
-  root.append(qualityScoreCard(report));
+  // Home Assistant down: health.ha_connected:false or a degraded status with
+  // a disconnected HA state.  No extra request is made for this.
+  const haDown = Boolean(health && (
+    health.ha_connected === false
+    || (String(health.status || '').toLowerCase() === 'degraded'
+      && String(health.details && health.details.ha_state || '').toLowerCase() === 'disconnected')
+    || (health.details && health.details.ha_connected === false)
+  ));
+  root.append(qualityScoreCard(report, { haDown }));
 
   root.append(
     el('div', { class: 'grid cols-2' }, [

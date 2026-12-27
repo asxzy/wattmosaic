@@ -133,7 +133,7 @@ def test_overview_matrix_summary_matches_reconciliation_and_explains_zero_accoun
     text = out["text"]
     banner = text.split("Main power")[0]
     assert "Still learning" in banner, banner[-600:]
-    assert "1 of 34 devices measured" in banner, banner[-600:]
+    assert "1 of 34 devices estimated so far" in banner, banner[-600:]
     assert "14 more" not in banner
     # Accounted / quality explanation is right beside the stats.
     assert "reader freshness" in banner.lower() or "reading quality" in banner.lower() or "freshness" in qhint
@@ -268,10 +268,11 @@ def test_device_detail_makes_no_404_requests_for_plug_or_soffit_east(live13: dic
     """P1-5: device detail derives from /devices and never probes missing routes.
 
     On the live dev.13 engine /devices/{id} answers 404 for the Soffit East
-    topology load and /models/{id} answers 404 for every load (80 of 80 in
-    the capture).  The detail must read the estimate from /devices, the model
-    hub only when the estimate publishes a model_version_id, and the real
-    detail routes (/devices/{id}/records, /matrix/rows/{id}, /endpoints).
+    topology load.  The detail reads the estimate from /devices, asks
+    /models/{id} for every detail (dev.30: the learned model may exist for a
+    load absent from /devices), and reads the real detail routes
+    (/devices/{id}/records, /matrix/rows/{id}, /endpoints).  /devices/{id}
+    without /records must never be requested.
     """
     _require_node()
     api = {
@@ -319,10 +320,10 @@ def test_device_detail_makes_no_404_requests_for_plug_or_soffit_east(live13: dic
         assert any(p == "/devices" for p in paths), (name, paths)
         bad = [
             p for p in paths
-            if (p.startswith("/devices/") and not p.endswith("/records"))
-            or p.startswith("/models/")
+            if p.startswith("/devices/") and not p.endswith("/records")
         ]
         assert bad == [], (name, paths)
+        assert f"/models/{device_ids[0 if name == 'plug' else (1 if name == 'east' else 2)]}" in paths, (name, paths)
     # Soffit East still renders its honest no-estimate explanation.
     assert "No estimate yet for this device" in out["east"]["text"]
     assert "Soffit East" in out["east"]["text"]
@@ -749,7 +750,7 @@ def test_overview13_residual_rows_and_decomposition_use_disambiguated_human_name
     assert plug is not None, rows[:4]
     # Same names as Devices cards / Topology / Quality: the owner's "Plug"
     # with the reader short id, never the matrix leaf hex ("Plug 2b1a81…").
-    assert plug["primary"].startswith("Plug (plug_2b1a"), plug
+    assert plug["primary"].startswith("Plug (2b1a"), plug
     assert "Plug 2b1a8126" not in plug["primary"], plug
     # Raw id stays a quiet secondary span.
     assert plug["raw"] == "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf"
@@ -764,7 +765,7 @@ def test_overview13_residual_rows_and_decomposition_use_disambiguated_human_name
     assert len(dro) == 25, len(dro)
     plug_cell = next((c for c in dro if c["raw"] == "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf"), None)
     assert plug_cell is not None, dro[:3]
-    assert plug_cell["primary"].startswith("Plug (plug_2b1a"), plug_cell
+    assert plug_cell["primary"].startswith("Plug (2b1a"), plug_cell
     assert "Plug 2b1a8126" not in plug_cell["primary"], plug_cell
     for cell in dro:
         assert not cell["primary"].startswith(("plug_", "refoss_", "Plug 2b1a", "Plug 8cca", "Plug f644")), cell
@@ -798,10 +799,10 @@ def test_overview13_observed_by_and_history_cards_disambiguate_plug_readers(live
         + "console.log(JSON.stringify({ obsText: obs.textContent, chipText: chip ? chip.textContent : '', chipRaw: chipRaw ? chipRaw.textContent : null, histText: hist.textContent }));\n"
     )
     out = run_esm(program, shim=EVENT_DOM_SHIM)
-    assert "Plug (plug_2b1a…" in out["chipText"], out["chipText"]
+    assert "Plug (2b1a…" in out["chipText"], out["chipText"]
     assert "Plug 2b1a8126" not in out["obsText"], out["obsText"]
     assert out["chipRaw"] == "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf", out
-    assert "Plug (plug_2b1a…" in out["histText"], out["histText"][:400]
+    assert "Plug (2b1a…" in out["histText"], out["histText"][:400]
     assert "Plug 2b1a8126" not in out["histText"], out["histText"][:400]
 
 

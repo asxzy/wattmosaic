@@ -106,7 +106,7 @@ def test_label_maps_resolve_live_devices_and_readers(live: dict[str, dict]) -> N
     assert result["cybertruck_reader"] == "CyberTruck Beast"
     assert result["plug_reader"] == "Plug"
     assert result["plug_reader_dup"].startswith("Plug (")
-    assert "plug_2b1a" in result["plug_reader_dup"]
+    assert "2b1a" in result["plug_reader_dup"] and "plug_" not in result["plug_reader_dup"]
     assert result["plug_device_dup"].startswith("Plug (")
     assert "2b1a" in result["plug_device_dup"]
     assert result["soffit_dup"].startswith("Soffit South (")
@@ -115,7 +115,7 @@ def test_label_maps_resolve_live_devices_and_readers(live: dict[str, dict]) -> N
     assert result["missing"] == "not_in_any_map"
     assert result["empty"] == ""
     assert result["no_maps"] == "light.kitchen"
-    assert result["short"] == ["plug_2b1a\u2026", "2b1a\u2026", ""]
+    assert result["short"] == ["2b1a\u2026", "2b1a\u2026", ""]
 
 
 def test_label_helpers_tolerate_partial_and_null_payloads() -> None:
@@ -183,7 +183,7 @@ def test_matrix_cells_readout_labels_and_raw_toggle(live: dict[str, dict]) -> No
     # row's first cell carries the human label (never a bare raw id).
     assert "CyberTruck Beast" in text, text
     assert result["first"][0] == "Plug (2b1a\u2026)", result["first"]
-    assert result["first"][1] == "Plug (plug_2b1a\u2026)", result["first"]
+    assert result["first"][1] == "Plug (2b1a\u2026)", result["first"]
     assert result["second"][0] == "CyberTruck Beast", result["second"]
     # The Raw IDs switch still yields ids.
     assert result["raw_first"][0] == PLUG_DEVICE_ID
@@ -345,7 +345,7 @@ def test_debug_trace_labels_devices_and_readers_when_maps_exist(live: dict[str, 
     # The trace names the load and reader in words, not only raw ids.
     assert "Plug" in text
     assert f"device:{PLUG_DEVICE_ID}" not in text
-    assert "Plug (plug_2b1a\u2026)" in text
+    assert "Plug (2b1a\u2026)" in text
     # Both label and raw id remain available for an operator grepping the logs.
     assert "2b1a" in text
 
@@ -375,7 +375,7 @@ def test_discover_rows_use_human_labels(live: dict[str, dict]) -> None:
     result = run_esm(program, shim=EVENT_DOM_SHIM)
     assert "CyberTruck Beast" in result["placed"]
     assert "plug_95991fc7989093c54989dd47fa48f549" not in result["placed"]
-    assert "Plug (plug_2b1a\u2026)" in result["grouped"]
+    assert "Plug (2b1a\u2026)" in result["grouped"]
     assert "Refoss main panel L1 → Refoss sub panel L1" in result["confirmed"]
     assert "CyberTruck Beast" in result["card"]
 

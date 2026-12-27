@@ -387,7 +387,10 @@ def test_devices_list_uses_v3_estimates_and_matrix_rows(live: dict[str, dict]) -
     cards = result["summary_cards"]
     assert cards[0].startswith("Devices") and "28" in cards[0], cards
     assert cards[1].startswith("Direct measured") and "1" in cards[1], cards
-    assert cards[4].startswith("Unknown") and "27" in cards[4], cards
+    # dev.30: "Unknown 27" beside Diagnostics' learned model read as if no
+    # model existed; the count now says a learned model can precede a number.
+    assert cards[4].startswith("Not yet estimated") and "27" in cards[4], cards
+    assert "model can exist before a device has a number" in cards[4], cards
 
     expected_href = f"#/device/{LIVE_DEVICE_ID}"
     assert result["card_href"] == expected_href
@@ -403,12 +406,16 @@ def test_devices_list_uses_v3_estimates_and_matrix_rows(live: dict[str, dict]) -
     paths = [path for _, path in result["requests"]]
     assert "/devices" in paths and "/matrix" in paths
 
-    # Top consumers on Overview lists the measured device with its human name
-    # and links to its subject id.
-    assert "Plug" in result["top_text"]
+    # dev.30 F3: the only measured device is a 0.0 W plug while readers carry
+    # a non-zero residual, so Top consumers lists the reader residual rows
+    # (plain name + hidden raw id) instead of a lone 0.00 W plug.
+    assert "Not yet attributed — reader residual" in result["top_text"]
     assert "All devices (28)" in result["top_text"]
     assert "No device values yet" not in result["top_text"]
-    assert expected_href in result["top_hrefs"]
+    assert "Refoss main panel L1" in result["top_text"]
+    assert "refoss_main_panel_l1" in result["top_text"]
+    assert "#/matrix/readers/refoss_main_panel_l1" in result["top_hrefs"]
+    assert "0.00 W" not in result["top_text"]
 
 
 def test_render_device_v3_estimate_and_missing_estimate(live: dict[str, dict]) -> None:
@@ -476,10 +483,10 @@ def test_render_device_v3_estimate_and_missing_estimate(live: dict[str, dict]) -
     est_paths = [path for _, path in est["requests"]]
     assert f"/devices/{LIVE_DEVICE_ID}/records" in est_paths
     assert f"/matrix/rows/{LIVE_DEVICE_ID}" in est_paths
-    # P1-5: the estimate is read from the /devices list, not /devices/{id};
-    # a model-less estimate never asks /models/{id} (it 404s on the engine).
+    # The estimate is read from the /devices list, not /devices/{id}; the
+    # learned model is asked on /models/{id} and a 404 is an honest absence.
     assert f"/devices/{LIVE_DEVICE_ID}" not in est_paths
-    assert f"/models/{LIVE_DEVICE_ID}" not in est_paths
+    assert f"/models/{LIVE_DEVICE_ID}" in est_paths
     assert "/devices" in est_paths
 
     missing = result["missing"]
@@ -490,7 +497,7 @@ def test_render_device_v3_estimate_and_missing_estimate(live: dict[str, dict]) -
     missing_paths = [path for _, path in missing["requests"]]
     assert f"/matrix/rows/{NO_ESTIMATE_DEVICE_ID}" in missing_paths
     assert f"/devices/{NO_ESTIMATE_DEVICE_ID}" not in missing_paths
-    assert f"/models/{NO_ESTIMATE_DEVICE_ID}" not in missing_paths
+    assert f"/models/{NO_ESTIMATE_DEVICE_ID}" in missing_paths
 
 
 # --------------------------------------------------------------------------- #

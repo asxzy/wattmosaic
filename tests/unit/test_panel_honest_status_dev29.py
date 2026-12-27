@@ -195,7 +195,9 @@ def test_overview_first_run_keeps_device_coverage_copy_without_blocked_claim() -
     text = out["text"] or ""
     assert out["present"] is True
     assert "Still learning" in text
-    assert "21 confirmed" in text
-    assert "486 rejected" in text
+    # dev.30: the persisted observation sentence lives on the banner once; the
+    # first-run notice only adds what the banner lacks.
+    assert "Learning has" not in text, text
+    assert "Accounted for says" in text, text
     assert "blocked" not in text.lower(), text
     assert "no model can be trained" not in text.lower(), text

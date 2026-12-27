@@ -238,7 +238,8 @@ def test_overview_has_one_merged_still_learning_banner_and_no_duplicate_notice(
     assert banner["merged"] == "true", banner
     assert "Still learning." in banner["text"], banner["text"]
     assert "1 of 38 devices estimated so far; learning has not accepted a sample yet." in banner["text"], banner["text"]
-    assert "1 of 38 devices measured yet." in banner["text"], banner["text"]
+    # dev.30: the merged banner no longer repeats the count as "measured yet".
+    assert "measured yet" not in banner["text"], banner["text"]
     # First-run detail keeps both plain explanations, not a second callout.
     assert "Accounted for says 0%" in banner["text"], banner["text"]
     assert "Snapshot quality" in banner["text"], banner["text"]

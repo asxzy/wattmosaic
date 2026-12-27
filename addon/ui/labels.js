@@ -11,7 +11,24 @@
    other.  It imports no view module, so it cannot create an import cycle.
    ========================================================================== */
 
+import { watts } from './core.js';
+
 const _absent = (value) => value === null || value === undefined;
+
+// A readable bounds sentence shared by the Devices card and the device detail
+// so the two surfaces can never disagree.  A published scalar prints as watts;
+// a missing upper/lower bound is named as unknown rather than joining a
+// dangling dash to a unit ("0.00 W – —"); two absent bounds read as one em
+// dash, never "0 W".
+function boundsText(bounds) {
+  const b = bounds && typeof bounds === 'object' ? bounds : {};
+  const low = _absent(b.lower_w) ? null : b.lower_w;
+  const high = _absent(b.upper_w) ? null : b.upper_w;
+  if (low === null && high === null) return '—';
+  if (low !== null && high === null) return `${watts(low)} – upper bound unknown`;
+  if (low === null && high !== null) return `lower bound unknown – ${watts(high)}`;
+  return `${watts(low)} – ${watts(high)}`;
+}
 
 function _treeNodes(nodes, out = []) {
   if (!Array.isArray(nodes)) return out;
@@ -534,14 +551,19 @@ function labelCounts(maps) {
   return { devices: _countValues(m.devices), readers: _countValues(m.readers) };
 }
 
-// "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf" -> "plug_2b1a…"
+// "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf" -> "2b1a…" (strip the plug_
+// prefix: the human short code is the same as the prompt's device code, never
+// "Plug (plug_2b1a…)").
 // "pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf" -> "2b1a…"
 // "dev_auto_soffit_south" -> "south…" (whole readable tail segment, not a
 // truncated prefix), "dev_auto_unknown_model_40a6a7" -> "40a6a7…".
 function shortId(id) {
   const raw = String(id || '');
   if (!raw) return '';
-  if (raw.startsWith('plug_')) return `${raw.slice(0, raw.indexOf('_') + 5)}…`;
+  if (raw.startsWith('plug_')) {
+    const body = raw.slice('plug_'.length);
+    return `${body.slice(0, 4)}…`;
+  }
   if (raw.startsWith('dev_auto_')) {
     const parts = raw.slice('dev_auto_'.length).split('_').filter(Boolean);
     const tail = parts[parts.length - 1] || raw;
@@ -558,4 +580,66 @@ function buildLabelMaps(matrix, endpoints) {
   return { devices, readers, counts: labelCounts({ devices, readers }) };
 }
 
-export { labelCounts, shortId, buildLabelMaps, plugBaseName };
+// Plain words for a Matrix column annotation.  The engine publishes enum-like
+// ids (SAME_CONDUCTOR, PAIRED_LEG, ...) that belong in data-kind and the Raw
+// IDs tooltip, never as the chip's visible text.  A descriptive label supplied
+// by the engine passes through unchanged; an empty kind reads "Shared reading".
+function annotationLabel(kind, label = '') {
+  const rawKind = String(kind || '').trim();
+  const given = String(label || '').trim();
+  if (given && given.toLowerCase() !== rawKind.toLowerCase() && !/^[A-Z0-9_]+$/.test(given)) {
+    return given;
+  }
+  const words = rawKind.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!words) return 'Shared reading';
+  const known = {
+    'same conductor': 'Same wire',
+    'paired leg': 'Paired leg',
+  };
+  const key = words.toLowerCase();
+  if (known[key]) return known[key];
+  return words.replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+// Distinct Home Assistant names that differ only by letter case ("cybertruck"
+// vs "Cybertruck", "Plug" vs "plug").  The panel never renames the owner's
+// entities; it surfaces a note instead.  Returns {devices: [], readers: []}
+// with {key, labels} per colliding case-folded name.
+function caseOnlyDuplicates(maps) {
+  const m = maps || {};
+  const scan = (map) => {
+    const exact = new Set();
+    const byFold = new Map();
+    const values = map instanceof Map ? map.values() : Object.values(map || {});
+    for (const value of values) {
+      if (!value) continue;
+      const label = String(value);
+      exact.add(label);
+      const fold = label.toLowerCase();
+      if (!byFold.has(fold)) byFold.set(fold, new Set());
+      byFold.get(fold).add(label);
+    }
+    const out = [];
+    for (const [key, labels] of byFold) {
+      if (labels.size > 1 && [...labels].every((l) => exact.has(l))) {
+        out.push({ key, labels: [...labels].sort() });
+      }
+    }
+    return out.sort((a, b) => a.key.localeCompare(b.key));
+  };
+  return { devices: scan(m.devices), readers: scan(m.readers) };
+}
+
+// The note shown when two Home Assistant entries differ only by letter case.
+const CASE_ONLY_NOTE = 'Two Home Assistant entries differ only by letter case';
+
+export {
+  labelCounts,
+  shortId,
+  buildLabelMaps,
+  plugBaseName,
+  boundsText,
+  annotationLabel,
+  caseOnlyDuplicates,
+  CASE_ONLY_NOTE,
+};

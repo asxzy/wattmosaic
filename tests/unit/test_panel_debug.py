@@ -714,7 +714,10 @@ def test_debug_selected_badge_is_spaced_and_group_id_can_be_copied() -> None:
     assert "grp-row-00 Selected" in result["groupCell"], result["groupCell"]
     assert "grp-row-00Selected" not in result["groupCell"]
     ops = result["selectedOperators"][0]
-    assert ops == ["grp-row-00", " ", "Selected"], ops
+    # The raw group id stays in the DOM (hidden until Raw IDs is on), behind
+    # the plain "Group 1" label; the Selected badge remains a separate node.
+    assert ops[1:] == [" ", "Selected"], ops
+    assert "Group 1" in ops[0], ops
     # Copy group id writes the traced group id through the clipboard API.
     assert result["hasCopy"] is True
     assert result["copied"] == ["grp-row-00"], result["copied"]

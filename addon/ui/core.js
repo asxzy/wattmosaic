@@ -771,6 +771,9 @@ function parseHash() {
   const queryPart = q >= 0 ? raw.slice(q + 1) : '';
   const [section, arg, arg2, arg3] = pathPart.split('/');
   if (section === 'device' && arg) return { view: 'device', deviceId: decodeURIComponent(arg) };
+  // ``#/discover`` has no view of its own: Discover lives on Topology, so the
+  // link lands there instead of falling through to the Overview heading.
+  if (section === 'discover') return { view: 'topology', deviceId: null };
   const known = ['overview', 'devices', 'topology', 'quality', 'diagnostics', 'matrix', 'debug', 'help'];
   if (!known.includes(section)) return { view: 'overview', deviceId: null };
   const route = { view: section, deviceId: null };
@@ -882,13 +885,14 @@ async function fetchOverviewLive(signal) {
 }
 
 // Device detail looks up a legacy/v3 estimate from the /devices collection
-// the snapshot publishes, instead of probing /devices/{id} and /models/{id}.
-// Those two routes answer 404 for a topology load with no estimate or no
-// learned model (the live engine 404s /models/{id} for every model-less load),
-// which is an honest absence, not a failed load: no request is made for the
-// absent device, and /models/{id} is only read when the estimate carries a
-// model_version_id.  A genuine failure on the list still propagates; /models
-// stays best-effort (any failure except an abort is a missing model).
+// the snapshot publishes, instead of probing /devices/{id}.  The list holds
+// only loads that already have a published estimate, so a load with a learned
+// model (or a matrix-only load) is not in it; the learned model lives on
+// /models/{id}, which is therefore asked for every detail view and judged on
+// its own answer: 200 renders the model, 404 is an honest "no model
+// published", any other failure is reported as unavailable rather than
+// silently called absent.  List views never call /models.  A genuine failure
+// on the list still propagates; an abort always propagates.
 async function fetchDevice(deviceId, signal) {
   const id = String(deviceId || '');
   const list = await get('/devices', signal);
@@ -897,15 +901,15 @@ async function fetchDevice(deviceId, signal) {
     : (list && Array.isArray(list.devices) ? list.devices : []);
   const device = items.find((item) => item && typeof item === 'object'
     && String(item.subject_id ?? item.device_id ?? '') === id) || null;
-  const hasModel = Boolean(device && device.model_version_id);
   let models = null;
-  if (hasModel) {
-    models = await get(`/models/${encodeURIComponent(id)}`, signal).catch((err) => {
-      if (err && err.name === 'AbortError') throw err;
-      return null;
-    });
+  let modelsError = null;
+  try {
+    models = await get(`/models/${encodeURIComponent(id)}`, signal);
+  } catch (err) {
+    if (err && err.name === 'AbortError') throw err;
+    modelsError = { status: err && err.status ? err.status : 0, code: err && err.code ? err.code : 'error' };
   }
-  return { device, models };
+  return { device, models, modelsError };
 }
 
 /* ---------------------------------------------------------------------- *

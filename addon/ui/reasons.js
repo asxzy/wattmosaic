@@ -121,6 +121,45 @@ function persistedObservationCount(p) {
   return total;
 }
 
+// Plain-words labels for the learning observation rejection codes.  One shared
+// map so the banner, the Overview first-run notice and the Help glossary say
+// the same thing; an unknown code is humanised rather than printed raw.
+const REJECTION_REASON_LABELS = {
+  not_independent: 'another load changed at the same time',
+  model_inconsistent: 'the change did not match the learned model',
+  no_model: 'no learned model yet',
+  insufficient_delta: 'the change was too small to tell apart from noise',
+  ambiguous: 'more than one load could explain the change',
+  provisional: 'the evidence was still provisional',
+  duplicate: 'the same change was already counted',
+  stale: 'the evidence was already out of date',
+};
+
+// Turn a raw rejection code into plain words.  Never returns a snake_case token:
+// an unknown code is split into readable words.
+function rejectionReasonLabel(code) {
+  const raw = String(code ?? '').trim();
+  if (!raw) return '';
+  const key = raw.toLowerCase();
+  if (REJECTION_REASON_LABELS[key]) return REJECTION_REASON_LABELS[key];
+  const words = key.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return words || 'unclassified reason';
+}
+
+// "487 rejected, mostly because another load changed at the same time" — the
+// count stays numeric, the reason is always plain words.
+function rejectionTail(total, rejected, dominant) {
+  const code = typeof dominant === 'string' ? dominant.trim() : '';
+  const plain = rejectionReasonLabel(code);
+  if (!plain) return '';
+  const count = Number(total);
+  const rej = Number(rejected);
+  if (Number.isFinite(count) && count > 0 && Number.isFinite(rej) && rej > 0 && rej === count) {
+    return `, mostly because ${plain}`;
+  }
+  return `, mostly because ${plain}`;
+}
+
 // One plain sentence for persisted observations, or null when none exist.
 function persistedObservationSummary(p) {
   const total = persistedObservationCount(p);
@@ -135,7 +174,7 @@ function persistedObservationSummary(p) {
   const dominant = rejected > 0 && typeof p.dominant_rejection_reason === 'string'
     ? p.dominant_rejection_reason
     : null;
-  const tail = dominant ? `, mostly ${dominant}` : '';
+  const tail = rejectionTail(total, rejected, dominant);
   const body = parts.length ? `: ${parts.join(', ')}${tail}` : '';
   return `Learning has ${total} persisted observation${total === 1 ? '' : 's'}${body}.`;
 }
@@ -333,9 +372,14 @@ function statusBanner(health, status, snapshot, quality, diagnostics) {
       || (persistedUnavailable
         ? 'Persisted learning observations are unavailable; no learning history can be reported.'
         : null);
+    // A count is only quoted when a snapshot (or topology) actually supports
+    // it: "estimated so far" needs the snapshot, not just the topology total.
+    const snap = _obj(snapshot);
+    const countKnown = Boolean(snap && Array.isArray(snap.device_estimates))
+      || (firstCounts.loads !== null && firstCounts.loads > 0 && !observedNote);
     let detail;
     if (observedNote) {
-      if (loads !== null && loads > 0) {
+      if (countKnown && loads !== null && loads > 0) {
         detail = `${estimated} of ${loads} ${firstCounts.noun} estimated so far. ${observedNote}`;
       } else {
         detail = observedNote;
@@ -469,6 +513,9 @@ function absentReason(kind, context) {
   if (ident === 'insufficient_evidence') {
     return 'not yet an estimate (insufficient evidence)';
   }
+  if (ident === 'identifiable' && Number(ctx.cell_count) > 0) {
+    return 'not yet an estimate (this load shares a reader with other loads)';
+  }
   if (stale) {
     const detail = staleText || (typeof ctx.age === 'string' && ctx.age ? ctx.age : null);
     return detail
@@ -540,6 +587,13 @@ function absentNextStep(context) {
       linkText: 'Topology',
     };
   }
+  if (ident === 'identifiable' && hasCells === true) {
+    return {
+      text: 'What to do: wait for learning — more readings let the engine tell this load apart from the other loads on its reader.',
+      href: '#/quality',
+      linkText: 'Check Data quality',
+    };
+  }
   if (hasCells === false) {
     return {
       text: 'What to do: no reader has been matched to this load yet, and this panel has no control to place it. Open Topology to see how readers are placed on circuits.',
@@ -567,6 +621,8 @@ export {
   persistedLearning,
   persistedObservationCount,
   persistedObservationSummary,
+  rejectionReasonLabel,
+  REJECTION_REASON_LABELS,
   absentReason,
   absentNextStep,
   ABSENT_FALLBACK,
