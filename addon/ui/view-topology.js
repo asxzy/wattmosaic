@@ -17,6 +17,25 @@ import { estimateCounts, renderStatusBanner, statusBanner } from './reasons.js';
 // in the row title tooltip) and revealed by the shared Raw IDs switch.
 const _showRawIds = () => Boolean(state && state.matrix && state.matrix.showRawIds);
 
+// A hierarchy subtitle that is an engine id (reader/device/entity/ct/vector)
+// rather than a human evidence sentence.  Raw ids stay in the DOM behind the
+// Raw IDs switch (and in title) but are hidden at every width by default.
+const RAW_SUB_RE = /^(dev_auto_|pd_from_ha_|plug_|refoss_|ct_|vec_|sensor\.)/;
+const _isRawSubtitle = (text) => {
+  const value = String(text === null || text === undefined ? '' : text).trim();
+  if (!value) return false;
+  if (RAW_SUB_RE.test(value)) return true;
+  // An underscore-heavy token that looks like an engine id (e.g. grp_/obs_).
+  return /^[a-z0-9]+_[a-z0-9_]+$/.test(value) && value.includes('_');
+};
+
+// A hierarchy subtitle span: raw-like text is hidden unless Raw IDs is on.
+// Human evidence sentences ("mapped to this circuit (candidate)") stay visible.
+const _hierSub = (text) => el('span', {
+  class: 'hier-sub',
+  hidden: _isRawSubtitle(text) && !_showRawIds(),
+}, String(text));
+
 
 // The hierarchy is painted from GET /api/v1/topology/tree.  This file never
 // derives the tree again — not from names, not from ct_id prefixes, not from
@@ -555,6 +574,29 @@ function reviewTopologyEdges() {
   }
 }
 
+// The Version tile: a numeric version is the visible value; a raw fallback id
+// (topo-315) or the raw id hint stays in a hidden span / title until Raw IDs is
+// on, so the tile never default-shows a raw engine id.
+function _versionTile(topology) {
+  const rawOn = _showRawIds();
+  const hasNumber = topology.version !== null && topology.version !== undefined;
+  const rawId = String(topology.version_id || '');
+  const valueNodes = hasNumber
+    ? [String(topology.version),
+       rawId ? el('span', { class: 'raw-id', hidden: !rawOn, title: rawId }, rawId) : null]
+    : [rawOn || !rawId ? (rawId || '—') : '—',
+       rawId ? el('span', { class: 'raw-id', hidden: !rawOn, title: rawId }, rawId) : null];
+  const main = el('span', { class: 'v3-version-value' }, valueNodes);
+  const hint = topology.created_at
+    ? ago(topology.created_at)
+    : (hasNumber && rawId
+      ? el('span', { title: rawId }, [rawOn ? null : '— ', el('span', { class: 'raw-id', hidden: !rawOn }, rawId)])
+      : '');
+  const card = statCard('Version', main, { hint });
+  if (rawId) card.setAttribute('title', rawId);
+  return card;
+}
+
 function topologySummary(topology, tree) {
   const channels = topology.channels || [];
   const counts = { main: 0, branch: 0, unknown: 0 };
@@ -646,12 +688,7 @@ function topologySummary(topology, tree) {
         tone: unplacedDevices ? 'warn' : null,
       }),
       statCard('Status', label(topology.status), { tone: toneFor(topology.status) }),
-      statCard('Version', topology.version !== null && topology.version !== undefined
-        ? String(topology.version)
-        : String(topology.version_id || '—'), {
-        hint: topology.created_at ? ago(topology.created_at)
-          : (topology.version !== null && topology.version !== undefined ? (topology.version_id || '') : ''),
-      }),
+      _versionTile(topology),
     ]),
     countsNote,
   ]);
@@ -1432,7 +1469,7 @@ function hierarchyRow(node, depth, expanded, key, ctx, childCount) {
       );
     }
     if (node.subtitle && String(node.subtitle) !== String(node.label || '')) {
-      row.append(el('span', { class: 'hier-sub' }, node.subtitle));
+      row.append(_hierSub(node.subtitle));
     }
   } else if (kind === 'circuit') {
     const name = node.label || node.ct_id || 'Circuit';
@@ -1441,11 +1478,10 @@ function hierarchyRow(node, depth, expanded, key, ctx, childCount) {
     // to the ct_id, and printing it twice is pure noise.
     if (node.subtitle && String(node.subtitle) !== String(name)) {
       const rawSub = String(node.reader_id || node.subtitle);
-      const isRawSub = String(node.subtitle) === rawSub;
-      const rawOn = _showRawIds();
+      const isRawSub = String(node.subtitle) === rawSub || _isRawSubtitle(node.subtitle);
       row.append(el('span', {
         class: 'hier-sub',
-        hidden: isRawSub && !rawOn,
+        hidden: isRawSub && !_showRawIds(),
       }, node.subtitle));
     }
     // The engine's placement tree carries no CT role; a badge reading
@@ -1502,7 +1538,7 @@ function hierarchyRow(node, depth, expanded, key, ctx, childCount) {
       );
     }
     const sub = deviceEvidenceLine(node);
-    if (sub) row.append(el('span', { class: 'hier-sub' }, sub));
+    if (sub) row.append(_hierSub(sub));
     // ``topology_status`` is the *wiring* claim (is this device declared on
     // these CTs?), not a measurement claim.  A green "confirmed" beside "not
     // measured" is exactly the contradiction the audit found, so a device the
@@ -1515,7 +1551,7 @@ function hierarchyRow(node, depth, expanded, key, ctx, childCount) {
     }
   } else {
     row.append(el('span', { class: 'hier-label' }, node.label || nodeKey(node)));
-    if (node.subtitle) row.append(el('span', { class: 'hier-sub' }, node.subtitle));
+    if (node.subtitle) row.append(_hierSub(node.subtitle));
     for (const item of nodeBadges(node)) row.append(item);
   }
 

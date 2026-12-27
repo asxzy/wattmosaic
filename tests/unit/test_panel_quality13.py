@@ -96,8 +96,8 @@ def test_live_issue_groups_match_the_real_41_issues_in_3_types() -> None:
     assert any(lbl == "Sensor unavailable · 1 channel" for lbl in out["labels"]), out["labels"]
     assert "41 reported issues grouped into 3 types" in out["text"], out["text"]
     # Human names primary: raw plug_/refoss_ ids do not lead the chips (the
-    # duplicate-disambiguated short id "Plug (plug_2b1a…)" is the display name).
-    assert "Plug (plug_" in out["text"] and "Refoss main panel L1" in out["text"], out["text"][:800]
+    # duplicate-disambiguated short id "Plug (2b1a…)" is the display name).
+    assert "Plug (2b1a" in out["text"] and "Refoss main panel L1" in out["text"], out["text"][:800]
     assert "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf" not in out["text"], out["text"][:800]
     assert "refoss_main_panel_" not in out["text"], out["text"][:800]
 

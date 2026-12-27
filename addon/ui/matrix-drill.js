@@ -5,7 +5,7 @@
    under /api/hassio_ingress/<token>/.  No build step, no network beyond origin.
    ========================================================================== */
 
-import { card, el, emptyState, kv, label, percent, state, watts } from './core.js';
+import { ago, card, el, emptyState, kv, label, percent, state, watts } from './core.js';
 import { cellProvenanceSkew, cellView, matrixLedgerList, matrixVersions, rowTree } from './matrix-model.js';
 import { deviceLabelMap, displayLabel, labelCounts, readerLabelMap } from './labels.js';
 
@@ -130,30 +130,130 @@ function _confidenceComponents(confidence) {
 
 const _rawIdsOn = () => Boolean(state && state.matrix && state.matrix.showRawIds);
 
+// A ref chip renders only when the engine published an id or label; an empty
+// "observation:" / "ha_event:" chip is dropped.  The raw id stays behind the
+// Raw IDs switch (and in the chip title); the kind is always visible.
 function _evidenceRefs(refs) {
-  const list = Array.isArray(refs) ? refs : [];
+  const list = (Array.isArray(refs) ? refs : []).filter((r) => {
+    if (!r) return false;
+    const id = r.id === null || r.id === undefined ? '' : String(r.id).trim();
+    const lbl = r.label === null || r.label === undefined ? '' : String(r.label).trim();
+    return Boolean(id || lbl);
+  });
   if (!list.length) return el('p', { class: 'stat-hint' }, 'No evidence references published.');
   const rawOn = _rawIdsOn();
   return el('div', { class: 'matrix-evidence-refs' }, list.map((r) => {
     const kind = String((r && r.kind) || 'evidence');
-    const id = String((r && r.id) || '—');
-    return el('span', { class: 'chip', title: rawOn ? `${kind}: ${id}` : kind }, [
+    const id = r && r.id !== null && r.id !== undefined ? String(r.id).trim() : '';
+    const lbl = r && r.label !== null && r.label !== undefined ? String(r.label).trim() : '';
+    return el('span', { class: 'chip', title: id ? `${kind}: ${id}` : `${kind}: ${lbl || kind}` }, [
       `${kind}: `,
-      el('span', { class: 'matrix-drill-raw matrix-drill-evidence-id', hidden: !rawOn }, id),
+      lbl ? el('span', { class: 'matrix-drill-label' }, lbl) : null,
+      !lbl
+        ? el('span', { class: 'matrix-drill-raw matrix-drill-evidence-id', hidden: !rawOn }, id)
+        : null,
     ]);
   }));
+}
+
+// A raw engine id value: visible only with Raw IDs on, always in title and in
+// the DOM (hidden) so auditing and find-in-page still reach it.
+function _rawValueNode(raw, cls = 'matrix-drill-raw') {
+  const value = String(raw);
+  const rawOn = _rawIdsOn();
+  return el('span', { title: value }, [
+    rawOn ? null : '— ',
+    el('span', { class: cls, hidden: !rawOn }, value),
+  ]);
+}
+
+// A kv-style row whose value is a raw version id (topology/mapping/model).
+function _versionRow(labelText, raw) {
+  if (raw === null || raw === undefined || String(raw) === '') return [labelText, '—'];
+  return [labelText, _rawValueNode(raw)];
+}
+
+// The "last matched" row: relative time primary, ISO timestamp hidden unless
+// Raw IDs is on (the title always carries the ISO value).
+function _lastMatchedRow(iso) {
+  if (!iso) return ['Last matched', '—'];
+  const rawOn = _rawIdsOn();
+  return ['Last matched', el('span', { title: String(iso) }, [
+    el('span', { class: 'matrix-drill-when' }, ago(iso)),
+    el('span', { class: 'matrix-drill-raw matrix-drill-when-raw', hidden: !rawOn }, ` (${String(iso)})`),
+  ])];
+}
+
+// The cell's group id: hidden behind Raw IDs off (the group is not a human
+// name, so off shows a dash rather than a raw group id).
+function _groupRow(groupId) {
+  if (groupId === null || groupId === undefined || String(groupId) === '') return ['Group', '—'];
+  return ['Group', _rawValueNode(groupId)];
+}
+
+// Version-provenance rows shared by both cell drill branches.
+function _provenanceRows(prov, versions, skew) {
+  const rawOn = _rawIdsOn();
+  const matrixHeader = versions.topo || versions.map
+    ? `topology ${versions.topo || '—'} / mapping ${versions.map || '—'}` : '—';
+  const rows = [
+    ['Sources used', (Array.isArray(prov.sources_used) ? prov.sources_used : []).map(label).join(', ') || '—'],
+    _versionRow('Topology version', prov.topology_version_id),
+    _versionRow('Model version', prov.model_version_id),
+    _versionRow('Mapping version', prov.mapping_version_id),
+    ['Matrix header', el('span', { title: matrixHeader }, [
+      rawOn ? null : '— ',
+      el('span', { class: 'matrix-drill-raw', hidden: !rawOn }, matrixHeader),
+    ])],
+  ];
+  return rows;
+}
+
+function _skewNote(skew) {
+  if (!skew || !skew.skewed) return null;
+  const rawOn = _rawIdsOn();
+  return el('p', { class: 'stat-hint matrix-cell-skew-note' }, [
+    'This cell was computed on older versions',
+    el('span', {
+      class: 'matrix-drill-raw',
+      hidden: !rawOn,
+      title: `topology ${skew.cellTopo || '—'} / mapping ${skew.cellMap || '—'}`,
+    }, ` (topology ${skew.cellTopo || '—'} / mapping ${skew.cellMap || '—'})`),
+    ' than the matrix header now serves',
+    el('span', {
+      class: 'matrix-drill-raw',
+      hidden: !rawOn,
+      title: `topology ${skew.topo || '—'} / mapping ${skew.map || '—'}`,
+    }, ` (topology ${skew.topo || '—'} / mapping ${skew.map || '—'})`),
+    '.',
+  ]);
+}
+
+// Closing a drill returns to the plain #/matrix route when the hash is a
+// drill deep link, so Back/refresh stay consistent and the router does not
+// reopen the drawer.
+function _closeDrill(event) {
+  const target = event && event.target;
+  const close = target && typeof target.closest === 'function' ? target.closest('#matrix-drill-host') : null;
+  const host = close || (target && typeof target.closest === 'function' ? target.closest('.card') : null);
+  if (host) host.hidden = true;
+  try {
+    if (typeof location !== 'undefined' && /^#\/matrix\/(cells|rows|readers)\//.test(String(location.hash || ''))) {
+      location.hash = '#/matrix';
+    }
+  } catch {
+    // A read-only location in a test shim simply skips the hash reset.
+  }
+  if (host && host._wmReturnFocus && typeof host._wmReturnFocus.focus === 'function') {
+    try { host._wmReturnFocus.focus(); } catch { /* best-effort focus restore */ }
+  }
 }
 
 function _drillShell(title, body) {
   return card(title, body, {
     actions: [el('button', {
       class: 'btn btn-ghost btn-sm', type: 'button',
-      onclick: (e) => {
-        const target = e && e.target;
-        const close = target && typeof target.closest === 'function' ? target.closest('#matrix-drill-host') : null;
-        const host = close || (target && typeof target.closest === 'function' ? target.closest('.card') : null);
-        if (host) host.hidden = true;
-      },
+      onclick: _closeDrill,
     }, 'Close')],
     foot: 'Every value here is published by the engine. Nothing is inferred by the panel.',
   });
@@ -287,7 +387,7 @@ function matrixCellDrill(cell, payload, context = null) {
         ['Estimate', '—'],
         ['Bounds', '—'],
         ['Identifiability', 'Per-reader matrix cells only'],
-        ['Group', c.group_id ? String(c.group_id) : '—'],
+        _groupRow(c.group_id),
       ]),
       el('div', { class: 'stat-label', style: 'margin-top:10px' }, 'Event groups'),
       kv([
@@ -296,21 +396,11 @@ function matrixCellDrill(cell, payload, context = null) {
         ['Provisional matches', events.provisional_match_count === undefined ? '—' : String(events.provisional_match_count)],
         ['Avg response delay', events.avg_response_delay_ms === undefined || events.avg_response_delay_ms === null
           ? '—' : `${events.avg_response_delay_ms} ms`],
-        ['Last matched', events.last_matched_at ? String(events.last_matched_at) : '—'],
+        _lastMatchedRow(events.last_matched_at),
       ]),
       el('div', { class: 'stat-label', style: 'margin-top:10px' }, 'Provenance & evidence'),
-      kv([
-        ['Sources used', (Array.isArray(prov.sources_used) ? prov.sources_used : []).map(label).join(', ') || '—'],
-        ['Topology version', prov.topology_version_id ? String(prov.topology_version_id) : '—'],
-        ['Model version', prov.model_version_id ? String(prov.model_version_id) : '—'],
-        ['Mapping version', prov.mapping_version_id ? String(prov.mapping_version_id) : '—'],
-        ['Matrix header', versions.topo || versions.map
-          ? `topology ${versions.topo || '—'} / mapping ${versions.map || '—'}` : '—'],
-      ]),
-      skew.skewed
-        ? el('p', { class: 'stat-hint matrix-cell-skew-note' },
-            `This cell was computed on older versions (topology ${skew.cellTopo || '—'} / mapping ${skew.cellMap || '—'}) than the matrix header now serves (topology ${skew.topo || '—'} / mapping ${skew.map || '—'}).`)
-        : null,
+      kv(_provenanceRows(prov, versions, skew)),
+      _skewNote(skew),
       el('p', { class: 'stat-hint matrix-cell-no-estimate', style: 'margin-top:10px' },
         `No device-level estimate has been published for this load yet; this cell is per-reader evidence only, so no device grade or bounds are shown here. ${intervalNote}`),
       el('p', { class: 'stat-hint matrix-cell-reconcile' },
@@ -362,7 +452,7 @@ function matrixCellDrill(cell, payload, context = null) {
       ['Estimate', view.value],
       ['Bounds', interval],
       ['Identifiability', label(c.identifiability || 'unknown')],
-      ['Group', c.group_id ? String(c.group_id) : '—'],
+      _groupRow(c.group_id),
     ]),
     el('div', { class: 'stat-label', style: 'margin-top:10px' }, 'Event groups'),
     kv([
@@ -371,21 +461,11 @@ function matrixCellDrill(cell, payload, context = null) {
       ['Provisional matches', events.provisional_match_count === undefined ? '—' : String(events.provisional_match_count)],
       ['Avg response delay', events.avg_response_delay_ms === undefined || events.avg_response_delay_ms === null
         ? '—' : `${events.avg_response_delay_ms} ms`],
-      ['Last matched', events.last_matched_at ? String(events.last_matched_at) : '—'],
+      _lastMatchedRow(events.last_matched_at),
     ]),
     el('div', { class: 'stat-label', style: 'margin-top:10px' }, 'Provenance & evidence'),
-    kv([
-      ['Sources used', (Array.isArray(prov.sources_used) ? prov.sources_used : []).map(label).join(', ') || '—'],
-      ['Topology version', prov.topology_version_id ? String(prov.topology_version_id) : '—'],
-      ['Model version', prov.model_version_id ? String(prov.model_version_id) : '—'],
-      ['Mapping version', prov.mapping_version_id ? String(prov.mapping_version_id) : '—'],
-      ['Matrix header', versions.topo || versions.map
-        ? `topology ${versions.topo || '—'} / mapping ${versions.map || '—'}` : '—'],
-    ]),
-    skew.skewed
-      ? el('p', { class: 'stat-hint matrix-cell-skew-note' },
-          `This cell was computed on older versions (topology ${skew.cellTopo || '—'} / mapping ${skew.cellMap || '—'}) than the matrix header now serves (topology ${skew.topo || '—'} / mapping ${skew.map || '—'}).`)
-      : null,
+    kv(_provenanceRows(prov, versions, skew)),
+    _skewNote(skew),
     el('p', { class: 'stat-hint matrix-cell-reconcile' },
       'The grid cell number is a reader-level measurement (what this reader sees); the device-level estimate for this load is shown on its device page. A cell interval is reader-level evidence, never a device bound.'),
     _evidenceRefs(prov.evidence_refs),
