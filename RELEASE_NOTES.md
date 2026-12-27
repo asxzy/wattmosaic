@@ -1,5 +1,44 @@
 # Release Notes
 
+## Unreleased — dev.28: missing reader evidence is never a 0 W estimate or delta prior (item 99)
+
+An untouched, mapping-only device whose mapped reader had a missing delta
+(`delta_w: null`, `completeness: missing`) no longer inherits the solver's
+lower-bound filler `0.0 W`: the runtime publishes absent/`None` (UNKNOWN, not
+proposed) instead of a numeric zero estimate, builds no learning observation
+from a missing reader delta, and never confirms a synthetic `transition=delta`,
+`delta_w 0.0` row or promotes a `transition_delta.delta {0, mad 0}` prior.  The
+existing live theater v4 raw spec keeps its legacy `delta {0, mad 0, n 1}` stat,
+but `DeltaPrior` lookup and `transition_prior_for_spec` now ignore a degenerate
+zero-mean/zero-width prior, so the real ON/OFF priors (`on 91.746`, `off −91.667`,
+`levels.active 91.746`) stay consultable and fresh toggle observations keep
+learning.  No contract or schema change (stays 4.3.0, schema 35).
+
+- **Inference: publish a single-subject point only when an active row
+  constrains the column** (`inference/orchestrator.py`).  A finite solver
+  `x[column]` with no active measurement row touching that subject column is a
+  lower-bound filler, not evidence (HB §18); it now reports `point_w None` /
+  UNKNOWN and is not proposed.
+- **Runtime/learning: reader-delta provenance** (`core/runtime.py`,
+  `learning/observations.py`).  The learning gate requires the observation
+  endpoint to have a complete finite reader delta in the group (otherwise
+  rejected as `measurement_quality`); the observation builder emits nothing for
+  a missing reader delta and stamps `attributes["reader_delta_complete"]=True`
+  on complete ones so a genuinely measured `0.0 W` stays learnable.
+- **Fitters/worker ignore legacy synthetic zeros** (`models/numeric.py`
+  `is_legacy_synthetic_zero_delta`, `learning/incremental.py`, `models/fixed.py`,
+  `learning/worker.py`).  Rows with `transition delta`, `delta_w 0.0` and no
+  `reader_delta_complete` marker are skipped in batch/incremental fits and
+  worker used-evidence (existing immutable rows stay in the DB).
+- **Models: neutralise degenerate zero-width delta priors** (`models/fixed.py`,
+  `models/prediction.py`).  A prior with `mean == 0.0 and mad == 0.0` is never
+  consulted at prediction time; real off/on and nonzero zero-MAD priors are
+  untouched.  `MIN_INDEPENDENT_EVENTS=5` is preserved.
+- **Tests** (`tests/unit/test_learning_synthetic_zero_delta_2026_12_27.py`).
+  Covers the live untouched-theater shape, genuinely measured zero delta,
+  runtime gate rejection, fitters/worker skipping the legacy row, promotion
+  without a synthetic delta prior, and degenerate-prior neutralisation.
+
 ## Unreleased — dev.27: grouping reader-step target selection applies relevance scope (item 97)
 
 A reader step now joins the open group whose HA change is in that reader's
