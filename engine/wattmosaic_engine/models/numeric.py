@@ -37,6 +37,27 @@ def finite(value: Any) -> float | None:
     return out if out == out and out not in (float("inf"), float("-inf")) else None
 
 
+def is_legacy_synthetic_zero_delta(observation: Any) -> bool:
+    """Whether an observation is a legacy fabricated ``delta = 0.0`` row.
+
+    Before the missing-reader-evidence guard, an untouched subject whose only
+    reader delta was missing could publish ``0.0 W`` and become a confirmed
+    ``transition="delta"`` observation with ``delta_w=0.0``.  New observations
+    built from a complete reader delta carry ``attributes["reader_delta_complete"]``
+    (including a genuinely measured ``0.0 W``), so only rows without that
+    provenance marker are legacy synthetic zeros.  Fitters and the worker skip
+    them (HB §18: a missing delta is never a zero measurement).
+    """
+    transition = str(getattr(observation, "transition", "") or "").strip().lower()
+    if transition != "delta":
+        return False
+    delta = finite(getattr(observation, "delta_w", None))
+    if delta is None or delta != 0.0:
+        return False
+    attrs = getattr(observation, "attributes", None) or {}
+    return not bool(attrs.get("reader_delta_complete"))
+
+
 def median(values: Iterable[float], default: float | None = None) -> float | None:
     """The sample median, or ``default`` for an empty iterable."""
     data = [float(v) for v in values]
@@ -150,6 +171,7 @@ __all__ = [
     "enforce_monotonic",
     "error_metrics",
     "finite",
+    "is_legacy_synthetic_zero_delta",
     "mean",
     "median",
     "normalise_series",
