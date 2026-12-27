@@ -6,7 +6,7 @@
    ========================================================================== */
 
 import { slots } from './slots.js';
-import { SOURCE_SWATCH, ago, badge, card, duration, el, emptyState, get, kv, label, notice, num, percent, render, setConnection, setFooter, sourceTone, statCard, state, statusBadge, tierBadge, titleCase, toneFor, watts } from './core.js';
+import { SOURCE_SWATCH, ago, badge, card, clock, duration, el, emptyState, get, kv, label, notice, num, percent, render, setConnection, setFooter, sourceTone, statCard, state, statusBadge, tierBadge, titleCase, toneFor, watts } from './core.js';
 import { cellView } from './matrix-model.js';
 import { buildLabelMaps, deviceEntries, deviceEstimate, displayLabel, labelCounts } from './labels.js';
 import { absentReason, effectiveLearningState, estimateCounts, haConnected, persistedLearning, persistedObservationSummary, renderStatusBanner, statusBanner } from './reasons.js';
@@ -453,7 +453,7 @@ async function renderOverview(root, signal) {
   root.append(overviewHero(recon, health, snapshot));
 
   const cols = el('div', { class: 'grid cols-2' }, [
-    reconciliationCard(recon, snapshot),
+    reconciliationCard(recon, snapshot, matrix),
     systemCard(health, status, snapshot),
   ]);
   root.append(cols);
@@ -462,7 +462,11 @@ async function renderOverview(root, signal) {
 
   const groupRanges = slots.groupRangesCard ? slots.groupRangesCard(devices) : null;
   if (groupRanges) root.append(groupRanges);
-  if (residuals && slots.residualDecompositionCard) root.append(slots.residualDecompositionCard(residuals, maps));
+  // The Overview shows the latest residual rows open (never a count line with
+  // a hidden/empty block); when /residuals has no usable components the card
+  // is omitted entirely.
+  const decomp = overviewResidualDecomposition(residuals, maps);
+  if (decomp) root.append(decomp);
 
   // U2 v3 cards, built from the data this view already fetched.
   const derived = overviewMatrixPayload(snapshot, devices, residuals, matrix);
@@ -714,6 +718,17 @@ function overviewStats(health, status, recon, snapshot = null) {
     ? '—'
     : _unknownText(r.unknown !== null ? r.unknown : r.residual);
   const unknownUnit = unknownAbsent ? null : 'W';
+  // The measured residual is a real published number even when the unknown
+  // load estimate is absent (unknown_w null).  Lead the hint with what is
+  // measured and keep the unknown-model absence explicit, never contradictory.
+  const residualShare = r.main !== null && r.main > 0 && r.residual !== null
+    ? Number(r.residual) / Number(r.main)
+    : null;
+  const absentHint = r.residual !== null && Number(r.residual) !== 0
+    ? `Measured residual ${watts(r.residual)}` +
+      `${residualShare !== null ? ` (${percent(residualShare, 1)} of mains)` : ''} ` +
+      `not yet attributed to any device; ${UNKNOWN_NOT_KNOWN}`
+    : UNKNOWN_NOT_KNOWN;
   const qualityHint = qualityScore === null || qualityScore === undefined
     ? 'No snapshot score yet — reader freshness, not explained power; the channel audit is under Data quality'
     : (quality.timestamp
@@ -735,7 +750,7 @@ function overviewStats(health, status, recon, snapshot = null) {
     }),
     statCard('Unknown residual', unknownValue, {
       unit: unknownUnit,
-      hint: unknownAbsent ? UNKNOWN_NOT_KNOWN : 'Never redistributed',
+      hint: unknownAbsent ? absentHint : 'Never redistributed',
       tone: 'warn',
     }),
     statCard('Engine', label(health.status), {
@@ -880,7 +895,41 @@ function reconciliationBreakdown(recon, snapshot = null) {
   return el('div', {}, [meter, legend]);
 }
 
-function reconciliationCard(recon, snapshot = null) {
+// The root CTs that make up the whole-home total: every L1 panel's direct
+// reader child in the Matrix column tree, with its published measured_w from
+// ``reader_totals``.  Derived only from payload fields; returns [] when the
+// payload does not make the composition knowable.
+function _rootMeters(matrix) {
+  if (!matrix || !Array.isArray(matrix.columns)) return [];
+  const totals = matrix.reader_totals && typeof matrix.reader_totals === 'object'
+    ? matrix.reader_totals
+    : {};
+  const out = [];
+  const seen = new Set();
+  const visit = (nodes) => {
+    for (const node of nodes || []) {
+      if (!node || typeof node !== 'object') continue;
+      if (String(node.kind || '') === 'panel' && String(node.level || '') === 'L1') {
+        for (const child of node.children || []) {
+          if (!child || String(child.kind || '') !== 'reader' || !child.reader_id) continue;
+          const id = String(child.reader_id);
+          if (seen.has(id)) continue;
+          const row = totals[id];
+          if (!row || row.measured_w === null || row.measured_w === undefined) continue;
+          const value = Number(row.measured_w);
+          if (!Number.isFinite(value)) continue;
+          seen.add(id);
+          out.push({ reader_id: id, label: String(child.label || node.label || id), measured_w: value });
+        }
+      }
+      if (Array.isArray(node.children)) visit(node.children);
+    }
+  };
+  visit(matrix.columns);
+  return out;
+}
+
+function reconciliationCard(recon, snapshot = null, matrix = null) {
   const r = _reconciliation(recon, snapshot);
   const main = r.main;
   const residual = r.residual;
@@ -890,9 +939,16 @@ function reconciliationCard(recon, snapshot = null) {
   const residualShare = main !== null && main > 0 && residual !== null
     ? residual / main
     : undefined;
+  // The whole-home figure is the sum of every root CT (both panels), not just
+  // L1 + L2.  Label it plainly and list the included meters when the Matrix
+  // payload names them.
+  const roots = _rootMeters(matrix);
+  const includedMeters = roots.length
+    ? roots.map((m) => `${m.label} ${watts(m.measured_w)}`).join(' · ')
+    : null;
   const rows = r.legacy
     ? [
-        ['Main (L1 + L2)', watts(r.main)],
+        ['Measured mains (all root CTs)', watts(r.main)],
         ['Direct measured', watts(r.direct_measured_w)],
         ['Inferred', watts(r.inferred_w)],
         ['Model estimated', watts(r.model_estimated_w)],
@@ -902,7 +958,8 @@ function reconciliationCard(recon, snapshot = null) {
         ['Measurement fit error', watts(r.reconciliation_error_w)],
       ]
     : [
-        ['Main (L1 + L2)', main === null ? '—' : watts(main)],
+        ['Measured mains (all root CTs)', main === null ? '—' : watts(main)],
+        ...(includedMeters ? [['Included meters', includedMeters]] : []),
         ['Identified', r.identified === null ? '—' : watts(r.identified)],
         ['Group', r.group === null ? '—' : watts(r.group)],
         ['Unknown loads', r.unknown === null ? UNKNOWN_NOT_KNOWN : watts(r.unknown)],
@@ -912,6 +969,21 @@ function reconciliationCard(recon, snapshot = null) {
         ['Meter spread', r.meter_spread_w === null ? '—' : watts(r.meter_spread_w)],
         ['Measurement fit error', r.reconciliation_error_w === null ? '—' : watts(r.reconciliation_error_w)],
       ];
+  // What the headline mains number really covers.  Shown for both payload
+  // shapes so the reader rows below are never expected to sum to it.
+  const mainsNote = el('p', { class: 'stat-hint overview-mains-note', style: 'margin-top:10px' },
+    includedMeters
+      ? 'The mains figure sums the root CTs the engine reads as the whole-home total (listed above); per-reader rows show each CT separately, so they are not expected to add up to it.'
+      : 'The mains figure sums the root CTs the engine reads as the whole-home total; per-reader rows show each CT separately, so they are not expected to add up to it.');
+  // Measured residual is a published measurement; unknown_w null only means
+  // the engine has no unknown-load model, not that the residual is absent.
+  const measuredResidualNote = !r.legacy && r.unknown === null
+    && residual !== null && residual !== undefined && Number(residual) !== 0
+    ? el('p', { class: 'stat-hint overview-residual-note', style: 'margin-top:10px' },
+        `Measured residual ${watts(residual)}` +
+        `${residualShare !== undefined ? ` (${percent(residualShare, 1)} of mains)` : ''} — ` +
+        `not yet attributed to any device; not split into unknown loads (no unknown-load model configured), so Unknown loads stays ${UNKNOWN_NOT_KNOWN}.`)
+    : null;
   const explanations = (r.explanation || []).length
     ? r.explanation
     : (r.unknown === null && !r.legacy ? ['no_unknown_load_model'] : []);
@@ -936,10 +1008,12 @@ function reconciliationCard(recon, snapshot = null) {
         `(${watts(Math.abs(mismatch))} ${mismatch > 0 ? 'more' : 'less'}). ` +
         'Each figure is published by the engine on its own; Unknown loads is the solver’s estimate of unmodelled load and is not subtracted from Measured residual, so the parts need not add up to Main.')
     : null;
-  return card(
+  const node = card(
     'Reconciliation',
     [
       kv(rows),
+      mainsNote,
+      measuredResidualNote,
       arithmeticNote,
       explanations.length
         ? el(
@@ -958,6 +1032,10 @@ function reconciliationCard(recon, snapshot = null) {
     ],
     { foot: 'Residual = measured mains minus what the model could attribute.' }
   );
+  if (typeof node.className === 'string' && !node.className.split(/\s+/).includes('overview-recon')) {
+    node.className = `${node.className} overview-recon`.trim();
+  }
+  return node;
 }
 
 function systemCard(health, status, snapshot = null) {
@@ -1023,32 +1101,168 @@ function systemCard(health, status, snapshot = null) {
   });
 }
 
+// One reader-residual row for the Top consumers fallback.  Plain reader name
+// first, the raw reader id hidden in its quiet span and title, its own
+// published residual_w in watts (never summed or averaged client-side).
+function overviewResidualReaderRow(m, maps) {
+  const id = String(m.reader_id);
+  const name = displayReader(id, maps);
+  const showRaw = name !== id;
+  const p = Number(m.residual_w);
+  const width = Math.min(100, (Math.max(0, p) / 1000) * 100);
+  return el('a', { class: 'device-mini', href: `#/matrix/readers/${encodeURIComponent(id)}` }, [
+    el('div', { class: 'who' }, [
+      el('div', { class: 'nm' }, name),
+      el('div', { class: 'sub' }, [
+        badge('Reader residual', 'warn'),
+        showRaw ? _rawIdSpan(id) : null,
+      ]),
+    ]),
+    el('div', { class: 'bar' }, [
+      el('div', { class: 'meter', role: 'img', 'aria-label': `Reader residual ${watts(p)}` }, [
+        el('span', { style: `width:${width}%;background:var(--warn)` }),
+      ]),
+    ]),
+    el('div', { class: 'watts' }, [watts(p), el('span', { class: 'unit' }, '')]),
+  ]);
+}
+
 function overviewDevices(devices, snapshot, matrix = null, maps = null) {
   const list = Array.isArray(devices) ? devices : [];
   const labelMaps = maps || buildLabelMaps(matrix, null);
   const entries = deviceEntries(list, matrix, null).map((e) => ({ ...e, name: e.name || displayName(e, labelMaps) }));
   const withPower = entries
-    .filter((e) => e.has_estimate && e.has_power)
+    .filter((e) => e.has_estimate && e.has_power && Number(e.point_w) !== 0)
     .sort((a, b) => Number(b.point_w) - Number(a.point_w))
     .slice(0, 8);
 
-  const body = withPower.length
-    ? withPower.map((e) => deviceMiniRow(e, null, labelMaps))
-    : emptyState(
-        'No device values yet',
-        entries.length
-          ? 'Devices exist but none has a power value yet. Direct CTs appear first; inferred and learned values follow as the engine observes the home.'
-          : 'No topology devices. Configure the WattMosaic integration to map your CTs and devices.'
-      );
+  // When no device has a real measured value but readers report a residual,
+  // show where the unaccounted watts sit instead of a lone 0.00 W plug.
+  const totals = matrix && matrix.reader_totals && typeof matrix.reader_totals === 'object'
+    ? matrix.reader_totals
+    : {};
+  const readerResiduals = Object.entries(totals)
+    .map(([readerId, row]) => ({
+      reader_id: readerId,
+      residual_w: row && row.residual_w !== null && row.residual_w !== undefined ? Number(row.residual_w) : null,
+      measured_w: row && row.measured_w !== null && row.measured_w !== undefined ? Number(row.measured_w) : null,
+    }))
+    .filter((m) => m.residual_w !== null && Number.isFinite(m.residual_w) && m.residual_w !== 0
+      && (m.measured_w === null || !Number.isFinite(m.measured_w) || m.measured_w > 0))
+    .sort((a, b) => b.residual_w - a.residual_w);
+  const snap = snapshot || {};
+  const recon = _reconciliation(snap.reconciliation || {}, snap);
+  const residualNonZero = recon.residual !== null && Number(recon.residual) !== 0;
 
-  return el('section', { class: 'card', style: 'margin-top:16px' }, [
+  let heading = null;
+  let body;
+  if (withPower.length) {
+    body = withPower.map((e) => deviceMiniRow(e, null, labelMaps));
+  } else if (residualNonZero && readerResiduals.length) {
+    heading = el('div', { class: 'card-subhead' }, 'Not yet attributed — reader residual');
+    body = readerResiduals.slice(0, 8).map((m) => overviewResidualReaderRow(m, labelMaps));
+  } else if (entries.some((e) => e.has_estimate && e.has_power)) {
+    const zeroDevices = entries
+      .filter((e) => e.has_estimate && e.has_power)
+      .slice(0, 8);
+    body = zeroDevices.map((e) => deviceMiniRow(e, null, labelMaps));
+  } else {
+    body = emptyState(
+      'No device values yet',
+      entries.length
+        ? 'Devices exist but none has a power value yet. Direct CTs appear first; inferred and learned values follow as the engine observes the home.'
+        : 'No topology devices. Configure the WattMosaic integration to map your CTs and devices.'
+    );
+  }
+
+  return el('section', { class: 'card overview-top', style: 'margin-top:16px' }, [
     el('div', { class: 'card-head' }, [
       el('h2', {}, 'Top consumers'),
       el('span', { class: 'spacer' }),
       el('a', { class: 'btn btn-sm btn-ghost', href: '#/devices' }, `All devices (${entries.length})`),
     ]),
+    heading,
     el('div', {}, body),
   ]);
+}
+
+// Overview-local residual decomposition card.  The Overview shows the latest
+// rows open (the closed disclosure in view-devices.js left the card looking
+// empty); when /residuals carries no usable components the card is omitted
+// entirely rather than showing an empty block with a count.
+function overviewResidualDecomposition(payload, maps = null) {
+  const data = payload || {};
+  const components = Array.isArray(data.components) ? data.components : [];
+  if (!components.length) return null;
+  const total = _absent(data.count) ? components.length : Number(data.count);
+  const isBasisShape = components.some((c) => c && c.basis !== undefined);
+  const hasReaders = Boolean(maps && maps.readers);
+  const counts = hasReaders ? (maps.counts || labelCounts(maps)) : null;
+  const readerLabel = (id) => {
+    if (_absent(id)) return '—';
+    const raw = String(id);
+    if (hasReaders) {
+      const text = displayLabel('reader', raw, maps, { duplicates: counts });
+      if (text && text !== raw) {
+        return el('span', { title: raw }, [text, _rawIdSpan(raw)]);
+      }
+    }
+    return raw;
+  };
+  const basisText = (basis) => {
+    const b = String(basis || 'unknown');
+    if (b === 'unknown') return 'Basis: unknown — no residual model yet';
+    return `Basis: ${label(b)}`;
+  };
+  const rows = components.slice(0, 25).map((c) => {
+    if (isBasisShape) {
+      const at = c && (c.at || c.timestamp);
+      return [
+        at ? clock(at) : '—',
+        readerLabel(c && c.reader_id),
+        watts(c && c.residual_w),
+        watts(c && c.baseline_w),
+        watts(c && c.dynamic_w),
+        watts(c && c.noise_sigma_w),
+        basisText(c && c.basis),
+      ];
+    }
+    const estimator = c && (c.baseline_estimator || c.estimator);
+    return [
+      c && c.timestamp ? clock(c.timestamp) : '—',
+      watts(c && c.residual_w),
+      watts(c && c.baseline_w),
+      watts(c && c.dynamic_w),
+      watts(c && c.noise_w),
+      estimator ? String(estimator) : '—',
+      c && c.resolved === true ? 'Resolved' : 'Unresolved',
+      label((c && c.kind) || 'unknown'),
+    ];
+  });
+  const headings = isBasisShape
+    ? ['Time', 'Reader', 'Residual', 'Baseline', 'Dynamic', 'Noise', 'Basis']
+      .map((h, i) => el('th', i >= 2 && i <= 5 ? { class: 'num' } : {}, h))
+    : ['Time', 'Residual', 'Baseline', 'Dynamic', 'Noise', 'Estimator', 'State', 'Kind']
+      .map((h, i) => el('th', i >= 1 && i <= 4 ? { class: 'num' } : {}, h));
+  const countLine = isBasisShape && total > rows.length
+    ? `Showing latest ${rows.length} of ${total}`
+    : `Showing all ${rows.length} of ${total}`;
+  const table = el('div', { class: 'table-wrap' }, [
+    el('table', { class: 'data residual-decomposition' }, [
+      el('thead', {}, el('tr', {}, headings)),
+      el('tbody', {}, rows.map((cells) => el('tr', {}, cells.map((v) => el('td', {}, v))))),
+    ]),
+  ]);
+  const details = el('details', { class: 'decomp-more', open: '' }, [
+    el('summary', {}, countLine),
+    el('div', { class: 'decomp-more-body' }, [table]),
+  ]);
+  details.open = true;
+  const node = card('Residual decomposition', [el('div', {}, [details])], {
+    foot: 'A signed measurement of what the engine could not attribute. Baseline, dynamic and noise are the residual’s own split — never redistributed to a device.',
+  });
+  details.className = 'decomp-more overview-decomp';
+  return node;
 }
 
 function displayName(entry, maps) {
@@ -1105,6 +1319,7 @@ export {
   phasePill,
   reconciliationBreakdown,
   reconciliationCard,
+  overviewResidualDecomposition,
   systemCard,
   overviewDevices,
   deviceMiniRow

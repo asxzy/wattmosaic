@@ -575,4 +575,25 @@ function buildLabelMaps(matrix, endpoints) {
   return { devices, readers, counts: labelCounts({ devices, readers }) };
 }
 
-export { labelCounts, shortId, buildLabelMaps, plugBaseName, boundsText };
+// Plain words for a Matrix column annotation.  The engine publishes enum-like
+// ids (SAME_CONDUCTOR, PAIRED_LEG, ...) that belong in data-kind and the Raw
+// IDs tooltip, never as the chip's visible text.  A descriptive label supplied
+// by the engine passes through unchanged; an empty kind reads "Shared reading".
+function annotationLabel(kind, label = '') {
+  const rawKind = String(kind || '').trim();
+  const given = String(label || '').trim();
+  if (given && given.toLowerCase() !== rawKind.toLowerCase() && !/^[A-Z0-9_]+$/.test(given)) {
+    return given;
+  }
+  const words = rawKind.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!words) return 'Shared reading';
+  const known = {
+    'same conductor': 'Same wire',
+    'paired leg': 'Paired leg',
+  };
+  const key = words.toLowerCase();
+  if (known[key]) return known[key];
+  return words.replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+export { labelCounts, shortId, buildLabelMaps, plugBaseName, boundsText, annotationLabel };

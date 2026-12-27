@@ -8,7 +8,7 @@
 import { badge, card, clock, el, emptyState, get, kv, label, num, state, statusBadge, watts } from './core.js';
 import { CATEGORIES, cellView, headerRows, mappingSummary, matrixConfidence, matrixContext } from './matrix-model.js';
 import { absentReason } from './reasons.js';
-import { displayLabel, labelCounts, shortId } from './labels.js';
+import { annotationLabel, displayLabel, labelCounts, shortId } from './labels.js';
 
 function matrixTraceCard(trace, mapping) {
   const dbg = state.matrix;
@@ -450,10 +450,14 @@ function matrixHeaderRowEls(columns, lead, onReaderClick, showRawIds = false) {
     ...(idx === 0 && Array.isArray(lead) ? lead : []),
     ...row.cells.map((cell) => {
       const chips = (Array.isArray(cell.annotations) ? cell.annotations : [])
-        .map((a) => el('span', {
-          class: 'matrix-anno',
-          title: String((a && (a.kind || a.label)) || 'secondary relation'),
-        }, String((a && a.label) || (a && a.kind) || '')));
+        .map((a) => {
+          const plain = annotationLabel(a && a.kind, a && a.label);
+          return el('span', {
+            class: 'matrix-anno',
+            title: plain,
+            dataset: { kind: String((a && a.kind) || '') },
+          }, plain);
+        });
       // HB §19.1: a leaf shows its readable name and, when different, its id.
       // Two smart-plug leaves publish the owner's name plus the device hex
       // ("Plug 2b1a…"); the header reads like the Devices cards instead:
