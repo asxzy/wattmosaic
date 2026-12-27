@@ -1,5 +1,33 @@
 # Release Notes
 
+## Unreleased — dev.27: grouping reader-step target selection applies relevance scope (item 97)
+
+A reader step now joins the open group whose HA change is in that reader's
+mapping/topology relevance scope (Item 23), not an unrelated unlinked HA-only
+group whose change merely falls inside the P3 onset envelope or the
+cadence-aware window.  On the approved basement theater pot-lights toggle, the
+HA toggle event and its mapped `refoss_main_panel_lights_ct1` step land in the
+same group in both directions: the candidate carries a real `transition`, the
+active v3 model prior is consulted (the estimate stamps `model_version_id`),
+and a fresh learning observation is emitted instead of a null-transition /
+`not_independent` rejection.  Genuine ambiguity rules are unchanged: two
+relevant groups inside one envelope stay ambiguous, no wired scope view keeps
+the old all-readers behaviour, and an unlinked-only candidate set (owner replay
+`ambiguous_step 0`) still keeps its prior candidate set and ambiguity outcome.
+No contract or schema change (stays 4.3.0, schema 35).
+
+- **Grouping: relevance-scope preference in `on_reader_step`**
+  (`realtime/grouping.py`).  New `_entry_accepts_reader` / `_prefer_relevant`
+  helpers reuse the existing `_relevant_readers` mapping/topology scope in the
+  envelope bracket, physical overlap / topology co-movement, UNRESOLVED reopen
+  and cadence-aware window target passes.  When a relevant candidate exists it
+  wins; when none is relevant (or no mapping edges / scope view are wired) the
+  previous candidate set and its ambiguity rules stand.
+- **Tests** (`tests/unit/test_grouping_toggle_step_relevance_2026_12_27.py`).
+  Pins the live dev.26 shape: the ON and OFF ct1 steps join the theater toggle
+  group rather than the unrelated garage-unavailable or climate/HRV groups, and
+  two relevant groups inside one envelope remain contestable/ambiguous.
+
 ## Unreleased — dev.26: learning honesty, real inference status counters, consulted-prior model attribution (item 96)
 
 The model-consistency sigma now has a 3 W floor so a zero-width learned
