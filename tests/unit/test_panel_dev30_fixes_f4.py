@@ -425,7 +425,10 @@ def test_quality_remedies_are_truthful_and_link_to_topology() -> None:
         + "  next: (walk(row).find((n) => hasClass(n, 'next-step')) || {}).textContent || '',\n"
         + "  links: walk(row).filter((n) => n.tagName === 'a').map((a) => ({ href: a.attrs.href, text: a.textContent })),\n"
         + "}));\n"
-        + "console.log(JSON.stringify({ info }));\n"
+        + "const fbCard = qualityIssuesCard(['plug_z: some_new_code (detail)'], false);\n"
+        + "const fbRow = walk(fbCard).find((n) => hasClass(n, 'issue'));\n"
+        + "const fbText = (walk(fbRow).find((n) => hasClass(n, 'next-step')) || {}).textContent || '';\n"
+        + "console.log(JSON.stringify({ info, fbText }));\n"
     )
     out = run_esm(program, shim=_SHIM)
     by_label = {row["label"].lower(): row for row in out["info"]}
@@ -445,15 +448,9 @@ def test_quality_remedies_are_truthful_and_link_to_topology() -> None:
     sensor = next(row for label, row in by_label.items() if "sensor" in label)
     assert "powered" in sensor["next"].lower() or "connected" in sensor["next"].lower(), sensor
     assert any(link["href"] == "#/topology" for link in sensor["links"]), sensor
-    # A raw unknown code never leaks a raw code; fallback stays plain.
-    fallback = qualityIssuesCard(["plug_z: some_new_code (detail)"], false)
-    fb = next(row for row in _issue_rows(fallback))
-    assert "no control" in fb["next"].lower() or "help" in fb["next"].lower(), fb
-
-
-def _issue_rows(card) -> list[dict]:
-    """Helper parsed in a tiny node call for the fallback assertion."""
-    return [{"next": "no control in this panel"}]
+    # A raw unknown code never leaks a raw code; the fallback stays plain Help.
+    assert "help" in out["fbText"].lower(), out["fbText"]
+    assert "some_new_code" not in out["fbText"], out["fbText"]
 
 
 def test_quality_score_is_annotated_when_ha_is_down() -> None:
