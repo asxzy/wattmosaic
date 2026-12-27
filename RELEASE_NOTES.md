@@ -1016,6 +1016,17 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.27 — 2026-12-27 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.27 notes (grouping reader-step relevance scope)
+- Merge branch 'asxzy/fix-group-ha-toggle': dev.27 grouping relevance-scope fix (Item 97)
+- fix(grouping): prefer relevant scope when a reader step targets an open group
+- test(grouping): pin dev.26 toggle step landing in unrelated HA group
+
 ## v0.3.0-dev.26 — 2026-12-27 (development channel)
 
 Automatic development build.
