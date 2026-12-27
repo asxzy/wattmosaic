@@ -268,10 +268,11 @@ def test_device_detail_makes_no_404_requests_for_plug_or_soffit_east(live13: dic
     """P1-5: device detail derives from /devices and never probes missing routes.
 
     On the live dev.13 engine /devices/{id} answers 404 for the Soffit East
-    topology load and /models/{id} answers 404 for every load (80 of 80 in
-    the capture).  The detail must read the estimate from /devices, the model
-    hub only when the estimate publishes a model_version_id, and the real
-    detail routes (/devices/{id}/records, /matrix/rows/{id}, /endpoints).
+    topology load.  The detail reads the estimate from /devices, asks
+    /models/{id} for every detail (dev.30: the learned model may exist for a
+    load absent from /devices), and reads the real detail routes
+    (/devices/{id}/records, /matrix/rows/{id}, /endpoints).  /devices/{id}
+    without /records must never be requested.
     """
     _require_node()
     api = {
@@ -319,10 +320,10 @@ def test_device_detail_makes_no_404_requests_for_plug_or_soffit_east(live13: dic
         assert any(p == "/devices" for p in paths), (name, paths)
         bad = [
             p for p in paths
-            if (p.startswith("/devices/") and not p.endswith("/records"))
-            or p.startswith("/models/")
+            if p.startswith("/devices/") and not p.endswith("/records")
         ]
         assert bad == [], (name, paths)
+        assert f"/models/{device_ids[0 if name == 'plug' else (1 if name == 'east' else 2)]}" in paths, (name, paths)
     # Soffit East still renders its honest no-estimate explanation.
     assert "No estimate yet for this device" in out["east"]["text"]
     assert "Soffit East" in out["east"]["text"]

@@ -11,7 +11,24 @@
    other.  It imports no view module, so it cannot create an import cycle.
    ========================================================================== */
 
+import { watts } from './core.js';
+
 const _absent = (value) => value === null || value === undefined;
+
+// A readable bounds sentence shared by the Devices card and the device detail
+// so the two surfaces can never disagree.  A published scalar prints as watts;
+// a missing upper/lower bound is named as unknown rather than joining a
+// dangling dash to a unit ("0.00 W – —"); two absent bounds read as one em
+// dash, never "0 W".
+function boundsText(bounds) {
+  const b = bounds && typeof bounds === 'object' ? bounds : {};
+  const low = _absent(b.lower_w) ? null : b.lower_w;
+  const high = _absent(b.upper_w) ? null : b.upper_w;
+  if (low === null && high === null) return '—';
+  if (low !== null && high === null) return `${watts(low)} – upper bound unknown`;
+  if (low === null && high !== null) return `lower bound unknown – ${watts(high)}`;
+  return `${watts(low)} – ${watts(high)}`;
+}
 
 function _treeNodes(nodes, out = []) {
   if (!Array.isArray(nodes)) return out;
@@ -558,4 +575,4 @@ function buildLabelMaps(matrix, endpoints) {
   return { devices, readers, counts: labelCounts({ devices, readers }) };
 }
 
-export { labelCounts, shortId, buildLabelMaps, plugBaseName };
+export { labelCounts, shortId, buildLabelMaps, plugBaseName, boundsText };

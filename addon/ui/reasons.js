@@ -469,6 +469,9 @@ function absentReason(kind, context) {
   if (ident === 'insufficient_evidence') {
     return 'not yet an estimate (insufficient evidence)';
   }
+  if (ident === 'identifiable' && Number(ctx.cell_count) > 0) {
+    return 'not yet an estimate (this load shares a reader with other loads)';
+  }
   if (stale) {
     const detail = staleText || (typeof ctx.age === 'string' && ctx.age ? ctx.age : null);
     return detail
@@ -538,6 +541,13 @@ function absentNextStep(context) {
       text: 'What to do: the mapping is conflicted between readers, and this panel has no control to confirm it. Open Topology to review the readers that see this circuit.',
       href: '#/topology',
       linkText: 'Topology',
+    };
+  }
+  if (ident === 'identifiable' && hasCells === true) {
+    return {
+      text: 'What to do: wait for learning — more readings let the engine tell this load apart from the other loads on its reader.',
+      href: '#/quality',
+      linkText: 'Check Data quality',
     };
   }
   if (hasCells === false) {
