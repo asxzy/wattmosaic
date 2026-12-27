@@ -1055,6 +1055,17 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.28 — 2026-12-27 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.28 notes (missing reader evidence never a 0 W estimate or delta prior)
+- Merge branch 'asxzy/fix-untouched-device-zero': dev.28 stop missing reader evidence becoming a 0 W delta prior (Item 99)
+- fix(learning): stop missing reader evidence becoming a 0 W delta prior
+- test(learning): pin synthetic zero-delta observation from missing reader evidence
+
 ## v0.3.0-dev.27 — 2026-12-27 (development channel)
 
 Automatic development build.
