@@ -1,5 +1,42 @@
 # Release Notes
 
+## Unreleased — dev.24: FIXED-OFF learning promotion validation fix + honest readiness (item 93)
+
+A device whose confirmed observations include FIXED OFF transitions now has
+those observations scored against the learned signed transition delta instead
+of the ACTIVE level fallback, so it can train and promote a v3 model version.
+Learning readiness, diagnostics, `no_models_reason` and the panel now report
+validation-blocked subjects honestly with their reason, and the learning
+worker retains its last job report across idle cycles. No contract or schema
+change (contract stays 4.3.0, schema 35); validation, independence and the
+promotion gate are unchanged.
+
+- **Learning: FIXED OFF observations scored against `transition_delta`**
+  (`learning/incremental.py` `predict_spec`).  For a FIXED power model the
+  learned `transition_delta[transition]` is consulted before the level
+  fallback.  `_level_for("off")` is `None`, so OFF observations previously
+  fell back to the ACTIVE level (~+92 W) and were scored against a target of
+  about -91.587 W; `evaluate_frozen` then rejected the learned candidate with
+  `per_class_criterion_failed:fixed_relative_mae:0.857>0.15`.  Live theater
+  pot lights (5 independent confirmed events; +92.008 W on, -91.587 W off)
+  now validate and promote a v3 model version.
+- **Honest validation-blocked readiness**
+  (`learning/promotion.py` pure `candidate_promotability`,
+  `learning/reporting.py`, `core/models_api.py`,
+  `addon/ui/view-diagnostics.js`).  Subjects with enough independent events
+  are re-validated: a validation-blocked subject reports
+  `blocked_by_validation`, its `blocked_count`, and the real reason, never
+  "awaiting"; a subject with an active model reports `ready=false` with
+  `reason="active_model"`.  The summary distinguishes awaiting vs
+  validation-blocked vs ready-pending, `no_models_reason` reflects blocked
+  or ready-pending state, and the panel exports
+  `promotionReadinessSentence(learning)` and per-subject
+  `(failed validation: reason)` / `(active model)` annotations.
+- **Worker retains its last job report** (`learning/worker.py`).  `drain`
+  keeps `last_report` across empty idle cycles, and
+  `status()["last_report"]["active"]` lists the current active pairs.
+  Absent DB stays `available=false` with `None` aggregates.
+
 ## Unreleased — dev.23: single-toggle grouping step + learning promotion-readiness reporting (item 83/84)
 
 A single-touch light toggle now attaches its reader step to the light's own
