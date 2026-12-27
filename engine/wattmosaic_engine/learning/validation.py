@@ -31,6 +31,12 @@ class ClassCriteria:
 
     fixed_max_relative_mae: float = 0.15
     fixed_max_level_ci_width_ratio: float = 0.20
+    # A bounded fraction of wrong-watt observations is tolerated for FIXED
+    # models: one coincident-load outlier among >= 4 clean events must not
+    # block an otherwise clean model, while a quarter or more wrong rows (or
+    # a 50/50 split) still fail.  The inlier relative MAE keeps the original
+    # 15 % criterion; the overall mean metrics stay reported unchanged.
+    fixed_max_outlier_fraction: float = 0.25
     adjustable_max_relative_mae: float = 0.15
     adjustable_min_coverage: float = 0.50
     dynamic_min_state_support: int = 5
@@ -149,6 +155,36 @@ def evaluate_frozen(
 
     kind = _name(model_class)
     if kind == ModelClass.FIXED.value:
+        # Per-row inlier accounting against the same 15 % relative tolerance
+        # the FIXED criterion uses.  A row is an outlier when its absolute
+        # error exceeds that fraction of its own measured |actual|.  Robust
+        # metrics are additive/honest: the overall mean metrics above are
+        # never replaced, so a single wrong-watt row stays visible.
+        base_cfg = ClassCriteria()
+        inlier_errors: list[float] = []
+        inlier_actuals: list[float] = []
+        outliers = 0
+        for actual_value, error in zip(actual, errors, strict=True):
+            tolerance = base_cfg.fixed_max_relative_mae * abs(actual_value)
+            if abs(error) <= tolerance:
+                inlier_errors.append(abs(error))
+                inlier_actuals.append(abs(actual_value))
+            else:
+                outliers += 1
+        count = len(errors)
+        metrics["outlier_count"] = float(outliers)
+        metrics["inlier_fraction"] = (
+            (count - outliers) / count if count else 0.0
+        )
+        metrics["outlier_fraction"] = outliers / count if count else 0.0
+        inlier_mean_abs = (
+            sum(inlier_actuals) / len(inlier_actuals) if inlier_actuals else 0.0
+        )
+        metrics["robust_relative_mae"] = (
+            (sum(inlier_errors) / len(inlier_errors)) / inlier_mean_abs
+            if inlier_errors and inlier_mean_abs > 1e-12
+            else float("inf")
+        )
         levels = getattr(spec, "levels", {}) or {}
         stats = [s for s in levels.values() if s.median_w]
         if stats and any(s.median_w for s in stats):
@@ -197,7 +233,22 @@ def per_class_accepts(
     if kind == ModelClass.FIXED.value:
         relative = float(metrics.get("relative_mae", float("inf")))
         if relative > cfg.fixed_max_relative_mae:
-            return False, f"fixed_relative_mae:{relative:.3f}>{cfg.fixed_max_relative_mae:.2f}"
+            # Bounded-fraction robust criterion: a small minority of
+            # wrong-watt observations (e.g. one coincident-load outlier among
+            # seven) cannot drag a clean model past 15 % when the inliers
+            # themselves fit.  More than ``fixed_max_outlier_fraction`` wrong
+            # rows, or a poor inlier fit, keeps the original rejection reason.
+            outlier_fraction = _finite(metrics.get("outlier_fraction"))
+            robust_relative = _finite(metrics.get("robust_relative_mae"))
+            bounded_outliers = (
+                outlier_fraction is not None
+                and outlier_fraction <= cfg.fixed_max_outlier_fraction
+                and robust_relative is not None
+                and robust_relative <= cfg.fixed_max_relative_mae
+                and int(metrics.get("n", 0)) >= cfg.min_frozen_samples
+            )
+            if not bounded_outliers:
+                return False, f"fixed_relative_mae:{relative:.3f}>{cfg.fixed_max_relative_mae:.2f}"
         width = float(metrics.get("level_ci_width_ratio", 0.0))
         if width > cfg.fixed_max_level_ci_width_ratio:
             return False, f"fixed_level_ci_width:{width:.3f}>{cfg.fixed_max_level_ci_width_ratio:.2f}"
