@@ -1,5 +1,78 @@
 # Release Notes
 
+## Unreleased — dev.29: learning gate ignores HA noise, untouched models stay unattributed, honest learning status, degenerate delta priors (items 106–109)
+
+An `not_independent` learning rejection is now reserved for genuine
+behavioural state changes of an unexplained sibling; attribute-only updates,
+availability flaps, own-output entities and telemetry-domain chatter no longer
+block learning.  A modeled device with no event evidence in a group is no
+longer solved when another subject has event evidence, so an untouched
+theater light stops absorbing a shared-CT step from another toggle.  A
+transition-delta statistic is consulted as a consistency prior only with a
+finite signed centre, non-negative finite width, `n >= 2` and not the legacy
+synthetic zero, which neutralises the live theater v5 `delta {9.8995, mad 0,
+n 1}` without a retrain.  Learning status reports `blocked` only when the
+rejection tally triggers *and* there are no trainable confirmed observations
+and no active model; otherwise the state stays `learning` with
+`mostly_rejected` information and since-start counters.  No contract or schema
+change (stays 4.3.0, schema 35).
+
+- **Runtime/ingestion: HA noise is not a load switch for the `not_independent`
+  gate** (`core/runtime.py` `_independent_subjects`, `ingestion/normalize.py`
+  `is_own_entity`, item 107).  The gate ignores `HA_ATTRIBUTE` sub-events
+  (attribute-only `on->on` automation updates), availability flaps
+  (`unavailable`/`unknown`/None/empty either side), unlinked WattMosaic
+  own-output entities (`sensor`/`binary_sensor` `wattmosaic_*`, `dev_auto_*`,
+  `pd_from_ha_*`, also by prefix without platform metadata; linked real
+  entities keep behavioural status), and non-behavioural telemetry domains
+  (`sensor`, `select`, `input_select`, `update`, `number`, `automation`).
+  Only genuine behavioural state changes (light, switch, fan, climate, cover,
+  lock, media_player, vacuum, humidifier, water_heater, input_boolean,
+  binary_sensor) of an unexplained sibling still reject `not_independent`;
+  linked concurrent changes pass, noise-only groups are not independent, and
+  a group with no HA sub-events stays independent.  Live read-only estimate:
+  289 rejected `not_independent` groups, 115 pure attribute-only, ~37 genuine
+  unlinked blocking groups remain.
+- **Inference: untouched modeled devices are admitted only without competing
+  event evidence** (`inference/orchestrator.py` `_group_has_event_evidence`,
+  item 108).  A modeled device with only mapping/topology visibility is
+  admitted by model support only when the group has no event evidence at all
+  (reader-step-only / no-HA level report) or is a group-level CONFIRMED bundle
+  with no sub-events.  When another subject has event evidence in the group,
+  a modeled untouched device is no longer solved, so the theater light stops
+  absorbing the toilet toggle's `ct1` step.
+- **Models: usable transition-delta priors only** (`models/fixed.py`,
+  `models/numeric.py`, `models/prediction.py`, `replay.py`, item 106).  A
+  transition-delta stat is usable as a consistency prior only with finite
+  signed centre, non-negative finite width, `n >= 2`, and not the legacy
+  synthetic zero `{0, 0, n}`; `fit_fixed_spec` carries the learned level's
+  width/count into derived on/off transition deltas.  Existing live theater
+  v5 `delta {9.8995, mad 0, n 1}` is neutralised by the code guard (no retrain
+  needed) while real on/off priors (`on 91.75` / `off −91.67`) still reject
+  genuinely inconsistent deltas.
+- **Learning reporting, API, panel and HA entity: honest `learning` status**
+  (`learning/reporting.py`, `core/diagnostics_api.py`, `addon/ui/reasons.js`,
+  `view-overview.js`, `view-diagnostics.js`,
+  `custom_components/wattmosaic/entity_values.py`, `binary_sensor.py`, item
+  109).  `blocked` is reported only when the rejection tally triggers AND
+  there are no trainable confirmed observations AND no active model;
+  otherwise the state stays `learning` with `mostly_rejected` informative and
+  a rejection-aware summary.  Top-level `/api/v1/status learning` now carries
+  additive since-start counters (`samples_seen`, `samples_accepted`,
+  `samples_rejected`, `acceptance_rate`, `rejection_reasons`, `dominant_*`,
+  `blocked_by`, `mostly_rejected`, `active_model_count`, `counters_scope`).
+  The panel and `binary_sensor.wattmosaic_integration_active_learning` no
+  longer show blocked/off beside trainable observations or an active model;
+  new attributes `mostly_rejected` and `active_model_count`.  "No model
+  version yet" copy is unchanged.
+- **Tests** (`tests/unit/test_not_independent_gate_dev29.py`,
+  `tests/unit/test_shared_ct_untouched_model_support_dev29.py`,
+  `tests/unit/test_learning_single_sample_delta_prior_2026_12_27.py`,
+  `tests/unit/test_learning_honest_status_dev29.py`,
+  `tests/unit/test_panel_honest_status_dev29.py`,
+  `tests/integration/test_honest_status_dev29_api.py`,
+  `tests/integration/test_learning_status.py`).
+
 ## Unreleased — dev.28: missing reader evidence is never a 0 W estimate or delta prior (item 99)
 
 An untouched, mapping-only device whose mapped reader had a missing delta
