@@ -9,7 +9,7 @@ import { slots } from './slots.js';
 import { SOURCE_SWATCH, ago, badge, card, duration, el, emptyState, get, kv, label, notice, num, percent, render, setConnection, setFooter, sourceTone, statCard, state, statusBadge, tierBadge, titleCase, toneFor, watts } from './core.js';
 import { cellView } from './matrix-model.js';
 import { buildLabelMaps, deviceEntries, deviceEstimate, displayLabel, labelCounts } from './labels.js';
-import { absentReason, estimateCounts, haConnected, persistedLearning, persistedObservationSummary, renderStatusBanner, statusBanner } from './reasons.js';
+import { absentReason, effectiveLearningState, estimateCounts, haConnected, persistedLearning, persistedObservationSummary, renderStatusBanner, statusBanner } from './reasons.js';
 
 /* ====================================================================== *
  *  U2 — v3 overview model (pure, node-testable).
@@ -982,9 +982,14 @@ function systemCard(health, status, snapshot = null) {
       ? Number(details.learning_status.samples_seen) : null);
   const persisted = persistedLearning(health, status);
   const persistedObserved = Boolean(persistedObservationSummary(persisted));
+  const learningState = effectiveLearningState({
+    ...(details.learning_status || {}),
+    ...learning,
+    persisted,
+  });
   const learningCell = learning.active
     ? (persistedObserved
-        ? [String(learning.effective_state || (details.learning_status || {}).effective_state || '') === 'blocked'
+        ? [learningState === 'blocked'
           ? badge('Blocked', 'warn', { dot: true })
           : badge('Active', 'ok', { dot: true })]
         : (samplesSeen === 0

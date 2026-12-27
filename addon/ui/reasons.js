@@ -75,6 +75,42 @@ const _persistedCount = (p, key) => {
   return Number.isFinite(n) && n >= 0 ? n : 0;
 };
 
+const _learningModelCount = (learning) => {
+  const l = _obj(learning);
+  if (!l) return null;
+  const direct = l.active_model_count;
+  if (typeof direct === 'number' && Number.isFinite(direct)) return direct;
+  const worker = _obj(l.worker);
+  const fromWorker = worker && worker.active_models;
+  if (typeof fromWorker === 'number' && Number.isFinite(fromWorker)) return fromWorker;
+  return null;
+};
+
+// The honest effective state of a learning status block.  The engine reports
+// ``blocked`` only when learning truly cannot train: almost every sample is
+// rejected AND there are no trainable confirmed observations and no active
+// model in service.  A payload from an older engine can still say ``blocked``
+// while trainable confirmed observations or an active model are reported; in
+// that case learning is in fact working, so it is treated as ``learning``
+// (never showing "Blocked" beside "21 confirmed, 21 trainable").
+function effectiveLearningState(learning) {
+  const l = _obj(learning);
+  if (!l) return null;
+  const raw = String(l.effective_state || '').trim().toLowerCase();
+  if (!raw) return null;
+  if (raw !== 'blocked') return raw;
+  const p = _obj(l.persisted);
+  if (p && p.available !== false) {
+    const rawTrainable = p.trainable_confirmed !== undefined
+      ? p.trainable_confirmed : p.confirmed;
+    const trainable = Number(rawTrainable);
+    if (Number.isFinite(trainable) && trainable > 0) return 'learning';
+  }
+  const activeModels = _learningModelCount(l);
+  if (activeModels !== null && activeModels > 0) return 'learning';
+  return 'blocked';
+}
+
 // True only when the persisted block is available AND reports at least one
 // observation.  A missing/unavailable block is not zero and never claims so.
 function persistedObservationCount(p) {
@@ -524,6 +560,7 @@ const estimateCounts = _estimateCounts;
 
 export {
   estimateCounts,
+  effectiveLearningState,
   statusBanner,
   renderStatusBanner,
   haConnected,
