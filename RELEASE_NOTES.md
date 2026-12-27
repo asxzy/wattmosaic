@@ -1,5 +1,29 @@
 # Release Notes
 
+## Unreleased — dev.25: FIXED validation bounded outlier tolerance (item 94)
+
+FIXED validation now tolerates a bounded fraction (≤25%) of wrong-watt
+observations when the inlier relative MAE still meets the original 15% gate
+and there are at least `min_frozen_samples` (5) frozen samples. A single
+coincident-load outlier (a +208 W humidifier overlap among six ±91–92 W
+theater pot-lights events) no longer blocks a clean model from promoting.
+Overall metrics and the outlier count stay reported so the +208 W row remains
+visible; more than a quarter wrong, a poor inlier fit, or an overall
+`relative_mae <= 0.15` (unchanged gate) still blocks. No contract or schema
+change (contract stays 4.3.0, schema 35); the 0.15 threshold, independence
+and promotion gates are unchanged.
+
+- **Learning: bounded outlier fraction in FIXED validation**
+  (`learning/validation.py`).  `ClassCriteria.fixed_max_outlier_fraction =
+  0.25`; `evaluate_frozen` for FIXED adds `outlier_count`, `inlier_fraction`,
+  `outlier_fraction` and `robust_relative_mae` (inliers are rows within the
+  existing 15% relative tolerance).  `per_class_accepts` for FIXED, when the
+  overall `relative_mae > 0.15`, accepts only if `outlier_fraction <= 0.25`,
+  `robust_relative_mae <= 0.15` and `n >= min_frozen_samples` (5); otherwise
+  the original `fixed_relative_mae:…>0.15` reason is returned.  Overall mean
+  metrics are unchanged.  Not a uniform loosening: scattered or majority
+  wrong rows and the dev.23 off-level bug stay blocked.
+
 ## Unreleased — dev.24: FIXED-OFF learning promotion validation fix + honest readiness (item 93)
 
 A device whose confirmed observations include FIXED OFF transitions now has
