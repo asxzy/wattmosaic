@@ -894,6 +894,20 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.23 — 2026-12-27 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.23 notes (grouping single-toggle step + learning readiness reporting)
+- Merge branch 'asxzy/fix-learning-worker-v3' (Item 84 learning promotion readiness reporting)
+- Merge branch 'asxzy/fix-grouping-light-toggle' (Item 83 single-toggle step)
+- fix(learning): expose promotion readiness and worker last-job reasons
+- fix(grouping): attach reader step to the unique HA group inside its onset envelope (Item 83)
+- test(learning): pin why confirmed evidence yields no model version (dev.22)
+- test(grouping): failing-first replay of single-touch OFF->ON step landing on HRV group (Item 83)
+
 ## v0.3.0-dev.22 — 2026-12-26 (development channel)
 
 Automatic development build.
