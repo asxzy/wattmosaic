@@ -193,7 +193,10 @@ Behaviour:
    endpoints and revisions, and follow the same repositories.
 3. Declarations (installer knowledge) depend on `--declare`, which defaults to
    `pairs+aliases`. Pairs declare `PAIRED_LEG` for every `paired_leg` entry and
-   aliases declare `SAME_CONDUCTOR` alias→canonical. Both are user declarations
+   aliases declare `SAME_CONDUCTOR` canonical -> alias. A SAME_CONDUCTOR edge is
+   stored canonical -> alias (source = canonical conductor, target = alias);
+   legacy `alias_of_ct_id` rows are normalised at read time. Both are user
+   declarations
    through the public core API (`core.declare_topology_edge(...)` or
    `VersionService.propose_topology/promote_topology` with
    `declared_by="user"`). **Never declare CONTAINS.**

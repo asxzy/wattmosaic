@@ -1297,7 +1297,30 @@ mapping version; `promote: true` activates it.
   `evidence`, or `valid_until <= valid_from`.
 - **400** — missing/malformed or non-object JSON.
 
-The three declarative write routes (and all routes) require `X-API-Token` when
+### 3.27 `POST /topology/edges`
+
+Declare a user topology edge. The body names the relation and its endpoints;
+`declared_by` defaults to `"user"`.
+
+```json
+{
+  "relation": "same_conductor",
+  "source": "ct_main_panel",
+  "target": "ct_main_copy",
+  "declared_by": "user"
+}
+```
+
+A SAME_CONDUCTOR edge is stored canonical -> alias (source = canonical
+conductor, target = alias); legacy `alias_of_ct_id` rows are normalised at read
+time. The write validates the edge, records a `declared` `ConfigurationEvent`,
+and appends and promotes a topology version (**201**
+`{"version_id": "topo-N", "event_id": "evt-declare-…", "edge_id": "te-…"}`).
+Re-declaring the same logical edge closes the prior row with `valid_until` and
+writes a new `edge_id`; the old row stays in history. An unknown relation,
+empty/self endpoint or CONTAINS cycle is **400**.
+
+The four declarative write routes (and all routes) require `X-API-Token` when
 a token is configured (**401** otherwise).
 
 
@@ -1330,7 +1353,7 @@ tolerate a higher minor/patch (extra fields are additive).
   updated to the actually bound port after `start()`.
 - **Read-only toward Home Assistant:** the HTTP API exposes no endpoint that
   can actuate a Home Assistant device. Commands control the *engine's* learning
-  lifecycle only; the declarative write routes (§3.24–§3.26) record the user's
+  lifecycle only; the declarative write routes (§3.24–§3.27) record the user's
   own topology/device declarations in the engine's database.
 
 ## 6. Minimal client example
