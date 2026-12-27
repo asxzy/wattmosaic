@@ -61,10 +61,29 @@ const _instant = (value) => {
   if (value === null || value === undefined || value === '') return '—';
   return el('span', { title: String(value) }, clock(value));
 };
+// Raw stored ids (group, record, result, evidence, event, version) are audit
+// detail: they stay in the DOM and title but are hidden until the shared Raw
+// IDs switch is on; when off a plain placeholder stands in their place.
+const _debugRawOn = () => Boolean(state && state.matrix && state.matrix.showRawIds);
+const _rawText = (value, fallback = '—') => {
+  if (value === null || value === undefined || value === '') return fallback;
+  const raw = String(value);
+  const on = _debugRawOn();
+  return el('span', { title: raw }, [
+    on ? null : `${fallback} `,
+    el('span', { class: 'raw-id raw-inline', hidden: !on }, raw),
+  ]);
+};
 const _refText = (ref) => {
   const r = _obj(ref);
   if (!r.kind && !r.id) return '—';
-  return `${_text(r.kind)}:${_text(r.id)}`;
+  if (r.id === null || r.id === undefined || r.id === '') return _text(r.kind);
+  const id = String(r.id);
+  const on = _debugRawOn();
+  return el('span', { title: `${_text(r.kind)}:${id}` }, [
+    _text(r.kind),
+    el('span', { class: `raw-inline${on ? '' : ' raw-id'}`, hidden: !on }, `:${id}`),
+  ]);
 };
 // Quality flags are engine vocabulary an operator greps the logs for, so the
 // debug view shows the stored ids verbatim instead of a friendly label.
@@ -278,7 +297,8 @@ function debugEventGroupsCard(model) {
       ),
     ]);
   }
-  const rows = model.events.map((row) => {
+  const rawOn = _debugRawOn();
+  const rows = model.events.map((row, index) => {
     const group = _obj(row);
     const id = _text(group.group_id, '');
     const selected = id !== '' && id === model.groupId;
@@ -291,7 +311,10 @@ function debugEventGroupsCard(model) {
             debugSelection = group.group_id || null;
             render();
           },
-        }, _text(group.group_id)),
+        }, [
+          rawOn ? null : `Group ${index + 1} `,
+          el('span', { class: 'raw-id raw-inline', title: _text(group.group_id), hidden: !rawOn }, _text(group.group_id)),
+        ]),
         // A real space node keeps the row's text from reading
         // "grp-…Selected"; the CSS rule adds the visual gap.
         selected ? ' ' : null,
@@ -334,7 +357,7 @@ function debugSelectedEventCard(model) {
   const versions = model.versions;
   const body = [
     kv([
-      ['Group id', _text(model.groupId)],
+      ['Group id', _rawText(model.groupId)],
       ['Latest revision', _text(model.groupRevision)],
       ['Status', statusBadge(model.status || 'unknown')],
       ['Opened', _instant(latest.opened_at)],
@@ -342,9 +365,9 @@ function debugSelectedEventCard(model) {
       ['Grouping reasons', _list(latest.grouping_reasons).length
         ? _list(latest.grouping_reasons).join(', ')
         : '—'],
-      ['Topology version', _text(versions.topology_version_id)],
-      ['Mapping version', _text(versions.mapping_version_id)],
-      ['Model set', _text(versions.model_set_id)],
+      ['Topology version', _rawText(versions.topology_version_id)],
+      ['Mapping version', _rawText(versions.mapping_version_id)],
+      ['Model set', _rawText(versions.model_set_id)],
     ]),
   ];
 
@@ -400,7 +423,7 @@ function debugSelectedEventCard(model) {
           el('td', {}, _refText(sub.ref)),
           el('td', {}, _instant(sub.observed_at)),
           el('td', { class: 'num' }, _seconds(sub.timestamp_uncertainty_s)),
-          el('td', {}, _text(sub.sub_event_id)),
+          el('td', {}, _rawText(sub.sub_event_id)),
         ]);
       })
     ));
@@ -508,11 +531,11 @@ function debugHaEventsCard(model) {
       el('td', {}, transition),
       el('td', {}, _instant(ha.observed_at)),
       el('td', {}, _instant(ha.received_at)),
-      el('td', {}, _text(ha.context_id)),
+      el('td', {}, _rawText(ha.context_id)),
       el('td', {}, ha.linked
         ? badge('Linked', 'ok', { dot: true })
         : badge('Unlinked', 'warn', { dot: true })),
-      el('td', {}, _text(ha.event_id)),
+      el('td', {}, _rawText(ha.event_id)),
     ]);
   });
   return card(
@@ -574,7 +597,7 @@ function debugEvidenceCard(model) {
         style: index ? 'margin-top:16px;padding-top:16px;border-top:1px solid var(--line)' : '',
       }, [
         el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px' }, [
-          el('strong', { style: 'font-family:var(--mono)' }, _text(evidence.evidence_id)),
+          el('strong', { style: 'font-family:var(--mono)' }, _rawText(evidence.evidence_id)),
           el('span', { class: 'stat-hint' }, `Reader ${_debugReader(evidence.reader_id, model)}`),
           evidence.finalized
             ? badge('Final', 'ok', { dot: true })
@@ -586,12 +609,12 @@ function debugEvidenceCard(model) {
             ' → ',
             _instant(evidence.window_end),
           ])],
-          ['Measurement event', _text(evidence.measurement_event_id)],
+          ['Measurement event', _rawText(evidence.measurement_event_id)],
           ['Baseline', _watts(evidence.baseline_w)],
           ['Sigma', _watts(evidence.sigma_w)],
           ['Delta', _watts(evidence.delta_w)],
           ['Quality flags', _flags(evidence.quality_flags)],
-          ['Topology version', _text(evidence.topology_version_id)],
+          ['Topology version', _rawText(evidence.topology_version_id)],
           ['Samples', `${_list(evidence.samples).length} retained`],
         ]),
         _evidenceSamples(evidence),
@@ -627,7 +650,7 @@ function _deviceEstimatesTable(estimates, model = null) {
         el('td', {}, _boundsText(est.bounds)),
         el('td', {}, statusBadge(est.status || 'unknown')),
         el('td', {}, statusBadge(est.identifiability || 'unknown')),
-        el('td', {}, _text(est.group_id)),
+        el('td', {}, _rawText(est.group_id)),
         el('td', {}, label(est.method || 'unknown')),
         el('td', {}, _debugLabelList(readers, 'reader', model)),
         el('td', {}, refs.length ? refs.join(', ') : '—'),
@@ -654,7 +677,7 @@ function _groupEstimatesTable(estimates, model = null) {
       const readers = _list(est.source_reader_ids);
       const refs = _list(est.evidence_refs).map(_refText);
       return el('tr', {}, [
-        el('td', {}, _text(est.group_id)),
+        el('td', {}, _rawText(est.group_id)),
         el('td', {}, _debugLabelList(members, 'device', model)),
         el('td', { class: 'num' }, _watts(est.point_w)),
         el('td', {}, _boundsText(est.bounds)),
@@ -682,7 +705,7 @@ function _unknownEstimatesTable(estimates, model = null) {
         el('td', { class: 'num' }, _watts(est.delta_w)),
         el('td', { class: 'num' }, _watts(est.point_w)),
         el('td', { class: 'num' }, _watts(est.sigma_w)),
-        el('td', {}, _text(est.profile_id)),
+        el('td', {}, _rawText(est.profile_id)),
       ]);
     })
   );
@@ -706,15 +729,15 @@ function _recordBlock(record, index, model = null) {
       badge(label(rec.reason || 'unknown'), 'mute'),
     ]),
     kv([
-      ['Record id', _text(rec.record_id)],
-      ['Previous record', _text(rec.previous_record_id)],
+      ['Record id', _rawText(rec.record_id)],
+      ['Previous record', _rawText(rec.previous_record_id)],
       ['Reason', label(rec.reason || 'unknown')],
       ['Created', _instant(rec.created_at)],
       ['Computed', _instant(result.computed_at)],
-      ['Result id', _text(result.result_id)],
-      ['Topology version', _text(versions.topology_version_id)],
-      ['Mapping version', _text(versions.mapping_version_id)],
-      ['Model set', _text(versions.model_set_id)],
+      ['Result id', _rawText(result.result_id)],
+      ['Topology version', _rawText(versions.topology_version_id)],
+      ['Mapping version', _rawText(versions.mapping_version_id)],
+      ['Model set', _rawText(versions.model_set_id)],
       ['Residual by reader', residualText],
     ]),
   ];
@@ -911,7 +934,11 @@ function debugChainCard(model) {
         'No stored rows along the trace chain yet. Select an event group or enable raw CT capture to populate it.')];
   return card('Trace chain', chainBody, {
     foot: model.hasDetail
-      ? `Traced group ${model.groupId}, revision ${_text(model.groupRevision)}. Every count is a stored row; nothing is computed here.`
+      ? el('span', {}, [
+        'Traced group ',
+        _rawText(model.groupId, 'selected above'),
+        `, revision ${_text(model.groupRevision)}. Every count is a stored row; nothing is computed here.`,
+      ])
       : 'Select an event group below to trace it through the chain.',
   });
 }

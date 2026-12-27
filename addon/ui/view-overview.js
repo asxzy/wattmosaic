@@ -30,6 +30,17 @@ const _rawIdSpan = (raw) => {
   const value = String(raw);
   return el('span', { class: 'raw-id', title: value, hidden: !_showRawIds() }, value);
 };
+// A raw engine version id (topology/mapping/model): shown as — with the raw
+// id hidden in the DOM and title until the shared Raw IDs switch is on.
+const _versionValue = (raw) => {
+  if (_absent(raw) || raw === '') return '—';
+  const value = String(raw);
+  const rawOn = _showRawIds();
+  return el('span', { title: value }, [
+    rawOn ? null : '— ',
+    el('span', { class: 'raw-id', hidden: !rawOn }, value),
+  ]);
+};
 const _text = (value) => (_absent(value) || value === '' ? null : String(value));
 
 // The eight HB §19.3 categories have distinct status text.  A cell's status
@@ -267,7 +278,7 @@ function matrixSummaryCard(model, { fromMatrix = true, snapshot = null } = {}) {
       ['Group', watts(group)],
       ['Unknown loads', unknownText],
       ['Measured residual', watts(residual)],
-      ['Mapping version', s.mapping_version_id || '—'],
+      ['Mapping version', _versionValue(s.mapping_version_id)],
     ]),
     el('div', { class: 'stat-hint', style: 'margin-top:10px' },
       'Same figures as Reconciliation. Each number carries its own status and provenance in the cell drill-down.'),
@@ -799,7 +810,11 @@ function overviewHero(recon, health, snapshot) {
     ? `${percent(quality.score, 0)}${quality.timestamp ? ` · ${ago(quality.timestamp)}` : ''}`
     : label(r.quality_status);
   const meta = el('div', { class: 'hero-meta' }, [
-    el('span', {}, `Topology ${topologyVersion ? topologyVersion : '—'} · ${label(topologyState)}`),
+    el('span', {}, [
+      'Topology ',
+      _versionValue(topologyVersion),
+      ` · ${label(topologyState)}`,
+    ]),
     el('span', {}, `Updated ${updatedAt ? ago(updatedAt) : '—'}`),
     el('span', {}, `Snapshot quality ${qualityText}`),
   ]);
@@ -1081,7 +1096,7 @@ function systemCard(health, status, snapshot = null) {
     ['Learning', learningCell],
     ['Last engine update', runCell],
     ['Topology', topologyState ? label(topologyState) : '—'],
-    ['Topology version', topologyVersion || '—'],
+    ['Topology version', _versionValue(topologyVersion)],
     ['Uptime', health.uptime_seconds === undefined || health.uptime_seconds === null ? '—' : duration(health.uptime_seconds)],
   ];
   const rawRows = [
