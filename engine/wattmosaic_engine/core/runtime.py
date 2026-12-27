@@ -211,6 +211,7 @@ class RuntimeMixin:
         # and before the ct_samples warm start so a re-offered backfill is
         # recognised as duplicate rather than counted twice.
         self._restore_reader_state()
+        self._load_inference_status()
         self._warm_start_readers()
         await self.hasource.start(
             on_reading=self.on_reading,
@@ -1903,7 +1904,7 @@ class RuntimeMixin:
     def _run_infer_group(self, bundle: dict[str, Any]) -> JointInferenceResult:
         """Run the pure I7 entry point on the inference executor thread."""
         self.infer_group_calls += 1
-        return infer_group(
+        result = infer_group(
             bundle["group"],
             bundle["operator"],
             bundle["models"],
@@ -1921,6 +1922,8 @@ class RuntimeMixin:
             profiles=bundle.get("profiles"),
             reader_quality=bundle.get("reader_quality"),
         )
+        self._note_inference_run(getattr(result, "computed_at", None))
+        return result
 
     async def _event_loop(self) -> None:
         """Drain ready groups: infer → persist → matrix → snapshot → learning.
@@ -2716,6 +2719,54 @@ class RuntimeMixin:
             result, versions, clock=lambda: result.computed_at
         )
 
+    #: engine_state key for the durable last inference run timestamp.
+    _INFERENCE_STATUS_KEY = "inference_status"
+
+    def _load_inference_status(self) -> None:
+        """Restore the durable inference counters (best effort, absent is None/0)."""
+        try:
+            stored = self.db.get_state(self._INFERENCE_STATUS_KEY)
+        except Exception:  # noqa: BLE001 - absent/corrupt status is not fatal
+            return
+        if not isinstance(stored, Mapping):
+            return
+        raw_at = stored.get("last_run_at")
+        if isinstance(raw_at, str) and raw_at:
+            try:
+                parsed = datetime.fromisoformat(raw_at.replace("Z", "+00:00"))
+            except ValueError:
+                parsed = None
+            if parsed is not None:
+                self.inference_last_run_at = parsed
+        raw_cycles = stored.get("cycles")
+        if isinstance(raw_cycles, int) and not isinstance(raw_cycles, bool) and raw_cycles >= 0:
+            self.cycles = raw_cycles
+
+    def _note_inference_run(self, at: datetime | None = None) -> None:
+        """Record one real inference run: advance ``inference_last_run_at``/``cycles``.
+
+        Only called after ``infer_group``/``infer_steady`` actually ran; a
+        degraded or no-op cycle never increments the counter.  The timestamp is
+        the result's injected-clock ``computed_at`` (never wall-clock), and the
+        pair is persisted so a restart reports honest values instead of null/0.
+        """
+        if isinstance(at, datetime):
+            stamp = at
+        else:
+            clock = getattr(self, "_clock", None)
+            stamp = clock() if callable(clock) else None
+        if stamp is None:
+            return
+        self.cycles = int(getattr(self, "cycles", 0)) + 1
+        self.inference_last_run_at = stamp
+        try:
+            self.db.set_state(
+                self._INFERENCE_STATUS_KEY,
+                {"last_run_at": stamp.isoformat(), "cycles": self.cycles},
+            )
+        except Exception:  # noqa: BLE001 - a status write failure must not fail inference
+            log.debug("inference status persist skipped", exc_info=True)
+
     def _model_consistency_inputs(
         self,
         *,
@@ -3243,6 +3294,7 @@ class RuntimeMixin:
             declared_single_subject=self._declared_single_subject_pairs(),
         )
         self.infer_steady_calls += 1
+        self._note_inference_run(getattr(result, "computed_at", now))
         if subjects:
             self._last_direct_w[reader] = float(reading.value)
         self._last_steady_at[reader] = now
