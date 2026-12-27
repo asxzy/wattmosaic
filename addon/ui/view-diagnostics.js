@@ -85,10 +85,13 @@ async function renderDiagnostics(root, signal) {
   // gets the full diagnostics view.  Contract 3.0 removed the legacy
   // isolation-verdict route with no replacement, so the event-evidence card
   // reads the diagnostics event log only.
-  const [report, status, health] = await Promise.all([
+  const [report, status, health, snapshot] = await Promise.all([
     get('/diagnostics', signal),
     get('/status', signal).catch(() => null),
     get('/health', signal).catch(() => null),
+    // One shared snapshot count so the Diagnostics banner agrees with every
+    // other tab (1 of 38, never 0 of 38 beside them).
+    get('/snapshot', signal).catch(() => null),
   ]);
   if (signal.aborted) return;
 
@@ -106,7 +109,7 @@ async function renderDiagnostics(root, signal) {
     ])
   );
 
-  const banner = renderStatusBanner(statusBanner(health, status, null, null, report));
+  const banner = renderStatusBanner(statusBanner(health, status, snapshot, null, report));
   if (banner) root.append(banner);
 
   // The support bundle's ``engine_health`` block is generated with the report

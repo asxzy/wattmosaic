@@ -927,12 +927,14 @@ function debugPageHead() {
 }
 
 async function renderDebug(root, signal) {
-  const [eventsRaw, runtime, health, matrix, endpoints] = await Promise.all([
+  const [eventsRaw, runtime, health, matrix, endpoints, snapshot] = await Promise.all([
     get('/events', signal),
     get('/runtime-metrics', signal).catch(() => null),
     get('/health', signal).catch(() => null),
     get('/matrix', signal).catch(() => null),
     get('/endpoints', signal).catch(() => null),
+    // Shared snapshot count so this banner agrees with every other tab.
+    get('/snapshot', signal).catch(() => null),
   ]);
   if (signal.aborted) return;
 
@@ -975,7 +977,7 @@ async function renderDebug(root, signal) {
   const labels = (matrix || endpoints) ? buildLabelMaps(matrix, endpoints) : null;
   const model = debugTraceModel({ events, detail, samples, runtime, health, labels });
   root.append(debugPageHead());
-  const banner = renderStatusBanner(statusBanner(health, null, null, null, null));
+  const banner = renderStatusBanner(statusBanner(health, null, snapshot, null, null));
   if (banner) root.append(banner);
   root.append(debugChainCard(model));
   root.append(debugEventGroupsCard(model));
