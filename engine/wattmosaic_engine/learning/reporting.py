@@ -587,6 +587,13 @@ def _no_model_sentence(
     return "No model version yet: " + "; ".join(parts) + "."
 
 
+def _dominant_phrase(dominant: str | None) -> str:
+    """A short plain-language gloss for the dominant rejection reason."""
+    if dominant != "not_independent":
+        return ""
+    return " (another load changed at the same time)"
+
+
 def build_learning_status(
     *,
     enabled: bool,
@@ -615,7 +622,10 @@ def build_learning_status(
     topology no longer blocks learning: it is authoritative, with a reduced
     confidence.  A dynamic topology therefore adds an informational
     ``topology_note`` but never forces ``blocked``.  ``blocked`` reflects only
-    observed rejections (in-memory or persisted).
+    observed rejections (in-memory or persisted) **and** the pipeline being
+    unable to train: when trainable confirmed observations exist or an active
+    model is in service, the state stays ``learning`` and the summary carries
+    the rejection story (``mostly_rejected`` is set informatively).
     """
     seen = max(0, int(samples_seen))
     accepted = min(max(0, int(samples_accepted)), seen)
@@ -650,6 +660,11 @@ def build_learning_status(
     state = STATE_LEARNING
     blocked_by: str | None = None
     topology_note: str | None = None
+    mostly_rejected = False
+    has_active_model = bool(active_model_count and active_model_count > 0)
+    can_train = bool(
+        (p_available and p_trainable and p_trainable > 0) or has_active_model
+    )
 
     # A dynamic (candidate) topology is authoritative for learning.  Publish an
     # informational note about the reduced confidence; never gate on it.
@@ -669,7 +684,13 @@ def build_learning_status(
             and p_total
             and _blocked_tally(int(p_total), int(p_trainable or 0))
         )
-        if from_memory or from_persisted:
+        mostly_rejected = bool(from_memory or from_persisted)
+        # ``blocked`` means learning truly cannot train: almost every sample is
+        # rejected AND there are no trainable confirmed observations and no
+        # active model in service.  A live engine with 21 trainable confirmed
+        # observations and an active model is learning, even when most samples
+        # are rejected (e.g. because another load changed at the same time).
+        if mostly_rejected and not can_train:
             state = STATE_BLOCKED
             blocked_by = "observed_rejections"
 
@@ -708,7 +729,31 @@ def build_learning_status(
     elif state == STATE_LEARNING:
         if p_available and p_total:
             top = f", mostly {p_dominant}" if p_dominant and p_rejected else ""
-            if p_confirmed:
+            gloss = _dominant_phrase(p_dominant) if (p_dominant and p_rejected) else ""
+            if mostly_rejected:
+                if p_confirmed:
+                    summary = (
+                        f"Learning is running; {p_rejected} of {p_total} persisted "
+                        f"observations were rejected{top}{gloss}; "
+                        f"{p_confirmed} confirmed, {p_trainable} trainable."
+                    )
+                    readiness_sentence = _no_model_sentence(
+                        readiness_info,
+                        p_trainable=int(p_trainable or 0),
+                        active_model_count=active_model_count,
+                        required_events=required_events,
+                    )
+                    if readiness_sentence:
+                        summary = f"{summary.rstrip('.')}. {readiness_sentence}"
+                else:
+                    model_note = (
+                        "; an active model is in service" if has_active_model else ""
+                    )
+                    summary = (
+                        f"Learning is running; {p_rejected} of {p_total} persisted "
+                        f"observations were rejected{top}{gloss}{model_note}."
+                    )
+            elif p_confirmed:
                 summary = (
                     f"Learning is running; {p_total} persisted observations: "
                     f"{p_confirmed} confirmed, {p_rejected} rejected{top}."
@@ -763,6 +808,11 @@ def build_learning_status(
         "promotion_readiness": readiness_info,
         "newest_observation_at": persisted_info["newest_observation_at"],
         "blocked_by": blocked_by,
+        # Informational: most samples were rejected (>=95% at >=10 seen) even
+        # when learning can still train from confirmed observations or an
+        # active model is in service, so the state stays ``learning``.
+        "mostly_rejected": mostly_rejected,
+        "active_model_count": active_model_count,
         "topology_quality": quality,
         "summary": summary,
         # ``remedy`` is retained as a JSON key for downstream compatibility; it

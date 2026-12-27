@@ -281,7 +281,24 @@ class DiagnosticsApiMixin:
                 "active": learning_active,
                 "effective_state": learning_status.get("effective_state"),
                 "summary": learning_status.get("summary"),
-                "counters_scope": learning_status.get("counters_scope"),
+                "counters_scope": learning_status.get("counters_scope", "since_start"),
+                # Since-start in-memory counters (same values as the nested
+                # ``inference.backend_status.learning_status``), additive so
+                # health/panel readers get one consistent block at top level.
+                "samples_seen": learning_status.get("samples_seen", 0),
+                "samples_accepted": learning_status.get("samples_accepted", 0),
+                "samples_rejected": learning_status.get("samples_rejected", 0),
+                "acceptance_rate": learning_status.get("acceptance_rate"),
+                "rejection_reasons": learning_status.get("rejection_reasons") or {},
+                "dominant_rejection_reason": learning_status.get(
+                    "dominant_rejection_reason"
+                ),
+                "dominant_rejection_count": learning_status.get(
+                    "dominant_rejection_count", 0
+                ),
+                "blocked_by": learning_status.get("blocked_by"),
+                "mostly_rejected": learning_status.get("mostly_rejected"),
+                "active_model_count": learning_status.get("active_model_count"),
                 "persisted": learning_status.get("persisted"),
                 "promotion_readiness": learning_status.get("promotion_readiness"),
                 "newest_observation_at": learning_status.get("newest_observation_at"),
