@@ -19,7 +19,7 @@ live database.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -382,3 +382,35 @@ def test_steady_estimate_carries_model_version_id_when_level_prior_consulted() -
         readings, _operator(), models, _residual(), _Established(), VT, lambda: T0
     )
     assert next(e for e in result.device_estimates if e.subject_id == "tv").model_version_id == MODEL_ID
+
+
+def test_inference_status_persists_and_restores_on_restart() -> None:
+    from wattmosaic_engine.config import EngineConfig
+    from wattmosaic_engine.main import EngineCore
+
+    from tests.unit.test_placement_learning_live_path import (
+        _confirmed_toggle,
+        _learning_core,
+        _shutdown,
+    )
+
+    core, now, _worker = _learning_core({"lamp": "ct_a"})
+    try:
+        published = _confirmed_toggle(
+            core, now, entity="light.lamp", from_state="off", to_state="on", delta_w=45.0
+        )
+        result = published[-1][0]
+        assert core.db.get_state("inference_status") == {
+            "last_run_at": result.computed_at.isoformat(),
+            "cycles": core.cycles,
+        }
+        fresh = EngineCore(
+            EngineConfig(database_path=":memory:", ha_token="x"),
+            core.db,
+            clock=lambda: now[0],
+        )
+        fresh._load_inference_status()
+        assert fresh.inference_last_run_at == result.computed_at
+        assert fresh.cycles == core.cycles
+    finally:
+        _shutdown(core)
