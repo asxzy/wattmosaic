@@ -1182,6 +1182,29 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.30 — 2026-12-27 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.30 notes (panel trust pass: Diagnostics, device learned model, Overview residual, raw ids off)
+- Merge branch 'asxzy/dev30-integration': dev.30 panel fixes F1-F4 (Diagnostics trust, device learned model, Overview reconciliation, raw ids/a11y/Quality/Topology)
+- fix(panel): dev.30 hide remaining raw ids in overview/debug and add combined tests
+- Merge branch 'asxzy/fix-panel-dev30-rawids': dev.30 F4 hide raw ids and drill routes
+- Merge branch 'asxzy/fix-panel-dev30-overview': dev.30 F3 honest overview residual story
+- Merge branch 'asxzy/fix-panel-dev30-learning-surface': dev.30 F2 device learning surface
+- Merge branch 'asxzy/fix-panel-dev30-trust': dev.30 F1 panel trust fixes
+- fix(panel): dev.30 F3 honest overview residual story and plain annotation chips
+- test(panel): dev.30 F3 overview reconciliation, residual and top-consumer expectations
+- fix(panel): rename Devices Unknown count, keep ties name-ordered, explain the topology device universes
+- fix(panel): surface learned models and plain absent reasons on device detail
+- fix(panel): make Quality remedies truthful, link Topology readers, annotate HA-down score
+- fix(panel): hide raw ids in Matrix drills and Topology, name Matrix controls, wire drill hash/Escape
+- test(panel): browser check for Diagnostics phone readability, 44 px model link and discover route
+- fix(panel): plain-name readiness, rejection wording, single Overview notice, discover route
+- fix(panel): share snapshot estimate count on Diagnostics and Debug banners
+
 ## v0.3.0-dev.29 — 2026-12-27 (development channel)
 
 Automatic development build.
