@@ -700,6 +700,18 @@ def predict_spec(spec: Any, observation: LearningObservation) -> float | None:
                 kind = candidate
                 break
     if kind in ("fixed", ""):
+        # The validation target is the observation's signed ``delta_w``.  A
+        # non-level transition (e.g. ``off``, whose delta is a negative step,
+        # never a STANDBY level) is predicted by its learned signed
+        # ``transition_delta`` *before* any level fallback: scoring an OFF
+        # observation against the sole ACTIVE level is a ~2x error that rejects
+        # a cleanly learned device at the DEC-32 promotion gate.
+        transitions = getattr(spec, "transition_delta", {}) or {}
+        transition = _name(observation.transition)
+        if transition in transitions:
+            settled = _finite(transitions[transition].median_w)
+            if settled is not None:
+                return settled
         if hasattr(spec, "levels") and spec.levels:
             level = _level_for(observation)
             if level is not None and level in spec.levels:
@@ -709,10 +721,6 @@ def predict_spec(spec: Any, observation: LearningObservation) -> float | None:
                 return float(usable[0])
             if level is not None:
                 return None
-        transitions = getattr(spec, "transition_delta", {}) or {}
-        transition = _name(observation.transition)
-        if transition in transitions:
-            return _finite(transitions[transition].median_w)
         return None
     if kind == "adjustable":
         control = _control(observation)
