@@ -42,6 +42,7 @@ from ..electrical.topology_graph import topology_root_readers
 from ..inference.matching import MatchStore
 from ..inference.orchestrator import infer_group, infer_steady
 from ..inference.records import EventRecordStore, RecordWriter
+from ..ingestion.normalize import is_own_entity
 from ..ingestion.queue import BoundedQueue
 from ..learning.reporting import LearningAccounting
 from ..learning.thresholds import LearningThresholds
@@ -2594,15 +2595,36 @@ class RuntimeMixin:
         bundle: Mapping[str, Any] | None,
         observations: Sequence[Any],
     ) -> dict[str, bool]:
-        """Subject -> no other unexplained HA sub-event in this group.
+        """Subject -> no other unexplained behavioural HA change in this group.
 
         Every estate subject the result explains is mutually consistent: one
         automation that toggles a light and its plug is explained by the
         candidates the solver already attributed, so the two are not
-        "unexplained siblings".  A sibling whose HA entity is not linked to an
-        explained subject, or an HA sub-event the result did not explain at
-        all, is unexplained and makes every subject of this publish
-        non-independent.  Defaults to independent when no HA sub-event exists.
+        "unexplained siblings".  A genuine behavioural state change whose HA
+        entity is not linked to an explained subject, or an HA state sub-event
+        the result did not explain at all, is unexplained and makes every
+        subject of this publish non-independent.  Defaults to independent when
+        no HA sub-event exists.
+
+        Not every HA sub-event is a load switching.  Only a genuine behavioural
+        state change counts as an unexplained sibling; the rest is noise that
+        used to reject almost every learning sample (dev.29 fix A):
+
+        * ``HA_ATTRIBUTE`` sub-events (same state, only attributes changed) —
+          ``build_ha_sub_event``/``candidates._state_changed`` already say such
+          an update never proves a load switched;
+        * availability transitions (either side ``unavailable``/``unknown``/``None``/
+          empty) — a dropped connection is not a concurrent load change;
+        * WattMosaic's own output entities (``sensor.dev_auto_*`` etc.),
+          unless the entity is linked to a subject (a real linked measurement/
+          load entity is never own output);
+        * non-behavioural telemetry domains (numeric ``sensor``, ``select``,
+          ``update``, ``automation``, ...): only domains that describe a load's
+          control/behavioural state can qualify as a concurrent sibling.
+
+        When a group carries HA sub-events but none is a genuine behavioural
+        state change (an attribute-only group, for example), the group is not
+        independent: noise must never confirm a learning sample by itself.
         """
         subjects = {str(o.subject_id) for o in observations}
         if not subjects:
@@ -2617,6 +2639,55 @@ class RuntimeMixin:
         ha_subjects = (bundle or {}).get("ha_subjects")
         if not isinstance(ha_subjects, Mapping):
             ha_subjects = {}
+        bundle_events = (bundle or {}).get("ha_events")
+        if not isinstance(bundle_events, Mapping):
+            bundle_events = {}
+        fallback_events: dict[str, HAEvent] | None = None
+        fallback_subjects: dict[str, tuple[tuple[str, str], ...]] | None = None
+
+        def _event_for(event_id: str) -> HAEvent | None:
+            event = bundle_events.get(event_id)
+            if event is not None:
+                return event
+            nonlocal fallback_events
+            if fallback_events is None:
+                fallback_events = {}
+                loader = getattr(self, "_bundle_ha_events", None)
+                if callable(loader) and group is not None:
+                    try:
+                        loaded = loader(group)
+                    except Exception:  # noqa: BLE001 - provenance is best-effort
+                        loaded = {}
+                    if isinstance(loaded, Mapping):
+                        fallback_events.update(
+                            (str(key), value)
+                            for key, value in loaded.items()
+                            if isinstance(value, HAEvent)
+                        )
+            return fallback_events.get(event_id)
+
+        def _links_for(event_id: str) -> tuple[tuple[str, str], ...]:
+            raw = ha_subjects.get(event_id)
+            if raw is not None:
+                return tuple((str(kind), str(sid)) for kind, sid in raw)
+            nonlocal fallback_subjects
+            if fallback_subjects is None:
+                fallback_subjects = {}
+                resolver = getattr(self, "_ha_subjects", None)
+                if callable(resolver) and group is not None:
+                    try:
+                        resolved = resolver(group)
+                    except Exception:  # noqa: BLE001 - link read is best-effort
+                        resolved = {}
+                    if isinstance(resolved, Mapping):
+                        fallback_subjects.update(
+                            (str(key), tuple((str(k), str(s)) for k, s in value))
+                            for key, value in resolved.items()
+                        )
+            return fallback_subjects.get(event_id, ())
+
+        has_ha_sub_events = False
+        has_genuine_state_change = False
         unexplained = False
         if group is not None:
             seen_events: set[str] = set()
@@ -2624,18 +2695,53 @@ class RuntimeMixin:
                 ref = getattr(sub, "ref", None)
                 if getattr(ref, "kind", None) != "ha_event":
                     continue
+                has_ha_sub_events = True
                 event_id = str(ref.id)
                 if event_id in seen_events:
                     continue
                 seen_events.add(event_id)
+                kind = _lifecycle_text(getattr(sub, "kind", ""))
+                if kind == "ha_attribute":
+                    continue
+                event = _event_for(event_id)
+                if event is None:
+                    # Sub-event kind may be an enum or a persisted string; a
+                    # state sub-event without payload stays conservative (an
+                    # unexplained sibling unless explained).
+                    if kind not in {"", "ha_state"}:
+                        continue
+                    has_genuine_state_change = True
+                else:
+                    from_state = getattr(event, "from_state", None)
+                    to_state = getattr(event, "to_state", None)
+                    if _is_unavailable_state(from_state) or _is_unavailable_state(to_state):
+                        continue
+                    if from_state == to_state:
+                        # Same state with only attributes changed: not a load
+                        # switching, even if the sub-event kind was missing or
+                        # mislabelled.
+                        continue
+                    if _is_non_behavioural_entity(event.entity_id):
+                        continue
+                    links = _links_for(event_id)
+                    if is_own_entity(event.entity_id) and not any(
+                        sid for _kind, sid in links
+                    ):
+                        continue
+                    has_genuine_state_change = True
+                links = _links_for(event_id)
                 linked = [
-                    (str(kind), str(sid))
-                    for kind, sid in (ha_subjects.get(event_id) or ())
-                    if str(kind) in {"device", "component", "unknown_profile"}
+                    (str(link_kind), str(sid))
+                    for link_kind, sid in links
+                    if str(link_kind) in {"device", "component", "unknown_profile"}
                 ]
                 if not linked or not any(sid in explained for _kind, sid in linked):
                     unexplained = True
                     break
+        if has_ha_sub_events and not has_genuine_state_change:
+            # Only noise (attribute/availability/own-output/telemetry) in the
+            # group: never let a non-event confirm a learning sample.
+            return {subject: False for subject in subjects}
         return {subject: not unexplained for subject in subjects}
 
     def _unknown_share_for_subject(
@@ -5864,6 +5970,44 @@ def _merge_window_samples(
 def _lifecycle_text(value: Any) -> str:
     """A relationship edge's lifecycle as its lowercase string value."""
     return str(getattr(value, "value", value) or "").strip().lower()
+
+
+def _is_unavailable_state(value: Any) -> bool:
+    """True for an absent Home Assistant state (``None``, empty, unavailable)."""
+    if value is None:
+        return True
+    text = str(value).strip().lower()
+    return text in {"", "none", "unavailable", "unknown"}
+
+
+#: Domains whose state change describes a load's control/behavioural state.
+#: Numeric telemetry (``sensor``), mode selectors and automation bookkeeping
+#: (``select``, ``input_select``, ``update``, ``number``, ``automation``) are
+#: not load switching; only real behavioural domains can be an unexplained
+#: sibling in the learning independence gate (dev.29 fix A).
+_BEHAVIOURAL_DOMAINS = frozenset(
+    {
+        "light",
+        "switch",
+        "fan",
+        "climate",
+        "cover",
+        "lock",
+        "media_player",
+        "vacuum",
+        "humidifier",
+        "water_heater",
+        "input_boolean",
+        "binary_sensor",
+    }
+)
+
+
+def _is_non_behavioural_entity(entity_id: Any) -> bool:
+    """True when ``entity_id``'s domain cannot describe a load switching."""
+    text = str(entity_id or "").strip().lower()
+    domain = text.split(".", 1)[0] if "." in text else ""
+    return domain not in _BEHAVIOURAL_DOMAINS
 
 
 def _inference_fingerprint(group: EventGroup) -> tuple[Any, ...]:
