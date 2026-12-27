@@ -604,3 +604,196 @@ def test_diagnostics_model_link_and_table_css_support_phone_readability() -> Non
     snippet = css[idx - 120 : idx + 400]
     assert "min-height" in snippet or "min-height: 44px" in css, snippet
     assert ".models-table" in css
+
+
+# --------------------------------------------------------------------------- #
+# Fix 5 — browser check at 390: Diagnostics has no page overflow and no tap
+# target under 44 px (Learned models plain-name link included)
+# --------------------------------------------------------------------------- #
+
+
+def _pw():
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which("node")
+    if not node:
+        return None
+    probe = subprocess.run(
+        [node, "-e", "console.log(require.resolve('playwright'))"],
+        capture_output=True, text=True,
+    )
+    if probe.returncode != 0:
+        return None
+    playwright_dir = str(Path(probe.stdout.strip()).parents[1])
+    home = Path.home()
+    exe = None
+    for pattern in (
+        "Library/Caches/ms-playwright/chromium-*/chrome-mac-*/"
+        "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+        "Library/Caches/ms-playwright/chromium_headless_shell-*/"
+        "chrome-headless-shell-*/chrome-headless-shell",
+        ".cache/ms-playwright/chromium-*/chrome-linux/chrome",
+    ):
+        matches = sorted(home.glob(pattern))
+        if matches:
+            exe = str(matches[-1])
+            break
+    if not exe:
+        # Fall back to a locally installed Chrome/Chromium when Playwright's
+        # own browser cache is absent.
+        for candidate in (
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ):
+            if Path(candidate).is_file():
+                exe = candidate
+                break
+    if not exe:
+        return None
+    return node, playwright_dir, exe
+
+
+_PW = _pw()
+
+_DIAG_E2E_SCRIPT = r"""
+const { chromium } = require('playwright');
+const fs = require('fs');
+const [exe, payloadPath, ingress, width, height] = process.argv.slice(1);
+const bundle = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
+const { html, api, modules } = bundle;
+(async () => {
+  const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: Number(width), height: Number(height) } });
+  const pageErrors = [];
+  page.on('pageerror', e => pageErrors.push(e.message));
+  await page.route('**/api/v1/**', route => {
+    const pathname = new URL(route.request().url()).pathname;
+    const key = pathname.slice(pathname.lastIndexOf('/api/v1') + '/api/v1'.length);
+    if (!(key in api) || api[key] === null) {
+      return route.fulfill({ status: 404, contentType: 'application/json',
+        body: JSON.stringify({ error: 'not_found', detail: 'Not Found', retryable: false }) });
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(api[key]) });
+  });
+  for (const [name, source] of Object.entries(modules)) {
+    await page.route('http://panel.test' + ingress + 'ui/' + name, route =>
+      route.fulfill({ status: 200, contentType: 'text/javascript', body: source }));
+  }
+  await page.route('http://panel.test' + ingress, route =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: html }));
+  await page.goto('http://panel.test' + ingress + '#/diagnostics', { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(900);
+  const out = { pageErrors, diagnostics: null, discover: null };
+  out.diagnostics = await page.evaluate(() => {
+    const isProseInlineLink = (el) => {
+      if (el.tagName !== 'A') return false;
+      const cls = String(el.className || '');
+      if (/\b(btn|status-banner-link|v3-provenance|help-link|model-device-link)\b/.test(cls)) return false;
+      const block = el.closest('p, li, dd');
+      if (!block) return false;
+      const hasAdjacentControl = Boolean(block.querySelector('button, input, select, summary, .btn, [role="button"]'));
+      return !hasAdjacentControl;
+    };
+    const visible = (el) => el.checkVisibility({ visibilityProperty: true })
+      && (el.getClientRects().length > 0);
+    const inScope = (el) => Boolean(el.closest('.topbar, #banner, #view, .status-banner, .footer, .skip-link'));
+    const selector = [
+      'a[href]', 'button', 'summary', 'select', 'input:not([type="hidden"])',
+      '[role="button"]', 'th[tabindex]',
+    ].join(',');
+    const offenders = [];
+    let measured = 0;
+    for (const el of document.querySelectorAll(selector)) {
+      if (!inScope(el) || !visible(el)) continue;
+      if (isProseInlineLink(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) continue;
+      measured += 1;
+      if (r.width < 44 - 0.5 || r.height < 44 - 0.5) {
+        offenders.push({
+          tag: el.tagName,
+          cls: String(el.className || '').slice(0, 48),
+          text: (el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 32),
+          w: Math.round(r.width * 10) / 10,
+          h: Math.round(r.height * 10) / 10,
+        });
+      }
+    }
+    const wrap = document.querySelector('#view .models-table')?.closest('.table-wrap');
+    const modelLink = document.querySelector('#view .model-device-link');
+    const lr = modelLink ? modelLink.getBoundingClientRect() : null;
+    return {
+      measured,
+      offenders,
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+      pageHeight: document.documentElement.scrollHeight,
+      modelLinkText: modelLink ? modelLink.textContent : null,
+      modelLink: lr ? { w: Math.round(lr.width * 10) / 10, h: Math.round(lr.height * 10) / 10 } : null,
+      tableWraps: wrap ? { scrollWidth: wrap.scrollWidth, clientWidth: wrap.clientWidth } : null,
+      banner: document.querySelector('#view .status-banner')?.textContent || null,
+    };
+  });
+  await page.evaluate(() => { location.hash = '#/discover'; });
+  await page.waitForTimeout(700);
+  out.discover = await page.evaluate(() => ({
+    h1: document.querySelector('#view h1')?.textContent || null,
+    text: (document.querySelector('#view')?.textContent || '').slice(0, 160),
+  }));
+  console.log('__RESULT__' + JSON.stringify(out));
+  await browser.close();
+})().catch(e => { console.error('SCRIPT_FAIL', e); process.exit(2); });
+"""
+
+
+def test_diagnostics_phone_readability_and_discover_route_in_browser() -> None:
+    import json
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    if _PW is None:
+        import pytest
+
+        pytest.skip("Playwright / Chromium not available; browser e2e is optional")
+    node, playwright_dir, exe = _PW
+    ui = Path(__file__).resolve().parents[2] / "addon" / "ui"
+    index_html = (ui / "index.html").read_text(encoding="utf-8")
+    css = (ui / "app.css").read_text(encoding="utf-8")
+    matrix_css = (ui / "matrix.css").read_text(encoding="utf-8")
+    ingress = "/api/hassio_ingress/fake-token/"
+    html = (
+        index_html.replace('<link rel="stylesheet" href="ui/app.css">', f"<style>{css}</style>")
+        .replace('<link rel="stylesheet" href="ui/matrix.css">', f"<style>{matrix_css}</style>")
+        .replace('<script type="module" src="ui/main.js"></script>',
+                 f'<script type="module" src="{ingress}ui/main.js"></script>')
+    )
+    modules = {p.name: p.read_text(encoding="utf-8") for p in ui.glob("*.js")}
+    api = _diagnostics_api()
+    with tempfile.TemporaryDirectory(prefix="wm-diag-") as tmp:
+        payload_path = Path(tmp) / "bundle.json"
+        payload_path.write_text(
+            json.dumps({"html": html, "api": api, "modules": modules}),
+            encoding="utf-8",
+        )
+        completed = subprocess.run(
+            [node, "-e", _DIAG_E2E_SCRIPT, exe, str(payload_path), ingress, "390", "844"],
+            capture_output=True, text=True,
+            env={"NODE_PATH": playwright_dir, "PATH": "/usr/bin:/bin:/usr/local/bin"},
+            timeout=90,
+        )
+    assert completed.returncode == 0, f"browser script failed: {completed.stderr}"
+    out = json.loads(completed.stdout.split("__RESULT__", 1)[1].strip().splitlines()[0])
+    assert not out["pageErrors"], out["pageErrors"]
+    diag = out["diagnostics"]
+    assert diag["measured"] >= 5, diag
+    assert not diag["offenders"], diag["offenders"][:12]
+    assert diag["scrollWidth"] <= diag["innerWidth"] + 1, diag
+    assert diag["modelLinkText"] == "Basement Theater Pot Lights", diag
+    assert diag["modelLink"] and diag["modelLink"]["h"] >= 44 - 0.5 and diag["modelLink"]["w"] >= 44 - 0.5, diag
+    assert diag["tableWraps"] is not None, diag
+    assert "1 of 38 devices estimated so far" in (diag["banner"] or ""), diag["banner"]
+    assert "0 of 38" not in (diag["banner"] or ""), diag["banner"]
+    assert out["discover"]["h1"] != "Home overview", out["discover"]

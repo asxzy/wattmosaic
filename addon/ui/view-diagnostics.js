@@ -32,9 +32,9 @@ function _subjectName(subjectId, maps = null) {
   return words ? titleCase(words) : raw;
 }
 
-function _rawIdSpan(raw, live = null) {
+function _rawIdSpan(raw) {
   const value = String(raw || '');
-  const shown = live === true || Boolean(state && state.matrix && state.matrix.showRawIds);
+  const shown = Boolean(state && state.matrix && state.matrix.showRawIds);
   return el('span', { class: 'raw-id', title: value, hidden: !shown }, value);
 }
 
