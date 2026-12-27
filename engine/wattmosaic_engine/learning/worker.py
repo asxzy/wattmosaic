@@ -643,6 +643,24 @@ class LearningWorker:
             "paused": self.is_paused,
             "enabled": self.is_enabled,
             "last_cycle_at": None if self.last_cycle_at is None else self.last_cycle_at.isoformat(),
+            "active_models": len(active_ids),
+            "last_report": None if self.last_report is None else {
+                "trained": [
+                    {
+                        "subject_id": stats.subject_id,
+                        "observations_used": stats.observations_used,
+                        "promoted": stats.promoted,
+                        "version_id": stats.version_id,
+                        "model_set_id": stats.model_set_id,
+                        "reason": stats.reason,
+                    }
+                    for stats in self.last_report.trained
+                ],
+                "active": [
+                    {"subject_id": subject_id, "version_id": version_id}
+                    for subject_id, version_id in self.last_report.active
+                ],
+            },
             "model_set_id": make_model_set_id(active_ids) if active_ids else None,
         }
 

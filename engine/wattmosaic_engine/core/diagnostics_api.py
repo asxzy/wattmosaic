@@ -283,6 +283,7 @@ class DiagnosticsApiMixin:
                 "summary": learning_status.get("summary"),
                 "counters_scope": learning_status.get("counters_scope"),
                 "persisted": learning_status.get("persisted"),
+                "promotion_readiness": learning_status.get("promotion_readiness"),
                 "newest_observation_at": learning_status.get("newest_observation_at"),
                 # Informational only (OD-51): a dynamic topology is authoritative
                 # for learning with reduced confidence, never a block/remedy.

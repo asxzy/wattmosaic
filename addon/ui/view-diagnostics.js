@@ -79,6 +79,22 @@ async function renderDiagnostics(root, signal) {
     ? liveLearning.persisted : null;
   const persistedSummary = persistedObservationSummary(learningPersisted);
   const persistedUnavailable = Boolean(learningPersisted && learningPersisted.available === false);
+  const readiness = (liveLearning && liveLearning.promotion_readiness && typeof liveLearning.promotion_readiness === 'object')
+    ? liveLearning.promotion_readiness : null;
+  const readinessSentence = (() => {
+    if (!readiness || readiness.available !== true) return null;
+    const awaiting = Number(readiness.awaiting_count || 0);
+    const required = Number(readiness.required_events || 5);
+    if (awaiting <= 0 || !Array.isArray(readiness.subjects) || !readiness.subjects.length) return null;
+    const top = readiness.subjects.slice(0, 3).map((s) => {
+      const e = (s && typeof s === 'object') ? s : {};
+      return `${String(e.subject_id || 'subject')} ${Number(e.independent_events || 0)}/${Number(e.required_events || required)}`;
+    }).join(', ');
+    const total = Number(liveLearning && liveLearning.persisted && liveLearning.persisted.total || 0);
+    return `No model version yet: ${awaiting} subject${awaiting === 1 ? ' is' : 's are'} awaiting the promotion gate `
+      + `(${required} independent confirmed events per subject; highest readiness: ${top}).`
+      + (total > 0 ? ` Learning has ${total} persisted observation${total === 1 ? '' : 's'}.` : '');
+  })();
   const truthfulSummary = persistedSummary || (learningSummary
     && !/no sample has been offered yet|no sample has been offered/i.test(learningSummary)
     ? learningSummary : null)
@@ -86,7 +102,9 @@ async function renderDiagnostics(root, signal) {
       ? 'Persisted learning observations are unavailable; no learning history can be reported.'
       : null);
   const learningCell = learningActiveNow
-    ? (learningSamples === 0
+    ? (readinessSentence
+        ? [badge('Still learning', 'info', { dot: true }), ` ${readinessSentence}`]
+        : (learningSamples === 0
         ? (persistedSummary
             ? [String(liveLearning && liveLearning.effective_state || '') === 'blocked'
               ? badge('Blocked', 'warn', { dot: true })
@@ -96,7 +114,7 @@ async function renderDiagnostics(root, signal) {
                learningSummary && !persistedUnavailable
                  ? ` ${learningSummary}`
                  : ` ${truthfulSummary || 'Learning is running; no sample has been offered yet.'}`])
-        : [badge('Active', 'ok', { dot: true })])
+        : [badge('Active', 'ok', { dot: true })]))
     : [badge('Paused', 'mute', { dot: true })];
   const db = report.database || {};
   const cachedHa = report.home_assistant || {};
@@ -323,6 +341,9 @@ async function confirmResetDatabase(input, confirmBtn) {
 
 function modelsTable(models) {
   const devices = models.devices || {};
+  const readiness = (models.promotion_readiness && typeof models.promotion_readiness === 'object')
+    ? models.promotion_readiness : null;
+  const noModelsReason = models.no_models_reason ? String(models.no_models_reason) : null;
   const rows = Object.entries(devices).map(([id, model]) =>
     el('tr', {}, [
       el('td', {}, [el('a', { href: `#/device/${encodeURIComponent(id)}` }, id)]),
@@ -350,7 +371,14 @@ function modelsTable(models) {
               el('tbody', {}, rows),
             ]),
           ])
-        : el('p', { class: 'stat-hint' }, 'No model has been learned yet. Learning needs repeated, validated cycles.'),
+        : el('div', {}, [
+            el('p', { class: 'stat-hint' }, noModelsReason
+              || 'No model has been learned yet. Learning needs repeated, validated cycles.'),
+            ...(readiness && readiness.available === true && Array.isArray(readiness.subjects) && readiness.subjects.length
+              ? [el('p', { class: 'stat-hint' }, `Promotion readiness (${readiness.required_events ?? 5} independent confirmed events required per subject): `
+                  + readiness.subjects.map((s) => `${s.subject_id} ${s.independent_events}/${s.required_events ?? readiness.required_events}`).join(', ') + '.')]
+              : []),
+          ]),
     ],
     { flush: true }
   );

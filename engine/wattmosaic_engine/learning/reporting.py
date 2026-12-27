@@ -299,6 +299,150 @@ def _blocked_tally(seen: int, accepted: int) -> bool:
     return False
 
 
+def _promotion_readiness_block(
+    database: Any, required_events: int
+) -> dict[str, Any] | None:
+    """Read per-subject promotion readiness from the learning repository, or None.
+
+    Never raises: a missing database, repository or table means *unavailable*
+    (``None``) and the caller must report it as such, never as zero subjects.
+    """
+    if database is None:
+        return None
+    try:
+        repos = getattr(database, "repos", None)
+        if repos is None:
+            return None
+        learning = repos.learning
+        reader = getattr(learning, "promotion_readiness", None)
+        if not callable(reader):
+            return None
+        return reader(required_events=required_events)
+    except Exception:  # noqa: BLE001 - unavailable is None, never a crash
+        return None
+
+
+def _subject_ready_phrase(payload: Mapping[str, Any]) -> str:
+    subjects = payload.get("subjects")
+    if not isinstance(subjects, list) or not subjects:
+        return ""
+    shown: list[str] = []
+    for entry in subjects[:3]:
+        if not isinstance(entry, Mapping):
+            continue
+        subject = str(entry.get("subject_id") or "")
+        independent = entry.get("independent_events")
+        required = entry.get("required_events")
+        if subject and independent is not None and required is not None:
+            shown.append(f"{subject} {independent}/{required}")
+    if not shown:
+        return ""
+    more = max(0, len(subjects) - len(shown))
+    tail = f" and {more} more" if more else ""
+    return " (highest readiness: " + ", ".join(shown) + tail + ")"
+
+
+def _readiness_block(
+    readiness: Mapping[str, Any] | None, *, required_events: int
+) -> dict[str, Any]:
+    """Normalise per-subject promotion readiness without inventing zeros.
+
+    ``None`` (or ``available: False``) means the readiness could not be read;
+    every aggregate is ``None`` and the caller must say unavailable.
+    """
+    required = max(1, int(required_events))
+    if readiness is None:
+        return {
+            "available": False,
+            "reason": "promotion readiness is unavailable",
+            "required_events": required,
+            "subjects": None,
+            "awaiting_count": None,
+            "ready_count": None,
+        }
+    if readiness.get("available") is False:
+        return {
+            "available": False,
+            "reason": str(readiness.get("reason") or "promotion readiness is unavailable"),
+            "required_events": required,
+            "subjects": None,
+            "awaiting_count": None,
+            "ready_count": None,
+        }
+    subjects_raw = readiness.get("subjects")
+    subjects: list[dict[str, Any]] = []
+    if isinstance(subjects_raw, list):
+        for entry in subjects_raw:
+            if not isinstance(entry, Mapping):
+                continue
+            required_value = max(1, int(entry.get("required_events") or required))
+            independent = max(0, int(entry.get("independent_events") or 0))
+            remaining = max(0, required_value - independent)
+            subjects.append(
+                {
+                    "subject_kind": entry.get("subject_kind"),
+                    "subject_id": entry.get("subject_id"),
+                    "confirmed_observations": max(
+                        0, int(entry.get("confirmed_observations") or 0)
+                    ),
+                    "independent_events": independent,
+                    "required_events": required_value,
+                    "remaining_events": remaining,
+                    "ready": bool(independent >= required_value),
+                    "has_active_model": bool(entry.get("has_active_model")),
+                    "reason": entry.get("reason"),
+                }
+            )
+    awaiting = sum(
+        1 for s in subjects if not s["has_active_model"] and not s["ready"]
+    )
+    ready_count = sum(1 for s in subjects if s["ready"])
+    return {
+        "available": True,
+        "reason": None,
+        "required_events": required,
+        "subjects": subjects,
+        "awaiting_count": awaiting,
+        "ready_count": ready_count,
+    }
+
+
+def _no_model_sentence(
+    readiness: Mapping[str, Any],
+    *,
+    p_trainable: int,
+    active_model_count: int | None,
+    required_events: int,
+) -> str:
+    """One honest sentence for confirmed evidence with no promoted model yet.
+
+    Only fires when ``active_model_count`` is explicitly 0 and readiness is
+    available with at least one subject awaiting the DEC-32 independent-event
+    gate.  An unavailable readiness or unknown model count produces no claim.
+    """
+    if active_model_count != 0:
+        return ""
+    if not readiness.get("available") or p_trainable <= 0:
+        return ""
+    awaiting = int(readiness.get("awaiting_count") or 0)
+    ready = int(readiness.get("ready_count") or 0)
+    if awaiting <= 0 and ready <= 0:
+        return ""
+    required = int(readiness.get("required_events") or required_events)
+    phrase = _subject_ready_phrase(readiness)
+    if awaiting > 0:
+        count = "1 subject is" if awaiting == 1 else f"{awaiting} subjects are"
+        return (
+            f"No model version yet: {count} awaiting the DEC-32 promotion gate "
+            f"({required} independent confirmed events per subject){phrase}."
+        )
+    return (
+        f"No model version yet: {ready} subject"
+        f"{'' if ready == 1 else 's'} reached {required} independent confirmed "
+        f"events; promotion has not completed yet{phrase}."
+    )
+
+
 def build_learning_status(
     *,
     enabled: bool,
@@ -309,6 +453,9 @@ def build_learning_status(
     rejection_reasons: dict[str, int] | None = None,
     topology_quality: str | None = None,
     persisted: Mapping[str, Any] | None = None,
+    promotion_readiness: Mapping[str, Any] | None = None,
+    required_events: int = 5,
+    active_model_count: int | None = None,
 ) -> dict[str, Any]:
     """Derive the honest learning status from the counters and the topology.
 
@@ -344,6 +491,9 @@ def build_learning_status(
     quality = str(topology_quality).strip().lower() if topology_quality else None
     rate = (accepted / seen) if seen else None
     persisted_info = _persisted_block(persisted)
+    readiness_info = _readiness_block(
+        promotion_readiness, required_events=required_events
+    )
     p_available = bool(persisted_info["available"])
     p_total = int(persisted_info["total"] or 0) if p_available else None
     p_confirmed = int(persisted_info["confirmed"] or 0) if p_available else None
@@ -391,6 +541,14 @@ def build_learning_status(
                     f"{p_trainable} trainable confirmed observation"
                     f"{'' if p_trainable == 1 else 's'}."
                 )
+                readiness_sentence = _no_model_sentence(
+                    readiness_info,
+                    p_trainable=int(p_trainable or 0),
+                    active_model_count=active_model_count,
+                    required_events=required_events,
+                )
+                if readiness_sentence:
+                    summary = f"{summary.rstrip('.')}. {readiness_sentence}"
             else:
                 summary = (
                     f"Learning is running but {p_rejected} of {p_total} persisted "
@@ -411,6 +569,14 @@ def build_learning_status(
                     f"Learning is running; {p_total} persisted observations: "
                     f"{p_confirmed} confirmed, {p_rejected} rejected{top}."
                 )
+                readiness_sentence = _no_model_sentence(
+                    readiness_info,
+                    p_trainable=int(p_trainable or 0),
+                    active_model_count=active_model_count,
+                    required_events=required_events,
+                )
+                if readiness_sentence:
+                    summary = f"{summary.rstrip('.')}. {readiness_sentence}"
             else:
                 summary = (
                     f"Learning is running; {p_total} persisted observations: "
@@ -450,6 +616,7 @@ def build_learning_status(
         "counters_scope": "since_start",
         # Durable, append-only evidence from ``learning_observations``.
         "persisted": persisted_info,
+        "promotion_readiness": readiness_info,
         "newest_observation_at": persisted_info["newest_observation_at"],
         "blocked_by": blocked_by,
         "topology_quality": quality,

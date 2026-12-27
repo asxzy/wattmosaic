@@ -175,6 +175,107 @@ class LearningRepository(Repository):
             "newest_observation_at": newest,
         }
 
+    def promotion_readiness(self, *, required_events: int) -> dict[str, Any] | None:
+        """Per-subject confirmed independent-event readiness for promotion.
+
+        DEC-32 requires ``required_events`` independent confirmed events (counted
+        by event-group id, never by sample) before a candidate model version may
+        be promoted.  This read-only aggregate lets status/diagnostics explain
+        why a subject with confirmed observations still has no model version.
+        Returns ``None`` when the table cannot be read (unavailable, never a
+        fabricated zero).
+        """
+        required = max(1, int(required_events))
+        try:
+            with self._lock:
+                rows = self._conn.execute(
+                    """SELECT subject_kind, subject_id, event_group_ref_json,
+                              attributes_json
+                       FROM learning_observations
+                       WHERE status='confirmed'"""
+                ).fetchall()
+                events = self._conn.execute(
+                    """SELECT v.subject_id, v.version_id, e.event, e.at, e.id
+                       FROM power_model_events e
+                       JOIN power_model_versions_v3 v ON v.version_id=e.version_id
+                       ORDER BY e.at ASC, e.id ASC"""
+                ).fetchall()
+        except Exception:  # noqa: BLE001 - unavailable is None, never zero
+            return None
+
+        last_event: dict[str, Any] = {}
+        for event in events:
+            last_event[event["version_id"]] = event
+        active_subjects: set[str] = set()
+        for event in events:
+            if last_event[event["version_id"]]["event"] == "activated":
+                active_subjects.add(str(event["subject_id"]))
+
+        grouped: dict[tuple[str, str], dict[str, Any]] = {}
+        for row in rows:
+            try:
+                attrs = json.loads(row["attributes_json"] or "{}")
+            except (TypeError, ValueError):
+                attrs = {}
+            if isinstance(attrs, dict) and bool(attrs.get("group_only")):
+                continue
+            key = (str(row["subject_kind"]), str(row["subject_id"]))
+            entry = grouped.setdefault(
+                key,
+                {"confirmed_observations": 0, "groups": set()},
+            )
+            entry["confirmed_observations"] += 1
+            try:
+                ref = json.loads(row["event_group_ref_json"] or "{}")
+            except (TypeError, ValueError):
+                ref = {}
+            group_id = str(ref.get("id") or "") if isinstance(ref, dict) else ""
+            if group_id:
+                entry["groups"].add(group_id)
+
+        subjects: list[dict[str, Any]] = []
+        for (kind, subject_id), entry in grouped.items():
+            independent = len(entry["groups"])
+            remaining = max(0, required - independent)
+            ready = independent >= required
+            has_model = subject_id in active_subjects
+            reason = (
+                "ready"
+                if ready
+                else f"insufficient_independent_events:{independent}<{required}"
+            )
+            subjects.append(
+                {
+                    "subject_kind": kind,
+                    "subject_id": subject_id,
+                    "confirmed_observations": entry["confirmed_observations"],
+                    "independent_events": independent,
+                    "required_events": required,
+                    "remaining_events": remaining,
+                    "ready": ready,
+                    "has_active_model": has_model,
+                    "reason": reason,
+                }
+            )
+        subjects.sort(
+            key=lambda s: (
+                -min(int(s["independent_events"]), required),
+                str(s["subject_id"]),
+            )
+        )
+        awaiting = sum(
+            1 for s in subjects if not s["has_active_model"] and not s["ready"]
+        )
+        ready_count = sum(1 for s in subjects if s["ready"])
+        return {
+            "available": True,
+            "reason": None,
+            "required_events": required,
+            "subjects": subjects,
+            "awaiting_count": awaiting,
+            "ready_count": ready_count,
+        }
+
     def dirty_subjects(self) -> list[tuple[str, str]]:
         """Subjects with a confirmed observation newer than their active version.
 
