@@ -287,6 +287,10 @@ class EstimateInputs:
     model_levels: Mapping[str, Mapping[PowerLevelV3, tuple[float, float | None]]] = field(
         default_factory=dict
     )
+    #: Active model version consulted for each subject's prior/model (delta or
+    #: level) when assembling this estimate.  Absent for a subject whose model
+    #: was never consulted; an unconsulted or model-less subject stays None.
+    model_versions: Mapping[str, str | None] = field(default_factory=dict)
 
 
 #: A published value is at a model level when it lies within this many
@@ -474,6 +478,7 @@ def assemble_status_estimates(
             source_reader_ids=list(readers),
             evidence_refs=refs,
             versions=inputs.versions,
+            model_version_id=inputs.model_versions.get(subject_id),
             updated_at=inputs.at,
         )
         if is_point:

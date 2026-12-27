@@ -414,6 +414,16 @@ def _model_priors_level(models: ModelSetView, operator: ObservationOperator, at:
     return priors
 
 
+def _model_version_for_subject(models: ModelSetView, subject_id: str, at: Any) -> str | None:
+    """The active model version consulted for ``subject_id`` at ``at``, if any."""
+    try:
+        prediction = models.predict(subject_id, PredictionContext(at=at))
+    except Exception:  # noqa: BLE001 - a broken model gives no attribution
+        return None
+    version_id = getattr(prediction, "model_version_id", None)
+    return str(version_id) if version_id else None
+
+
 def _align_solution(
     operator: ObservationOperator, subject_ids: Sequence[str], solution: Any
 ) -> tuple[np.ndarray, np.ndarray | None]:
@@ -652,13 +662,18 @@ def infer_group(
         for candidate in solve_candidates
         if _name(candidate.subject_kind) == "unknown_scope"
     )
+    delta_priors = (
+        _model_priors_delta(models, solve_candidates, resolved_attrs)
+        if has_confirmed_solve
+        else {}
+    )
     if has_confirmed_solve:
         solve_report = solve_joint_detailed(
             operator,
             delta_y,
             sigma,
             solve_candidates,
-            _model_priors_delta(models, solve_candidates, resolved_attrs),
+            delta_priors,
             _unknown_priors(residual, scopes, at),
             mode="delta",
         )
@@ -729,6 +744,16 @@ def infer_group(
     }
     direct = _group_direct_readings(group, operator, declared_single_subject)
     ages_by_reader = _sample_ages(samples_by_reader, at)
+    model_levels = _model_levels(models, report.subject_ids, at)
+    # A subject's model is consulted on the event path only when its
+    # transition prior entered the solve.  An unconsulted subject (no
+    # transition, no model, or an attribute-only update) stays null rather
+    # than borrowing an attribution for a prior that never contributed.
+    model_versions = {
+        sid: getattr(delta_priors.get(sid), "model_version_id", None)
+        for sid in report.subject_ids
+        if sid in delta_priors
+    }
     if report.subject_ids:
         devices, group_estimates = assemble_status_estimates(
             EstimateInputs(
@@ -740,7 +765,8 @@ def infer_group(
                 models=model_points,
                 method=InferenceMethod.JOINT_DELTA,
                 direct=direct,
-                model_levels=_model_levels(models, report.subject_ids, at),
+                model_levels=model_levels,
+                model_versions=model_versions,
                 reader_quality=_subject_reader_quality(
                     report.subject_ids, operator, direct, reader_quality
                 ),
@@ -1252,6 +1278,13 @@ def infer_steady(
         if meta.reader_id in readings
     }
 
+    steady_levels = _model_levels(models, report.subject_ids, at)
+    steady_versions = {
+        sid: version_id
+        for sid in report.subject_ids
+        if sid in steady_levels
+        and (version_id := _model_version_for_subject(models, sid, at)) is not None
+    }
     devices, groups = assemble_status_estimates(
         EstimateInputs(
             report=report,
@@ -1262,7 +1295,8 @@ def infer_steady(
             models={},
             method=InferenceMethod.JOINT_ABSOLUTE,
             direct=direct,
-            model_levels=_model_levels(models, report.subject_ids, at),
+            model_levels=steady_levels,
+            model_versions=steady_versions,
             reader_quality=_subject_reader_quality(
                 report.subject_ids, operator, direct, steady_quality
             ),
