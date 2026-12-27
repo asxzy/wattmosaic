@@ -152,7 +152,10 @@ def test_overview_counts_use_one_topology_universe(dev15: dict) -> None:
     assert out["banner"]["detail"] == "1 of 38 devices estimated so far; learning has not accepted a sample yet.", out["banner"]
     first = out["first"] or ""
     assert "Still learning" in first, first
-    assert "1 of 38 devices measured yet" in first, first
+    # dev.30: the banner owns the estimate count; the notice adds only
+    # accounted-for %, quality and the what-to-do line.
+    assert "measured yet" not in first, first
+    assert "Accounted for says 0%" in first, first
     assert "0 of 2 loads" not in out["banner"]["detail"], out["banner"]
 
 

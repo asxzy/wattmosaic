@@ -771,6 +771,9 @@ function parseHash() {
   const queryPart = q >= 0 ? raw.slice(q + 1) : '';
   const [section, arg, arg2, arg3] = pathPart.split('/');
   if (section === 'device' && arg) return { view: 'device', deviceId: decodeURIComponent(arg) };
+  // ``#/discover`` has no view of its own: Discover lives on Topology, so the
+  // link lands there instead of falling through to the Overview heading.
+  if (section === 'discover') return { view: 'topology', deviceId: null };
   const known = ['overview', 'devices', 'topology', 'quality', 'diagnostics', 'matrix', 'debug', 'help'];
   if (!known.includes(section)) return { view: 'overview', deviceId: null };
   const route = { view: section, deviceId: null };

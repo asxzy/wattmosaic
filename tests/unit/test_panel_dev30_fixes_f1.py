@@ -349,3 +349,258 @@ def test_debug_banner_uses_snapshot_count_like_every_other_tab() -> None:
     assert "1 of 38 devices estimated so far" in banner, banner
     assert "0 of 38" not in banner, banner
     assert all(method == "GET" for method, _ in out["requests"]), out["requests"]
+
+
+# --------------------------------------------------------------------------- #
+# Fix 2 — promotion readiness leads with the active model by plain name
+# --------------------------------------------------------------------------- #
+
+
+def _readiness_sentence(learning: dict[str, Any], options: dict[str, Any] | None = None) -> str | None:
+    _require_node()
+    program = (
+        "import { promotionReadinessSentence } from './view-diagnostics.js';\n"
+        f"const learning = {lit(learning)};\n"
+        f"const options = {lit(options)};\n"
+        "console.log(JSON.stringify({ sentence: promotionReadinessSentence(learning, options) }));\n"
+    )
+    return run_esm(program, shim=EVENT_DOM_SHIM)["sentence"]
+
+
+def test_promotion_readiness_leads_with_active_model_and_lists_all_awaiting() -> None:
+    out = _render_diag(_diagnostics_api())
+    engine = out["engine"] or ""
+    assert "No model version yet" not in engine, engine
+    assert "1 model active: Basement Theater Pot Lights (v5)." in engine, engine
+    assert "4 subjects are awaiting the promotion gate" in engine, engine
+    for name, score in (
+        ("Master Ensuite Bathroom Vanity Lights", "3/5"),
+        ("Basement Dock Mop drying", "2/5"),
+        ("Master Ensuite Bathroom Strip Lights", "1/5"),
+        ("Upper Floor Ventilator Call", "1/5"),
+    ):
+        assert f"{name} {score}" in engine, (name, engine)
+    for raw in (THEATER, VANITY, DOCK, STRIP, VENT):
+        assert raw not in engine, (raw, engine)
+    # The banner already carries the persisted observation sentence; the
+    # card does not repeat it.
+    assert out["text"].count("Learning has") == 1, out["text"]
+
+
+def test_promotion_readiness_without_active_model_keeps_honest_no_model_prefix() -> None:
+    learning = _learning()
+    learning["active_model_count"] = 0
+    for subject in learning["promotion_readiness"]["subjects"]:
+        subject["has_active_model"] = False
+        if subject["subject_id"] == THEATER:
+            subject["reason"] = "insufficient_independent_events:9<5"
+    sentence = _readiness_sentence(learning)
+    assert sentence is not None
+    assert sentence.startswith("No model version yet:"), sentence
+
+
+def test_models_table_uses_plain_device_name_link_and_hides_raw_id() -> None:
+    out = _render_diag(_diagnostics_api())
+    links = out["links"]
+    assert links, out["models"]
+    link = links[0]
+    assert link["text"].startswith("Basement Theater Pot Lights"), link
+    assert link["href"] == f"#/device/{THEATER}", link
+    assert link["title"] == THEATER, link
+    assert links[0]["text"] == "Basement Theater Pot Lights", link
+    raws = [s for s in out["rawSpans"] if THEATER in s["text"]]
+    assert raws, out["rawSpans"]
+    assert all(s["hidden"] and s["title"] == THEATER for s in raws), raws
+
+
+# --------------------------------------------------------------------------- #
+# Fix 3 — shared plain-words rejection helper + Help glossary
+# --------------------------------------------------------------------------- #
+
+
+def test_rejection_reason_mapping_is_plain_and_shared() -> None:
+    _require_node()
+    program = (
+        "import { rejectionReasonLabel, persistedObservationSummary } from './reasons.js';\n"
+        "const codes = ['not_independent', 'model_inconsistent', 'no_model', 'insufficient_delta', "
+        "'ambiguous', 'provisional', 'duplicate', 'stale', 'some_new_engine_code'];\n"
+        "const labels = Object.fromEntries(codes.map((c) => [c, rejectionReasonLabel(c)]));\n"
+        "const summary = persistedObservationSummary({ available: true, total: 508, confirmed: 21, "
+        "rejected: 487, dominant_rejection_reason: 'model_inconsistent' });\n"
+        "console.log(JSON.stringify({ labels, summary }));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    labels = out["labels"]
+    assert labels["not_independent"] == "another load changed at the same time"
+    assert labels["model_inconsistent"] == "the change did not match the learned model"
+    assert labels["no_model"] == "no learned model yet"
+    for code, text in labels.items():
+        assert text and "_" not in text, (code, text)
+        if "_" in code:
+            assert code not in text, (code, text)
+    assert "model_inconsistent" not in out["summary"]
+    assert "the change did not match the learned model" in out["summary"]
+
+
+def test_help_glossary_explains_rejection_codes_in_plain_words() -> None:
+    _require_node()
+    program = (
+        "import { renderHelp } from './view-help.js';\n"
+        "const root = document.createElement('div');\n"
+        "await renderHelp(root, new AbortController().signal);\n"
+        "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
+        "const withoutDetails = (n) => {\n"
+        "  if (n.tagName === 'details') return '';\n"
+        "  return String(n._text || '') + (n.children || []).filter((c) => c instanceof Node).map(withoutDetails).join(' ');\n"
+        "};\n"
+        "const details = walk(root).filter((n) => n.tagName === 'details');\n"
+        "console.log(JSON.stringify({ text: root.textContent, primary: withoutDetails(root), "
+        "detailsOpen: details.filter((d) => d.attrs && d.attrs.open !== undefined).length }));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    lower = out["primary"].lower()
+    assert "another load changed at the same time" in lower, out["primary"]
+    assert "did not match the learned model" in lower, out["primary"]
+    assert "not_independent" in out["text"] and "model_inconsistent" in out["text"]
+    assert "not_independent" not in out["primary"]
+    assert "model_inconsistent" not in out["primary"]
+    assert out["detailsOpen"] == 0
+
+
+# --------------------------------------------------------------------------- #
+# Fix 4 — Overview first-run notice does not repeat the banner's sentence/count
+# --------------------------------------------------------------------------- #
+
+
+def _overview_api() -> dict[str, Any]:
+    health = _health()
+    status = _status()
+    # A realistic live /devices list with the measured plug only.
+    devices = [
+        {
+            "device_id": "pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf",
+            "name": "Plug",
+            "status": "measured",
+        }
+    ]
+    return {
+        "/health": health,
+        "/status": status,
+        "/snapshot": _snapshot(),
+        "/devices": devices,
+        "/residuals": {"readers": []},
+        "/matrix": _matrix(),
+        "/endpoints": None,
+        "/quality": None,
+        "/diagnostics": None,
+    }
+
+
+_OVERVIEW_PROGRAM = r"""
+import { renderOverview } from './view-overview.js';
+const root = document.createElement('div');
+document.body.append(root);
+await renderOverview(root, new AbortController().signal);
+const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };
+const has = (n, cls) => String((n && n.className) || '').split(/\s+/).includes(cls);
+const nodes = walk(root);
+const banners = nodes.filter((n) => has(n, 'status-banner'));
+const notices = nodes.filter((n) => has(n, 'notice'));
+console.log(JSON.stringify({
+  bannerCount: banners.length,
+  banners: banners.map((b) => ({ text: b.textContent, merged: b.dataset ? b.dataset.merged : null })),
+  notices: notices.map((n) => n.textContent),
+  text: root.textContent,
+}));
+"""
+
+
+def test_overview_first_run_does_not_repeat_banner_sentence_or_count() -> None:
+    _require_node()
+    out = run_esm(
+        _FETCH_AND_WALK.replace("API", lit(_overview_api())) + _OVERVIEW_PROGRAM,
+        shim=EVENT_DOM_SHIM,
+    )
+    text = out["text"]
+    assert out["bannerCount"] == 1, out["banners"]
+    assert out["banners"][0]["merged"] == "true", out["banners"]
+    assert text.count("Learning has") == 1, text
+    assert text.count("508 persisted observations") == 1, text
+    assert text.count("devices measured yet") == 0, text
+    assert "Accounted for says 0%" in out["banners"][0]["text"], out["banners"][0]
+    assert "Snapshot quality 95%" in out["banners"][0]["text"], out["banners"][0]
+    assert "Nothing to do" in out["banners"][0]["text"], out["banners"][0]
+
+
+def test_overview_first_run_state_keeps_only_what_banner_lacks() -> None:
+    _require_node()
+    program = (
+        "import { overviewFirstRunState } from './view-overview.js';\n"
+        f"const node = overviewFirstRunState({lit(_health())}, {lit(_status())}, "
+        f"{lit(_snapshot()['reconciliation'])}, {lit(_snapshot())});\n"
+        "console.log(JSON.stringify({ present: Boolean(node), text: node ? node.textContent : null }));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    text = out["text"] or ""
+    assert out["present"] is True
+    assert "Still learning" in text
+    assert "Accounted for says 0%" in text
+    assert "Snapshot quality 95%" in text
+    assert "Nothing to do" in text
+    assert "Learning has" not in text, text
+    assert "measured yet" not in text, text
+
+
+def test_overview_first_run_state_still_silent_when_ha_is_down() -> None:
+    _require_node()
+    health = _health()
+    health["ha_connected"] = False
+    health["details"]["ha_state"] = "disconnected"
+    program = (
+        "import { overviewFirstRunState } from './view-overview.js';\n"
+        f"const node = overviewFirstRunState({lit(health)}, {lit(_status())}, "
+        f"{lit(_snapshot()['reconciliation'])}, {lit(_snapshot())});\n"
+        "console.log(JSON.stringify({ present: Boolean(node) }));\n"
+    )
+    assert run_esm(program, shim=EVENT_DOM_SHIM)["present"] is False
+
+
+# --------------------------------------------------------------------------- #
+# Fix 6 — #/discover redirects to Topology, never Overview heading
+# --------------------------------------------------------------------------- #
+
+
+def test_discover_hash_redirects_to_topology() -> None:
+    _require_node()
+    program = (
+        "document.querySelector = () => null;\n"
+        "document.querySelectorAll = () => [];\n"
+        "import { parseHash } from './core.js';\n"
+        "const out = {};\n"
+        "for (const hash of ['#/discover', '#/topology', '#/nope']) {\n"
+        "  globalThis.location.hash = hash;\n"
+        "  out[hash] = parseHash();\n"
+        "}\n"
+        "console.log(JSON.stringify(out));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    assert out["#/discover"] == {"view": "topology", "deviceId": None}, out
+    assert out["#/topology"] == {"view": "topology", "deviceId": None}, out
+    assert out["#/nope"] == {"view": "overview", "deviceId": None}, out
+
+
+# --------------------------------------------------------------------------- #
+# Fix 5 — Diagnostics readability at 390 px + 44 px tap targets
+# --------------------------------------------------------------------------- #
+
+
+def test_diagnostics_model_link_and_table_css_support_phone_readability() -> None:
+    from pathlib import Path
+
+    css = (Path(__file__).resolve().parents[2] / "addon" / "ui" / "app.css").read_text(encoding="utf-8")
+    assert "model-device-link" in css
+    # The model link is a control, so it must be at least 44 px tall and wide.
+    idx = css.index("model-device-link")
+    snippet = css[idx - 120 : idx + 400]
+    assert "min-height" in snippet or "min-height: 44px" in css, snippet
+    assert ".models-table" in css

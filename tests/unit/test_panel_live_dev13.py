@@ -133,7 +133,7 @@ def test_overview_matrix_summary_matches_reconciliation_and_explains_zero_accoun
     text = out["text"]
     banner = text.split("Main power")[0]
     assert "Still learning" in banner, banner[-600:]
-    assert "1 of 34 devices measured" in banner, banner[-600:]
+    assert "1 of 34 devices estimated so far" in banner, banner[-600:]
     assert "14 more" not in banner
     # Accounted / quality explanation is right beside the stats.
     assert "reader freshness" in banner.lower() or "reading quality" in banner.lower() or "freshness" in qhint
