@@ -203,6 +203,7 @@ def _model_set_from_db(conn: sqlite3.Connection, triple: VersionTriple) -> Model
     """
     from wattmosaic_engine.contracts import FixedSpec
     from wattmosaic_engine.contracts import model_set_id as make_model_set_id
+    from wattmosaic_engine.models.numeric import finite, is_usable_transition_prior
     from wattmosaic_engine.models.registry import derive_active_version_id
     from wattmosaic_engine.models.spec import SPEC_SCHEMA_VERSION, decode_spec
 
@@ -257,19 +258,23 @@ def _model_set_from_db(conn: sqlite3.Connection, triple: VersionTriple) -> Model
             continue
         if not isinstance(spec, FixedSpec):
             continue
-        mean = next(
-            (stat.median_w for stat in spec.transition_delta.values() if stat.median_w is not None),
+        stat = next(
+            (
+                candidate
+                for candidate in spec.transition_delta.values()
+                if is_usable_transition_prior(candidate)
+            ),
             None,
         )
-        sigma = next(
-            (stat.mad_w for stat in spec.transition_delta.values() if stat.mad_w is not None),
-            None,
-        )
+        if stat is None:
+            continue
+        mean = finite(stat.median_w)
+        sigma = finite(stat.mad_w)
         if mean is None:
             continue
         priors[str(row["subject_id"])] = DeltaPrior(
-            mean_w=float(mean),
-            sigma_w=float(sigma) if sigma is not None else 3.0,
+            mean_w=mean,
+            sigma_w=sigma if sigma is not None else 3.0,
             sign="pos" if mean >= 0 else "neg",
             model_version_id=version_id,
         )
