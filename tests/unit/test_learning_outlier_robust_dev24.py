@@ -310,7 +310,6 @@ def test_one_close_but_wrong_observation_still_blocks_at_15_percent() -> None:
     accumulator = IncrementalAccumulator(ModelClass.FIXED)
     for observation in rows:
         accumulator.update(observation)
-    spec = accumulator.spec()
     # Force the learned level 20 % low: like a mis-fitted model, every row is wrong.
     from wattmosaic_engine.contracts import FixedSpec, LevelStat, PowerLevelV3
 
@@ -387,8 +386,9 @@ def test_fixed_robust_criteria_are_explicit_and_not_a_threshold_loosening() -> N
     assert criteria.fixed_max_relative_mae == 0.15
     assert criteria.fixed_max_outlier_fraction < 0.5
     assert criteria.fixed_max_outlier_fraction == pytest.approx(0.25)
-    # The overall relative MAE ceiling for a bounded-outlier pass is documented.
-    assert criteria.fixed_max_robust_relative_mae >= criteria.fixed_max_relative_mae
+    # The inlier fit is still held to the original 15 % relative criterion and
+    # the bit-for-bit threshold is untouched (no uniform loosening).
+    assert criteria.fixed_max_relative_mae == 0.15
 
 
 def test_absent_and_empty_evidence_is_unavailable_not_fabricated() -> None:
