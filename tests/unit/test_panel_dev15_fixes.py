@@ -252,7 +252,9 @@ def test_reconciliation_explains_components_need_not_sum_to_main(dev15: dict) ->
     )
     out = run_esm(program, shim=DOM_SHIM)
     text = out["text"]
-    assert "Main (L1 + L2)" in text and "4,095 W" in text, text
+    # dev.30 F3: the figure covers every root CT (both panels), not L1 + L2.
+    assert "Measured mains (all root CTs)" in text and "4,095 W" in text, text
+    assert "Main (L1 + L2)" not in text, text
     assert "Unknown loads" in text and "102 W" in text, text
     assert "Measured residual" in text and "4,016 W" in text, text
     assert "Published parts total 4,118 W against Main 4,095 W (23.5 W more)" in text, text

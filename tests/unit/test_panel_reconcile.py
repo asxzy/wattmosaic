@@ -355,9 +355,12 @@ def test_overview_hero_and_lists_show_reasons_and_labelled_ids() -> None:
     out = run_esm(program, shim=EVENT_DOM_SHIM)
     assert "no unknown-load model" in out["heroText"]
     assert out["unknownLegendReason"] == "no unknown-load model"
-    # Overview top consumers: human name primary and raw load id secondary.
-    assert "Plug" in out["topText"]
-    assert PLUG_DEVICE_ID in out["topText"]
+    # Overview top consumers (dev.30 F3): no device has a real value on this
+    # fixture, so reader residual rows lead with the plain reader name and
+    # keep the raw reader id secondary (hidden span).
+    assert "Not yet attributed — reader residual" in out["topText"]
+    assert "Refoss main panel L1" in out["topText"]
+    assert "refoss_main_panel_l1" in out["topText"]
     assert out["topRawIds"] >= 1
     # Residual by reader: human label and raw reader id secondary.
     assert "Refoss main panel L1" in out["residualText"]

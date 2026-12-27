@@ -403,12 +403,16 @@ def test_devices_list_uses_v3_estimates_and_matrix_rows(live: dict[str, dict]) -
     paths = [path for _, path in result["requests"]]
     assert "/devices" in paths and "/matrix" in paths
 
-    # Top consumers on Overview lists the measured device with its human name
-    # and links to its subject id.
-    assert "Plug" in result["top_text"]
+    # dev.30 F3: the only measured device is a 0.0 W plug while readers carry
+    # a non-zero residual, so Top consumers lists the reader residual rows
+    # (plain name + hidden raw id) instead of a lone 0.00 W plug.
+    assert "Not yet attributed — reader residual" in result["top_text"]
     assert "All devices (28)" in result["top_text"]
     assert "No device values yet" not in result["top_text"]
-    assert expected_href in result["top_hrefs"]
+    assert "Refoss main panel L1" in result["top_text"]
+    assert "refoss_main_panel_l1" in result["top_text"]
+    assert "#/matrix/readers/refoss_main_panel_l1" in result["top_hrefs"]
+    assert "0.00 W" not in result["top_text"]
 
 
 def test_render_device_v3_estimate_and_missing_estimate(live: dict[str, dict]) -> None:
