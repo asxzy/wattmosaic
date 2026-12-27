@@ -988,6 +988,20 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.26 — 2026-12-27 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.26 notes
+- Merge branch 'asxzy/fix-item96-learning-honesty': dev.26 learning honesty, status counters, consulted-prior model attribution
+- fix(runtime): record real inference runs in status counters
+- fix(inference): stamp model_version_id only for consulted priors
+- fix(learning): floor the zero-width model-consistency sigma
+- test(learning): pin dev.25 zero-sigma consistency and attribution defects
+- feat(learning): expose validation metrics in the worker report
+
 ## v0.3.0-dev.25 — 2026-12-27 (development channel)
 
 Automatic development build.
