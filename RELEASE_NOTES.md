@@ -1,5 +1,38 @@
 # Release Notes
 
+## Unreleased — dev.26: learning honesty, real inference status counters, consulted-prior model attribution (item 96)
+
+The model-consistency sigma now has a 3 W floor so a zero-width learned
+transition prior no longer rejects the model's own fresh observation for
+sub-watt jitter, while genuine wrong-watt or wrong-direction deviations are
+still rejected as `model_inconsistent`. `/api/v1/status` inference `last_run_at`
+and `cycles` now advance on real inference runs and persist across restart.
+Device estimates stamp the active `model_version_id` only when that model
+prior was actually consulted, and the worker's `last_report.trained[]`
+includes `validation_metrics`. No contract or schema change (contract stays
+4.3.0, schema 35).
+
+- **Learning: model-consistency sigma floor** (`learning/sample_filter.py`,
+  `learning/thresholds.py`).  A FIXED transition prior with MAD 0 gave a
+  zero-width sigma, so a fresh OFF reading 0.595 W away from the learned mean
+  (−91.747 W) failed `model_inconsistent`.  `model_consistency_min_sigma_w =
+  3.0` floors the combined sigma; a 30 W deviation or a wrong-direction step
+  still exceeds 4σ and stays rejected.
+- **Runtime: real inference run counters** (`core/runtime.py`).  `/api/v1/status`
+  `inference.last_run_at` and `inference.cycles` advance on real `infer_group`
+  and `infer_steady` runs and are persisted/restored across restart (they were
+  previously initialized once and never updated).
+- **Inference: stamp `model_version_id` only for consulted priors**
+  (`inference/orchestrator.py`, `inference/estimates.py`).  An estimate carries
+  the active model version id only when that subject's transition or level
+  prior was actually consulted; otherwise it stays null.
+- **Learning: worker report validation metrics** (`learning/promotion.py`,
+  `learning/worker.py`).  `PromotionDecisionV2.metrics` carries the finite
+  numeric validation metrics (relative_mae, outlier_count,
+  robust_relative_mae, n, r2, mae, rmse, …) and `worker.status()["last_report"]
+  ["trained"][]` exposes them as `validation_metrics` (dict or null when no
+  decision was made).
+
 ## Unreleased — dev.25: FIXED validation bounded outlier tolerance (item 94)
 
 FIXED validation now tolerates a bounded fraction (≤25%) of wrong-watt
