@@ -106,7 +106,8 @@ def test_confirmed_observations_are_consumed_but_blocked_at_one_of_five(tmp_path
         assert repo.put_observation(_obs(1))
         worker, registry = _worker_and_registry(db)
 
-        worker.submit_observations(repo.observations(POT_LIGHTS, status="confirmed"))
+        ids = [row["observation_id"] for row in repo.observations(POT_LIGHTS, status="confirmed")]
+        assert worker.submit(ids) == 1
         report = worker.drain()
 
         assert worker.jobs_run == 1
@@ -176,7 +177,7 @@ def test_readiness_counts_distinct_event_groups_not_rows(tmp_path: Path) -> None
                 _obs(10 + i, subject="dev-ready", group=f"grp-{i}", endpoint="ep")
             )
 
-        readiness = repo.promotion_readiness()
+        readiness = repo.promotion_readiness(required_events=5)
         assert readiness is not None
         assert readiness["required_events"] == 5
         by_id = {s["subject_id"]: s for s in readiness["subjects"]}
@@ -217,7 +218,7 @@ def test_rejected_only_and_zero_observations_create_no_model_and_no_false_blocke
             repo.put_observation(
                 _obs(i, status="rejected", reason="not_independent", delta_w=10.0)
             )
-        assert repo.promotion_readiness()["subjects"] == []
+        assert repo.promotion_readiness(required_events=5)["subjects"] == []
         assert worker.submit_observations(repo.observations(POT_LIGHTS)) == 0
         worker.drain()
         assert worker.jobs_run == 0

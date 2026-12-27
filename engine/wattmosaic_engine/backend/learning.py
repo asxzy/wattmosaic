@@ -8,9 +8,39 @@ learning accounting honestly.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from ..learning.reporting import build_learning_status, read_persisted_summary
+
+
+def _active_model_count(worker: Any | None) -> int | None:
+    """Count the worker's currently active model versions, or None if unknown.
+
+    ``worker.status()['model_set_id'] is None`` means the active set is empty;
+    that is an observed zero, not an unknown.  ``None`` is returned only when
+    no worker with an inspectable model set is attached.
+    """
+    if worker is None:
+        return None
+    status_fn = getattr(worker, "status", None)
+    if not callable(status_fn):
+        return None
+    try:
+        payload = status_fn()
+    except Exception:  # noqa: BLE001 - status must never fail
+        return None
+    if not isinstance(payload, Mapping):
+        return None
+    active = payload.get("active_models")
+    if isinstance(active, int) and not isinstance(active, bool):
+        return max(0, active)
+    pairs = payload.get("active")
+    if isinstance(pairs, list):
+        return len(pairs)
+    if "model_set_id" in payload:
+        return 0 if payload.get("model_set_id") is None else None
+    return None
 
 
 class LearningMixin:
@@ -98,6 +128,12 @@ class LearningMixin:
                 if isinstance(raw, dict):
                     snapshot = raw
         persisted = read_persisted_summary(getattr(self, "database", None))
+        from ..learning.promotion import MIN_INDEPENDENT_EVENTS
+        from ..learning.reporting import _promotion_readiness_block
+
+        readiness = _promotion_readiness_block(
+            getattr(self, "database", None), MIN_INDEPENDENT_EVENTS
+        )
         status = build_learning_status(
             enabled=enabled,
             active=active,
@@ -106,6 +142,9 @@ class LearningMixin:
             samples_rejected=int(snapshot.get("samples_rejected", 0) or 0),
             rejection_reasons=snapshot.get("rejection_reasons") or {},
             persisted=persisted,
+            promotion_readiness=readiness,
+            required_events=MIN_INDEPENDENT_EVENTS,
+            active_model_count=_active_model_count(worker),
         )
         if worker is not None:
             status["worker"] = (

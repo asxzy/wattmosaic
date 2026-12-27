@@ -84,6 +84,35 @@ class ModelsApiMixin:
                 if version is None:
                     continue
                 devices[str(subject_id)] = self._model_summary_entry(version)
+            no_models_reason: str | None = None
+            promotion_readiness: dict[str, Any] | None = None
+            if not devices:
+                from ..learning.promotion import MIN_INDEPENDENT_EVENTS
+                from ..learning.reporting import (
+                    _no_model_sentence,
+                    _promotion_readiness_block,
+                    _readiness_block,
+                )
+
+                raw_readiness = _promotion_readiness_block(
+                    getattr(self, "db", None), MIN_INDEPENDENT_EVENTS
+                )
+                readiness = _readiness_block(
+                    raw_readiness, required_events=MIN_INDEPENDENT_EVENTS
+                )
+                promotion_readiness = readiness
+                if readiness["available"] and int(readiness.get("awaiting_count") or 0) > 0:
+                    sentence = _no_model_sentence(
+                        readiness,
+                        p_trainable=sum(
+                            int(s.get("confirmed_observations") or 0)
+                            for s in readiness.get("subjects") or []
+                            if isinstance(s, dict)
+                        ),
+                        active_model_count=0,
+                        required_events=MIN_INDEPENDENT_EVENTS,
+                    )
+                    no_models_reason = sentence or None
             return {
                 "available": True,
                 "count": len(devices),
@@ -91,6 +120,8 @@ class ModelsApiMixin:
                 "model_set_id": model_set,
                 "subjects": list(subjects),
                 "devices": devices,
+                "promotion_readiness": promotion_readiness,
+                "no_models_reason": no_models_reason,
             }
         except Exception:  # noqa: BLE001 - report unavailable, never a fabricated zero
             return {"available": False, "reason": "model registry unavailable"}
