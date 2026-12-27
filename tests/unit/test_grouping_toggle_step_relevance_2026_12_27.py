@@ -59,10 +59,7 @@ CADENCE_S = 15.9
 
 TOGGLE_ENTITY = "light.media_room_basement_theater_pot_lights"
 CT1 = "refoss_main_panel_lights_ct1"
-L1 = "refoss_main_panel_l1"
 L2 = "refoss_main_panel_l2"
-SUB_L1 = "refoss_sub_panel_l1"
-HRV = "refoss_sub_panel_upper_floor_hrv"
 
 
 def _dt(text: str) -> datetime:
@@ -80,25 +77,19 @@ def _engine(tmp_path: Any) -> tuple[GroupingEngine, StepJournal]:
         confirm_samples=2,
         default_cadence_s=CADENCE_S,
     )
-    # The theater pot lights live on lights_ct1 under main_panel_l1.  l2 and
-    # the sub panel are outside the theater's relevance scope.
     topology = FakeTopology.from_tree(
         {
             "refoss_main_panel_l1": {CT1: {}},
             L2: {},
-            "refoss_sub_panel": {SUB_L1: {}, HRV: {}},
         }
     )
     mapping = FakeMapping.from_pairs(
         {
             ("device", "theater_pot"): CT1,
-            ("device", "hrv"): HRV,
         }
     )
     links = {
         TOGGLE_ENTITY: (("device", "theater_pot"),),
-        "automation.upper_floor_hrv_socket_sync": (("device", "hrv"),),
-        "automation.main_floor_hrv_socket_sync": (("device", "hrv"),),
     }
     engine = GroupingEngine(
         versions=VERSIONS,
@@ -182,15 +173,11 @@ def _deliver(
     engine.on_reader_step(step, now=at, evidence_id=eid)
 
 
-def _group_with_ha(groups: list[Any], entity: str, at: datetime) -> Any:
+def _group_with_ha(groups: list[Any], at: datetime) -> Any:
     for group in groups:
-        if any(
-            str(sub.kind) in {"ha_state", "ha_attribute"}
-            and sub.observed_at == at
-            for sub in group.sub_events
-        ):
+        if any(sub.observed_at == at for sub in group.sub_events):
             return group
-    raise AssertionError(f"group for {entity} at {at} not formed")
+    raise AssertionError(f"group for HA event at {at} not formed")
 
 
 def test_dev26_on_toggle_gets_mapped_ct1_step_not_unrelated_garage_group(
@@ -198,15 +185,19 @@ def test_dev26_on_toggle_gets_mapped_ct1_step_not_unrelated_garage_group(
 ) -> None:
     """ON: ct1 envelope starts 2.67 s after the toggle; garage group must not win."""
     engine, journal = _engine(tmp_path)
-    # Earlier open HA-only group (live grp-82dc64a5464fdc2b at 07:10:40.586).
     earlier = _dt("2026-12-27T07:10:40.586000Z")
-    engine.on_ha_event(_ha("binary_sensor.garage_door_two", earlier, "off", "on", "ctx-early"), now=earlier)
+    engine.on_ha_event(
+        _ha("binary_sensor.garage_door_two", earlier, "off", "on", "ctx-early"),
+        now=earlier,
+    )
 
     toggle_at = _dt("2026-12-27T07:10:48.549977Z")
-    engine.on_ha_event(_ha(TOGGLE_ENTITY, toggle_at, "off", "on", "ctx-toggle-on"), now=toggle_at)
+    engine.on_ha_event(
+        _ha(TOGGLE_ENTITY, toggle_at, "off", "on", "ctx-toggle-on"), now=toggle_at
+    )
 
-    # Unrelated dense HA group (garage door entity fan-out) opens inside the
-    # ct1 envelope, 4.69 s after the toggle.
+    # Unrelated dense HA group (garage entities going unavailable) opens inside
+    # the ct1 envelope, 4.69 s after the toggle.
     garage_at = _dt("2026-12-27T07:10:53.235723Z")
     engine.on_ha_event(
         _ha(
@@ -231,7 +222,6 @@ def test_dev26_on_toggle_gets_mapped_ct1_step_not_unrelated_garage_group(
             now=extra,
         )
 
-    # l2 sibling step arrives first and must not contaminate the toggle.
     l2_step = _step(
         "mev-dev26-l2-on",
         L2,
@@ -241,7 +231,6 @@ def test_dev26_on_toggle_gets_mapped_ct1_step_not_unrelated_garage_group(
     )
     _deliver(engine, journal, l2_step, at=_dt("2026-12-27T07:11:18.2Z"))
 
-    # ct1 step: envelope starts after the toggle, inside the garage group.
     ct1_step = _step(
         "mev-dev26-ct1-on",
         CT1,
@@ -252,14 +241,19 @@ def test_dev26_on_toggle_gets_mapped_ct1_step_not_unrelated_garage_group(
     _deliver(engine, journal, ct1_step, at=_dt("2026-12-27T07:11:18.4Z"))
 
     groups = engine.groups()
-    toggle = _group_with_ha(groups, TOGGLE_ENTITY, toggle_at)
+    toggle = _group_with_ha(groups, toggle_at)
     ct1_deltas = [d for d in toggle.reader_deltas if d.reader_id == CT1]
-    assert [(d.delta_w, d.completeness) for d in ct1_deltas] == [(91.8705, "complete")]
+    assert [(d.delta_w, d.completeness) for d in ct1_deltas] == [
+        (91.8705, "complete")
+    ]
     assert "ambiguous_step" not in toggle.grouping_reasons
-    # The toggle's own HA state sub-event is in the same group as the ct1 step
-    # so candidate generation sees transition "on".
-    assert any(str(sub.kind) == "ha_state" and sub.observed_at == toggle_at for sub in toggle.sub_events)
-
+    assert any(
+        str(sub.kind) == "ha_state" and sub.observed_at == toggle_at
+        for sub in toggle.sub_events
+    )
+    garage = _group_with_ha(groups, garage_at)
+    assert all(d.reader_id != CT1 for d in garage.reader_deltas)
+    assert "ambiguous_step" not in garage.grouping_reasons
     for group in groups:
         if group.group_id == toggle.group_id:
             continue
@@ -273,9 +267,10 @@ def test_dev26_off_toggle_gets_mapped_ct1_step_not_climate_hrv_group(
     """OFF: ct1 envelope starts 9.6 s after the toggle; climate/HRV group must not win."""
     engine, journal = _engine(tmp_path)
     toggle_at = _dt("2026-12-27T07:13:24.823997Z")
-    engine.on_ha_event(_ha(TOGGLE_ENTITY, toggle_at, "on", "off", "ctx-toggle-off"), now=toggle_at)
+    engine.on_ha_event(
+        _ha(TOGGLE_ENTITY, toggle_at, "on", "off", "ctx-toggle-off"), now=toggle_at
+    )
 
-    # l2 sibling step (envelope ends before the toggle).
     l2_step = _step(
         "mev-dev26-l2-off",
         L2,
@@ -285,11 +280,12 @@ def test_dev26_off_toggle_gets_mapped_ct1_step_not_climate_hrv_group(
     )
     _deliver(engine, journal, l2_step, at=_dt("2026-12-27T07:13:34.527Z"))
 
-    # Unrelated open group: an unlinked HA-only group at 07:13:31.189 plus the
-    # climate/HRV attribute group opened at 07:13:59.221.
+    # Unrelated open groups: an unlinked HA-only group at 07:13:31.189, then
+    # the climate/HRV attribute group opened at 07:13:59.221.
     stray = _dt("2026-12-27T07:13:31.189000Z")
-    engine.on_ha_event(_ha("binary_sensor.hall_motion", stray, "off", "on", "ctx-stray"), now=stray)
-
+    engine.on_ha_event(
+        _ha("binary_sensor.hall_motion", stray, "off", "on", "ctx-stray"), now=stray
+    )
     climate_at = _dt("2026-12-27T07:13:59.221246Z")
     engine.on_ha_event(
         _ha(
@@ -320,8 +316,6 @@ def test_dev26_off_toggle_gets_mapped_ct1_step_not_climate_hrv_group(
             now=at,
         )
 
-    # ct1 step: envelope starts 9.63 s after the toggle; the broad cadence
-    # window reaches the climate/HRV group opened later.
     ct1_step = _step(
         "mev-dev26-ct1-off",
         CT1,
@@ -332,14 +326,72 @@ def test_dev26_off_toggle_gets_mapped_ct1_step_not_climate_hrv_group(
     _deliver(engine, journal, ct1_step, at=_dt("2026-12-27T07:14:18.0Z"))
 
     groups = engine.groups()
-    toggle = _group_with_ha(groups, TOGGLE_ENTITY, toggle_at)
+    toggle = _group_with_ha(groups, toggle_at)
     ct1_deltas = [d for d in toggle.reader_deltas if d.reader_id == CT1]
-    assert [(d.delta_w, d.completeness) for d in ct1_deltas] == [(-91.4135, "complete")]
+    assert [(d.delta_w, d.completeness) for d in ct1_deltas] == [
+        (-91.4135, "complete")
+    ]
     assert "ambiguous_step" not in toggle.grouping_reasons
-    assert any(str(sub.kind) == "ha_state" and sub.observed_at == toggle_at for sub in toggle.sub_events)
-
+    assert any(
+        str(sub.kind) == "ha_state" and sub.observed_at == toggle_at
+        for sub in toggle.sub_events
+    )
+    climate = _group_with_ha(groups, climate_at)
+    assert all(d.reader_id != CT1 for d in climate.reader_deltas)
+    assert "ambiguous_step" not in climate.grouping_reasons
     for group in groups:
         if group.group_id == toggle.group_id:
             continue
         assert not any(d.reader_id == CT1 for d in group.reader_deltas)
         assert "ambiguous_step" not in group.grouping_reasons
+
+
+def test_two_relevant_groups_inside_one_envelope_stay_contestable(
+    tmp_path: Any,
+) -> None:
+    """Relevance only excludes unrelated groups; same-scope contention stays ambiguous."""
+    repo = EvidenceRepository(Database(tmp_path / "contest.db"))
+    journal = StepJournal(max_age_s=3600.0)
+    matcher = StepMatcher(
+        journal,
+        cadence=lambda reader: None,
+        config=TIGHT,
+        confirm_s=20.0,
+        confirm_samples=2,
+        default_cadence_s=CADENCE_S,
+    )
+    topology = FakeTopology.from_tree({"refoss_main_panel_l1": {CT1: {}}, L2: {}})
+    mapping = FakeMapping.from_pairs(
+        {
+            ("device", "theater_pot"): CT1,
+            ("device", "strip_lights"): CT1,
+        }
+    )
+    links = {
+        TOGGLE_ENTITY: (("device", "theater_pot"),),
+        "light.media_room_basement_strip_lights": (("device", "strip_lights"),),
+    }
+    engine = GroupingEngine(
+        versions=VERSIONS,
+        repository=repo,
+        topology=topology,
+        step_matcher=matcher,
+        mapping=mapping,
+        link_resolver=lambda entity_id, at: links.get(entity_id, ()),
+    )
+    lo = _dt("2026-12-27T07:10:51.219851Z")
+    hi = _dt("2026-12-27T07:11:02.760946Z")
+    a = _dt("2026-12-27T07:10:30.000000Z")
+    b = _dt("2026-12-27T07:11:22.000000Z")
+    engine.on_ha_event(_ha(TOGGLE_ENTITY, a, "off", "on", "ctx-a"), now=a)
+    engine.on_ha_event(
+        _ha("light.media_room_basement_strip_lights", b, "off", "on", "ctx-b"), now=b
+    )
+    step = _step("mev-contested", CT1, 50.0, lo, hi)
+    _deliver(engine, journal, step, at=_dt("2026-12-27T07:11:18.4Z"))
+    groups = engine.groups()
+    assert len(groups) == 2
+    for group in groups:
+        ct1 = [d for d in group.reader_deltas if d.reader_id == CT1]
+        assert ct1 and ct1[0].delta_w is None
+        assert "ambiguous_step" in group.grouping_reasons

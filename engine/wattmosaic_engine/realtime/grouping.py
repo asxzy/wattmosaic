@@ -1523,6 +1523,37 @@ class GroupingEngine:
         # has no readable scope: an empty set, never an invented one.
         return readers
 
+    def _entry_accepts_reader(self, entry: _Entry, reader: str, at: datetime) -> bool:
+        """Whether ``reader`` is in ``entry``'s relevance scope (Item 23).
+
+        ``_relevant_readers`` returns ``None`` when no scope view is wired or no
+        mapping edges exist (legacy all-readers behaviour).  An empty set means
+        the HA change is unlinked (or linked only to retired/rejected edges).
+        """
+        relevant = self._relevant_readers(entry, at)
+        return relevant is None or reader in relevant
+
+    def _prefer_relevant(
+        self, entries: Sequence[_Entry], reader: str, at: datetime
+    ) -> list[_Entry]:
+        """``entries`` narrowed to the reader-relevant ones when any exist.
+
+        Item 97 (live dev.26): a linked toggle's mapped ct1 step landed in an
+        unrelated unlinked HA group whose change happened to fall inside the
+        P3 onset envelope (garage-unavailable fan-out; climate/HRV attribute
+        events), leaving the toggle group with no ct1 delta and a null
+        transition.  A relevant open group wins over an unrelated one; when no
+        candidate is relevant (e.g. only unlinked HA groups exist, Item 83's
+        two-non-coincident-groups proof) the old candidate set and its
+        ambiguity rules stand unchanged.
+        """
+        if self.mapping is None or self.link_resolver is None:
+            return list(entries)
+        relevant = [
+            entry for entry in entries if self._entry_accepts_reader(entry, reader, at)
+        ]
+        return relevant if relevant else list(entries)
+
     def _attach_candidates(self, entry: _Entry, at: datetime) -> None:
         """Attach every journal step whose cadence-aware window reaches ``at``.
 
@@ -1918,6 +1949,8 @@ class GroupingEngine:
                 if matcher.window_for(reader, at).contains(lo, hi):
                     targets.append(entry)
                     break
+        if targets:
+            targets = self._prefer_relevant(targets, reader, lo)
         return targets
 
     def on_reader_step(
@@ -1983,32 +2016,76 @@ class GroupingEngine:
                     continue
                 if self._entry_has_ha_in_window(entry, match_lo - co, match_hi + co):
                     coincident.append(entry)
+            if self.mapping is not None and self.link_resolver is not None:
+                # Item 97: an unrelated unlinked group whose HA change merely
+                # falls inside the envelope must not capture a reader step that
+                # belongs to a linked group's change.  A linked group is kept
+                # only when the reader is in its relevance scope; when no
+                # bracketing group is relevant, a relevant open group whose
+                # cadence-aware window contains the step is the coincidence
+                # (the P3 envelope can start after the physical switch).
+                coincident = [
+                    entry
+                    for entry in coincident
+                    if self._entry_accepts_reader(entry, step.reader_id, match_lo)
+                ]
+                if not coincident:
+                    for entry in self._entries.values():
+                        reopenable = (
+                            entry.group.status == EventGroupStatus.UNRESOLVED
+                            and not entry.steps
+                            and not entry.terminal
+                        )
+                        if not (self._joinable(entry) or reopenable):
+                            continue
+                        if not self._within_span(entry, match_lo):
+                            continue
+                        if not self._entry_accepts_reader(entry, step.reader_id, match_lo):
+                            continue
+                        if any(
+                            self.step_matcher.window_for(step.reader_id, at).contains(
+                                match_lo, match_hi
+                            )
+                            for at in entry.ha_times
+                        ):
+                            coincident.append(entry)
+            if len(coincident) > 1:
+                coincident = self._prefer_relevant(coincident, step.reader_id, match_lo)
             if len(coincident) == 1:
                 target = coincident[0]
                 ha_reason = "temporal_overlap"
         if target is None:
+            # Physical overlap / topology co-movement.  When a relevance view
+            # is wired, a group whose HA changes resolve to this reader wins
+            # over an unrelated group that merely overlaps (Item 97); the
+            # first matching entry in insertion order is kept otherwise.
+            overlap_targets: list[_Entry] = []
             for entry in self._entries.values():
                 if not self._joinable(entry) or not self._within_span(entry, step.onset_lo):
                     continue
-                if self._entry_overlaps_step(entry, step_lo, step_hi, overlap_pad):
-                    target = entry
-                    break
-                if self.topology is not None and entry.step_los:
+                matched = self._entry_overlaps_step(entry, step_lo, step_hi, overlap_pad)
+                if not matched and self.topology is not None and entry.step_los:
                     start = bisect_left(entry.step_los, step_lo - related_window)
                     stop = bisect_right(entry.step_los, step_lo + related_window)
                     for pos in range(start, stop):
                         other = entry.steps[entry.step_indices[pos]]
                         if _related(step.reader_id, other.reader_id, self.topology):
-                            target = entry
+                            matched = True
                             break
-                if target is not None:
-                    break
+                if matched:
+                    overlap_targets.append(entry)
+            if overlap_targets:
+                overlap_targets = self._prefer_relevant(
+                    overlap_targets, step.reader_id, step_lo
+                )
+                target = overlap_targets[0]
         if target is None:
+            # An HA-only group closed UNRESOLVED (no watts yet) is re-opened
+            # by the reader step that confirms it: P3 confirms a step only
+            # after ``confirm_s`` plus a few samples, which can exceed the
+            # HA group's ``quiet_s`` (design §4 late data).
+            reopen_targets: list[_Entry] = []
             for entry in self._entries.values():
-                # An HA-only group closed UNRESOLVED (no watts yet) is re-opened
-                # by the reader step that confirms it: P3 confirms a step only
-                # after ``confirm_s`` plus a few samples, which can exceed the
-                # HA group's ``quiet_s`` (design §4 late data).
                 reopenable = (
                     entry.group.status == EventGroupStatus.UNRESOLVED
                     and not entry.steps
@@ -2024,13 +2101,21 @@ class GroupingEngine:
                         entry, step_lo - overlap_pad, step_hi + overlap_pad
                     )
                 if ha_match:
-                    target = entry
-                    ha_reason = "temporal_overlap"
-                    break
+                    reopen_targets.append(entry)
+            if reopen_targets:
+                reopen_targets = self._prefer_relevant(
+                    reopen_targets, step.reader_id, step_lo
+                )
+                target = reopen_targets[0]
+                ha_reason = "temporal_overlap"
         if target is None:
             # Beyond the fixed tolerance: the reader's *own* cadence-aware
             # window decides whether its step explains an open group's change.
             cadence_targets = self._open_step_targets(match_lo, match_hi, step.reader_id)
+            if len(cadence_targets) > 1:
+                cadence_targets = self._prefer_relevant(
+                    cadence_targets, step.reader_id, match_lo
+                )
             if len(cadence_targets) > 1:
                 # Two open groups both inside the window: the step is ambiguous.
                 for entry in cadence_targets:
