@@ -1117,7 +1117,29 @@ def _single_subject_report(
     """
     column = _op_column(operator, subject_id)
     x = np.asarray(solution.x, dtype=float)
-    point = _finite(x[column]) if column is not None and column < x.size else None
+    # A finite solver value is only evidence when at least one *active*
+    # measurement row actually constrains this subject's column.  The solver
+    # fills an unconstrained column to its lower-bound (``0.0`` for a positive
+    # prior); publishing that filler would manufacture a measured zero from a
+    # missing reader delta (HB §18).
+    matrix = np.asarray(operator.H, dtype=float)
+    active_rows = tuple(
+        dict.fromkeys(
+            int(row)
+            for row in solution.active_rows
+            if 0 <= int(row) < matrix.shape[0]
+        )
+    )
+    contributing = (
+        column is not None
+        and column < matrix.shape[1]
+        and any(abs(float(matrix[row, column])) > _NONZERO_TOL for row in active_rows)
+    )
+    point = (
+        _finite(x[column])
+        if column is not None and column < x.size and contributing
+        else None
+    )
     status = (
         IdentifiabilityStatus.IDENTIFIABLE
         if point is not None

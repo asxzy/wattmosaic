@@ -44,7 +44,7 @@ from ..contracts import (
     PowerPrediction,
     PredictionStatus,
 )
-from .numeric import finite, median, robust_sigma
+from .numeric import finite, is_legacy_synthetic_zero_delta, median, robust_sigma
 
 __all__ = [
     "FixedPowerModel",
@@ -198,6 +198,8 @@ def fit_fixed_spec(
     for obs in observations:
         if obs.status != "confirmed":
             continue
+        if is_legacy_synthetic_zero_delta(obs):
+            continue
         level = _level(obs.attributes.get("level"))
         if level is None:
             level = level_transitions.get(str(obs.transition).strip().lower())
@@ -348,9 +350,14 @@ class FixedPowerModel:
         if stat is None or stat.median_w is None or stat.mad_w is None:
             return None
         mean = float(stat.median_w)
+        mad = float(stat.mad_w)
+        # A zero-mean/zero-width prior carries no information (e.g. the legacy
+        # synthetic delta prior): never consult it as a 0.0 W constraint.
+        if mean == 0.0 and mad == 0.0:
+            return None
         return DeltaPrior(
             mean_w=mean,
-            sigma_w=float(stat.mad_w),
+            sigma_w=mad,
             sign="pos" if mean > 0 else "neg" if mean < 0 else "any",
             model_version_id="",
         )

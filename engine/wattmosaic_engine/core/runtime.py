@@ -2448,6 +2448,21 @@ class RuntimeMixin:
             unknown_share_by_subject = self._unknown_share_for_subject(
                 result, group, operator, observations
             )
+        # A legacy synthetic observation can carry a fabricated ``delta_w=0.0``
+        # for an endpoint whose reader delta is missing in the immutable group.
+        # The missing evidence dominates quality: reject it as
+        # ``measurement_quality`` rather than ever confirming it (HB §18).
+        complete_reader_deltas: set[str] = set()
+        if group is not None:
+            complete_reader_deltas = {
+                str(rd.reader_id)
+                for rd in group.reader_deltas
+                if rd.delta_w is not None
+                and isinstance(rd.delta_w, (int, float))
+                and not isinstance(rd.delta_w, bool)
+                and math.isfinite(float(rd.delta_w))
+                and _lifecycle_text(getattr(rd, "completeness", "")) != "missing"
+            }
         accepted: list[Any] = []
         for observation in observations:
             subject_id = str(observation.subject_id)
@@ -2459,10 +2474,15 @@ class RuntimeMixin:
                 transition=transition,
                 attrs=attrs,
             )
+            reader_delta_present = (
+                group is None
+                or str(observation.endpoint_id) in complete_reader_deltas
+            )
             inputs = GateInputs(
                 group_status=result.status,
-                measurement_quality_ok=bool(
-                    quality_by_reader.get(str(observation.endpoint_id), True)
+                measurement_quality_ok=(
+                    bool(quality_by_reader.get(str(observation.endpoint_id), True))
+                    and reader_delta_present
                 ),
                 unknown_share=unknown_share_by_subject.get(subject_id),
                 relationship_suspected=bool(suspected_by_subject.get(subject_id, False)),

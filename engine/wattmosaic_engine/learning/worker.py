@@ -48,6 +48,7 @@ from ..contracts import (
     PowerModelVersion,
 )
 from ..contracts import model_set_id as make_model_set_id
+from ..models.numeric import is_legacy_synthetic_zero_delta
 from ..runtime.interfaces import Clock
 from .incremental import IncrementalAccumulator
 from .promotion import evaluate_promotion_v2
@@ -474,6 +475,10 @@ class LearningWorker:
             if kind and str(observation.subject_kind) != kind:
                 continue
             if bool((observation.attributes or {}).get("group_only")):
+                continue
+            if is_legacy_synthetic_zero_delta(observation):
+                # A legacy fabricated zero (missing reader delta) is not
+                # trainable evidence and must not enter ``used``/promotion.
                 continue
             out.append(observation)
         out.sort(key=lambda o: (o.created_at, o.observation_id))

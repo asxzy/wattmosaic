@@ -269,10 +269,14 @@ def _attr_float(observation: LearningObservation, key: str) -> float | None:
 
 
 def _batch_fixed(observations: Iterable[LearningObservation]) -> FixedSpec:
+    from ..models.numeric import is_legacy_synthetic_zero_delta
+
     levels: dict[str, list[float]] = {}
     transitions: dict[str, list[float]] = {}
     baseline: list[float] = []
     for obs in observations:
+        if is_legacy_synthetic_zero_delta(obs):
+            continue
         standby = _baseline_standby(obs)
         if standby is not None:
             baseline.append(standby)
@@ -462,6 +466,11 @@ class IncrementalAccumulator:
         return RobustStats(window=self.window)
 
     def update(self, observation: LearningObservation) -> None:
+        from ..models.numeric import is_legacy_synthetic_zero_delta
+
+        if is_legacy_synthetic_zero_delta(observation):
+            # A fabricated legacy zero (missing reader delta) is not evidence.
+            return
         value = _finite(observation.delta_w)
         self._size += 1
         model_class = _name(self.model_class)
@@ -654,8 +663,12 @@ def fit_incremental(
     bins: int = DEFAULT_BINS,
 ):  # type: ignore[no-untyped-def]
     """Fit a per-class spec by accumulating observations one at a time."""
+    from ..models.numeric import is_legacy_synthetic_zero_delta
+
     accumulator = IncrementalAccumulator(model_class, window=window, bins=bins)
     for observation in observations:
+        if is_legacy_synthetic_zero_delta(observation):
+            continue
         accumulator.update(observation)
     return accumulator.spec()
 
@@ -667,7 +680,13 @@ def fit_batch(
     bins: int = DEFAULT_BINS,
 ):  # type: ignore[no-untyped-def]
     """Fit a per-class spec from the complete observation set (reference path)."""
-    obs = list(observations)
+    from ..models.numeric import is_legacy_synthetic_zero_delta
+
+    obs = [
+        observation
+        for observation in observations
+        if not is_legacy_synthetic_zero_delta(observation)
+    ]
     model = _name(model_class)
     if model == ModelClass.ADJUSTABLE.value:
         return _batch_adjustable(obs, bins)

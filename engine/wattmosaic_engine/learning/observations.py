@@ -160,6 +160,23 @@ def observation_for_estimate(
     if delta is None or not _is_individually_identifiable(estimate):
         return None
 
+    # With the immutable event group in hand, the observation's endpoint must
+    # carry a real reader delta.  A missing delta (``delta_w is None`` /
+    # ``completeness == "missing"``) is absent evidence, never a zero-watt
+    # measurement: no learning observation may be built from it (HB §18).
+    reader_delta_complete: bool | None = None
+    if group is not None:
+        matching = next(
+            (rd for rd in group.reader_deltas if str(rd.reader_id) == str(endpoint_id)),
+            None,
+        )
+        if matching is None:
+            return None
+        completeness = _name(getattr(matching, "completeness", ""))
+        if _finite(matching.delta_w) is None or completeness == "missing":
+            return None
+        reader_delta_complete = True
+
     anchors = _anchor_subject(single_subject_endpoints)
     anchored = anchors.get(endpoint_id) == estimate.subject_id
     # A direct reading is MEASURED only from a single-subject endpoint; the
@@ -179,6 +196,13 @@ def observation_for_estimate(
         in {"provisional", "detected", "matching"}
     )
 
+    attributes = _attributes(estimate, result, group, versions)
+    if reader_delta_complete:
+        # Provenance marker: this delta came from a complete reader delta, so
+        # even a genuinely measured 0.0 W remains learnable (unlike a legacy
+        # synthetic zero that carried no such marker).
+        attributes["reader_delta_complete"] = True
+
     return LearningObservation(
         observation_id=observation_id(
             group_id, revision, estimate.subject_id, endpoint_id, versions.topology_version_id
@@ -188,7 +212,7 @@ def observation_for_estimate(
         endpoint_id=endpoint_id,
         event_group_ref=EvidenceRef(kind="event_group", id=str(group_id)),
         transition=_transition(estimate),
-        attributes=_attributes(estimate, result, group, versions),
+        attributes=attributes,
         delta_w=delta,
         level_w=level,
         status="provisional" if provisional else "confirmed",
