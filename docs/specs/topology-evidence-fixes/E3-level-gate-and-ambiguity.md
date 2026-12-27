@@ -1,7 +1,10 @@
 # E3: live level-containment gate and sibling-parent ambiguity
 
 Status: approved. Applies on top of commit 7a8bd9a (dynamic topology with the
-round-2 evidence fixes).
+round-2 evidence fixes). **Shipped (2026-12-27, dev.28):** `containment_tolerant`,
+`CONTAINMENT_MIN_INSTANTS` (120), `CONTAINMENT_DECISIVE_INSTANTS` (2880), the
+`absolute` wiring and `leg_unidentified` are in `electrical/topology_inference.py`
+and `core/runtime.py` (`_t5_containment_series`).
 
 ## Background (real-history replay, 10 days)
 

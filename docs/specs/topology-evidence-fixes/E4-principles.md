@@ -5,7 +5,10 @@ Status: approved. Applies on top of 48ce886. Background and measurements are in
 patterns. All new analysis runs on the aligned 30 s series (`_t5_aligned_series`
 / `_t5_containment_series`). It is computed **once per aligned rebuild**, at most
 every `_T5_ALIGN_EVERY_S`, and cached on the series object like the containment
-memo. It is never computed per group.
+memo. It is never computed per group. **Shipped (2026-12-27, dev.28):**
+`electrical/topology_pairs.py` exists and is wired into `observe_group`; the
+factor-scaled `absolute` series is `_structure_source`'s preferred input (§2,
+`core/runtime.py::_t5_containment_series`).
 
 ## 1. Pair analysis module: `electrical/topology_pairs.py` (new, pure, numpy)
 

@@ -1,7 +1,11 @@
 # T5 topology evidence fixes from replaying real history
 
 Status: approved for implementation. Applies on top of the dynamic-topology
-D1 rename (`TopologyEdgeState`, STRUCTURAL).
+D1 rename (`TopologyEdgeState`, STRUCTURAL). **Shipped (2026-12-27, dev.28):**
+P1–P7 are implemented in `electrical/topology_inference.py`,
+`electrical/topology_pairs.py`, `electrical/topology_resolve.py` and
+`core/runtime.py`; see `docs/factor_semantics.md` §4.2 for the actual factor
+wiring (`_factor_registry_for_fold`, `_factor_scales`, `_t5_containment_series`).
 
 Background: replaying 10 days of real recorder history through the runtime
 (`tools/dev/replay_ground_truth.py`) showed that T5 evidence itself is wrong in

@@ -125,11 +125,13 @@ Everything above that CT is a *containment constraint*, modelled explicitly:
   §5 for how a refusal must be aggregated: it is a missing measurement, never
   `0 W`.
 
-* a **circuit multiplier** (`CTChannel.measurement_multiplier`, default `1.0`)
-  scales a reading exactly once, on the way out of `TopologyGraph.scale_w()`.
-  It exists for one CT on one leg of a 240 V load; it is never inferred from
-  `phase` or `ct_type`, because the monitor commonly applies the vendor's
-  circuit multiplier itself and already publishes the full load.
+* a **circuit multiplier** (`EndpointConfigRevision.multiplier`,
+  `contracts/entities.py:148-189`) scales a reading exactly once in P1 normalize
+  (`realtime/normalize.py:172-174`). It exists for one CT on one leg of a 240 V
+  load; it is never inferred from `phase` or `ct_type`, because the monitor
+  commonly applies the vendor's circuit multiplier itself and already publishes
+  the full load. There is no `TopologyGraph.scale_w()`; see
+  `docs/factor_semantics.md` §4.2 for the shipped factor wiring.
 
 ---
 

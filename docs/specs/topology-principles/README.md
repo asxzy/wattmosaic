@@ -5,6 +5,14 @@ from the reference install: 33 readers, 33 true and 560 false ordered pairs,
 scored against a data-checked topology. All numbers are aggregates. The
 per-install data stays under `data/raw/` (git-ignored).
 
+**Engine status update (2026-12-27, dev.28):** the engine column below reflects
+HEAD 48ce886 (2026-11-20). The later E3/E4/E6 work is in the shipped tree: the
+live containment gate, pair analysis, scaled set-KCL (`r/f`), zero-floor veto,
+mirroring, current rules and inferred duplicates are implemented (see
+`docs/specs/topology-evidence-fixes/` and `docs/factor_semantics.md` §4.2).
+In particular P5 now compares **factor-scaled children**; finding 4 below is
+historical and no longer describes the tree.
+
 **AUC** is the separation of true from false parent→child pairs, where 1.0 is
 perfect. **Dir** is the separation of true pairs from their reverses.
 
