@@ -1,5 +1,38 @@
 # Release Notes
 
+## Unreleased — dev.23: single-toggle grouping step + learning promotion-readiness reporting (item 83/84)
+
+A single-touch light toggle now attaches its reader step to the light's own
+event group even when an older open group is nearby, and learning status,
+diagnostics and panel state why confirmed evidence has not produced a model
+version yet. No contract or schema change (contract stays 4.3.0, schema 35);
+the promotion gate is unchanged.
+
+- **Grouping: reader step follows the one group its arrival brackets**
+  (`realtime/grouping.py` `on_reader_step`).  When the step matcher is
+  active, a unique open (or reopenable `UNRESOLVED`) group whose HA change
+  lies inside the step's one-cadence onset envelope (widened by
+  `step_coincidence_s`) now receives the reader delta, ahead of the older
+  "open group with a topology-related reader step within
+  `context_max_spread_s`" path.  Live 2026-12-26: an OFF→ON basement pot
+  light toggle producing a +91.86 W step on `refoss_main_panel_lights_ct1`
+  is no longer swallowed by the HRV group; both directions produce a numeric
+  device estimate and learning observations.  Zero or multiple bracketing
+  groups fall through to the existing ambiguous/sequential logic, so owner
+  replay (`ambiguous_step`) and the narrower dev.19 envelope are unchanged.
+- **Learning: promotion readiness and worker last-job reasons**
+  (`learning/reporting.py`, `learning/worker.py`,
+  `storage/repositories/learning.py`, `backend/learning.py`,
+  `core/diagnostics_api.py`, `core/models_api.py`,
+  `addon/ui/view-diagnostics.js`).  When confirmed observations exist but no
+  v3 model version is promoted, learning status, `/api/v1/diagnostics` and
+  the panel now state the promotion gate (5 independent confirmed events per
+  subject, DEC-32), with per-subject independent event-group counts against
+  the required 5 (e.g. theater pot lights 1/5), the worker's `last_report`
+  reasons (e.g. `insufficient_independent_events:1<5`) and `active_models`.
+  Missing data stays unavailable (`None`), never zero; the promotion gate is
+  not weakened and no model is fabricated.
+
 ## Unreleased — dev.22: inference term B scope + honest learning status (item 72/77)
 
 Confirmed-mapped lights toggle back into numeric device estimates, and the
