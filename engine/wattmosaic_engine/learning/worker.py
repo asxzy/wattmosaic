@@ -86,6 +86,9 @@ class LearningJobStats:
     version_id: str | None = None
     model_set_id: str | None = None
     reason: str = ""
+    #: Finite frozen-evidence validation metrics when the candidate reached
+    #: validation (None when the job stopped before that, never {}).
+    validation_metrics: dict[str, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -525,12 +528,14 @@ class LearningWorker:
         decision = evaluate_promotion_v2(
             candidate, active, used, frozen=frozen, clock=self.clock
         )
+        validation_metrics = dict(decision.metrics) or None
         if not decision.promoted:
             return LearningJobStats(
                 subject_id=subject_id,
                 observations_used=len(used),
                 promoted=False,
                 reason=decision.reason,
+                validation_metrics=validation_metrics,
             )
 
         # Phase 3: append the candidate, append its events, then atomically
@@ -553,6 +558,7 @@ class LearningWorker:
             version_id=activated_id,
             model_set_id=model_set,
             reason="promoted",
+            validation_metrics=validation_metrics,
         )
 
     # -- registry / repository helpers (duck-typed seams, no fakes import) --- #
@@ -660,6 +666,11 @@ class LearningWorker:
                         "version_id": stats.version_id,
                         "model_set_id": stats.model_set_id,
                         "reason": stats.reason,
+                        "validation_metrics": (
+                            None
+                            if stats.validation_metrics is None
+                            else dict(stats.validation_metrics)
+                        ),
                     }
                     for stats in self.last_report.trained
                 ],

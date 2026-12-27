@@ -132,6 +132,7 @@ def test_confirmed_observations_are_consumed_but_blocked_at_one_of_five(tmp_path
                 "version_id": None,
                 "model_set_id": None,
                 "reason": "insufficient_independent_events:1<5",
+                "validation_metrics": None,
             }
         ]
 

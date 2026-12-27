@@ -10,7 +10,7 @@ never blocks inference.  Pure: no database and no wall clock.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -46,6 +46,9 @@ class PromotionDecisionV2:
     class_change_proposal: ModelClass | None = None
     events: tuple[PowerModelEvent, ...] = ()
     notes: list[str] = field(default_factory=list)
+    #: Finite frozen-evidence validation metrics from ``evaluate_frozen`` at the
+    #: candidate's decision point (empty when validation was not reached).
+    metrics: dict[str, float] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -56,6 +59,7 @@ class PromotionDecisionV2:
             "class_change_proposal": _name(self.class_change_proposal) or None,
             "events": [e.model_dump() for e in self.events],
             "notes": list(self.notes),
+            "metrics": dict(self.metrics),
         }
 
 
@@ -191,12 +195,14 @@ def evaluate_promotion_v2(
 
     criteria = ClassCriteria()
     candidate_eval = evaluate_frozen(candidate.spec, observations, candidate.model_class)
+    candidate_metrics = _finite_metrics(candidate_eval.metrics)
     if candidate_eval.metrics.get("n", 0.0) < criteria.min_frozen_samples:
         return PromotionDecisionV2(
             promoted=False,
             reason="insufficient_frozen_evidence",
             independent_events=independent,
             events=events(("candidate", "insufficient_frozen_evidence")),
+            metrics=candidate_metrics,
         )
 
     active_eval = None
@@ -214,6 +220,7 @@ def evaluate_promotion_v2(
             reason=f"per_class_criterion_failed:{criterion_reason}",
             independent_events=independent,
             events=events(("rejected", criterion_reason)),
+            metrics=candidate_metrics,
         )
 
     comparison = compare_frozen(candidate_eval.metrics, active_metrics)
@@ -223,6 +230,7 @@ def evaluate_promotion_v2(
             reason=comparison["reason"],
             independent_events=independent,
             events=events(("rejected", comparison["reason"])),
+            metrics=candidate_metrics,
         )
 
     proposed_class = candidate.model_class if class_change(candidate, active) else None
@@ -250,7 +258,20 @@ def evaluate_promotion_v2(
         class_change_proposal=proposed_class,
         events=events(*diagnostic),
         notes=[criterion_reason, comparison["reason"], *candidate_eval.notes],
+        metrics=candidate_metrics,
     )
+
+
+def _finite_metrics(metrics: Mapping[str, Any]) -> dict[str, float]:
+    """Only finite numeric validation metrics, safe for a JSON report."""
+    out: dict[str, float] = {}
+    for key, value in (metrics or {}).items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        number = float(value)
+        if number == number and number not in (float("inf"), float("-inf")):
+            out[str(key)] = number
+    return out
 
 
 __all__ = [
