@@ -931,6 +931,19 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.24 — 2026-12-27 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.24 notes
+- Merge branch 'asxzy/fix-learning-promotion-theater': learning promotion OFF validation fix + honest readiness
+- fix(panel): report validation-blocked promotion readiness with its reason
+- fix(learning): report validation-blocked readiness honestly and retain last worker report
+- fix(learning): score FIXED OFF transitions against signed transition_delta
+- test(learning): failing-first fixture for ready 5/5 theater pot lights promotion
+
 ## v0.3.0-dev.23 — 2026-12-27 (development channel)
 
 Automatic development build.
