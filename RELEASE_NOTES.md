@@ -1,5 +1,59 @@
 # Release Notes
 
+## Unreleased — dev.30: panel-only trust pass (Diagnostics honesty, learned model on device page, honest Overview residual story, raw ids off + Matrix accessibility)
+
+Panel-only release (addon ingress UI, `addon/ui/*`); no engine, API, contract
+or schema change (contract stays 4.3.0, schema 35), and the live panel
+payload is unchanged from dev.29.
+
+- **F1 Diagnostics trust + plain rejection words.** Diagnostics and Debug
+  banners share the snapshot estimate count (no more "0 of 38" beside "1 of
+  38").  The Diagnostics learning card leads with active models by plain
+  device name ("1 model active: Basement Theater Pot Lights (v5)") and lists
+  every awaiting subject with no raw ids; "No model version yet" appears only
+  when no active model exists.  Rejection codes map to plain words everywhere
+  ("mostly because another load changed at the same time") with Help glossary
+  entries, raw codes only behind Engine detail.  The Overview first-run notice
+  no longer repeats the banner's persisted sentence.  The Diagnostics
+  learned-models table uses plain-name links at 44 px and scrolls inside the
+  wrapper at 390 px; `#/discover` routes to Topology.
+- **F2 Learned model on the device page + consistency.** Device detail always
+  asks `/models/{id}` (404 is an honest "no learned model published yet",
+  network error is reported as such).  The theater shows "Learned model —
+  Active — v5 — Fixed level · On/off changes — When on ~91.7 W — 5 learned
+  readings" plus on/off/step transitions and the 5-version list (raw ids
+  behind Raw IDs/title).  "No estimate yet" copy is concrete (model active,
+  shares a reader) with a real next step, never "reason not reported" or a
+  generic Help fallback.  Shared `boundsText` makes card and detail agree
+  (Cybertruck "Bounds —"); Plug history wording; plain footnote.
+- **F3 Overview reconciliation / unknown residual / top consumers /
+  SAME_CONDUCTOR.** "Main (L1 + L2)" becomes "Measured mains (all root CTs)
+  2,339 W" with the included root meters (946 + 354 + 215 + 824 W) and why
+  reader rows need not add up.  The unknown-residual stat leads with the
+  measured residual ("2,329 W (99.6% of mains) not yet attributed to any
+  device; not split into unknown loads (no unknown-load model configured)").
+  Top consumers shows the largest reader residuals ("Not yet attributed —
+  reader residual") when no device has a real value (a measured 0 W plug only
+  when residual is zero).  Residual decomposition renders the latest 25 rows
+  (or the card is omitted).  Matrix annotation chips render "Same wire" /
+  "Paired leg" instead of `SAME_CONDUCTOR` (raw code in `data-kind`/title).
+- **F4 Raw ids off + Matrix a11y + Quality/Topology counts + naming.** Raw
+  ids are hidden by default in Matrix drill subtitles, the skew badge, Topology
+  hierarchy at all widths, version history (shows v352), and short-id
+  fragments ("Plug (2b1a…)"); empty evidence chips are dropped.  Matrix
+  rows/cells are `role=button` with aria-labels; a click drill updates the
+  hash, Back/Escape closes it, and a deep-link refresh reopens it.  Quality
+  remedies are truthful and link to Topology readers (phase says there is no
+  phase control; HA-down score annotated).  The Topology DEVICES tile
+  separates "devices unplaced" from "circuit measurements unplaced" (0
+  devices / 12 circuit measurements).  Devices summary "Not yet estimated"
+  with a learned-model hint; Power sort ties name-ordered with a hint;
+  case-only duplicate name note.
+- **Tests** (`tests/unit/test_panel_dev30_fixes_f1.py`, `_f2.py`, `_f3.py`,
+  `_f4.py`, `tests/unit/test_panel_dev30_fixes_combined.py`, plus updated
+  panel expectations and the trimmed fixture
+  `tests/fixtures/v3_live_dev29_2026-12-27/`).
+
 ## Unreleased — dev.29: learning gate ignores HA noise, untouched models stay unattributed, honest learning status, degenerate delta priors (items 106–109)
 
 An `not_independent` learning rejection is now reserved for genuine
