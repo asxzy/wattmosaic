@@ -452,7 +452,8 @@ def test_user_declaration_retires_inferred_duplicate_in_live_ledger(tmp_path: ob
         assert all(e.lifecycle in (TopologyEdgeState.RETIRED, TopologyEdgeState.REJECTED) for e in live)
         pairs, aliases = core._declared_topology_constraints()  # noqa: SLF001
         assert frozenset(("main", "copy")) in pairs
-        assert aliases == {"main": "copy"}
+        # SAME_CONDUCTOR is stored canonical -> alias (source = main).
+        assert aliases == {"copy": "main"}
     finally:
         if core.background_executor is not None:
             core.background_executor.shutdown(wait=False)

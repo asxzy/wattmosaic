@@ -268,8 +268,8 @@ def declare_installer_knowledge(core: Any, gt: dict[str, Any], declare: str) -> 
                 continue
             core.declare_topology_edge(
                 relation="same_conductor",
-                source=str(alias),
-                target=str(canonical),
+                source=str(canonical),
+                target=str(alias),
                 declared_by="user",
             )
             declared["aliases"] += 1

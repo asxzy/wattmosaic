@@ -380,6 +380,10 @@ def declare_edge(
     re-declared, its still-valid row is closed with ``valid_until`` and a *new*
     edge row (a new ``edge_id``) carries the declaration.  The old row remains in
     ``topology_edges`` and in the previous version's byte-identical edge set.
+
+    A SAME_CONDUCTOR edge is stored canonical -> alias (source = canonical
+    conductor, target = alias); legacy ``alias_of_ct_id`` rows are normalised
+    at read time.  Callers pass the canonical conductor as ``source``.
     """
     if not source or not target:
         raise InvalidRequest("source and target endpoint ids are required")
@@ -1127,6 +1131,9 @@ class TopologyApiMixin:
     def declare_topology_edge(
         self, *, relation: str, source: str, target: str, declared_by: str = "user"
     ) -> dict[str, Any]:
+        """Declare a user edge.  A SAME_CONDUCTOR edge is stored canonical ->
+        alias (source = canonical conductor, target = alias); legacy
+        ``alias_of_ct_id`` rows are normalised at read time."""
         result = self._v3_topology_service().declared_edge(
             relation=relation, source=source, target=target, declared_by=declared_by
         )

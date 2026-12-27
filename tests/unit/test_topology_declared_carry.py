@@ -77,7 +77,7 @@ class _Versions:
 def test_inferred_promotion_keeps_declared_pairs_and_aliases() -> None:
     declared = [
         _edge(RelationType.PAIRED_LEG, "leg_a", "leg_b", TopologyEdgeState.STRUCTURAL, "user"),
-        _edge(RelationType.SAME_CONDUCTOR, "alias_r", "feed", TopologyEdgeState.STRUCTURAL, "user"),
+        _edge(RelationType.SAME_CONDUCTOR, "feed", "alias_r", TopologyEdgeState.STRUCTURAL, "user"),
     ]
     service = _Versions(declared)
     inferred = _edge(

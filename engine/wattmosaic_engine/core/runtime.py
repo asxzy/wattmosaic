@@ -3728,9 +3728,11 @@ class RuntimeMixin:
         """In-force declared pairs and SAME_CONDUCTOR aliases, cached by version id (P4).
 
         Returns ``(pairs, alias_canonical)`` from the active topology version.
-        ``alias_canonical`` maps an alias reader to its canonical reader only
-        when the canonical is present in the current reading set; the caller
-        uses it to suppress the alias while the canonical reports a value.
+        A SAME_CONDUCTOR edge is stored canonical -> alias (source = canonical
+        conductor, target = alias); legacy ``alias_of_ct_id`` rows are
+        normalised at read time.  ``alias_canonical`` maps an alias reader to
+        its canonical reader; the caller uses it to suppress the alias while
+        the canonical reports a value.
         """
         triple = None
         version_id: str | None = None
@@ -3757,10 +3759,12 @@ class RuntimeMixin:
             lifecycle = str(getattr(edge.lifecycle, "value", edge.lifecycle))
             if lifecycle not in ("structural", "confirmed"):
                 continue
-            # Only installer declarations constrain T5: an inferred
-            # SAME_CONDUCTOR / PAIRED_LEG edge has no meaningful direction and
-            # is itself evidence the ledger may still revise.
-            if str(getattr(edge, "declared_by", "")) != "user":
+            # Installer declarations and legacy pointer migration rows
+            # constrain T5.  Inferred SAME_CONDUCTOR / PAIRED_LEG edges are
+            # evidence the ledger may still revise: inferred aliases reach
+            # this separately via ``_inferred_alias_constraints`` once
+            # STRUCTURAL.
+            if str(getattr(edge, "declared_by", "")) not in ("user", "migration"):
                 continue
             source, target = str(edge.source_endpoint_id), str(edge.target_endpoint_id)
             if source == target:
@@ -3768,11 +3772,13 @@ class RuntimeMixin:
             if relation in ("paired_leg", "same_conductor"):
                 pairs.add(frozenset((source, target)))
             if relation == "same_conductor":
-                # A declared SAME_CONDUCTOR edge reads alias -> canonical (the
-                # source is the alias, like ``alias_of_ct_id``).  Never pick the
-                # canonical by id order: suppressing the wrong member would
-                # hide a real panel CT as a parent.
-                aliases[source] = target
+                # SAME_CONDUCTOR is stored canonical -> alias (source =
+                # canonical conductor, target = alias); legacy
+                # ``alias_of_ct_id`` rows are normalised at read time to the
+                # same direction.  Never pick the canonical by id order:
+                # suppressing the wrong member would hide a real panel CT as a
+                # parent.
+                aliases[target] = source
         result = (frozenset(pairs), aliases)
         self._declared_constraints_cache = (version_id, result)
         return result
@@ -4549,9 +4555,10 @@ class RuntimeMixin:
         """E6b: inferred STRUCTURAL SAME_CONDUCTOR aliases behave like declared ones.
 
         Returns ``(pairs, alias_canonical)`` for inferred aliases whose edge has
-        reached STRUCTURAL through the normal lifecycle.  :func:`detect_inferred_duplicates`
-        emits ``canonical -> alias`` (sorted ids), so the alias is the *target*
-        and the canonical the *source* -- the reverse of a user declaration.
+        reached STRUCTURAL through the normal lifecycle.  Both inferred and
+        declared SAME_CONDUCTOR edges are stored canonical -> alias
+        (source = canonical conductor, target = alias), so the alias is the
+        *target* and the canonical the *source*.
         """
         pairs: set[frozenset[str]] = set()
         aliases: dict[str, str] = {}
