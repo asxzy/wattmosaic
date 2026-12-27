@@ -7,7 +7,7 @@
 
 import { ago, api, badge, card, clear, copyWithFallback, describeError, duration, el, get, kv, label, notice, notify, num, percent, post, rawCaptureText, render, state, statusBadge, titleCase } from './core.js';
 import { eventEvidenceCard, suspectedChangesCard } from './view-devices.js';
-import { haConnected, persistedObservationSummary, renderStatusBanner, statusBanner } from './reasons.js';
+import { effectiveLearningState, haConnected, persistedObservationSummary, renderStatusBanner, statusBanner } from './reasons.js';
 
 /* --- Diagnostics ------------------------------------------------------ */
 
@@ -156,7 +156,7 @@ async function renderDiagnostics(root, signal) {
         ? [badge('Still learning', 'info', { dot: true }), ` ${readinessSentence}`]
         : (learningSamples === 0
         ? (persistedSummary
-            ? [String(liveLearning && liveLearning.effective_state || '') === 'blocked'
+            ? [effectiveLearningState(liveLearning) === 'blocked'
               ? badge('Blocked', 'warn', { dot: true })
               : badge('Active', 'ok', { dot: true }),
               ` ${persistedSummary}`]

@@ -58,6 +58,32 @@ def is_legacy_synthetic_zero_delta(observation: Any) -> bool:
     return not bool(attrs.get("reader_delta_complete"))
 
 
+def is_usable_transition_prior(stat: Any) -> bool:
+    """Whether a transition-delta statistic may act as a consistency prior.
+
+    A prior constrains inference and learning (the gate rejects steps beyond
+    its tolerance as ``model_inconsistent``), so it needs both a finite signed
+    centre and width and at least two observations: a single observation has
+    no observed repeatability and must not become a hard constraint.  The
+    legacy synthetic ``delta = 0.0, mad = 0.0`` statistic carries no
+    information and stays neutralised for every sample count.  A real learned
+    zero-width prior (``mad == 0.0`` with a nonzero mean and enough samples)
+    remains usable; the gate's width floor supplies its jitter tolerance.
+    """
+    if stat is None:
+        return False
+    centre = finite(getattr(stat, "median_w", None))
+    width = finite(getattr(stat, "mad_w", None))
+    if centre is None or width is None or width < 0.0:
+        return False
+    count = getattr(stat, "n", 0)
+    if isinstance(count, bool) or not isinstance(count, (int, float)):
+        return False
+    if not math.isfinite(float(count)) or count < 2:
+        return False
+    return not (centre == 0.0 and width == 0.0)
+
+
 def median(values: Iterable[float], default: float | None = None) -> float | None:
     """The sample median, or ``default`` for an empty iterable."""
     data = [float(v) for v in values]
@@ -172,6 +198,7 @@ __all__ = [
     "error_metrics",
     "finite",
     "is_legacy_synthetic_zero_delta",
+    "is_usable_transition_prior",
     "mean",
     "median",
     "normalise_series",

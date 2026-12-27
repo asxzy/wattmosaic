@@ -188,6 +188,32 @@ def _has_event_evidence(candidate: Any) -> bool:
     )
 
 
+def _group_has_event_evidence(
+    group: EventGroup, candidates: Sequence[Any]
+) -> bool:
+    """True when the group's evidence concerns some subject or an HA event.
+
+    A group that carries an ``ha_state``/``ha_attribute``/``plug_step``
+    sub-event, or a device candidate with genuine event evidence, is about
+    that subject (or, if the event is unlinked, about an unidentified one).
+    An untouched modeled device must not enter the solve on model support
+    alone in that case: the step may belong to the subject the event names
+    (dev.28 shared-CT mis-attribution).  A reader-step-only group or a
+    group-level CONFIRMED replay bundle has no such event evidence, which is
+    where model support legitimately admits a learned device.
+    """
+    if any(
+        _name(sub.kind) in ("ha_state", "ha_attribute", "plug_step")
+        for sub in group.sub_events
+    ):
+        return True
+    return any(
+        _name(candidate.subject_kind) in ("device", "component")
+        and _has_event_evidence(candidate)
+        for candidate in candidates
+    )
+
+
 def _unconfirmed_mapping_subjects(operator: ObservationOperator) -> set[str]:
     """Subjects whose operator entries came from an unconfirmed mapping edge.
 
@@ -608,6 +634,7 @@ def infer_group(
         not group.sub_events
         and _name(group.status) == EventGroupStatus.CONFIRMED.value
     )
+    group_event_evidence = _group_has_event_evidence(group, scored)
     model_support_cache: dict[str, bool] = {}
     solve_candidates = []
     for candidate in scored:
@@ -616,12 +643,21 @@ def infer_group(
             # An unconfirmed mapping edge is never solved/attributed watts
             # (item 30): it is emitted UNKNOWN with an honest reason below.
             continue
+        # An untouched device (no event evidence of its own) is admitted by
+        # model support only when the group carries no event evidence for
+        # anyone (reader-only step / level report).  When the group already
+        # has event evidence about another subject, model support alone must
+        # not let the untouched device absorb the step (dev.28 shared-CT
+        # theater/toilet shape).
         if (
             is_device
             and not group_level_evidence
             and not _has_event_evidence(candidate)
-            and not _has_model_support(
-                models, candidate.subject_id, at, model_support_cache
+            and (
+                group_event_evidence
+                or not _has_model_support(
+                    models, candidate.subject_id, at, model_support_cache
+                )
             )
         ):
             continue

@@ -227,6 +227,26 @@ def learning_values(
     effective = str(status.get("effective_state") or "").strip().lower()
     if effective not in ("learning", "blocked", "off"):
         effective = "learning" if loop_active else "off"
+    if effective == "blocked":
+        # Honest blocked semantics (dev.29): an engine that still reports
+        # ``blocked`` while already publishing trainable confirmed
+        # observations or an active model is in fact learning (older engines
+        # only compared the rejection ratio).  Keep ``blocked``/off only when
+        # learning truly cannot train.
+        persisted = status.get("persisted")
+        if isinstance(persisted, Mapping) and persisted.get("available") is not False:
+            raw_trainable = persisted.get("trainable_confirmed")
+            if raw_trainable is None:
+                raw_trainable = persisted.get("confirmed")
+            trainable = as_int(raw_trainable)
+            if trainable is not None and trainable > 0:
+                effective = "learning"
+        active_models = as_int(status.get("active_model_count"))
+        worker = status.get("worker")
+        if active_models is None and isinstance(worker, Mapping):
+            active_models = as_int(worker.get("active_models"))
+        if active_models is not None and active_models > 0:
+            effective = "learning"
     if not engine_available:
         # Nothing is running while the engine is unreachable.  Keep the counts
         # (they are the last known values) but never claim learning.
@@ -235,6 +255,8 @@ def learning_values(
     return {
         "learning_active": effective == "learning",
         "effective_state": effective,
+        "mostly_rejected": status.get("mostly_rejected"),
+        "active_model_count": status.get("active_model_count"),
         "dominant_rejection_reason": status.get("dominant_rejection_reason"),
         "samples_seen": as_int(status.get("samples_seen")),
         "samples_accepted": as_int(status.get("samples_accepted")),
