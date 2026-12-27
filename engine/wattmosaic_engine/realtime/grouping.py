@@ -1955,22 +1955,54 @@ class GroupingEngine:
         step_lo = _aware(step.onset_lo)
         step_hi = _aware(step.onset_hi)
         match_lo, match_hi = (journal.aligned_onset() if journal is not None else (step_lo, step_hi))
-        for entry in self._entries.values():
-            if not self._joinable(entry) or not self._within_span(entry, step.onset_lo):
-                continue
-            if self._entry_overlaps_step(entry, step_lo, step_hi, overlap_pad):
-                target = entry
-                break
-            if self.topology is not None and entry.step_los:
-                start = bisect_left(entry.step_los, step_lo - related_window)
-                stop = bisect_right(entry.step_los, step_lo + related_window)
-                for pos in range(start, stop):
-                    other = entry.steps[entry.step_indices[pos]]
-                    if _related(step.reader_id, other.reader_id, self.topology):
-                        target = entry
-                        break
-            if target is not None:
-                break
+        if self.step_matcher is not None:
+            # A P3 onset envelope brackets the physical switch.  When exactly
+            # one open group holds an HA change inside that envelope, that
+            # change is the coincidence this step was produced by -- it must
+            # win over an older group that only relates through the broad
+            # cadence window or a topology co-movement reader step tens of
+            # seconds earlier (live 2026-12-26: an OFF->ON light toggle at
+            # 20:12:48.281 inside the +91.859 W envelope
+            # 20:12:34.914..20:12:50.857 was swallowed by the open HRV group
+            # opened at 20:12:00, because the HRV group held a related
+            # refoss_main_panel_l1 reader step within context_max_spread_s).
+            # With two or more bracketing groups the step is genuinely
+            # contestable: leave it to the existing sequential/rapid-toggle
+            # resolution below (HB §18; never the nearest pick).
+            co = timedelta(seconds=self.config.step_coincidence_s)
+            coincident: list[_Entry] = []
+            for entry in self._entries.values():
+                reopenable = (
+                    entry.group.status == EventGroupStatus.UNRESOLVED
+                    and not entry.steps
+                    and not entry.terminal
+                )
+                if not (self._joinable(entry) or reopenable):
+                    continue
+                if not self._within_span(entry, match_lo):
+                    continue
+                if self._entry_has_ha_in_window(entry, match_lo - co, match_hi + co):
+                    coincident.append(entry)
+            if len(coincident) == 1:
+                target = coincident[0]
+                ha_reason = "temporal_overlap"
+        if target is None:
+            for entry in self._entries.values():
+                if not self._joinable(entry) or not self._within_span(entry, step.onset_lo):
+                    continue
+                if self._entry_overlaps_step(entry, step_lo, step_hi, overlap_pad):
+                    target = entry
+                    break
+                if self.topology is not None and entry.step_los:
+                    start = bisect_left(entry.step_los, step_lo - related_window)
+                    stop = bisect_right(entry.step_los, step_lo + related_window)
+                    for pos in range(start, stop):
+                        other = entry.steps[entry.step_indices[pos]]
+                        if _related(step.reader_id, other.reader_id, self.topology):
+                            target = entry
+                            break
+                if target is not None:
+                    break
         if target is None:
             for entry in self._entries.values():
                 # An HA-only group closed UNRESOLVED (no watts yet) is re-opened
