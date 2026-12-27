@@ -37,6 +37,7 @@ from ..contracts import (
     PredictionStatus,
     ResponseKernelSpec,
 )
+from .numeric import is_usable_transition_prior
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from ..runtime.interfaces import PredictionContext
@@ -223,15 +224,10 @@ def transition_prior_for_spec(
     if not isinstance(spec, FixedSpec):
         return None
     stat = spec.transition_delta.get(transition) or spec.transition_delta.get(_key(transition))
-    if stat is None:
+    if not is_usable_transition_prior(stat):
         return None
     mean, sigma = _stat(stat)
     if mean is None or sigma is None:
-        return None
-    # A zero-mean/zero-width stat (the legacy synthetic ``delta`` prior) is
-    # degenerate and carries no usable information; never consult it as a
-    # 0.0 W constraint.  Real zero-MAD nonzero priors stay consultable.
-    if mean == 0.0 and sigma == 0.0:
         return None
     return DeltaPrior(
         mean_w=mean,

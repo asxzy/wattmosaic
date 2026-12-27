@@ -44,7 +44,13 @@ from ..contracts import (
     PowerPrediction,
     PredictionStatus,
 )
-from .numeric import finite, is_legacy_synthetic_zero_delta, median, robust_sigma
+from .numeric import (
+    finite,
+    is_legacy_synthetic_zero_delta,
+    is_usable_transition_prior,
+    median,
+    robust_sigma,
+)
 
 __all__ = [
     "FixedPowerModel",
@@ -226,18 +232,25 @@ def fit_fixed_spec(
     if standby is not None and standby.median_w is not None:
         learned[PowerLevelV3.STANDBY] = standby
 
+    transition_delta = {name: _stat(values) for name, values in transitions.items()}
     # A positive ON transition reveals ACTIVE; a negative OFF transition feeds
-    # the signed transition_delta the inference layer consumes.
+    # the signed transition_delta the inference layer consumes.  Carry the
+    # learned level statistic's width and sample count rather than collapsing
+    # it back to a one-sample zero-width stat: a prior's count is the evidence
+    # that produced it.
     for member, name in (
         (PowerLevelV3.ACTIVE, "on"),
         (PowerLevelV3.STANDBY, "off"),
     ):
-        if member in learned and name not in transitions:
-            value = learned[member].median_w
-            if value is not None:
-                transitions[name] = [float(value) if name == "on" else -float(value)]
-
-    transition_delta = {name: _stat(values) for name, values in transitions.items()}
+        learned_stat = learned.get(member)
+        if learned_stat is not None and learned_stat.median_w is not None and name not in transition_delta:
+            transition_delta[name] = learned_stat.model_copy(
+                update={
+                    "median_w": float(learned_stat.median_w)
+                    if name == "on"
+                    else -float(learned_stat.median_w)
+                }
+            )
 
     diagnostics: list[str] = []
     spec_levels: dict[PowerLevelV3, LevelStat] = dict(learned)
@@ -347,13 +360,11 @@ class FixedPowerModel:
         stat = self.spec.transition_delta.get(transition) or self.spec.transition_delta.get(
             str(transition).strip().lower()
         )
-        if stat is None or stat.median_w is None or stat.mad_w is None:
+        if not is_usable_transition_prior(stat):
             return None
-        mean = float(stat.median_w)
-        mad = float(stat.mad_w)
-        # A zero-mean/zero-width prior carries no information (e.g. the legacy
-        # synthetic delta prior): never consult it as a 0.0 W constraint.
-        if mean == 0.0 and mad == 0.0:
+        mean = finite(stat.median_w)
+        mad = finite(stat.mad_w)
+        if mean is None or mad is None:
             return None
         return DeltaPrior(
             mean_w=mean,
