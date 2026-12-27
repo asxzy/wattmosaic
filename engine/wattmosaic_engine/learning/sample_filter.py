@@ -201,11 +201,16 @@ def evaluate_gate(
     )
 
     # 7. Consistency with the active model within ``sigma`` sigmas.
+    # A transition prior learned from near-identical deltas has a raw MAD of
+    # 0.0; a zero-width interval would reject any real-world jitter on a
+    # consistent device.  The configured minimum width is a floor (not an
+    # addition): a real observed sigma above it still sets the tolerance.
     consistent = bool(inputs.model_consistent)
     error = inputs.model_abs_error_w
     sigma = inputs.model_sigma_w
     if error is not None and sigma is not None:
-        consistent = error <= t.model_consistency_sigma * abs(sigma)
+        width = max(abs(sigma), float(t.model_consistency_min_sigma_w))
+        consistent = error <= t.model_consistency_sigma * width
     checks[GateRejection.MODEL_INCONSISTENT] = (
         not consistent,
         "outside_model_interval" if not consistent else "within_model_interval",

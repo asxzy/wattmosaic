@@ -98,6 +98,14 @@ class LearningThresholds:
     #: an observation differing from the active model by more than this many
     #: sigmas is a possible behaviour change, not a confirmed update (step 7).
     model_consistency_sigma: float = 4.0
+    #: minimum model-consistency width in watts.  A learned transition prior's
+    #: spread is the raw MAD of a handful of near-identical deltas, which is
+    #: legitimately 0.0; without a floor a 0.6 W real-world jitter is rejected
+    #: at four zero-width sigmas.  The floor replaces a smaller raw sigma
+    #: (never added to it); 3 W matches ``min_noise_floor_w`` (the
+    #: CT-resolution/robust-noise floor already documented above), so a 30 W
+    #: deviation still exceeds 4 x 3 W and is rejected as inconsistent.
+    model_consistency_min_sigma_w: float = 3.0
 
     # -- duplicates ------------------------------------------------------ #
     #: two events with identical (device, state) closer than this are duplicates
