@@ -156,6 +156,60 @@ class TestActiveLearningBinarySensor:
         assert values["samples_accepted"] == 7
         assert values["acceptance_rate"] == 70.0
 
+    def test_blocked_with_trainable_confirmed_or_active_model_reports_on(self) -> None:
+        """dev.29: rejections dominating must not mean blocked when learning trains."""
+        health = _health(effective="blocked", seen=2, accepted=1, loop_active=True)
+        health["details"]["learning_status"].update(
+            {
+                "mostly_rejected": True,
+                "active_model_count": 1,
+                "persisted": {
+                    "available": True,
+                    "total": 507,
+                    "confirmed": 21,
+                    "trainable_confirmed": 21,
+                    "rejected": 486,
+                },
+            }
+        )
+        values = _values(health)
+        assert values["effective_state"] == "learning"
+        assert values["learning_active"] is True
+        assert values["active_model_count"] == 1
+
+        # Trainable confirmed observations alone (unknown/absent active model)
+        # are enough to know learning can train; still not blocked.
+        health2 = _health(effective="blocked", seen=2, accepted=1, loop_active=True)
+        health2["details"]["learning_status"]["persisted"] = {
+            "available": True,
+            "total": 507,
+            "confirmed": 21,
+            "trainable_confirmed": 21,
+            "rejected": 486,
+        }
+        values2 = _values(health2)
+        assert values2["effective_state"] == "learning"
+        assert values2["learning_active"] is True
+
+    def test_truly_blocked_without_trainable_or_model_stays_off(self) -> None:
+        health = _health(effective="blocked", seen=50, accepted=0, loop_active=True)
+        health["details"]["learning_status"].update(
+            {
+                "mostly_rejected": True,
+                "active_model_count": 0,
+                "persisted": {
+                    "available": True,
+                    "total": 500,
+                    "confirmed": 0,
+                    "trainable_confirmed": 0,
+                    "rejected": 500,
+                },
+            }
+        )
+        values = _values(health)
+        assert values["effective_state"] == "blocked"
+        assert values["learning_active"] is False
+
     def test_off_when_paused(self) -> None:
         health = _health(effective="off", seen=5, accepted=5, loop_active=False)
         values = _values(health)

@@ -212,6 +212,8 @@ class WattMosaicGlobalBinarySensor(_Base):
         values = self._values()
         attributes: dict[str, Any] = {
             "effective_state": values.get("effective_state"),
+            "mostly_rejected": values.get("mostly_rejected"),
+            "active_model_count": values.get("active_model_count"),
             "dominant_rejection_reason": values.get("dominant_rejection_reason"),
             "samples_seen": values.get("samples_seen"),
             "samples_accepted": values.get("samples_accepted"),
