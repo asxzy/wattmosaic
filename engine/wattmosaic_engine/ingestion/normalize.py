@@ -114,11 +114,26 @@ def parse_state_timestamp(raw: object) -> datetime | None:
 #: Integration domain that owns WattMosaic's own estimate entities.
 OWN_DOMAIN = "wattmosaic"
 
-#: Id prefixes of WattMosaic's own global sensors.  Used only as a fallback for
-#: when the entity registry is unavailable, because a device-level estimate is
-#: named after the device (``sensor.<device>_estimated_power``) and carries no
-#: marker in its id.
-OWN_ENTITY_PREFIXES = ("sensor.wattmosaic_",)
+#: Id prefixes of WattMosaic's own output entities.  Used as a fallback when the
+#: entity registry (and its authoritative ``platform`` field) is unavailable.
+#:
+#: The integration names its entities after their device: the engine hub is
+#: ``WattMosaic Integration`` (historically ``WattMosaic Engine``), giving
+#: ``sensor.wattmosaic_*`` / ``binary_sensor.wattmosaic_*``; each inferred load
+#: is named ``Load <id>`` (``readable_device_name``), giving
+#: ``sensor.dev_auto_*`` / ``sensor.pd_from_ha_*`` sensors and the matching
+#: ``binary_sensor.*_running`` diagnostics.  A real HA device whose entity id
+#: happens to start with one of these prefixes can still be a measurement source
+#: (e.g. a smart plug's power sensor); callers that have a link table must check
+#: it before treating such an entity as own output.
+OWN_ENTITY_PREFIXES = (
+    "sensor.wattmosaic_",
+    "binary_sensor.wattmosaic_",
+    "sensor.dev_auto_",
+    "binary_sensor.dev_auto_",
+    "sensor.pd_from_ha_",
+    "binary_sensor.pd_from_ha_",
+)
 
 
 def is_own_entity(entity_id: str, platform: str | None = None) -> bool:
@@ -131,8 +146,8 @@ def is_own_entity(entity_id: str, platform: str | None = None) -> bool:
 
     The entity registry's ``platform`` field is authoritative: Home Assistant
     sets it to the integration that created the entity.  The id prefix is a
-    fallback for the case where the registry could not be loaded, and covers
-    only the engine's own global sensors.
+    fallback for the case where the registry (or its ``platform``) could not be
+    loaded, covering the integration's own global and per-load entity naming.
     """
     if platform is not None and str(platform).strip().lower() == OWN_DOMAIN:
         return True
