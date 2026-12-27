@@ -1128,6 +1128,29 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.29 — 2026-12-27 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.29 notes (learning gate noise, untouched-model support, degenerate delta prior, honest learning status)
+- Merge branch 'asxzy/dev29-integration': dev.29 learning gate noise, untouched-model support, delta prior, honest learning status (items 106-109)
+- Merge branch 'asxzy/fix-honest-learning-status' into asxzy/dev29-integration
+- Merge branch 'asxzy/lynx' into asxzy/dev29-integration
+- Merge branch 'asxzy/fix-untouched-model-support' into asxzy/dev29-integration
+- Merge branch 'asxzy/fix-not-independent-gate' into asxzy/dev29-integration
+- fix(runtime): ignore HA noise in the not_independent learning gate
+- fix(ingestion): recognise WattMosaic own outputs by prefix without platform metadata
+- docs(topology): document SAME_CONDUCTOR canonical -> alias and POST /topology/edges
+- fix(topology): store SAME_CONDUCTOR canonical -> alias (source = canonical)
+- fix(learning): never turn a one-sample transition delta into a consistency prior
+- docs(factor): align factor semantics with shipped wiring
+- fix(integration): keep active learning on when an older engine reports blocked with trainable data (dev.29 D)
+- fix(panel): never show blocked learning beside trainable observations or an active model (dev.29 D)
+- fix(learning): report learning while trainable observations or an active model exist (dev.29 D)
+- fix(inference): stop untouched modeled device absorbing shared-CT step
+
 ## v0.3.0-dev.28 — 2026-12-27 (development channel)
 
 Automatic development build.
