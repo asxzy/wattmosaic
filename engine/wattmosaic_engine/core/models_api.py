@@ -101,7 +101,11 @@ class ModelsApiMixin:
                     raw_readiness, required_events=MIN_INDEPENDENT_EVENTS
                 )
                 promotion_readiness = readiness
-                if readiness["available"] and int(readiness.get("awaiting_count") or 0) > 0:
+                if readiness["available"] and (
+                    int(readiness.get("awaiting_count") or 0) > 0
+                    or int(readiness.get("blocked_count") or 0) > 0
+                    or int(readiness.get("ready_count") or 0) > 0
+                ):
                     sentence = _no_model_sentence(
                         readiness,
                         p_trainable=sum(

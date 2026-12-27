@@ -75,6 +75,45 @@ def independent_event_count(observations: Sequence[LearningObservation]) -> int:
     return len(groups)
 
 
+def candidate_promotability(
+    observations: Sequence[LearningObservation],
+    *,
+    model_class: ModelClass = ModelClass.FIXED,
+    min_events: int = MIN_INDEPENDENT_EVENTS,
+) -> tuple[bool, str]:
+    """Whether this subject's confirmed evidence passes the promotion gates.
+
+    A pure mirror of the worker's candidate fit and validation (without an
+    active-model comparison), used by readiness reporting so ``ready`` never
+    claims promotability when validation would reject the candidate.  It
+    trains and promotes nothing and reads no database.
+    """
+    from .incremental import IncrementalAccumulator
+    from .validation import ClassCriteria, evaluate_frozen, per_class_accepts
+
+    confirmed = [
+        o for o in observations if _name(getattr(o, "status", "")) == "confirmed"
+    ]
+    independent = independent_event_count(confirmed)
+    if independent < min_events:
+        return False, f"insufficient_independent_events:{independent}<{min_events}"
+    if not confirmed:
+        return False, "insufficient_frozen_evidence"
+    accumulator = IncrementalAccumulator(model_class)
+    for observation in confirmed:
+        accumulator.update(observation)
+    evaluation = evaluate_frozen(accumulator.spec(), confirmed, model_class)
+    criteria = ClassCriteria()
+    if evaluation.metrics.get("n", 0.0) < criteria.min_frozen_samples:
+        return False, "insufficient_frozen_evidence"
+    accepted, criterion_reason = per_class_accepts(
+        model_class, evaluation.metrics, None, criteria
+    )
+    if not accepted:
+        return False, f"per_class_criterion_failed:{criterion_reason}"
+    return True, "ready"
+
+
 def class_change(
     candidate: PowerModelVersion,
     active: PowerModelVersion | None,
@@ -217,6 +256,7 @@ def evaluate_promotion_v2(
 __all__ = [
     "MIN_INDEPENDENT_EVENTS",
     "PromotionDecisionV2",
+    "candidate_promotability",
     "class_change",
     "evaluate_promotion_v2",
     "independent_event_count",

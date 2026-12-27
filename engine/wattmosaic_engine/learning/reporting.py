@@ -40,7 +40,7 @@ remedy, and ``blocked`` now reflects only observed rejections.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 #: ``effective_state`` values.  Deliberately distinct from the HA binary state:
@@ -305,7 +305,15 @@ def _promotion_readiness_block(
     """Read per-subject promotion readiness from the learning repository, or None.
 
     Never raises: a missing database, repository or table means *unavailable*
-    (``None``) and the caller must report it as such, never as zero subjects.
+    (``None``) and the caller must report it as such, never zero subjects.
+
+    A subject that meets the DEC-32 independent-event bar is additionally
+    checked against the pure validation gate (:func:`candidate_promotability`)
+    on its own confirmed observations: ``ready`` is only true when promotion
+    would accept the fitted candidate.  A subject whose evidence reaches the
+    bar but fails validation reports the real validation reason and counts as
+    ``blocked_by_validation``, never as "awaiting the promotion gate" or
+    ``ready``.
     """
     if database is None:
         return None
@@ -317,19 +325,93 @@ def _promotion_readiness_block(
         reader = getattr(learning, "promotion_readiness", None)
         if not callable(reader):
             return None
-        return reader(required_events=required_events)
+        payload = reader(required_events=required_events)
     except Exception:  # noqa: BLE001 - unavailable is None, never a crash
         return None
-
-
-def _subject_ready_phrase(payload: Mapping[str, Any]) -> str:
+    if not isinstance(payload, dict) or payload.get("available") is False:
+        return payload
     subjects = payload.get("subjects")
-    if not isinstance(subjects, list) or not subjects:
-        return ""
-    shown: list[str] = []
-    for entry in subjects[:3]:
-        if not isinstance(entry, Mapping):
+    if isinstance(subjects, list):
+        for entry in subjects:
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("has_active_model"):
+                entry["ready"] = False
+                entry["reason"] = "active_model"
+                continue
+            if not entry.get("ready"):
+                continue
+            verdict, reason = _subject_promotability(learning, entry)
+            entry["ready"] = verdict
+            entry["reason"] = reason
+            if not verdict:
+                entry["blocked_by_validation"] = True
+    awaiting = sum(
+        1
+        for s in subjects or []
+        if isinstance(s, dict)
+        and not s.get("has_active_model")
+        and not s.get("ready")
+        and not s.get("blocked_by_validation")
+    )
+    blocked = sum(
+        1
+        for s in subjects or []
+        if isinstance(s, dict)
+        and not s.get("has_active_model")
+        and bool(s.get("blocked_by_validation"))
+    )
+    payload["awaiting_count"] = awaiting
+    payload["ready_count"] = sum(
+        1 for s in subjects or [] if isinstance(s, dict) and s.get("ready")
+    )
+    payload["blocked_count"] = blocked
+    return payload
+
+
+def _subject_promotability(
+    learning: Any, entry: Mapping[str, Any]
+) -> tuple[bool, str]:
+    """Pure candidate validation verdict for one ready subject's observations."""
+    from ..contracts import LearningObservation
+    from .promotion import candidate_promotability
+
+    subject_id = str(entry.get("subject_id") or "")
+    reader = getattr(learning, "observations", None)
+    if not subject_id or not callable(reader):
+        return False, "insufficient_frozen_evidence"
+    try:
+        rows = reader(subject_id, status="confirmed") or []
+    except Exception:  # noqa: BLE001 - unreadable evidence is not promotable
+        return False, "insufficient_frozen_evidence"
+    fields = LearningObservation.model_fields
+    kind = str(entry.get("subject_kind") or "")
+    observations: list[Any] = []
+    for row in rows:
+        if isinstance(row, Mapping):
+            data = {key: value for key, value in row.items() if key in fields}
+            try:
+                observation = LearningObservation.model_validate(data)
+            except Exception:  # noqa: BLE001 - skip a malformed row
+                continue
+        elif isinstance(row, LearningObservation):
+            observation = row
+        else:
             continue
+        if kind and str(observation.subject_kind) != kind:
+            continue
+        if bool((observation.attributes or {}).get("group_only")):
+            continue
+        observations.append(observation)
+    try:
+        return candidate_promotability(observations)
+    except Exception:  # noqa: BLE001 - never crash /health on a report read
+        return False, "validation_unavailable"
+
+
+def _subjects_phrase(entries: Sequence[Mapping[str, Any]]) -> str:
+    shown: list[str] = []
+    for entry in list(entries)[:3]:
         subject = str(entry.get("subject_id") or "")
         independent = entry.get("independent_events")
         required = entry.get("required_events")
@@ -337,7 +419,7 @@ def _subject_ready_phrase(payload: Mapping[str, Any]) -> str:
             shown.append(f"{subject} {independent}/{required}")
     if not shown:
         return ""
-    more = max(0, len(subjects) - len(shown))
+    more = max(0, len(entries) - len(shown))
     tail = f" and {more} more" if more else ""
     return " (highest readiness: " + ", ".join(shown) + tail + ")"
 
@@ -359,6 +441,7 @@ def _readiness_block(
             "subjects": None,
             "awaiting_count": None,
             "ready_count": None,
+            "blocked_count": None,
         }
     if readiness.get("available") is False:
         return {
@@ -368,6 +451,7 @@ def _readiness_block(
             "subjects": None,
             "awaiting_count": None,
             "ready_count": None,
+            "blocked_count": None,
         }
     subjects_raw = readiness.get("subjects")
     subjects: list[dict[str, Any]] = []
@@ -378,6 +462,19 @@ def _readiness_block(
             required_value = max(1, int(entry.get("required_events") or required))
             independent = max(0, int(entry.get("independent_events") or 0))
             remaining = max(0, required_value - independent)
+            reason = entry.get("reason")
+            blocked_by_validation = bool(entry.get("blocked_by_validation"))
+            # ``ready`` is only true when the source explicitly says so; a
+            # subject past the event bar whose candidate failed validation
+            # carries that reason instead of a false ready claim.
+            has_active = bool(entry.get("has_active_model"))
+            ready = (
+                bool(entry.get("ready"))
+                if "ready" in entry
+                else independent >= required_value
+            ) and not blocked_by_validation and not has_active
+            if blocked_by_validation and not reason:
+                reason = "blocked_by_validation"
             subjects.append(
                 {
                     "subject_kind": entry.get("subject_kind"),
@@ -388,15 +485,23 @@ def _readiness_block(
                     "independent_events": independent,
                     "required_events": required_value,
                     "remaining_events": remaining,
-                    "ready": bool(independent >= required_value),
-                    "has_active_model": bool(entry.get("has_active_model")),
-                    "reason": entry.get("reason"),
+                    "ready": ready,
+                    "has_active_model": has_active,
+                    "blocked_by_validation": blocked_by_validation,
+                    "reason": reason,
                 }
             )
     awaiting = sum(
-        1 for s in subjects if not s["has_active_model"] and not s["ready"]
+        1
+        for s in subjects
+        if not s["has_active_model"] and not s["ready"] and not s["blocked_by_validation"]
     )
     ready_count = sum(1 for s in subjects if s["ready"])
+    blocked_count = sum(
+        1
+        for s in subjects
+        if not s["has_active_model"] and s["blocked_by_validation"]
+    )
     return {
         "available": True,
         "reason": None,
@@ -404,7 +509,25 @@ def _readiness_block(
         "subjects": subjects,
         "awaiting_count": awaiting,
         "ready_count": ready_count,
+        "blocked_count": blocked_count,
     }
+
+
+def _validation_blocked_phrase(payload: Mapping[str, Any]) -> str:
+    subjects = payload.get("subjects")
+    if not isinstance(subjects, list) or not subjects:
+        return ""
+    shown: list[str] = []
+    for entry in subjects[:3]:
+        if not isinstance(entry, Mapping) or not entry.get("blocked_by_validation"):
+            continue
+        subject = str(entry.get("subject_id") or "")
+        reason = str(entry.get("reason") or "blocked_by_validation")
+        if subject:
+            shown.append(f"{subject}: {reason}")
+    if not shown:
+        return ""
+    return " (" + ", ".join(shown) + ")"
 
 
 def _no_model_sentence(
@@ -418,7 +541,9 @@ def _no_model_sentence(
 
     Only fires when ``active_model_count`` is explicitly 0 and readiness is
     available with at least one subject awaiting the DEC-32 independent-event
-    gate.  An unavailable readiness or unknown model count produces no claim.
+    gate, one subject blocked by validation, or one ready subject whose
+    promotion has not completed.  An unavailable readiness or unknown model
+    count produces no claim.
     """
     if active_model_count != 0:
         return ""
@@ -426,21 +551,40 @@ def _no_model_sentence(
         return ""
     awaiting = int(readiness.get("awaiting_count") or 0)
     ready = int(readiness.get("ready_count") or 0)
-    if awaiting <= 0 and ready <= 0:
+    blocked = int(readiness.get("blocked_count") or 0)
+    if awaiting <= 0 and ready <= 0 and blocked <= 0:
         return ""
     required = int(readiness.get("required_events") or required_events)
-    phrase = _subject_ready_phrase(readiness)
+    subjects = readiness.get("subjects")
+    awaiting_entries = [
+        entry
+        for entry in subjects or []
+        if isinstance(entry, Mapping)
+        and not entry.get("has_active_model")
+        and not entry.get("blocked_by_validation")
+        and not entry.get("ready")
+    ]
+    phrase = _subjects_phrase(awaiting_entries)
+    parts: list[str] = []
     if awaiting > 0:
         count = "1 subject is" if awaiting == 1 else f"{awaiting} subjects are"
-        return (
-            f"No model version yet: {count} awaiting the DEC-32 promotion gate "
-            f"({required} independent confirmed events per subject){phrase}."
+        parts.append(
+            f"{count} awaiting the DEC-32 promotion gate "
+            f"({required} independent confirmed events per subject){phrase}"
         )
-    return (
-        f"No model version yet: {ready} subject"
-        f"{'' if ready == 1 else 's'} reached {required} independent confirmed "
-        f"events; promotion has not completed yet{phrase}."
-    )
+    if blocked > 0:
+        count = "1 subject reached" if blocked == 1 else f"{blocked} subjects reached"
+        parts.append(
+            f"{count} {required} independent confirmed events but failed "
+            f"validation{_validation_blocked_phrase(readiness)}"
+        )
+    if ready > 0:
+        count = "1 subject" if ready == 1 else f"{ready} subjects"
+        parts.append(
+            f"{count} reached {required} independent confirmed events and pending "
+            f"promotion"
+        )
+    return "No model version yet: " + "; ".join(parts) + "."
 
 
 def build_learning_status(

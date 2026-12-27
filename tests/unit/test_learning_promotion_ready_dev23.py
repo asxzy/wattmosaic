@@ -153,7 +153,7 @@ def test_live_dev23_theater_pot_lights_readiness_5_of_5_promotes_a_model(
         versions = registry.versions(POT_LIGHTS)
         assert len(versions) == 1
         candidate = versions[0]
-        assert candidate.model_class.value == "fixed"
+        assert str(getattr(candidate.model_class, "value", candidate.model_class)) == "FIXED"
         # ON observations are scored against the learned ACTIVE level (~92 W)
         # and OFF observations against the signed OFF transition delta
         # (~-91.6 W).  Scoring both against ACTIVE is a ~0.86 relative MAE and
@@ -178,3 +178,156 @@ def test_live_dev23_theater_pot_lights_readiness_5_of_5_promotes_a_model(
         assert readiness_after["subjects"][0]["has_active_model"] is True
     finally:
         db.close()
+
+
+def _noisy_observations() -> list[LearningObservation]:
+    """5 independent groups whose deltas genuinely fail the FIXED quality gate."""
+    deltas = [10.0, 100.0, 190.0, 300.0, 500.0]
+    return [
+        _obs(i, group=f"grp-noisy-{i}", transition="on", delta_w=delta)
+        for i, delta in enumerate(deltas)
+    ]
+
+
+def test_predict_spec_scores_off_against_signed_transition_delta() -> None:
+    from wattmosaic_engine.contracts import FixedSpec, LevelStat, PowerLevelV3
+    from wattmosaic_engine.learning.incremental import predict_spec
+
+    spec = FixedSpec(
+        levels={PowerLevelV3.ACTIVE: LevelStat(median_w=92.0, mad_w=0.1, n=4)},
+        transition_delta={"off": LevelStat(median_w=-91.6, mad_w=0.1, n=3)},
+    )
+    on = _obs(0, group="g-on", transition="on", delta_w=92.0)
+    off = _obs(1, group="g-off", transition="off", delta_w=-91.6)
+    assert predict_spec(spec, on) == pytest.approx(92.0)
+    assert predict_spec(spec, off) == pytest.approx(-91.6)
+
+
+def test_blocked_by_validation_reports_real_reason_and_is_not_awaiting(
+    tmp_path: Path,
+) -> None:
+    db = Database(tmp_path / "blocked.db")
+    try:
+        repo = db.repos.learning
+        for obs in _noisy_observations():
+            assert repo.put_observation(obs) is True
+        worker, registry = _worker_and_registry(db)
+        ids = [row["observation_id"] for row in repo.observations(POT_LIGHTS)]
+        assert worker.submit(ids) == 1
+        report = worker.drain()
+        stats = report.trained[0]
+        assert stats.promoted is False
+        assert stats.reason.startswith("per_class_criterion_failed:")
+        assert registry.versions(POT_LIGHTS) == []
+
+        # An idle cycle must not wipe the job-level reason.
+        idle = worker.drain()
+        assert idle.trained == ()
+        idle_via_schedule = worker.schedule()
+        assert idle_via_schedule is True
+        worker.flush(timeout=1.0)
+        status = worker.status()
+        assert status["last_report"]["trained"][0]["subject_id"] == POT_LIGHTS
+        assert status["last_report"]["trained"][0]["reason"] == stats.reason
+        assert status["last_report"]["trained"][0]["promoted"] is False
+
+        learning = _backend(db, worker).learning_status()
+        readiness = learning["promotion_readiness"]
+        assert readiness["available"] is True
+        assert readiness["awaiting_count"] == 0
+        assert readiness["ready_count"] == 0
+        assert readiness["blocked_count"] == 1
+        entry = readiness["subjects"][0]
+        assert entry["independent_events"] == 5
+        assert entry["has_active_model"] is False
+        assert entry["ready"] is False
+        assert entry["blocked_by_validation"] is True
+        assert entry["reason"] == stats.reason
+        summary = learning["summary"]
+        assert "per_class_criterion_failed" in summary, summary
+        assert "awaiting the DEC-32 promotion gate" not in summary, summary
+
+        # Diagnostics models/no_models_reason agree with the summary.
+        from wattmosaic_engine.config.settings import EngineConfig
+        from wattmosaic_engine.diagnostics.report import collect_diagnostics
+        from wattmosaic_engine.main import EngineCore
+
+        config = EngineConfig(
+            database_path=str(tmp_path / "blocked.db"), ha_token="not-used"
+        )
+        core = EngineCore(config, db, clock=lambda: T0)
+        core.learning_worker = worker
+        report = collect_diagnostics(config=config, database=db, core=core, now=T0)
+        models = report["models"]
+        assert models["available"] is True
+        assert models["count"] == 0
+        assert models["promotion_readiness"]["blocked_count"] == 1
+        reason = models["no_models_reason"]
+        assert reason and "per_class_criterion_failed" in reason, reason
+        assert "awaiting the DEC-32 promotion gate" not in reason, reason
+    finally:
+        db.close()
+
+
+def test_idle_cycles_after_success_keep_the_promoted_job_report(tmp_path: Path) -> None:
+    db = Database(tmp_path / "idle-after-success.db")
+    try:
+        repo = db.repos.learning
+        for obs in _theater_observations():
+            assert repo.put_observation(obs) is True
+        worker, registry = _worker_and_registry(db)
+        ids = [row["observation_id"] for row in repo.observations(POT_LIGHTS)]
+        assert worker.submit(ids) == 1
+        first = worker.drain()
+        assert first.trained[0].promoted is True
+        version_id = first.trained[0].version_id
+        # Empty idle cycles leave the retained report and the active model intact.
+        for _ in range(2):
+            idle = worker.drain()
+            assert idle.trained == ()
+        status = worker.status()
+        assert status["last_report"]["trained"][0]["promoted"] is True
+        assert status["last_report"]["trained"][0]["version_id"] == version_id
+        assert status["last_report"]["trained"][0]["reason"] == "promoted"
+        assert status["active_models"] == 1
+        assert registry.active_version(POT_LIGHTS) is not None
+    finally:
+        db.close()
+
+
+def test_readiness_reports_passed_validation_as_ready_not_blocked(
+    tmp_path: Path,
+) -> None:
+    db = Database(tmp_path / "ready.db")
+    try:
+        repo = db.repos.learning
+        for obs in _theater_observations():
+            assert repo.put_observation(obs) is True
+        learning = _backend(db).learning_status()
+        readiness = learning["promotion_readiness"]
+        assert readiness["available"] is True
+        assert readiness["ready_count"] == 1
+        assert readiness["blocked_count"] == 0
+        assert readiness["awaiting_count"] == 0
+        entry = readiness["subjects"][0]
+        assert entry["independent_events"] == 5
+        assert entry["ready"] is True
+        assert entry["blocked_by_validation"] is False
+        assert entry["reason"] == "ready"
+        summary = learning["summary"]
+        assert "No model version yet" in summary, summary
+        assert "pending promotion" in summary, summary
+        assert "failed validation" not in summary, summary
+        assert "awaiting the DEC-32 promotion gate" not in summary, summary
+    finally:
+        db.close()
+
+
+def test_absent_database_readiness_has_no_fabricated_counts() -> None:
+    learning = _backend(None).learning_status()
+    readiness = learning["promotion_readiness"]
+    assert readiness["available"] is False
+    assert readiness["awaiting_count"] is None
+    assert readiness["ready_count"] is None
+    assert readiness["blocked_count"] is None
+    assert "No model version yet" not in learning["summary"]
