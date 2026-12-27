@@ -7,7 +7,7 @@
 
 import { absentNextStep, absentReason, estimateCounts, renderStatusBanner, statusBanner } from './reasons.js';
 import { TIER_ORDER, ago, badge, card, clear, clock, copyWithFallback, describeError, duration, el, emptyState, fetchDevice, get, kWh, kv, label, notify, num, percent, post, sourceTone, statCard, state, statusBadge, tierBadge, tierInfo, titleCase, toneFor, watts } from './core.js';
-import { buildLabelMaps, deviceCellFacts, deviceCellsFor, deviceEntries, deviceEstimate, deviceLabelMap, displayLabel, labelCounts, readerLabelMap } from './labels.js';
+import { CASE_ONLY_NOTE, buildLabelMaps, caseOnlyDuplicates, deviceCellFacts, deviceCellsFor, deviceEntries, deviceEstimate, deviceLabelMap, displayLabel, labelCounts, readerLabelMap, shortId } from './labels.js';
 
 /* --- Devices ---------------------------------------------------------- */
 
@@ -35,6 +35,7 @@ async function renderDevices(root, signal) {
   ]);
   if (signal.aborted) return;
   const entries = deviceEntries(devices, matrix, endpoints);
+  const caseMaps = buildLabelMaps(matrix, endpoints);
   state.lastDevices = entries;
   devicesExpanded = false;
 
@@ -65,6 +66,8 @@ async function renderDevices(root, signal) {
   const summary = deviceSummary(entries);
   root.append(summary);
   root.append(deviceToolbar(entries));
+  const caseNote = _caseOnlyNote(caseMaps);
+  if (caseNote) root.append(caseNote);
 
   const container = el('div', { class: 'device-grid', id: 'device-grid' });
   root.append(container);
@@ -75,6 +78,25 @@ async function renderDevices(root, signal) {
 // and the adapter maps them to the panel's source vocabulary; a legacy
 // ``latest_result.source`` is read the same way.  A matrix row with no
 // estimate has no source and counts as unknown.
+// CASE-ONLY duplicates: the owner's two entities differ only by letter case
+// ("Cybertruck" vs "cybertruck").  Never rename them; show one plain note.
+function _caseOnlyNoteText(pairs) {
+  const names = new Set();
+  for (const pair of pairs || []) {
+    if (pair && Array.isArray(pair.labels)) {
+      for (const l of pair.labels) names.add(String(l));
+    }
+  }
+  return names.size ? `${CASE_ONLY_NOTE} (${[...names].sort().join(', ')})` : null;
+}
+
+function _caseOnlyNote(maps) {
+  if (!maps) return null;
+  const pairs = caseOnlyDuplicates(maps);
+  const text = _caseOnlyNoteText([...(pairs.devices || []), ...(pairs.readers || [])]);
+  return text ? el('p', { class: 'stat-hint case-only-note' }, text) : null;
+}
+
 function deviceSummary(devices) {
   const totals = { measured: 0, inferred: 0, modelled: 0, prior: 0, unknown: 0 };
   const list = Array.isArray(devices) ? devices : [];
@@ -103,8 +125,8 @@ function deviceSummary(devices) {
       hint: 'No direct evidence',
       tone: totals.modelled + totals.prior ? 'warn' : null,
     }),
-    statCard('Unknown', String(totals.unknown), {
-      hint: 'No honest value yet',
+    statCard('Not yet estimated', String(totals.unknown), {
+      hint: 'A learned model can exist before a device has a number.',
       tone: totals.unknown ? 'bad' : null,
     }),
   ]);
@@ -151,6 +173,7 @@ function deviceToolbar(devices) {
       el('span', {}, 'Sort'),
       sort,
     ]),
+    el('span', { class: 'stat-hint device-sort-hint' }, 'Ties keep name order'),
   ]);
 }
 
@@ -178,12 +201,17 @@ function paintDeviceGrid(container, devices) {
   }
   const tierRank = (d) => tierInfo(d.confidence_tier).index;
   const powerOf = (d) => (d.has_power && d.point_w !== null ? Number(d.point_w) : 0);
+  // Ties keep name order, then id order, so two paints of the same list are
+  // identical (the live install has many 0 W / unknown rows).
+  const byName = (a, b) =>
+    String(a.name || a.id).localeCompare(String(b.name || b.id))
+    || String(a.id || '').localeCompare(String(b.id || ''));
   if (state.devicesSort === 'name') {
-    list.sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id)));
+    list.sort((a, b) => byName(a, b));
   } else if (state.devicesSort === 'tier') {
-    list.sort((a, b) => tierRank(b) - tierRank(a) || powerOf(b) - powerOf(a));
+    list.sort((a, b) => tierRank(b) - tierRank(a) || powerOf(b) - powerOf(a) || byName(a, b));
   } else {
-    list.sort((a, b) => powerOf(b) - powerOf(a));
+    list.sort((a, b) => powerOf(b) - powerOf(a) || byName(a, b));
   }
 
   if (list.length === 0) {
@@ -322,7 +350,10 @@ function deviceCard(device) {
   } else if (Array.isArray(d.source_reader_ids) && d.source_reader_ids.length) {
     facts.push(el('div', { class: 'dc-fact' }, [
       el('span', { class: 'k' }, 'Readers '),
-      d.source_reader_ids.join(', '),
+      el('span', { class: 'dc-reader-fallback' }, d.source_reader_ids.map((raw, idx) => [
+        idx ? ', ' : '',
+        el('span', { title: String(raw) }, _rawIdSpan(raw)),
+      ])),
     ]));
   }
 
@@ -490,6 +521,7 @@ async function renderDevice(root, signal) {
           el('a', { class: 'btn btn-sm btn-ghost', href: '#/devices' }, '← Devices'),
         ]),
         el('h1', {}, device.name || device.device_id || 'Device'),
+        _caseOnlyNote(maps),
       ]),
       el('div', { class: 'head-actions' }, [
         el('button', {
@@ -1105,7 +1137,9 @@ function residualDecompositionCard(payload, maps = null) {
         return el('span', { title: raw }, [text, _rawIdSpan(raw)]);
       }
     }
-    return raw;
+    // No human label: the short code stays visible, the raw id is hidden
+    // behind Raw IDs (and in the title).
+    return el('span', { title: raw }, [shortId(raw) || '— ', _rawIdSpan(raw)]);
   };
   const basisText = (basis) => {
     const b = String(basis || 'unknown');
@@ -1398,12 +1432,23 @@ function versionHistoryCard(topology, modelPayload, versionPayload) {
   const topRowsFor = (v) => {
     const number = numberOf(v);
     const edgeCount = edgeCountOf(v);
+    const versionId = v.version_id !== undefined && v.version_id !== null
+      ? String(v.version_id)
+      : number !== null
+        ? `v${number}`
+        : null;
+    // Raw engine ids (topo-352) are auditing detail: keep them in the DOM
+    // and title, hidden until Raw IDs is on; the human "v352" / number stays
+    // visible.
+    const isRawVersionId = versionId !== null && !/^v\d+$/.test(versionId);
+    const versionLabel = number !== null
+      ? `v${number}`
+      : (isRawVersionId ? '—' : versionId);
+    const versionCell = isRawVersionId
+      ? el('span', { title: versionId }, [number !== null ? `${versionLabel} ` : '— ', _rawIdSpan(versionId)])
+      : (versionLabel || '—');
     return [
-      v.version_id !== undefined && v.version_id !== null
-        ? String(v.version_id)
-        : number !== null
-          ? `v${number}`
-          : '—',
+      versionCell,
       number === null ? '—' : String(number),
       v.status ? statusBadge(v.status) : '—',
       edgeCount === null ? '—' : String(edgeCount),
@@ -1711,9 +1756,12 @@ function observedByReadersCard(model, maps = null) {
   const rows = (model && model.observed_by) || [];
   const readerCell = (id) => {
     const raw = _absent(id) ? '—' : String(id);
-    if (!maps || raw === '—') return raw;
+    if (raw === '—') return raw;
+    if (!maps) return el('span', { title: raw }, [shortId(raw) || '— ', _rawIdSpan(raw)]);
     const text = displayLabel('reader', raw, maps, { duplicates: maps.counts || labelCounts(maps) });
-    if (!text || text === raw) return raw;
+    if (!text || text === raw) {
+      return el('span', { title: raw }, [shortId(raw) || '— ', _rawIdSpan(raw)]);
+    }
     return el('span', { title: raw }, [text, _rawIdSpan(raw)]);
   };
   return card('Observed by readers', rows.length ? rows.map((r) =>
@@ -1783,9 +1831,12 @@ function v3HistoryCard(model, maps = null) {
   const m = model || {};
   const readerCell = (id) => {
     const raw = _absent(id) ? '—' : String(id);
-    if (!maps || raw === '—') return raw;
+    if (raw === '—') return raw;
+    if (!maps) return el('span', { title: raw }, [shortId(raw) || '— ', _rawIdSpan(raw)]);
     const text = displayLabel('reader', raw, maps, { duplicates: maps.counts || labelCounts(maps) });
-    if (!text || text === raw) return raw;
+    if (!text || text === raw) {
+      return el('span', { title: raw }, [shortId(raw) || '— ', _rawIdSpan(raw)]);
+    }
     return el('span', { title: raw }, [text, _rawIdSpan(raw)]);
   };
   const recordRows = (m.records || []).slice(0, 12).map((r) => [

@@ -387,7 +387,10 @@ def test_devices_list_uses_v3_estimates_and_matrix_rows(live: dict[str, dict]) -
     cards = result["summary_cards"]
     assert cards[0].startswith("Devices") and "28" in cards[0], cards
     assert cards[1].startswith("Direct measured") and "1" in cards[1], cards
-    assert cards[4].startswith("Unknown") and "27" in cards[4], cards
+    # dev.30: "Unknown 27" beside Diagnostics' learned model read as if no
+    # model existed; the count now says a learned model can precede a number.
+    assert cards[4].startswith("Not yet estimated") and "27" in cards[4], cards
+    assert "model can exist before a device has a number" in cards[4], cards
 
     expected_href = f"#/device/{LIVE_DEVICE_ID}"
     assert result["card_href"] == expected_href

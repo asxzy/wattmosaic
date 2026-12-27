@@ -520,7 +520,7 @@ def test_devices_summary_renames_unknown_and_hints_model(dev15: dict) -> None:
     )
     out = run_esm(program, shim=_SHIM)
     labels = [c["label"] for c in out["cards"]]
-    assert not any(l.strip().lower() == "unknown" for l in labels), labels
+    assert not any(lbl.strip().lower() == "unknown" for lbl in labels), labels
     last = out["cards"][-1]
     assert "not yet estimated" in last["label"].lower(), last
     assert "model can exist before a device has a number" in last["hint"].lower(), last
@@ -574,3 +574,33 @@ def test_duplicate_names_use_consistent_code_without_plug_prefix(dev15: dict) ->
     assert all(n.endswith("…)") for n in out["plugs"]), out["plugs"]
     assert len(set(out["plugs"])) == 3, out["plugs"]
     assert len(set(out["south"])) == 2, out["south"]
+
+
+def test_devices_page_notes_case_only_duplicates_and_version_history_hides_raw_ids() -> None:
+    """Case-only HA entries keep their names with one note; topo-352 stays behind Raw IDs."""
+    _require_node()
+    program = (
+        _WALK_JS
+        + "import { state } from './core.js';\n"
+        + "import { versionHistoryCard } from './view-devices.js';\n"
+        + "const versions = { versions: [{ version_id: 'topo-352', version_number: 352, status: 'active', edge_count: 414 }] };\n"
+        + "state.matrix.showRawIds = false;\n"
+        + "const off = versionHistoryCard(null, null, versions);\n"
+        + "state.matrix.showRawIds = true;\n"
+        + "const on = versionHistoryCard(null, null, versions);\n"
+        + "console.log(JSON.stringify({\n"
+        + "  offVisible: visibleText(off), offText: off.textContent,\n"
+        + "  onVisible: visibleText(on), onText: on.textContent,\n"
+        + "}));\n"
+        + "import { CASE_ONLY_NOTE } from './labels.js';\n"
+        + "console.log(CASE_ONLY_NOTE);\n"
+    )
+    out = run_esm(program, shim=_SHIM)
+    assert "topo-352" not in out["offVisible"], out["offVisible"]
+    assert "v352" in out["offVisible"], out["offVisible"]
+    assert "topo-352" in out["offText"], "raw id stays in DOM/title"
+    assert "topo-352" in out["onVisible"], out["onVisible"]
+    src = (UI_DIR / "view-devices.js").read_text(encoding="utf-8")
+    assert "caseOnlyDuplicates" in src and "CASE_ONLY_NOTE" in src
+    labels_src = (UI_DIR / "labels.js").read_text(encoding="utf-8")
+    assert "Two Home Assistant entries differ only by letter case" in labels_src

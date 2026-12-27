@@ -616,16 +616,6 @@ function topologySummary(topology, tree) {
   const unplacedDevices = stats ? (Number(stats.unplaced_devices) || 0) : 0;
   const unplacedCircuits = stats ? (Number(stats.unplaced_circuits) || 0) : 0;
   const unplaced = unplacedDevices + unplacedCircuits;
-  // P1-12 / dev.18: state the split in the payload's own terms and give the
-  // 15 unplaced measurements their own noun — measurement circuits — so they
-  // are never read as 15 missing devices under the Devices tile.  Only claim a
-  // zero when the engine actually published tree stats.
-  const unplacedHint = stats
-    ? (unplaced
-        ? `${unplacedDevices} device${unplacedDevices === 1 ? '' : 's'} / ${unplacedCircuits} measurement circuit${unplacedCircuits === 1 ? '' : 's'} unplaced — shown, never dropped`
-        : 'each placed once')
-    : 'each placed once';
-
   // P1-12: one line relating the three numbers a reader sees across tabs:
   // devices Home Assistant knows, devices placed on a circuit here, and the
   // measurement endpoints listed below.  Tokens the payload does not carry
@@ -633,6 +623,23 @@ function topologySummary(topology, tree) {
   const haDevices = topology.ha_device_count;
   const endpoints = topology.endpoint_count || channels.length;
   const placed = stats && stats.devices !== undefined ? Number(stats.devices) : null;
+  const haNotPlaced = haDevices !== null && haDevices !== undefined && !Number.isNaN(haDevices)
+    && placed !== null && !Number.isNaN(placed)
+    ? Math.max(0, Number(haDevices) - Number(placed)) : 0;
+  // P1-12 / dev.18 / dev.30: state the split in the payload's own terms and
+  // give unplaced measurements their own noun — measurement circuits — so they
+  // are never read as missing devices under the Devices tile.  When Home
+  // Assistant knows more devices than the tree places, say in the tile itself
+  // that the two counts come from different sets (tree vs HA registry) so
+  // "0 devices unplaced" never contradicts "18 of 38 not placed".  Only claim a
+  // zero when the engine actually published tree stats.
+  const treeVsRegistry = haNotPlaced > 0
+    ? '; the tree and the Home Assistant registry are different sets' : '';
+  const unplacedHint = stats
+    ? (unplaced
+        ? `${unplacedDevices} device${unplacedDevices === 1 ? '' : 's'} / ${unplacedCircuits} measurement circuit${unplacedCircuits === 1 ? '' : 's'} unplaced — shown, never dropped${treeVsRegistry}`
+        : `each placed once${treeVsRegistry}`)
+    : `each placed once${treeVsRegistry}`;
   const countPairs = [];
   if (haDevices !== null && haDevices !== undefined && !Number.isNaN(haDevices)) {
     countPairs.push(`${haDevices} devices in Home Assistant`);
@@ -649,12 +656,8 @@ function topologySummary(topology, tree) {
   // placed here yet, and unplaced measurements being measurement circuits,
   // not devices.
   let relate = '';
-  if (placed !== null && !Number.isNaN(placed)
-    && haDevices !== null && haDevices !== undefined && !Number.isNaN(haDevices)) {
-    const notPlaced = Math.max(0, Number(haDevices) - Number(placed));
-    if (notPlaced > 0) {
-      relate += ` ${notPlaced} of the ${haDevices} Home Assistant devices ${notPlaced === 1 ? 'is' : 'are'} not placed on a circuit in this topology yet (they show "Not placed on a circuit" on Devices).`;
-    }
+  if (haNotPlaced > 0) {
+    relate += ` ${haNotPlaced} of the ${haDevices} Home Assistant devices ${haNotPlaced === 1 ? 'is' : 'are'} not placed on a circuit in this topology yet (they show "Not placed on a circuit" on Devices).`;
   }
   if (unplacedCircuits > 0) {
     relate += ` Tree stats count ${unplacedCircuits} unplaced measurement circuit${unplacedCircuits === 1 ? '' : 's'} — ${unplacedCircuits === 1 ? 'a circuit' : 'circuits'}, not ${unplacedCircuits === 1 ? 'a device' : 'devices'}.`;
