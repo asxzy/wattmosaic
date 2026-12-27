@@ -6,6 +6,7 @@
    ========================================================================== */
 
 import { ago, api, badge, card, clear, copyWithFallback, describeError, duration, el, get, kv, label, notice, notify, num, percent, post, rawCaptureText, render, state, statusBadge, titleCase } from './core.js';
+import { buildLabelMaps, displayLabel, labelCounts } from './labels.js';
 import { eventEvidenceCard, suspectedChangesCard } from './view-devices.js';
 import { effectiveLearningState, haConnected, persistedObservationSummary, renderStatusBanner, statusBanner } from './reasons.js';
 
@@ -15,9 +16,32 @@ function _readinessSubjects(readiness) {
   return (readiness && Array.isArray(readiness.subjects)) ? readiness.subjects : [];
 }
 
-function _readinessEntry(subject, required) {
+// A subject id rendered as a plain device name.  The raw id stays available
+// in the row/link title and behind the Raw IDs toggle; when no label map is
+// supplied (unit callers), fall back to readable words, never a raw id.
+function _subjectName(subjectId, maps = null) {
+  const raw = String(subjectId || '');
+  if (!raw) return 'subject';
+  if (maps) {
+    const label = displayLabel('device', raw, maps, {
+      duplicates: maps.counts || labelCounts(maps),
+    });
+    if (label && label !== raw) return label;
+  }
+  const words = raw.replace(/^dev_auto_/, '').replace(/[_-]+/g, ' ').trim();
+  return words ? titleCase(words) : raw;
+}
+
+function _rawIdSpan(raw) {
+  const value = String(raw || '');
+  const shown = Boolean(state && state.matrix && state.matrix.showRawIds);
+  return el('span', { class: 'raw-id', title: value, hidden: !shown }, value);
+}
+
+function _readinessEntry(subject, required, maps = null) {
   const e = (subject && typeof subject === 'object') ? subject : {};
   const subjectId = String(e.subject_id || 'subject');
+  const name = _subjectName(subjectId, maps);
   const independent = Number(e.independent_events || 0);
   const need = Number(e.required_events || required);
   const reason = e.reason ? String(e.reason) : null;
@@ -27,20 +51,65 @@ function _readinessEntry(subject, required) {
   } else if (e.has_active_model === true) {
     suffix = ' (active model)';
   }
-  return `${subjectId} ${independent}/${need}${suffix}`;
+  return `${name} ${independent}/${need}${suffix}`;
 }
 
-// One honest sentence for confirmed evidence with no promoted model yet.
-// Mirrors the engine's ``_no_model_sentence``: a subject that reached the
-// DEC-32 independent-event bar but failed validation is reported with its
-// real validation reason and is never described as "awaiting" the gate.
-function promotionReadinessSentence(learning) {
+// One honest sentence for learning progress: active models first (by plain
+// device name and version), then every subject still awaiting / blocked /
+// ready for the promotion gate.  It never says "No model version yet" while an
+// active model exists, never truncates the awaiting list, never prints a raw
+// subject id, and leaves the persisted-observation sentence to the banner so
+// the page does not repeat it.
+function promotionReadinessSentence(learning, options = null) {
+  const opts = (options && typeof options === 'object') ? options : {};
+  const maps = opts.maps || null;
+  const models = opts.models && typeof opts.models === 'object' ? opts.models : null;
   const readiness = (learning && learning.promotion_readiness
     && typeof learning.promotion_readiness === 'object')
     ? learning.promotion_readiness : null;
-  if (!readiness || readiness.available !== true) return null;
-  const subjects = _readinessSubjects(readiness);
-  if (!subjects.length) return null;
+  const subjects = readiness ? _readinessSubjects(readiness) : [];
+
+  // Active models from the diagnostics bundle when present (name + version),
+  // otherwise from the readiness subject that carries has_active_model.
+  const active = [];
+  const modelDevices = (models && models.devices && typeof models.devices === 'object')
+    ? models.devices : null;
+  if (modelDevices) {
+    for (const [id, model] of Object.entries(modelDevices)) {
+      const m = (model && typeof model === 'object') ? model : {};
+      const status = String(m.status || '').toLowerCase();
+      if (status && status !== 'active') continue;
+      const name = _subjectName(id, maps);
+      const version = m.version !== undefined && m.version !== null ? ` (v${m.version})` : '';
+      active.push(`${name}${version}`);
+    }
+  }
+  if (!active.length) {
+    for (const s of subjects) {
+      if (s && typeof s === 'object' && s.has_active_model === true) {
+        active.push(_subjectName(s.subject_id, maps));
+      }
+    }
+  }
+  const declaredActive = Number(learning && learning.active_model_count);
+  const modelsCount = Number(models && models.count);
+  const activeCount = active.length
+    || (Number.isFinite(declaredActive) && declaredActive > 0 ? declaredActive : 0)
+    || (Number.isFinite(modelsCount) && modelsCount > 0 ? modelsCount : 0);
+  let activeLead = null;
+  if (active.length) {
+    const listed = active.slice();
+    // If the count exceeds the names we have, say how many are known by name
+    // rather than inventing names.
+    const suffix = activeCount > listed.length ? ` and ${activeCount - listed.length} more` : '';
+    activeLead = `${activeCount > listed.length ? activeCount : listed.length} model`
+      + `${(activeCount > listed.length ? activeCount : listed.length) === 1 ? '' : 's'} active: `
+      + `${listed.join(', ')}${suffix}.`;
+  } else if (activeCount > 0) {
+    activeLead = `${activeCount} model${activeCount === 1 ? '' : 's'} active.`;
+  }
+
+  if (!readiness || readiness.available !== true) return activeLead;
   const required = Number(readiness.required_events || 5);
   const blockedSubjects = subjects.filter((s) => s && typeof s === 'object'
     && s.blocked_by_validation === true && !s.has_active_model);
@@ -53,17 +122,16 @@ function promotionReadinessSentence(learning) {
   const awaiting = countOr(readiness.awaiting_count, awaitingSubjects.length);
   const blocked = countOr(readiness.blocked_count, blockedSubjects.length);
   const ready = countOr(readiness.ready_count, readySubjects.length);
-  if (awaiting <= 0 && blocked <= 0 && ready <= 0) return null;
   const parts = [];
   if (awaiting > 0) {
     const listed = awaitingSubjects.length ? awaitingSubjects : subjects;
-    const top = listed.slice(0, 3).map((s) => _readinessEntry(s, required)).join(', ');
+    const top = listed.map((s) => _readinessEntry(s, required, maps)).join(', ');
     parts.push(`${awaiting} subject${awaiting === 1 ? ' is' : 's are'} awaiting the promotion gate `
-      + `(${required} independent confirmed events per subject; highest readiness: ${top})`);
+      + `(${required} independent confirmed events per subject): ${top}`);
   }
   if (blocked > 0) {
-    const listed = blockedSubjects.slice(0, 3)
-      .map((s) => _readinessEntry(s, required)).join(', ');
+    const listed = blockedSubjects
+      .map((s) => _readinessEntry(s, required, maps)).join(', ');
     parts.push(`${blocked} subject${blocked === 1 ? '' : 's'} reached ${required} independent `
       + `confirmed events but failed validation${listed ? ` (${listed})` : ''}`);
   }
@@ -71,9 +139,10 @@ function promotionReadinessSentence(learning) {
     parts.push(`${ready} subject${ready === 1 ? '' : 's'} reached ${required} independent `
       + 'confirmed events and pending promotion');
   }
-  const total = Number(learning && learning.persisted && learning.persisted.total || 0);
-  return `No model version yet: ${parts.join('; ')}.`
-    + (total > 0 ? ` Learning has ${total} persisted observation${total === 1 ? '' : 's'}.` : '');
+  if (!parts.length) return activeLead;
+  const body = parts.join('; ');
+  if (activeLead) return `${activeLead} ${body}.`;
+  return `No model version yet: ${body}.`;
 }
 
 // Raw CT capture (ADR-0042) is described by the shared ``rawCaptureText`` in
@@ -85,12 +154,18 @@ async function renderDiagnostics(root, signal) {
   // gets the full diagnostics view.  Contract 3.0 removed the legacy
   // isolation-verdict route with no replacement, so the event-evidence card
   // reads the diagnostics event log only.
-  const [report, status, health] = await Promise.all([
+  const [report, status, health, snapshot, matrix] = await Promise.all([
     get('/diagnostics', signal),
     get('/status', signal).catch(() => null),
     get('/health', signal).catch(() => null),
+    // One shared snapshot count so the Diagnostics banner agrees with every
+    // other tab (1 of 38, never 0 of 38 beside them).
+    get('/snapshot', signal).catch(() => null),
+    // Human device labels for the Learned models table and readiness copy.
+    get('/matrix', signal).catch(() => null),
   ]);
   if (signal.aborted) return;
+  const maps = buildLabelMaps(matrix, null);
 
   root.append(
     el('div', { class: 'page-head' }, [
@@ -106,7 +181,7 @@ async function renderDiagnostics(root, signal) {
     ])
   );
 
-  const banner = renderStatusBanner(statusBanner(health, status, null, null, report));
+  const banner = renderStatusBanner(statusBanner(health, status, snapshot, null, report));
   if (banner) root.append(banner);
 
   // The support bundle's ``engine_health`` block is generated with the report
@@ -144,7 +219,15 @@ async function renderDiagnostics(root, signal) {
     ? liveLearning.persisted : null;
   const persistedSummary = persistedObservationSummary(learningPersisted);
   const persistedUnavailable = Boolean(learningPersisted && learningPersisted.available === false);
-  const readinessSentence = promotionReadinessSentence(liveLearning);
+  const models = report.models || {};
+  const readinessSentence = promotionReadinessSentence(liveLearning, { maps, models });
+  const readiness = (liveLearning && liveLearning.promotion_readiness
+    && typeof liveLearning.promotion_readiness === 'object')
+    ? liveLearning.promotion_readiness : null;
+  const hasActiveModel = Number(liveLearning && liveLearning.active_model_count) > 0
+    || Number(models && models.count) > 0
+    || Boolean(readiness && Array.isArray(readiness.subjects)
+      && readiness.subjects.some((s) => s && typeof s === 'object' && s.has_active_model === true));
   const truthfulSummary = persistedSummary || (learningSummary
     && !/no sample has been offered yet|no sample has been offered/i.test(learningSummary)
     ? learningSummary : null)
@@ -153,7 +236,9 @@ async function renderDiagnostics(root, signal) {
       : null);
   const learningCell = learningActiveNow
     ? (readinessSentence
-        ? [badge('Still learning', 'info', { dot: true }), ` ${readinessSentence}`]
+        ? [hasActiveModel
+            ? badge('Active', 'ok', { dot: true })
+            : badge('Still learning', 'info', { dot: true }), ` ${readinessSentence}`]
         : (learningSamples === 0
         ? (persistedSummary
             ? [effectiveLearningState(liveLearning) === 'blocked'
@@ -169,7 +254,6 @@ async function renderDiagnostics(root, signal) {
   const db = report.database || {};
   const cachedHa = report.home_assistant || {};
   const runtime = report.runtime || {};
-  const models = report.models || {};
   // The diagnostics support bundle is generated on demand and can carry a
   // cached ``home_assistant.connected:true`` while /health already reports the
   // live disconnection (dev.13 App).  ``haConnected`` gives live health/status
@@ -216,7 +300,7 @@ async function renderDiagnostics(root, signal) {
     ])
   );
 
-  root.append(modelsTable(models));
+  root.append(modelsTable(models, { maps }));
   root.append(channelHealthCard(report.channels || {}, report.aligner || {}));
   root.append(errorsCard(report.errors || {}));
 
@@ -389,27 +473,37 @@ async function confirmResetDatabase(input, confirmBtn) {
 }
 /* RESET_UI_BLOCK_END */
 
-function modelsTable(models) {
+function modelsTable(models, options = null) {
+  const opts = (options && typeof options === 'object') ? options : {};
+  const maps = opts.maps || null;
   const devices = models.devices || {};
   const readiness = (models.promotion_readiness && typeof models.promotion_readiness === 'object')
     ? models.promotion_readiness : null;
   const noModelsReason = models.no_models_reason ? String(models.no_models_reason) : null;
-  const rows = Object.entries(devices).map(([id, model]) =>
-    el('tr', {}, [
-      el('td', {}, [el('a', { href: `#/device/${encodeURIComponent(id)}` }, id)]),
+  const rows = Object.entries(devices).map(([id, model]) => {
+    const name = _subjectName(id, maps);
+    return el('tr', {}, [
+      el('td', { class: 'model-device' }, [
+        el('a', {
+          class: 'model-device-link',
+          href: `#/device/${encodeURIComponent(id)}`,
+          title: id,
+        }, name),
+        _rawIdSpan(id),
+      ]),
       el('td', {}, titleCase(model.model_type || '—')),
       el('td', { class: 'num' }, String(model.version ?? '—')),
       el('td', {}, statusBadge(model.status)),
       el('td', { class: 'num' }, String(model.sample_count ?? '—')),
       el('td', { class: 'num' }, model.confidence === null || model.confidence === undefined ? '—' : percent(model.confidence, 0)),
-    ])
-  );
+    ]);
+  });
   return card(
     'Learned models',
     [
       rows.length
         ? el('div', { class: 'table-wrap' }, [
-            el('table', { class: 'data' }, [
+            el('table', { class: 'data models-table' }, [
               el('thead', {}, el('tr', {}, [
                 el('th', {}, 'Device'),
                 el('th', {}, 'Type'),
@@ -426,7 +520,7 @@ function modelsTable(models) {
               || 'No model has been learned yet. Learning needs repeated, validated cycles.'),
             ...(readiness && readiness.available === true && Array.isArray(readiness.subjects) && readiness.subjects.length
               ? [el('p', { class: 'stat-hint' }, `Promotion readiness (${readiness.required_events ?? 5} independent confirmed events required per subject): `
-                  + readiness.subjects.map((s) => _readinessEntry(s, Number(readiness.required_events || 5))).join(', ') + '.')]
+                  + readiness.subjects.map((s) => _readinessEntry(s, Number(readiness.required_events || 5), maps)).join(', ') + '.')]
               : []),
           ]),
     ],

@@ -108,7 +108,7 @@ def test_banner_rejected_only_persisted_never_claims_no_sample_offered() -> None
     assert model["headline"] == "Still learning."
     assert model["detail"] == (
         "1 of 38 devices estimated so far. Learning has 483 persisted observations: "
-        "483 rejected, mostly not_independent."
+        "483 rejected, mostly because another load changed at the same time."
     ), model
     assert "has not accepted a sample yet" not in model["detail"]
     assert "no sample has been offered" not in model["detail"]
@@ -120,7 +120,7 @@ def test_banner_mixed_persisted_reports_accepted_and_rejected() -> None:
     assert model["headline"] == "Still learning."
     assert model["detail"] == (
         "1 of 38 devices estimated so far. Learning has 488 persisted observations: "
-        "5 confirmed, 483 rejected, mostly not_independent."
+        "5 confirmed, 483 rejected, mostly because another load changed at the same time."
     ), model
     assert "has not accepted a sample yet" not in model["detail"]
 
@@ -173,7 +173,9 @@ def test_banner_persisted_unavailable_is_not_treated_as_zero() -> None:
     assert "unavailable" in model["detail"].lower() or "not available" in model["detail"].lower(), model
 
 
-def test_first_run_notice_includes_persisted_truth_and_keeps_still_learning() -> None:
+def test_first_run_notice_leaves_persisted_sentence_to_the_banner() -> None:
+    # dev.30: the banner already carries the persisted-observation sentence and
+    # the headline count, so the first-run notice only adds what it lacks.
     health = _health(_persisted(total=483, rejected=483), effective="blocked")
     status = {"learning": {"active": True}, "inference": {}}
     snapshot = _snapshot_with_one_estimate()
@@ -181,8 +183,9 @@ def test_first_run_notice_includes_persisted_truth_and_keeps_still_learning() ->
     text = _first_run(health, status, recon, snapshot)
     assert text is not None
     assert "Still learning" in text
-    assert "1 of 38 devices measured yet." in text
-    assert "Learning has 483 persisted observations: 483 rejected, mostly not_independent." in text
+    assert "Learning has" not in text
+    assert "measured yet" not in text
+    assert "Accounted for says 0%" in text
     assert "has not accepted a sample yet" not in text
 
 

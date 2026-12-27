@@ -126,6 +126,16 @@ function renderHelpBody() {
         'Published as a pinned edge on the topology; candidate and provisional edges move until pinned.'
       ),
       _glossaryTerm(
+        'Rejected: another load changed at the same time',
+        'A confirmed event was thrown away for learning because something else switched on or off in the same moment, so the engine could not tell which load caused the change. This is normal in a busy home and is not an error.',
+        'Published in rejection reasons as not_independent.'
+      ),
+      _glossaryTerm(
+        'Rejected: did not match the learned model',
+        'A change was expected to fit a device’s learned power model, but the measured watts did not match it closely enough, so the observation was not used for training.',
+        'Published in rejection reasons as model_inconsistent.'
+      ),
+      _glossaryTerm(
         'Topology version',
         'The identity of the current set of panels, circuits and placements. When a placement changes, a new topology version is published; power models are versioned separately.',
         'Published as topo-N (version) and version_id; independent of the mapping version.'

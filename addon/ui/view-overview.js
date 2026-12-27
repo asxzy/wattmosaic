@@ -440,11 +440,11 @@ async function renderOverview(root, signal) {
 
   const firstRun = overviewFirstRunState(health, status, recon, snapshot);
   // One status callout on the Overview (dev.17): the first-run "Still
-  // learning" explanation (counts, Accounted for, Snapshot quality) is
+  // learning" explanation (Accounted for, Snapshot quality, nothing to do) is
   // appended inside the banner body instead of stacking a second notice.
   const firstRunDetail = firstRun && firstRun.children && firstRun.children[1]
     && firstRun.children[1].children && firstRun.children[1].children[1]
-    ? String(firstRun.children[1].children[1].textContent || '').replace(/^Still learning — /, '')
+    ? String(firstRun.children[1].children[1].textContent || '')
     : null;
   const banner = renderStatusBanner(statusBanner(health, status, snapshot, null, null), firstRunDetail);
   if (banner) root.append(banner);
@@ -552,16 +552,11 @@ function overviewFirstRunState(health, status, recon, snapshot) {
   if (!(accounted === null || accounted === undefined || accounted < 0.5)) return null;
   const quality = _snapshotQuality(snap);
   const qualityText = quality.score !== null ? `Snapshot quality ${percent(quality.score, 0)} is how fresh and clean the reader readings are — not how much power is explained.` : '';
-  const parts = [
-    `Still learning — ${measured} of ${deviceTotal} device${deviceTotal === 1 ? '' : 's'} measured yet.`,
-  ];
-  const persisted = persistedLearning(health, status);
-  const persistedSummary = persistedObservationSummary(persisted);
-  if (persistedSummary) {
-    parts.push(persistedSummary);
-  } else if (persisted && persisted.available === false) {
-    parts.push('Persisted learning observations are unavailable; no learning history can be reported.');
-  }
+  // The banner already states the estimate count and the persisted-observation
+  // sentence; this notice adds only what the banner lacks — accounted-for %,
+  // snapshot quality and the "nothing to do" line — so the page says each
+  // fact once (dev.30 trust fix).
+  const parts = [];
   if (r.identified !== null || r.group !== null) {
     const explained = (Number(r.identified) || 0) + (Number(r.group) || 0);
     if (main !== null && main > 0) {

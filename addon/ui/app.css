@@ -435,6 +435,18 @@ table.data td { padding: 11px 14px; border-bottom: 1px solid var(--line); vertic
 table.data tbody tr:last-child td { border-bottom: none; }
 table.data tbody tr:hover { background: var(--bg-elev-2); }
 table.data td.num, table.data th.num { text-align: right; font-variant-numeric: tabular-nums; }
+/* Diagnostics Learned models: the device link is a real control (44 px touch
+   target) labelled with the plain device name; the raw id stays hidden behind
+   the Raw IDs toggle and the link title. */
+.models-table .model-device { min-width: 0; }
+.model-device-link {
+  display: inline-flex; align-items: center;
+  min-height: 44px; min-width: 44px;
+  padding: 6px 0;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+table.data .raw-id { margin-top: 2px; }
 
 .row-link { cursor: pointer; }
 .row-link:focus-visible { outline-offset: -2px; }
