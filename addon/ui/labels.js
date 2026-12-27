@@ -551,14 +551,19 @@ function labelCounts(maps) {
   return { devices: _countValues(m.devices), readers: _countValues(m.readers) };
 }
 
-// "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf" -> "plug_2b1a…"
+// "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf" -> "2b1a…" (strip the plug_
+// prefix: the human short code is the same as the prompt's device code, never
+// "Plug (plug_2b1a…)").
 // "pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf" -> "2b1a…"
 // "dev_auto_soffit_south" -> "south…" (whole readable tail segment, not a
 // truncated prefix), "dev_auto_unknown_model_40a6a7" -> "40a6a7…".
 function shortId(id) {
   const raw = String(id || '');
   if (!raw) return '';
-  if (raw.startsWith('plug_')) return `${raw.slice(0, raw.indexOf('_') + 5)}…`;
+  if (raw.startsWith('plug_')) {
+    const body = raw.slice('plug_'.length);
+    return `${body.slice(0, 4)}…`;
+  }
   if (raw.startsWith('dev_auto_')) {
     const parts = raw.slice('dev_auto_'.length).split('_').filter(Boolean);
     const tail = parts[parts.length - 1] || raw;
@@ -596,4 +601,45 @@ function annotationLabel(kind, label = '') {
   return words.replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-export { labelCounts, shortId, buildLabelMaps, plugBaseName, boundsText, annotationLabel };
+// Distinct Home Assistant names that differ only by letter case ("cybertruck"
+// vs "Cybertruck", "Plug" vs "plug").  The panel never renames the owner's
+// entities; it surfaces a note instead.  Returns {devices: [], readers: []}
+// with {key, labels} per colliding case-folded name.
+function caseOnlyDuplicates(maps) {
+  const m = maps || {};
+  const scan = (map) => {
+    const exact = new Set();
+    const byFold = new Map();
+    const values = map instanceof Map ? map.values() : Object.values(map || {});
+    for (const value of values) {
+      if (!value) continue;
+      const label = String(value);
+      exact.add(label);
+      const fold = label.toLowerCase();
+      if (!byFold.has(fold)) byFold.set(fold, new Set());
+      byFold.get(fold).add(label);
+    }
+    const out = [];
+    for (const [key, labels] of byFold) {
+      if (labels.size > 1 && [...labels].every((l) => exact.has(l))) {
+        out.push({ key, labels: [...labels].sort() });
+      }
+    }
+    return out.sort((a, b) => a.key.localeCompare(b.key));
+  };
+  return { devices: scan(m.devices), readers: scan(m.readers) };
+}
+
+// The note shown when two Home Assistant entries differ only by letter case.
+const CASE_ONLY_NOTE = 'Two Home Assistant entries differ only by letter case';
+
+export {
+  labelCounts,
+  shortId,
+  buildLabelMaps,
+  plugBaseName,
+  boundsText,
+  annotationLabel,
+  caseOnlyDuplicates,
+  CASE_ONLY_NOTE,
+};

@@ -371,7 +371,10 @@ def test_quality_issue_groups_and_page_include_plain_next_steps() -> None:
     lower = text.lower()
     assert len(out["nexts"]) >= 4, out["nexts"]
     assert "phase could not be determined" in lower and ("electrical leg" in lower or "phase" in lower), text
-    assert "electrician" in lower, "the phase issue should say who can confirm the phase"
+    # dev.30: no phase control exists in the panel; the remedy says so plainly
+    # instead of pointing at a nonexistent Topology editor.
+    assert "no phase control in this panel yet" in lower, text
+    assert "electrician" not in lower and "update topology" not in lower, text
     assert "no sample in the window" in lower and ("check the reader" in lower or "topology" in lower), text
     assert "sensor unavailable" in lower and ("powered" in lower or "connected" in lower or "online" in lower), text
     assert "stale sample" in lower and ("topology" in lower or "online" in lower or "fresh reading" in lower), text
