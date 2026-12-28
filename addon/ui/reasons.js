@@ -503,6 +503,9 @@ function absentReason(kind, context) {
   const tier = String(ctx.evidence_tier || ctx.confidence_tier || '').toLowerCase();
   const hasModel = ctx.has_model === true || (ctx.models && ctx.models.available === true);
 
+  if (String(ctx.unavailable_reason || '') === 'negative_transition_published_as_unknown') {
+    return 'switched off (the change shows the power drop, not the current level)';
+  }
   if (ident === 'non_identifiable') {
     const group = ctx.group_id ? 'group' : 'shared circuit';
     return `not yet an estimate (positions unidentifiable — ${group})`;
@@ -559,6 +562,13 @@ function absentNextStep(context) {
   // Discover preview can apply proven placements), Quality shows reader
   // health, and the copy says plainly when this install has nothing to
   // confirm yet rather than sending the owner to a dead end.
+  if (String(ctx.unavailable_reason || '') === 'negative_transition_published_as_unknown') {
+    return {
+      text: 'What to do: no action needed — switching off only shows the power drop, not the remaining level; the next reading or steady estimate replaces this.',
+      href: '#/help',
+      linkText: 'Help',
+    };
+  }
   if (ident === 'non_identifiable' || ident === 'group_identifiable' || ctx.group_id) {
     return {
       text: 'What to do: this load shares a circuit with other loads, and this panel has no control to place or confirm it. Open Topology to see the circuits the engine has found.',
