@@ -91,11 +91,13 @@ def test_overview_unknown_residual_prints_the_watt_unit_once(dev15: dict) -> Non
     assert "W" not in unknown["value"], unknown
     assert "102 W W" not in unknown["text"], unknown
     assert "102 W" not in unknown["hint"], unknown
-    # Absent unknown model (None, never 0): em dash, no unit, reason in hint.
-    absent = next(c for c in out["absent"] if c["label"] == "Unknown residual")
-    assert absent["value"] == "—", absent
-    assert absent["units"] == [], absent
-    assert "not yet known — no unknown-load model" in absent["hint"], absent
+    # Absent unknown model (None, never 0): dev.31 G1 leads with the measured
+    # residual (its published number with the W unit) and no unknown-load claim.
+    absent = next(c for c in out["absent"] if c["label"] == "Measured residual")
+    assert absent["value"] == "4,016", absent
+    assert absent["units"] == ["W"], absent
+    assert "no unknown-load model" in absent["hint"], absent
+    assert "Unknown residual" not in [c["label"] for c in out["absent"]]
 
 
 def test_overview_legacy_unknown_residual_also_prints_one_unit() -> None:

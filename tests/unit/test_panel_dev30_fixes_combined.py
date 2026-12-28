@@ -457,6 +457,7 @@ def _render_overview(dev: dict) -> dict:
         + "  recon: __visibleText(__card(root, 'Reconciliation')),\n"
         + "  top: __visibleText(__card(root, 'Top consumers')),\n"
         + "  decomp: __visibleText(__card(root, 'Residual decomposition')),\n"
+        + "  decompText: (__card(root, 'Residual decomposition') || {}).textContent || '',\n"
         + "  stats: __walk(root).filter((n) => __hasClass(n, 'stat')).map((c) => {\n"
         + "    const kids = c.children || [];\n"
         + "    const label = (kids.find((n) => __hasClass(n, 'stat-label')) || {}).textContent || '';\n"
@@ -484,11 +485,11 @@ def test_combined_overview_residual_story_and_hidden_versions(dev29: dict) -> No
     assert "not expected to add up" in recon
     assert "Measured residual 2,329 W (99.6% of mains) — not yet attributed to any device" in recon
     assert "Unknown loads" in recon and "not yet known — no unknown-load model" in recon
-    unknown = next(s for s in out["stats"] if s["label"] == "Unknown residual")
-    assert unknown["value"] == "—", unknown
-    assert "Measured residual 2,329 W (99.6% of mains)" in unknown["hint"]
-    assert "not yet attributed to any device" in unknown["hint"]
-    assert "no unknown-load model" in unknown["hint"]
+    # dev.31 G1: with no published unknown model the tile leads with the
+    # measured residual number (2,329 W), not an "Unknown residual" em dash.
+    unknown = next(s for s in out["stats"] if s["label"] == "Measured residual")
+    assert unknown["value"] == "2,329", unknown
+    assert "Not yet attributed to any device; no unknown-load model is configured, so it is not split into unknown loads (99.6% of mains)." in unknown["hint"]
     # Top consumers show reader residual rows with plain names, no lone Plug.
     top = out["top"]
     assert "Not yet attributed — reader residual" in top
@@ -496,7 +497,7 @@ def test_combined_overview_residual_story_and_hidden_versions(dev29: dict) -> No
     assert "Plug (2b1a" not in top
     # Residual decomposition rows are open and non-empty on Overview.
     assert "Residual decomposition" in out["off"]["visible"]
-    assert "Showing latest 25 of 500" in out["decomp"]
+    assert "Show latest 25 of 500 rows" in out["decompText"]
     # Combined raw-id fix: the Overview primary tabs carry no visible raw
     # version id by default; the Raw IDs switch still reveals them.
     assert out["rawVisibleOff"] == 0, [r for r in out["off"]["raw"] if not r["hidden"]]
@@ -506,7 +507,10 @@ def test_combined_overview_residual_story_and_hidden_versions(dev29: dict) -> No
     hero = out["hero"]
     assert hero and "Structural" in hero["visible"]
     assert "topo-1322" not in hero["visible"]
-    assert "topo-1322" in hero["title"]
+    # dev.31 G1: the version node never carries the raw id as a title; it
+    # reads as the numeric version and reveals the raw id via Raw IDs.
+    assert "topo-1322" not in hero["title"]
+    assert "v1322" in out["off"]["visible"]
     assert "Topology version" in out["sysText"]
     assert "topo-1322" not in out["sysText"]
     assert any(r["text"] == "topo-1322" and r["hidden"] for r in out["sysRaw"]), out["sysRaw"]

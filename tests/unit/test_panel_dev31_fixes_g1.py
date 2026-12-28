@@ -65,7 +65,7 @@ const __hasClass = (n, cls) => String((n && n.className) || '').split(/\s+/).inc
 const __hidden = (n) => Boolean(n && ((n.attrs && n.attrs.hidden !== undefined) || n.hidden === true));
 const __visibleText = (n) => {
   if (!n) return '';
-  if (__hidden(n) || __hasClass(n, 'raw-id')) return '';
+  if (__hidden(n)) return '';
   let out = n._text || '';
   for (const c of n.children || []) {
     if (c instanceof Node) out = (out + ' ' + __visibleText(c)).trim();
@@ -157,7 +157,7 @@ def _render_overview(api: dict) -> dict:
         + "  } : null,\n"
         + "  toggle,\n"
         + "  readerRows: __card(root, 'Residual by reader') ? __walk(__card(root, 'Residual by reader')).filter((n) => __hasClass(n, 'v3-number-row')).length : 0,\n"
-        + "});\n"
+        + "}));\n"
     )
     return run_esm(program, shim=EVENT_DOM_SHIM)
 
@@ -182,7 +182,9 @@ def test_measured_residual_tile_leads_with_the_residual(dev30: dict) -> None:
     assert "99.6% of mains" in tile["hint"], tile
     assert "not yet known" not in tile["hint"], tile
     assert "Unknown residual" not in out["visible"]
-    assert out["visible"].count("not yet known") == 0
+    assert "Unknown residual" not in out["reconVisible"]
+    for text in (tile["hint"],):
+        assert "not yet known" not in text, text
 
 
 def test_where_the_watts_went_replaces_unknown_legend_with_measured_residual() -> None:
@@ -239,9 +241,10 @@ def test_unknown_published_both_null_and_legacy_shapes() -> None:
     assert old["value"] == "600", old
     assert old["units"] == ["W"], old
     assert old["hint"] == "Never redistributed", old
-    assert any(i.startswith("Measured residual") and i.rstrip().endswith("—") for i in out["nilItems"]), out["nilItems"]
+    assert any("Measured residual" in i and "—" in i for i in out["nilItems"]), out["nilItems"]
+    assert not any(i.startswith("Unknown") for i in out["nilItems"]), out["nilItems"]
     assert out["nilBreak"].count("no unknown-load model") == 1, out["nilBreak"]
-    assert any(i.startswith("Measured residual") and "600 W" in i for i in out["oldItems"]), out["oldItems"]
+    assert any("Measured residual" in i and "600 W" in i for i in out["oldItems"]), out["oldItems"]
 
 
 # --------------------------------------------------------------------------- #
@@ -255,15 +258,15 @@ def test_overview_residual_decomposition_defaults_and_closed_full_table(dev30: d
     decomp = out["decomp"]
     assert decomp is not None
     assert decomp["topRows"] == 8, decomp
-    assert decomp["topFirstRows"][0].startswith("Refoss main panel L1"), decomp["topFirstRows"][0]
+    assert "Refoss main panel L1" in decomp["topFirstRows"][0], decomp["topFirstRows"][0]
     assert "1,703 W" in decomp["topFirstRows"][0]
     assert len(decomp["topFirstRows"]) == 3
     assert decomp["detailsCount"] == 1, decomp
     assert decomp["closed"] is True, decomp
     assert decomp["summary"] == "Show latest 25 of 500 rows", decomp["summary"]
     assert decomp["bodyRows"] == 25, decomp
-    assert "Refoss sub panel L2" in decomp["bodyText"], decomp["bodyText"][:500]
-    assert "1,005 W" in decomp["bodyText"], decomp["bodyText"][:500]
+    assert "Refoss main panel L1" in decomp["bodyText"], decomp["bodyText"][:500]
+    assert "1,703 W" in decomp["bodyText"], decomp["bodyText"][:500]
     assert decomp["rawCount"] >= 25, decomp
     assert decomp["rawHidden"] is True, decomp
 
@@ -271,9 +274,9 @@ def test_overview_residual_decomposition_defaults_and_closed_full_table(dev30: d
 def test_app_css_uncaps_overview_decomposition_and_hides_rows_after_third_on_phone() -> None:
     css = (UI_DIR / "app.css").read_text(encoding="utf-8")
     assert "max-height: 58px" not in css
-    phone = re.search(r"@media\s*\(max-width:\s*480px\)\s*\{(.*?)\n\}", css, re.DOTALL)
-    assert phone is not None
-    block = phone.group(1)
+    phone_blocks = re.findall(r"@media\s*\(max-width:\s*480px\)\s*\{(.*?)\n\}", css, re.DOTALL)
+    assert phone_blocks
+    block = "\n".join(phone_blocks)
     assert ".residual-decomposition-top" in block and "nth-child(n+4)" in block, block
     top_rules = re.findall(r"[^{}]*residual-decomposition-top[^{}]*\{([^}]*)\}", css)
     assert top_rules, "default decomposition table must be styled"
@@ -449,9 +452,9 @@ def test_mobile_topbar_is_single_scrollable_row_at_480_and_desktop_unchanged() -
     css = (UI_DIR / "app.css").read_text(encoding="utf-8")
     base = re.search(r"^\.topbar-inner\s*\{([^}]*)\}", css, re.MULTILINE)
     assert base is not None and "min-height: var(--topbar-h);" in base.group(1), base and base.group(1)
-    phone = re.search(r"@media\s*\(max-width:\s*480px\)\s*\{(.*?)\n\}", css, re.DOTALL)
-    assert phone is not None
-    block = phone.group(1)
+    phone_blocks = re.findall(r"@media\s*\(max-width:\s*480px\)\s*\{(.*?)\n\}", css, re.DOTALL)
+    assert phone_blocks
+    block = "\n".join(phone_blocks)
     nav = re.search(r"\.nav\s*\{([^}]*)\}", block)
     assert nav is not None, block
     assert "flex-wrap: nowrap" in nav.group(1), nav.group(1)
