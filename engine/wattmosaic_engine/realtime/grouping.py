@@ -757,7 +757,7 @@ class GroupingEngine:
         # they never re-insert a row (which would violate the PK).  A REVISED
         # group has revision+1 and is therefore persisted as a new row.
         self._persisted: set[tuple[str, int]] = set()
-        self._lifecycle: dict[tuple[str, int], tuple[str, datetime | None]] = {}
+        self._lifecycle: dict[tuple[str, int], tuple[str, datetime | None, tuple[str, ...]]] = {}
         #: Content each stored revision froze; a change means a new revision.
         self._content: dict[tuple[str, int], tuple[Any, ...]] = {}
         self._latest_revision: dict[str, int] = {}
@@ -934,7 +934,14 @@ class GroupingEngine:
         if key in self._persisted and self._content.get(key, content) != content:
             group = group.model_copy(update={"revision": self._next_revision(group.group_id)})
             key = (group.group_id, group.revision)
-        lifecycle = (str(getattr(group.status, "value", group.status)), group.closed_at)
+        # Grouping reasons belong to the lifecycle close (e.g. a churn-only
+        # UNRESOLVED close records ``no_behavioural_state_change``), so a
+        # reasons-only change must still reach ``update_group_lifecycle``.
+        lifecycle = (
+            str(getattr(group.status, "value", group.status)),
+            group.closed_at,
+            tuple(group.grouping_reasons),
+        )
         if key in self._persisted:
             # Same revision, new lifecycle state (MATCHING -> PROVISIONAL ->
             # CONFIRMED with closed_at): record the transition, never re-insert.
@@ -2298,6 +2305,11 @@ class GroupingEngine:
                         update={"status": EventGroupStatus.UNRESOLVED, "closed_at": now}
                     )
                 )
+                if self.on_ha_group is not None:
+                    # Deliver the closed revision so its interpretation record
+                    # carries the unresolved close instead of lagging at the
+                    # earlier provisional/matching status.
+                    self.on_ha_group(entry.group)
         return entry.group
 
     def _all_closed(self, entry: _Entry, now: datetime) -> bool:
@@ -2546,11 +2558,10 @@ class GroupingEngine:
             )
             entry.terminal = True
             closed.append(entry.group)
-            if (
-                status == EventGroupStatus.UNRESOLVED
-                and not self._has_watts(entry.group)
-                and self.on_ha_group is not None
-            ):
+            if status == EventGroupStatus.UNRESOLVED and self.on_ha_group is not None:
+                # Deliver every UNRESOLVED close (HA-only or has-watts churn
+                # group) so its newest interpretation record matches the closed
+                # revision rather than lagging at provisional/matching.
                 self.on_ha_group(entry.group)
         return closed
 

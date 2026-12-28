@@ -1589,10 +1589,12 @@ class RuntimeMixin:
         Groups still open under an older triple are closed under that triple
         (Z7): a later step must not join them and be re-inferred with the
         superseded operator.  Groups formed from now on — and so their event
-        records and matrix writes — carry the new triple.  The closed groups
-        are not re-published: their last result already stands under their own
-        triple, and every result published after the promotion cites the new
-        one.
+        records and matrix writes — carry the new triple.  A CONFIRMED close
+        is not re-published: its last result already stands under its own
+        triple.  An UNRESOLVED close (e.g. a has-watts churn-only group) is
+        re-delivered through P5's ``on_ha_group`` callback so its newest record
+        matches the closed revision, still under its own triple; every result
+        published after the promotion cites the new one.
         """
         engine = self.grouping_engine
         service = self.version_service
