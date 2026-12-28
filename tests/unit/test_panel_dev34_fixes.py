@@ -506,3 +506,118 @@ def test_j2_phone_topbar_open_advanced_height_budget() -> None:
             assert l["h"] >= 44 and l["w"] >= 44, (route, l)
         # Open-Advanced topbar must stay within the phone height budget (<= ~160 px).
         assert snap["topbar"] <= 160, (route, snap["topbar"])
+
+
+# --------------------------------------------------------------------------- #
+# J3 — Diagnostics head-actions has an in-page Refresh (keepScroll)
+# --------------------------------------------------------------------------- #
+
+
+_DIAG_FETCH = r"""
+const __requests = [];
+globalThis.__api = {};
+globalThis.fetch = async (url, init) => {
+  const method = (init && init.method) || 'GET';
+  const path = String(url).replace(/^.*\/api\/v1/, '');
+  __requests.push([method, path]);
+  const key = path.split('?')[0];
+  if (method === 'GET' && key in globalThis.__api && globalThis.__api[key] !== null) {
+    return { ok: true, status: 200, text: async () => JSON.stringify(globalThis.__api[key]) };
+  }
+  return { ok: false, status: 404, text: async () => '{"error":"not_found"}' };
+};
+"""
+
+
+_DIAG_SHIM = EVENT_DOM_SHIM + r"""
+if (!('hidden' in Node.prototype)) {
+  Object.defineProperty(Node.prototype, 'hidden', {
+    get() { return this._hidden === true; },
+    set(v) { this._hidden = Boolean(v); },
+    configurable: true,
+  });
+}
+Node.prototype.removeAttribute = function () {};
+if (!document.querySelector) document.querySelector = () => null;
+if (!document.querySelectorAll) document.querySelectorAll = () => [];
+if (!Node.prototype.querySelector) Node.prototype.querySelector = function () { return null; };
+if (!Node.prototype.querySelectorAll) Node.prototype.querySelectorAll = function () { return []; };
+"""
+
+
+def _diagnostics_header() -> dict:
+    _require_node()
+    api = _fixture_api()
+    api.update({
+        "/diagnostics": _load("diagnostics"),
+        "/status": _load("status"),
+        "/health": _load("health"),
+        "/snapshot": _load("snapshot"),
+        "/matrix": _load("matrix"),
+    })
+    program = (
+        _WALK
+        + _DIAG_FETCH
+        + "import { renderDiagnostics } from './view-diagnostics.js';\n"
+        + "import { state } from './core.js';\n"
+        + f"globalThis.__api = {lit(api)};\n"
+        + "const root = document.createElement('div');\n"
+        + "document.body.append(root);\n"
+        + "await renderDiagnostics(root, new AbortController().signal);\n"
+        + "const buttons = walk(root).filter((n) => String(n.tagName || '').toLowerCase() === 'button');\n"
+        + "console.log(JSON.stringify({ buttons: buttons.map((b) => (b.textContent || '').trim()), stateView: state.view }));\n"
+    )
+    return run_esm(program, shim=_DIAG_SHIM)
+
+
+def test_j3_diagnostics_renders_refresh_button() -> None:
+    out = _diagnostics_header()
+    assert "Refresh" in out["buttons"], out["buttons"]
+    assert "Download JSON" in out["buttons"], out["buttons"]
+    assert "Copy" in out["buttons"], out["buttons"]
+
+
+def test_j3_diagnostics_refresh_calls_render_with_keep_scroll() -> None:
+    _require_node()
+    src = (UI_DIR / "view-diagnostics.js").read_text(encoding="utf-8")
+    idx = src.index("'Refresh'")
+    window = src[max(0, idx - 400): idx]
+    assert "keepScroll: true" in window, window
+    assert not re.search(r"onclick:\s*\(\)\s*=>\s*render\(\)", window), window
+    # Behaviour: clicking the real button repaints through render({keepScroll:true})
+    # and restores the pre-click scroll offset.
+    api = _fixture_api()
+    api.update({"/diagnostics": _load("diagnostics")})
+    program = (
+        _WALK
+        + _DIAG_FETCH
+        + "import { renderDiagnostics } from './view-diagnostics.js';\n"
+        + "import { state } from './core.js';\n"
+        + "import { slots } from './slots.js';\n"
+        + f"globalThis.__api = {lit(api)};\n"
+        + "const root = document.createElement('div'); root.id = 'view'; document.body.append(root);\n"
+        + "slots.renderDiagnostics = renderDiagnostics;\n"
+        + "// A stub applyRoute-free view: render() dispatches through slots.\n"
+        + "state.view = 'diagnostics';\n"
+        + "await renderDiagnostics(root, new AbortController().signal);\n"
+        + "const btn = walk(root).find((n) => String(n.tagName || '').toLowerCase() === 'button' && (n.textContent || '').trim() === 'Refresh');\n"
+        + "if (!btn) throw new Error('no Refresh button');\n"
+        + "globalThis.scrollY = 900;\n"
+        + "btn.fire('click', { target: btn });\n"
+        + "await new Promise((r) => setTimeout(r, 30));\n"
+        + "console.log(JSON.stringify({ calls: globalThis.__scrollCalls, y: globalThis.scrollY, stateView: state.view }));\n"
+    )
+    out = run_esm(
+        program,
+        shim=_DIAG_SHIM
+        + r"""
+globalThis.__scrollCalls = []; globalThis.scrollY = 0;
+globalThis.window = globalThis;
+globalThis.window.scrollTo = (x, y) => { globalThis.__scrollCalls.push([x, y]); globalThis.scrollY = y; };
+globalThis.document.hidden = false;
+""",
+    )
+    assert out["stateView"] == "diagnostics", out
+    # render() with keepScroll recorded the 900 offset and restored it after the poll-free repaint.
+    assert out["calls"] == [[0, 900]], out
+    assert out["y"] == 900, out
