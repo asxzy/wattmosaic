@@ -1,5 +1,65 @@
 # Release Notes
 
+## Unreleased — dev.36: single-device disaggregation + functional-correctness fix batch (items 155, 161–171)
+
+Engine + panel fix batch from the owner's single-light rule and the functional
+review round on live dev.34. Contract stays 4.3.0. All changes are additive in
+behaviour; no schema migration.
+
+- **Single light / single candidate device (items 155, 170).** A device on a
+  candidate (unconfirmed) DIRECT mapping with exactly ONE genuine behavioural
+  HA state change naming it (light, humidifier, switch, …) and a complete,
+  numeric, sign-consistent delta on its mapped CT now resolves to a signed
+  numeric point (= the CT delta), IDENTIFIABLE, confidence populated, CT
+  residual ≈ 0 and no unknown leakage into other loads; an observation is
+  emitted. Multi-light scenes, concurrent behavioural changes, plug steps,
+  unlinked events, sign conflicts and zero/zero-width/missing deltas stay
+  honest UNKNOWN (`shared_ct_mapping_unconfirmed`).
+- **Clean groups reach CONFIRMED and learn (item 171).** A PROVISIONAL group
+  with numeric reader watts was being closed UNRESOLVED on a version rebind,
+  so the learning gate rejected the observation as `group_not_confirmed`.
+  Rebind now confirms PROVISIONAL+watts like `tick()`; clean single-device
+  toggles accumulate confirmed observations toward the 5-event promotion gate.
+- **No-load churn never confirms a group (item 167).** CONFIRMED now requires
+  a numeric delta AND either a genuine behavioural HA state change or no HA
+  sub-event at all. Attribute-only, availability-only, same-state and
+  automation-sync churn closes UNRESOLVED with the plain reason
+  `no_behavioural_state_change`; churn is no longer an unexplained sibling in
+  the learning independence gate. Shared `ingestion.normalize` helpers.
+- **Learning observations backstop (item 163).** A churn-only group creates no
+  learning observation row at all (runtime backstop), and the clean candidate
+  path persists observations that reach the gate.
+- **unknown_estimates no longer invent or split deltas (item 162).** A numeric
+  unknown delta is published only for a scope whose OWN reader row stepped
+  (and is active in the solve); nested parent/child duplicate scopes no longer
+  split one step (e.g. 4×20 W or 12 scopes for 2 deltas); synthetic
+  missing-child scopes are omitted. Absent stays `None`.
+- **Stale matrix cells neutralised (item 161).** Current-view cells whose
+  provenance topology/mapping/model differs from the active triple, or whose
+  reader is stale/missing, no longer publish estimated watts, bounds or
+  `identifiable` (measurement_status `unknown`, identifiability
+  `insufficient_evidence`); stored history and `at=` views are untouched.
+  Matrix header `versions.model_set_id` now reports the active model set id
+  instead of `mset-unknown`.
+- **Per-cell event association (item 169).** `event_association` counts and
+  `last_matched_at` are per (row, reader) cell: a group credits only the
+  cells whose subject took part; untouched loads on the same reader stay 0.
+- **Matrix reader drill totals (item 165).** `/matrix/readers/{id}` folds the
+  published snapshot like `/matrix`, so measured/residual totals match the
+  matrix header instead of showing null.
+- **Panel honesty minors (items 164, 166).** Diagnostics learning copy says
+  when learning has stalled (no confirmed reading since …) instead of
+  implying only a few loads are left; device history copy keys on real
+  records; event detail/Debug notes when the live group revision is ahead of
+  the latest stored record and shows record/result/sub-event ids in Advanced
+  (raw ids stay hidden elsewhere).
+- **Tests**: new unit suites `test_single_light_candidate_dev35.py`,
+  `test_unknown_estimates_scope_dev36.py`, `test_matrix_stale_cells_dev36.py`,
+  `test_event_association_per_cell_dev36.py`,
+  `test_grouping_no_load_churn_dev36.py`, `test_clean_candidate_extend_dev36.py`,
+  `test_learning_observations_dev36.py`, `test_panel_dev36_fixes.py` plus
+  integration matrix API cases.
+
 ## Unreleased — dev.34: panel-only polish pass (J1–J5: Overview "Accounted for" through live polls, phone topbar with Advanced open, Diagnostics Refresh, Debug reader members, device-detail footnote)
 
 Panel-only release (addon ingress UI, `addon/ui/*`); no engine, API, contract
