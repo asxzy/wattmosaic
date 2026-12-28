@@ -1307,6 +1307,20 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.33 — 2026-12-28 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.33 notes (panel fix pass I1-I5: Overview residual tile poll, Debug provenance, Refresh scroll, residual decomposition, Matrix drill focus)
+- Merge branch 'asxzy/dev33': dev.33 panel fixes I1-I5 (Overview residual tile poll, Debug reader provenance, Refresh scroll, residual decomposition, Matrix drill focus)
+- fix(panel): return focus to row/reader header on Matrix drill Close/Escape (I5)
+- fix(panel): exclude displayed top rows from the residual decomposition disclosure (I4)
+- fix(panel): keep scroll position on every in-page Refresh (I3)
+- fix(panel): hide raw evidence ids in Debug recorded group members (I2)
+- fix(panel): keep Overview residual tile through the 8s poll with a shared residualStat rule (I1)
+
 ## v0.3.0-dev.32 — 2026-12-28 (development channel)
 
 Automatic development build.
