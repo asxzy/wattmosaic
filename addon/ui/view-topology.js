@@ -590,11 +590,15 @@ function _versionTile(topology) {
     : [rawOn || !rawId ? (rawId || '—') : '—',
        rawId ? el('span', { class: 'raw-id', hidden: !rawOn, title: rawOn ? rawId : undefined }, rawId) : null];
   const main = el('span', { class: 'v3-version-value' }, valueNodes);
+  // dev.32 H3: with no created_at, a numeric version carries a plain "Active"
+  // hint instead of a lone em dash; Raw IDs on keeps the raw id hint.
   const hint = topology.created_at
     ? ago(topology.created_at)
-    : (hasNumber && rawId
-      ? el('span', { title: rawOn ? rawId : undefined }, [rawOn ? null : '— ', el('span', { class: 'raw-id', hidden: !rawOn }, rawId)])
-      : '');
+    : (rawOn
+      ? (hasNumber && rawId
+        ? el('span', { title: rawId }, [el('span', { class: 'raw-id', hidden: false }, rawId)])
+        : '')
+      : (hasNumber ? 'Active' : ''));
   const card = statCard('Version', main, { hint });
   if (rawId && rawOn) card.setAttribute('title', rawId);
   return card;
@@ -1368,35 +1372,39 @@ function paintHierarchy(body, nodes, onToggle, moveCtx = null) {
     el(
       'ul',
       { class: 'hier-list hier-root' },
-      entries.map((entry) => renderEntry(entry, 0, ctx))
+      entries.map((entry, idx) => renderEntry(entry, 0, ctx, String(idx)))
     )
   );
   return ctx.count;
 }
 
-function renderEntry(entry, depth, ctx) {
+function renderEntry(entry, depth, ctx, path = '0') {
   const node = entry.node;
   const key = nodeKey(node);
+  // dev.32 H3: internal state keys stay raw-neutral node ids; the DOM
+  // data-key is a non-raw tree path while Raw IDs is off so it never leaks a
+  // raw reader id, and the raw node key when Raw IDs is on (unchanged).
+  const domKey = _showRawIds() ? key : `node-${path}`;
   const hasKids = entry.kids.length > 0;
   const expanded = hasKids
     ? (ctx.forcedOpen ? ctx.forcedOpen.has(key) : isExpanded(key, ctx.defaults))
     : null;
 
   const item = el('li', { class: 'hier-node', dataset: { depth: String(depth) } }, [
-    hierarchyRow(node, depth, expanded, key, ctx, entry.kids.length),
+    hierarchyRow(node, depth, expanded, key, ctx, entry.kids.length, domKey),
   ]);
   ctx.count += 1;
 
   if (hasKids && expanded) {
     item.append(
-      el('ul', { class: 'hier-list' }, entry.kids.map((kid) => renderEntry(kid, depth + 1, ctx)))
+      el('ul', { class: 'hier-list' }, entry.kids.map((kid, idx) => renderEntry(kid, depth + 1, ctx, `${path}-${idx}`)))
     );
   }
 
   return item;
 }
 
-function hierarchyRow(node, depth, expanded, key, ctx, childCount) {
+function hierarchyRow(node, depth, expanded, key, ctx, childCount, domKey = key) {
   const kind = String(node.kind || 'node');
   const band = placementBand(node);
   const moveCtx = ctx.moveCtx;
@@ -1406,7 +1414,7 @@ function hierarchyRow(node, depth, expanded, key, ctx, childCount) {
   const movable = Boolean(moveCtx && kind === 'circuit' && readerId);
   const row = el('div', {
     class: 'hier-row',
-    ...(movable ? { draggable: 'true', 'data-reader-id': readerId } : {}),
+    ...(movable ? { draggable: 'true', ...(_showRawIds() ? { 'data-reader-id': readerId } : {}) } : {}),
     dataset: {
       kind,
       depth: String(depth),
@@ -1448,8 +1456,8 @@ function hierarchyRow(node, depth, expanded, key, ctx, childCount) {
         class: 'hier-toggle',
         type: 'button',
         'aria-expanded': String(expanded),
-        'aria-label': `${expanded ? 'Collapse' : 'Expand'} ${node.label || nodeKey(node)}`,
-        dataset: { key },
+        'aria-label': `${expanded ? 'Collapse' : 'Expand'} ${node.label || (_showRawIds() ? nodeKey(node) : 'group')}`,
+        dataset: { key: domKey },
         onclick: (event) => {
           const next = event.currentTarget.getAttribute('aria-expanded') !== 'true';
           if (next) {
@@ -1459,7 +1467,7 @@ function hierarchyRow(node, depth, expanded, key, ctx, childCount) {
             state.tree.closed.add(key);
             state.tree.open.delete(key);
           }
-          ctx.repaint({ focusKey: key });
+          ctx.repaint({ focusKey: domKey });
         },
       })
     );

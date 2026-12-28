@@ -75,7 +75,9 @@ function matrixApplyFilter() {
       if (!query) return true;
       const words = query.split(/\s+/).filter((w) => w && !/^[a-z_]+:/i.test(w));
       if (!words.length) return true;
-      const text = `${row.textContent || ''} ${(row.dataset && row.dataset.rowId) || ''}`.toLowerCase();
+      // Raw IDs off: match the visible text only (row ids are not in the DOM).
+      const revealed = Boolean(state && state.matrix && state.matrix.showRawIds);
+      const text = `${row.textContent || ''} ${(revealed && row.dataset && row.dataset.rowId) || ''}`.toLowerCase();
       return words.every((word) => text.includes(word));
     };
     gridRows.forEach((row) => { row.hidden = !matches(row); });
@@ -263,41 +265,55 @@ function matrixPivotCard(mapping, ctx) {
   // column keeps its reader id in dataset so cells still line up by index.
   const panelRow = el('tr', { class: 'matrix-hdr-panel' }, [
     el('th', { class: 'matrix-pivot-corner', rowspan: '2' }, 'Device / circuit'),
-    ...readers.map((reader) => {
+    ...readers.map((reader, col) => {
       const path = context.readerPath[String(reader)];
       const group = path && (path.panel || path.group) ? String(path.panel || path.group) : '';
       return el('th', {
-        class: 'matrix-hdr-group', dataset: { reader: String(reader) },
+        class: 'matrix-hdr-group', dataset: { col: String(col), ...(showRaw ? { reader: String(reader) } : {}) },
         title: group || 'Reader grouped under no published panel',
       }, group || '—');
     }),
   ]);
   const circuitRow = el('tr', { class: 'matrix-hdr-circuit' },
-    readers.map((reader) => el('th', {
-      class: 'matrix-pivot-reader', dataset: { reader: String(reader) },
+    readers.map((reader, col) => el('th', {
+      class: 'matrix-pivot-reader', dataset: { col: String(col), ...(showRaw ? { reader: String(reader) } : {}) },
       title: readerTitle(reader),
     }, readerLabel(reader)))
   );
   const header = [panelRow, circuitRow];
 
-  const bodyRows = devices.map((device) => el('tr', {}, [
+  const bodyRows = devices.map((device, row) => el('tr', {}, [
     el('th', {
-      class: 'matrix-pivot-device', scope: 'row', dataset: { device: String(device) },
+      class: 'matrix-pivot-device', scope: 'row',
+      dataset: { row: String(row), ...(showRaw ? { device: String(device) } : {}) },
       title: deviceTitle(device),
     }, matrixDeviceLabel(device, context, showRaw)),
-    ...readers.map((reader) => {
+    ...readers.map((reader, col) => {
       const c = byPair.get(`${device}|${reader}`);
-      const filterText = `${matrixDeviceLabel(device, context, false)} ${readerLabel(reader)} ${reader}`;
+      const plainReader = (() => {
+        const path = context.readerPath[String(reader)];
+        if (path && path.circuit) return String(path.circuit);
+        return _labelFromMaps('reader', reader, context, false) || '';
+      })();
+      const plainDevice = (() => {
+        const name = context.deviceLabel ? context.deviceLabel[String(device)] : null;
+        if (name) return String(name);
+        return _labelFromMaps('device', device, context, false) || '';
+      })();
+      const filterText = showRaw
+        ? `${plainDevice} ${readerLabel(reader)} ${reader}`
+        : `${plainDevice} ${plainReader}`.trim();
+      const cellDataset = { row: String(row), col: String(col), filterText, ...(showRaw ? { device: String(device), reader: String(reader) } : {}) };
       if (!c) {
         return el('td', {
           class: 'matrix-pivot-cell matrix-pivot-empty',
-          dataset: { device: String(device), reader: String(reader), filterText },
+          dataset: cellDataset,
           title: `No mapping for ${deviceTitle(device)} / ${readerLabel(reader)}`,
         }, '—');
       }
       return el('td', {
         class: 'matrix-pivot-cell', tabindex: '0',
-        dataset: { device: String(device), reader: String(reader), filterText },
+        dataset: cellDataset,
         title: `${label(c.status || 'unknown')} · ${label(c.observability || 'unknown')}`,
       }, [
         el('span', { class: 'matrix-pivot-signal' }, [
@@ -477,9 +493,13 @@ function matrixHeaderRowEls(columns, lead, onReaderClick, showRawIds = false) {
   const rows = headerRows(columns);
   const clickableReader = typeof onReaderClick === 'function';
   const showRaw = showRawIds === true;
-  return rows.map((row, idx) => el('tr', { dataset: { level: row.level } }, [
+  return rows.map((row, idx) => {
+    let leafIndex = 0;
+    return el('tr', { dataset: { level: row.level } }, [
     ...(idx === 0 && Array.isArray(lead) ? lead : []),
     ...row.cells.map((cell) => {
+      const colIndex = leafIndex;
+      leafIndex += Math.max(1, Number(cell.colSpan) || 1);
       const chips = (Array.isArray(cell.annotations) ? cell.annotations : [])
         .map((a) => {
           const plain = annotationLabel(a && a.kind, a && a.label);
@@ -494,11 +514,17 @@ function matrixHeaderRowEls(columns, lead, onReaderClick, showRawIds = false) {
       // ("Plug 2b1a…"); the header reads like the Devices cards instead:
       // "Plug (plug_2b1a…)" with the full raw id only in the quiet span.
       const isReader = cell.kind === 'reader' && cell.readerId;
-      const humanLabel = isReader && /^Plug [0-9a-f]{8,}$/i.test(String(cell.label || ''))
+      const hasReader = Boolean(cell.readerId);
+      // dev.32 H3: synthetic spanning cells carry the same raw Plug <hex>
+      // label as the leaf; convert it to the same short plain name so no
+      // header title/aria leaks the full raw id with Raw IDs off.
+      const rawPlug = /^Plug [0-9a-f]{8,}$/i.test(String(cell.label || ''));
+      const humanLabel = hasReader && rawPlug
         ? `Plug (${shortId(cell.readerId)})`
         : cell.label;
-      const showId = isReader && cell.readerId !== humanLabel;
+      const showId = hasReader && cell.readerId !== humanLabel;
       const clickable = Boolean(isReader && clickableReader);
+      const titleText = rawPlug && showRaw ? String(cell.label || cell.readerId) : String(humanLabel);
       const props = {
         class: `matrix-hdr-${row.level.toLowerCase()}${cell.synthetic ? ' matrix-hdr-span' : ''}${clickable ? ' matrix-hdr-clickable' : ''}`,
         colspan: String(cell.colSpan),
@@ -506,11 +532,11 @@ function matrixHeaderRowEls(columns, lead, onReaderClick, showRawIds = false) {
         dataset: {
           level: row.level,
           kind: cell.kind,
-          nodeId: cell.nodeId,
-          reader: cell.readerId || '',
+          colIndex: String(colIndex),
+          ...(showRaw ? { nodeId: cell.nodeId, reader: cell.readerId || '' } : {}),
         },
         // A human title only; the raw id stays the quiet secondary span.
-        title: String(humanLabel),
+        title: titleText,
       };
       if (clickable) {
         props.role = 'button';
@@ -532,7 +558,8 @@ function matrixHeaderRowEls(columns, lead, onReaderClick, showRawIds = false) {
         ...chips,
       ]);
     }),
-  ]));
+    ]);
+  });
 }
 
 // Render the nested column header as a DOM <table> with one thead row per

@@ -7,7 +7,7 @@
 
 import { ago, card, el, emptyState, kv, label, percent, state, watts } from './core.js';
 import { cellProvenanceSkew, cellView, matrixLedgerList, matrixVersions, rowTree } from './matrix-model.js';
-import { deviceLabelMap, displayLabel, labelCounts, readerLabelMap } from './labels.js';
+import { deviceLabelMap, displayLabel, labelCounts, readerLabelMap, shortId } from './labels.js';
 
 // The joint-inference source ledger: used vs available-but-unused, each with
 // the engine's concrete reason.  The engine attaches sources_used/sources_unused
@@ -175,21 +175,33 @@ function _evidenceRefs(refs) {
 
 // A raw engine id value: visible only with Raw IDs on, always in title and in
 // the DOM (hidden) so auditing and find-in-page still reach it.
-function _rawValueNode(raw, cls = 'matrix-drill-raw') {
+function _rawValueNode(raw, cls = 'matrix-drill-raw', plain = null) {
   const value = String(raw);
   const rawOn = _rawIdsOn();
   // dev.31: the title carries the raw id only with Raw IDs on; off it is a
-  // plain em dash (the id stays hidden in the DOM for auditing).
+  // plain em dash (the id stays hidden in the DOM for auditing).  dev.32 H3:
+  // an optional plain label stands in for the raw id while Raw IDs is off.
   return el('span', { title: rawOn ? value : undefined }, [
-    rawOn ? null : '— ',
+    rawOn ? null : `${plain === null || plain === undefined || plain === '' ? '—' : plain} `,
     el('span', { class: cls, hidden: !rawOn }, value),
   ]);
+}
+
+// The plain version label for a topology/mapping/model id: numeric versions
+// read as "v220" / "v30" / "v5"; an opaque id falls back to its short audit
+// form, never the full raw id (and never a raw prefix like mset-/mdl-).
+function _versionPlain(raw) {
+  const value = String(raw === null || raw === undefined ? '' : raw).trim();
+  if (!value) return '';
+  const m = /^v(\d+)$/i.exec(value) || /-(\d+)$/.exec(value);
+  if (m) return `v${m[1]}`;
+  return shortId(value) || '';
 }
 
 // A kv-style row whose value is a raw version id (topology/mapping/model).
 function _versionRow(labelText, raw) {
   if (raw === null || raw === undefined || String(raw) === '') return [labelText, '—'];
-  return [labelText, _rawValueNode(raw)];
+  return [labelText, _rawValueNode(raw, 'matrix-drill-raw', _versionPlain(raw))];
 }
 
 // The "last matched" row: relative time primary, ISO timestamp hidden unless
@@ -213,16 +225,21 @@ function _groupRow(groupId) {
 // Version-provenance rows shared by both cell drill branches.
 function _provenanceRows(prov, versions, skew) {
   const rawOn = _rawIdsOn();
-  const matrixHeader = versions.topo || versions.map
-    ? `topology ${versions.topo || '—'} / mapping ${versions.map || '—'}` : '—';
+  const hasTopo = versions.topo !== null && versions.topo !== undefined && String(versions.topo) !== '';
+  const hasMap = versions.map !== null && versions.map !== undefined && String(versions.map) !== '';
+  const matrixHeader = hasTopo || hasMap
+    ? `topology ${versions.topo || '—'} / mapping ${versions.map || '—'}` : '';
+  const plainHeader = hasTopo || hasMap
+    ? `topology ${hasTopo ? (_versionPlain(versions.topo) || '—') : '—'} / mapping ${hasMap ? (_versionPlain(versions.map) || '—') : '—'}`
+    : '—';
   const rows = [
     ['Sources used', (Array.isArray(prov.sources_used) ? prov.sources_used : []).map(label).join(', ') || '—'],
     _versionRow('Topology version', prov.topology_version_id),
     _versionRow('Model version', prov.model_version_id),
     _versionRow('Mapping version', prov.mapping_version_id),
-    ['Matrix header', el('span', { title: rawOn ? matrixHeader : undefined }, [
-      rawOn ? null : '— ',
-      el('span', { class: 'matrix-drill-raw', hidden: !rawOn }, matrixHeader),
+    ['Matrix header', el('span', { title: rawOn && matrixHeader ? matrixHeader : undefined }, [
+      rawOn ? null : `${plainHeader} `,
+      matrixHeader ? el('span', { class: 'matrix-drill-raw', hidden: !rawOn }, matrixHeader) : null,
     ])],
   ];
   return rows;
