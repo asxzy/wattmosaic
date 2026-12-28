@@ -478,7 +478,9 @@ def test_detail_and_drill_jargon_is_plain_words(dev15: dict) -> None:
     )
     out = run_esm(program, shim=EVENT_DOM_SHIM)
     assert "Estimate format v3" not in out["estimate"], out["estimate"]
-    assert "published by the engine" in out["estimate"], out["estimate"]
+    # dev.34 J5: plain footnote still names the engine as the source.
+    assert "come from the engine’s latest reading for this load" in out["estimate"], out["estimate"]
+    assert "latest estimate for this load" not in out["estimate"], out["estimate"]
     assert "Observability" not in out["source"], out["source"]
     assert "Observability" not in out["drill"], out["drill"][:800]
     assert "Internal process" not in out["ledger"] and "source ledger" in out["ledger"].lower(), out["ledger"][:300]

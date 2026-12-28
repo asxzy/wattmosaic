@@ -857,3 +857,86 @@ def test_j4_debug_reader_member_without_reader_name_keeps_plain_fallback() -> No
     assert out["visibleHits"] == [], (out["visibleHits"], out["visible"])
     assert "Reader evidence" in out["visible"], out["visible"]
     assert "evd-mev-9999999999999999-20261228T080523000000Z" in out["hiddenRaw"], out["hiddenRaw"]
+
+
+# --------------------------------------------------------------------------- #
+# J5 — device-detail estimate footnote plain wording (keeps Help link)
+# --------------------------------------------------------------------------- #
+
+J5_FOOTNOTE = "Status and bounds come from the engine’s latest reading for this load."
+
+
+def _j5_card_text() -> str:
+    _require_node()
+    model = {
+        "status": "unknown",
+        "identifiability": "insufficient_evidence",
+        "point_w": None,
+        "bounds": {"lower_w": 0.0, "upper_w": None, "basis": "non_negativity"},
+        "group_id": None,
+        "provisional": False,
+        "has_estimate": False,
+    }
+    program = (
+        _WALK
+        + "import { v3DeviceEstimateCard } from './view-devices.js';\n"
+        + f"const node = v3DeviceEstimateCard({lit(model)});\n"
+        + "console.log(JSON.stringify({ full: node.textContent, visible: visibleText(node) }));\n"
+    )
+    out = run_esm(program, shim=_TILE_SHIM)
+    return out["full"]
+
+
+def test_j5_estimate_footnote_is_plain_and_keeps_explanation_above() -> None:
+    text = _j5_card_text()
+    assert J5_FOOTNOTE in text, text
+    lower = text.lower()
+    # The old jargon sentence is gone.
+    assert "status, identifiability and bounds" not in lower, text
+    assert "latest estimate for this load" not in lower, text
+    # The in-card explanation of identifiability and bounds stays.
+    assert "Identifiability means whether the engine can tell this load’s power apart" in text, text
+    assert "Bounds are the lowest and highest watts it can honestly give." in text, text
+
+
+def test_j5_device_detail_no_estimate_keeps_help_link_and_what_to_do() -> None:
+    _require_node()
+    api = {
+        "/devices": [],
+        "/matrix": {
+            "rows": [{"kind": "device", "row_id": "dev_auto_exterior_soffit_east",
+                      "label": "Soffit East", "children": []}],
+            "columns": [],
+            "cells": [],
+        },
+        "/endpoints": {"endpoints": []},
+        "/diagnostics": {"models": {"devices": {}}},
+        "/snapshot": {},
+        "/status": {"learning": {"active": True}},
+        "/health": {"status": "ok"},
+        "/devices/dev_auto_exterior_soffit_east/records": [],
+        "/matrix/rows/dev_auto_exterior_soffit_east": [],
+        "/models/dev_auto_exterior_soffit_east": None,
+    }
+    program = (
+        _MEMBERS_WALK
+        + _DEBUG_FETCH
+        + "import { renderDevice } from './view-devices.js';\n"
+        + "import { state } from './core.js';\n"
+        + f"globalThis.__api = {lit(api)};\n"
+        + "state.deviceId = 'dev_auto_exterior_soffit_east';\n"
+        + "const root = document.createElement('div');\n"
+        + "document.body.append(root);\n"
+        + "await renderDevice(root, new AbortController().signal);\n"
+        + "const links = walk(root).filter((n) => String(n.tagName || '').toLowerCase() === 'a')\n"
+        + "  .map((n) => ({ text: fullTextOf(n), href: n.attrs ? n.attrs.href : undefined }));\n"
+        + "console.log(JSON.stringify({ text: visibleTextOf(root), links }));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    text = out["text"]
+    assert "No estimate yet for this device" in text, text
+    assert "What to do" in text, text
+    assert J5_FOOTNOTE in text, text
+    assert "latest estimate for this load" not in text.lower(), text
+    help_links = [l for l in out["links"] if l["href"] == "#/help"]
+    assert help_links, out["links"]

@@ -519,4 +519,4 @@ def test_plug_detail_history_copy_and_plain_footnote() -> None:
     assert "Measured directly" in text and "read from a plug" in text, text
     assert "No estimate history stored yet" not in text
     assert "v3 estimate format" not in text
-    assert "latest estimate for this load" in text, text
+    assert "status and bounds come from the engine’s latest reading for this load" in text.lower(), text

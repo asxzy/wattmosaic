@@ -30,10 +30,7 @@ PLUG_PLUG_ID = "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf"
 CYBERTRUCK_ID = "pd_from_ha_f07a791e825eedb0591ab568b3879c51"
 BEAST_ID = "pd_from_ha_95991fc7989093c54989dd47fa48f549"
 SOFFIT_EAST_ID = "dev_auto_exterior_soffit_east"
-FOOTNOTE = (
-    "Status, identifiability and bounds are published by the engine’s latest "
-    "estimate for this load, not inferred by this panel."
-)
+FOOTNOTE = "Status and bounds come from the engine’s latest reading for this load."
 
 
 def _require_node() -> None:
