@@ -833,6 +833,10 @@ function _mountDrill(host, node, event = null) {
   if (event) {
     _drillReturnSelector = null;
     if (typeof document !== 'undefined') document._wmDrillReturnSelector = null;
+  } else if (_drillReturnSelector) {
+    // A deep-link re-render builds a fresh host; keep the trigger selector so
+    // Close can still restore focus to the cell/header/row that opened it.
+    host._wmReturnSelector = _drillReturnSelector;
   }
   clear(host);
   if (!node) {
