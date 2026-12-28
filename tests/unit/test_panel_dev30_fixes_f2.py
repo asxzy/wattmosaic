@@ -355,7 +355,8 @@ def test_theater_detail_fetches_and_shows_the_active_learned_model() -> None:
     assert THEATER_ID not in text, text
     assert out["rawVisible"] == 0, out["rawSpans"]
     assert out["rawSpans"] >= 2
-    assert THEATER_VERSION_ID in out["titles"]
+    assert THEATER_VERSION_ID not in out["titles"]
+    assert "v5" in out["titles"]
     # No filler reason or jargon footnote; concrete next step.
     assert "reason not reported" not in text
     assert "reason not reported" not in out["text"]

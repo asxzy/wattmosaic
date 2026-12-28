@@ -419,8 +419,9 @@ def test_combined_theater_detail_learns_model_and_hides_raw_ids(dev29: dict) -> 
     assert out["shownRaw"] == 0, out["raw"]
     assert out["hiddenRaw"] >= 1
     assert any("mdl-" in (r["text"] or "") or "mset-" in (r["text"] or "") for r in out["raw"]), out["raw"]
-    # The hidden model id is in the title so it stays auditable.
-    assert any(r["title"] and ("mdl-" in r["title"] or "mset-" in r["title"]) for r in out["raw"]), out["raw"]
+    # The hidden model id keeps a plain title; no raw id leaks into a title.
+    assert any(r["title"] == "v5" for r in out["raw"]), out["raw"]
+    assert not any(r["title"] and ("mdl-" in r["title"] or "mset-" in r["title"]) for r in out["raw"]), out["raw"]
     for tok in ("mdl-", "mset-", "dev_auto_"):
         assert tok not in out["visibleOff"], (tok, out["visibleOff"][:2000])
 

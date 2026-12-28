@@ -155,7 +155,7 @@ function _terms() {
     stillLearning: [
       'Still learning',
       'A load is still learning until it has enough confirmed on/off changes — 5 by default — that happened separately from other loads changing at the same time. After that it gets a model (it is promoted).',
-      'Published in status.learning.promotion_readiness.subjects with independent_events versus required_events.',
+      'Published in the learning readiness list (promotion readiness) of loads with independent_events versus required_events.',
     ],
     confirmedReading: [
       'Confirmed reading',

@@ -27,6 +27,14 @@ function _rawTitle(plain, raw) {
   return _showRawIds() ? String(raw) : String(plain);
 }
 
+// The plain label for a model version / model-set id: the version number when
+// the id carries one, otherwise the short audit id.  Never the raw id itself.
+function _versionPlainLabel(raw) {
+  const value = String(raw);
+  const m = /-(\d+)$/.exec(value);
+  return m ? `v${m[1]}` : (shortId(value) || '—');
+}
+
 // Look-alike note text: case-only (existing wording), spacing/word-break, or
 // prefix-word pairs ("Cybertruck" / "CyberTruck Beast").  Never renames.
 function _lookAlikeNoteText(alikes) {
@@ -2050,10 +2058,18 @@ function learnedModelCard(modelState) {
   const delta = transitions ? _transitionRow('Small step', transitions.delta) : null;
   const meta = [
     summary.version_id
-      ? el('span', { class: 'raw-id', title: summary.version_id, hidden: !_showRawIds() }, summary.version_id)
+      ? el('span', {
+        class: 'raw-id',
+        title: _rawTitle(_versionPlainLabel(summary.version_id), summary.version_id),
+        hidden: !_showRawIds(),
+      }, summary.version_id)
       : null,
     payload && payload.model_set_id
-      ? el('span', { class: 'raw-id', title: String(payload.model_set_id), hidden: !_showRawIds() }, String(payload.model_set_id))
+      ? el('span', {
+        class: 'raw-id',
+        title: _rawTitle(_versionPlainLabel(payload.model_set_id), payload.model_set_id),
+        hidden: !_showRawIds(),
+      }, String(payload.model_set_id))
       : null,
   ];
   const body = [

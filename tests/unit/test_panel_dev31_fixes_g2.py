@@ -935,8 +935,10 @@ def test_raw_ids_absent_from_title_and_aria_label_when_raw_ids_off() -> None:
     # Plain names still used as titles (reader label, version label).
     titles = [a["title"] for a in off["attrs"] if a["title"]]
     assert any("Refoss main panel lights CT1" in t for t in titles), titles
-    # Raw-id spans keep their auditing title (hidden).
-    assert any(THEATER_VERSION_ID in s["title"] for s in off["rawSpans"]), off["rawSpans"]
+    # Raw-id spans are hidden and carry no raw title while Raw IDs is off;
+    # the raw version id is only a title once the switch is on.
+    assert off["rawSpans"] and all(s["hidden"] for s in off["rawSpans"]), off["rawSpans"]
+    assert not any(THEATER_VERSION_ID in (s["title"] or "") for s in off["rawSpans"]), off["rawSpans"]
 
     on = _render_device(THEATER_ID, tapi, show_raw=True)
     on_hits = _raw_attr_hits(on["attrs"])

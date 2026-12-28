@@ -28,8 +28,11 @@ const _absent = (value) => value === null || value === undefined;
 const _showRawIds = () => Boolean(state && state.matrix && state.matrix.showRawIds);
 const _rawIdSpan = (raw) => {
   const value = String(raw);
-  return el('span', { class: 'raw-id', title: value, hidden: !_showRawIds() }, value);
+  const rawOn = _showRawIds();
+  return el('span', { class: 'raw-id', title: rawOn ? value : undefined, hidden: !rawOn }, value);
 };
+// A plain-name wrapper title: the raw engine id only once Raw IDs is on.
+const _rawTitle = (plain, raw) => (_showRawIds() ? String(raw) : String(plain));
 // A version id (topology/mapping/model).  A numeric version is not a raw id:
 // it reads plainly as "v1386" (never "vtopo-1386"); the raw id stays in the
 // hidden span for the Raw IDs switch and the title stays plain.  A
@@ -236,7 +239,7 @@ function _numberRow(item) {
     dataset: { status: String(item.status_text).toLowerCase().replace(/\s+/g, '_') },
   };
   const idNode = item.raw_id && String(item.raw_id) !== String(item.id)
-    ? el('span', { class: 'v3-number-id', title: String(item.raw_id) }, [
+    ? el('span', { class: 'v3-number-id', title: _rawTitle(item.id, item.raw_id) }, [
         item.id,
         _rawIdSpan(item.raw_id),
       ])
@@ -1230,7 +1233,7 @@ function overviewResidualReaderRow(m, maps) {
   const width = Math.min(100, (Math.max(0, p) / 1000) * 100);
   return el('a', { class: 'device-mini', href: `#/matrix/readers/${encodeURIComponent(id)}` }, [
     el('div', { class: 'who' }, [
-      el('div', { class: 'nm' }, name),
+      el('div', { class: 'nm', title: showRaw ? _rawTitle(name, id) : undefined }, name),
       el('div', { class: 'sub' }, [
         badge('Reader residual', 'warn'),
         showRaw ? _rawIdSpan(id) : null,
@@ -1323,7 +1326,7 @@ function overviewResidualDecomposition(payload, maps = null) {
     if (hasReaders) {
       const text = displayLabel('reader', raw, maps, { duplicates: counts });
       if (text && text !== raw) {
-        return el('span', { title: raw }, [text, _rawIdSpan(raw)]);
+        return el('span', { title: _rawTitle(text, raw) }, [text, _rawIdSpan(raw)]);
       }
     }
     return raw;
@@ -1419,7 +1422,7 @@ function deviceMiniRow(device, result, maps = null) {
   const showRaw = Boolean(rawId) && name !== rawId;
   return el('a', { class: 'device-mini', href: `#/device/${encodeURIComponent(id)}` }, [
     el('div', { class: 'who' }, [
-      el('div', { class: 'nm' }, name),
+      el('div', { class: 'nm', title: showRaw ? _rawTitle(name, rawId) : undefined }, name),
       el('div', { class: 'sub' }, [
         badge(label(source), sourceTone(source)),
         tierBadge(adapted.confidence_tier),
