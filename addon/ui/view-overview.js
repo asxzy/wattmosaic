@@ -618,7 +618,7 @@ function overviewHeader() {
         'Measured total, what the engine could attribute, and the residual it refuses to hide.'),
     ]),
     el('div', { class: 'head-actions' }, [
-      el('button', { class: 'btn', type: 'button', onclick: () => render() }, 'Refresh'),
+      el('button', { class: 'btn', type: 'button', onclick: () => render({ keepScroll: true }) }, 'Refresh'),
     ]),
   ]);
 }

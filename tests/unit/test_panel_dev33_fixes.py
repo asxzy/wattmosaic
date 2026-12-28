@@ -452,3 +452,68 @@ def test_i2_debug_members_reveal_raw_evidence_id_when_raw_ids_on() -> None:
     assert out["cardFound"], out
     assert "evd-mev-1b7476221661472f-20261228T055536087300Z" in out["visible"], out["visible"]
     assert "pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf" in out["visible"], out["visible"]
+
+
+# --------------------------------------------------------------------------- #
+# I3 — every in-page Refresh / Re-evaluate repaints with keepScroll
+# --------------------------------------------------------------------------- #
+
+
+def test_i3_in_page_refresh_buttons_keep_scroll() -> None:
+    """Refresh / Re-evaluate must not jump to the top; route changes still reset."""
+    files = {
+        "view-overview.js": ["'Refresh'"],
+        "view-matrix.js": ["'Refresh'"],
+        "view-quality.js": ["'Re-evaluate view'"],
+        "view-diagnostics.js": ["'Reload panel'"],
+    }
+    for name, labels in files.items():
+        src = (UI_DIR / name).read_text(encoding="utf-8")
+        for label in labels:
+            idx = src.index(label)
+            # Look back at the button's onclick (the handler sits just before the label).
+            window = src[max(0, idx - 400): idx]
+            assert "keepScroll: true" in window, (name, label, window)
+            # No data-refresh button calls a plain render() any more.
+            assert not re.search(r"onclick:\s*\(\)\s*=>\s*render\(\)", window), (name, label)
+    matrix = (UI_DIR / "view-matrix.js").read_text(encoding="utf-8")
+    poll = matrix[matrix.index("function startMatrixPoll") if "function startMatrixPoll" in matrix else matrix.index("MATRIX_POLL_MS"):]
+    assert "render({ keepScroll: true })" in poll, poll[:1200]
+    # Route changes still reset through applyRoute() -> resetScrollTop().
+    core = (UI_DIR / "core.js").read_text(encoding="utf-8")
+    apply_route = core[core.index("function applyRoute()"):]
+    assert "resetScrollTop();" in apply_route, apply_route[:300]
+
+
+def test_i3_refresh_button_passes_keep_scroll_to_render() -> None:
+    """Click the real Overview header Refresh under the DOM shim and observe render's opts."""
+    _require_node()
+    program = (
+        _WALK
+        + "import { overviewHeader } from './view-overview.js';\n"
+        + "import { slots } from './slots.js';\n"
+        + "const head = overviewHeader();\n"
+        + "const buttons = walk(head).filter((n) => String(n.tagName || '').toLowerCase() === 'button');\n"
+        + "const refresh = buttons.find((b) => String(b.textContent || '').trim() === 'Refresh');\n"
+        + "if (!refresh) throw new Error('no Refresh button');\n"
+        + "const calls = [];\n"
+        + "globalThis.__renderCalls = calls;\n"
+        + "const root = document.getElementById('view') || document.createElement('div');\n"
+        + "if (!root.id) { root.id = 'view'; document.body.append(root); }\n"
+        + "slots.renderOverview = async () => {};\n"
+        + "globalThis.fetch = async () => ({ ok: false, status: 500, text: async () => '{}' });\n"
+        + "refresh.fire('click', { target: refresh });\n"
+        + "await new Promise((r) => setTimeout(r, 10));\n"
+        + "console.log(JSON.stringify({ clicked: true, y: globalThis.scrollY, calls: globalThis.__scrollCalls }));\n"
+    )
+    out = run_esm(
+        program,
+        shim=_TILE_SHIM
+        + "globalThis.__scrollCalls = []; globalThis.scrollY = 1600;\n"
+        + "globalThis.window = globalThis; globalThis.window.scrollTo = (x, y) => { globalThis.__scrollCalls.push([x, y]); globalThis.scrollY = y; };\n"
+        + "globalThis.document.hidden = false;\n",
+    )
+    assert out["clicked"] is True, out
+    # The Refresh restored the pre-click scroll offset (1600) after repainting.
+    assert out["calls"] == [[0, 1600]], out
+    assert out["y"] == 1600, out

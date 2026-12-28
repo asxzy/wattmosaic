@@ -590,7 +590,7 @@ async function renderMatrix(root, signal) {
         filterInput,
         rawBtn,
         debugBtn,
-        el('button', { class: 'btn', type: 'button', onclick: () => render() }, 'Refresh'),
+        el('button', { class: 'btn', type: 'button', onclick: () => render({ keepScroll: true }) }, 'Refresh'),
       ]),
     ])
   );
@@ -962,8 +962,9 @@ function _scheduleVersionPoll(signal) {
     }
     if (token !== _pollToken || signal.aborted) return;
     if (status && matrixObserveVersion(status)) {
-      // A new mapping version: refetch and repaint the whole view.
-      render();
+      // A new mapping version: refetch and repaint the whole view without
+      // yanking the reader back to the top (dev.33 I3).
+      render({ keepScroll: true });
       return;
     }
     window.setTimeout(tick, MATRIX_POLL_MS);

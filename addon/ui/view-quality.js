@@ -434,7 +434,7 @@ async function renderQuality(root, signal) {
       ]),
       el('div', { class: 'head-actions' }, [
         el('a', { class: 'btn btn-sm btn-ghost', href: '#/help' }, 'Help'),
-        el('button', { class: 'btn', type: 'button', onclick: () => render() }, 'Re-evaluate view'),
+        el('button', { class: 'btn', type: 'button', onclick: () => render({ keepScroll: true }) }, 'Re-evaluate view'),
       ]),
     ])
   );

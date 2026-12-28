@@ -467,7 +467,7 @@ async function confirmResetDatabase(input, confirmBtn) {
     const done = el('button', {
       class: 'btn btn-primary',
       type: 'button',
-      onclick: () => { closeResetDatabaseDialog(); render(); },
+      onclick: () => { closeResetDatabaseDialog(); render({ keepScroll: true }); },
     }, 'Reload panel');
     if (result) result.append(done);
   } catch (err) {
