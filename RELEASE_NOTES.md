@@ -1237,6 +1237,40 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.31 — 2026-12-28 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.31 notes (panel trust pass: Overview residual/nav, Devices detail, Matrix/Topology/Debug, plain copy/Help/Quality/Diagnostics)
+- Merge branch 'asxzy/dev31-integration': dev.31 panel fixes G1-G4 (Overview residual/nav, Devices detail, Matrix/Topology/Debug, plain copy/Help/Quality/Diagnostics)
+- test(panel): dev.31 combined cross-fix coverage (G1+G2+G3+G4 on dev.30 payload)
+- fix(panel): dev.31 integration — raw-id titles off on Overview and device model meta, plain Help note
+- Merge branch 'asxzy/fix-panel-plain-word' into asxzy/dev31-integration
+- Merge branch 'asxzy/sanderling' into asxzy/dev31-integration
+- Merge branch 'asxzy/dev-31-g3-matrix' into asxzy/dev31-integration
+- Merge branch 'asxzy/turnstone' into asxzy/dev31-integration
+- fix(panel): restore Matrix drill focus to the matching trigger after Escape/Close re-render
+- fix(panel): iterate real DOM children for drill focus and keep version-history raw titles off until Raw IDs is on
+- test(panel): tidy dev.31 G3 test imports and lint
+- fix(panel): Topology plain edge wording, honest Devices tile split and v1386 label
+- fix(panel): keep raw ids out of Matrix and Debug titles/tooltips until Raw IDs is on
+- fix(panel): drill drawer is a modal dialog with focus in, restore on close and Escape
+- fix(panel): drop bare kind: evidence chips; plain kind label or raw id only
+- fix(panel): cell drill shows published estimate, bounds and identifiability instead of cell-evidence-only
+- fix(panel): Matrix Which versions? shows fallback sentence (el children array)
+- test(panel): dev.31 G3 failing-first tests + dev.30 fixture
+- fix(panel): dev.31 G4 make Help search a 44 px control
+- test(panel): update pinned dev.31 G1 expectations
+- fix(panel): dev.31 G1 overview first-screen trust and phone header
+- chore(panel): ruff rename in dev31 G2 test
+- fix(panel): dev.31 G2 device detail model gate, phone tables, look-alike names, power sort, raw-id URL
+- fix(panel): dev.31 G4 plain-word banner and Diagnostics, Help glossary+search, Excessive noise remedy, 390 models table, raw-id titles
+- test(panel): dev.31 G1 failing-first tests and dev.30 live fixture
+- test(panel): dev.31 G4 failing-first tests for plain copy, Help search and noise remedy
+- test(panel): dev.31 G2 failing-first coverage for Devices/detail fixes
+
 ## v0.3.0-dev.30 — 2026-12-27 (development channel)
 
 Automatic development build.
