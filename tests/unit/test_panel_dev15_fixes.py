@@ -445,7 +445,7 @@ def test_no_estimate_cards_do_not_grade_identifiable_or_show_zero_bounds(dev15: 
 
 
 def test_duplicate_names_carry_readable_distinct_suffixes(dev15: dict) -> None:
-    """dev.15: "Soffit South (sout…)" vs "Soffit South (40a6…)" did not distinguish."""
+    """dev.15/dev.32: Soffit South twins must be plain and distinct, never hex/tail fragments."""
     _require_node()
     program = (
         "import { deviceEntries } from './labels.js';\n"
@@ -459,10 +459,10 @@ def test_duplicate_names_carry_readable_distinct_suffixes(dev15: dict) -> None:
     out = run_esm(program, shim=DOM_SHIM)
     south = out["south"]
     assert len(south) == 2 and len(set(south)) == 2, south
-    assert all(n.startswith("Soffit South (") and n.endswith("…)") for n in south), south
-    assert any("south" in n.lower() for n in south), south
-    assert any("40a6a7" in n for n in south), south
-    assert not any("sout…" in n for n in south), south
+    assert all(n.startswith("Soffit South (") and n.endswith(")") for n in south), south
+    assert sorted(south) == ["Soffit South (auto-added load)", "Soffit South (named load)"], south
+    for n in south:
+        assert "…" not in n and "40a6a7" not in n and "south…" not in n, south
 
 
 def test_device_detail_no_estimate_frames_cell_evidence_not_device_identifiability(dev15: dict) -> None:

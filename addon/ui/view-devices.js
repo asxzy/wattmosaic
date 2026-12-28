@@ -529,37 +529,55 @@ function _resolveDeviceId(requestedId, list) {
 async function renderDevice(root, signal) {
   const requestedId = String(state.deviceId || '');
 
-  // Fetch the /devices list, diagnostics and status once; the model gate reads
-  // diagnostics/status and the v3 detail routes need the resolved device id
-  // (a pasted #/device/plug_<hex> URL lands on its pd_from_ha_<hex> load).
-  const [listResult, diagnostics, status] = await Promise.all([
+  // Fetch the /devices list, matrix, endpoints, diagnostics and status once.
+  // The model gate reads diagnostics/status, the v3 detail routes need the
+  // resolved device id (a pasted #/device/plug_<hex> URL lands on its
+  // pd_from_ha_<hex> load), and the list + matrix tell us whether the id is a
+  // known load at all before we probe detail routes that would 404.
+  const [listResult, matrix, endpointsPayload, diagnostics, status] = await Promise.all([
     get('/devices', signal).then((list) => ({ list }), (err) => ({ err })),
+    get('/matrix', signal).catch(() => null),
+    get('/endpoints', signal).catch(() => null),
     get('/diagnostics', signal).catch(() => null),
     get('/status', signal).catch(() => null),
   ]);
   if (signal.aborted) return;
   if (listResult.err && listResult.err.name === 'AbortError') throw listResult.err;
   const list = Array.isArray(listResult.list) ? listResult.list : null;
-  const resolved = list ? _resolveDeviceId(requestedId, list) : requestedId;
+  const resolved = list !== null
+    ? _resolveDeviceId(requestedId, list)
+    : (matrix ? _resolveDeviceId(requestedId, []) : requestedId);
   const deviceId = resolved === null ? requestedId : resolved;
   const rawDeviceAlias = list !== null && resolved === null;
 
-  // Fetch the legacy/lookup shape, the v3 records/matrix row and the live
-  // matrix in parallel.  Each is tolerated independently: a v3 device whose
-  // subject exists in /matrix but has no estimate yet answers 404 on
-  // /devices/{id}; it must render "No estimate yet for this device" with the
-  // load's entry state, not "Device not found" (P0-2).
-  const [base, v3data, matrix] = await Promise.all([
-    rawDeviceAlias
-      ? Promise.resolve({ device: null, models: null, modelsError: null })
-      : fetchDevice(deviceId, signal, { diagnostics, status, list }).catch((err) => {
+  // A known load is listed in /devices or is a device row of the live matrix.
+  // Anything else is "Device not found" and must issue zero detail requests
+  // (/devices/{id}/records, /matrix/rows/{id}, /models/{id}) so an unknown
+  // hash never produces 404 console errors or failed requests.
+  const listItems = Array.isArray(list) ? list : [];
+  const listedInDevices = listItems.some((item) => item && typeof item === 'object'
+    && String(item.subject_id ?? item.device_id ?? '') === String(deviceId));
+  const matrixRowKnown = Boolean(_matrixDeviceRow(matrix, deviceId));
+  const knownDevice = Boolean(deviceId) && (listedInDevices || matrixRowKnown);
+  const canLoadDetail = knownDevice && !rawDeviceAlias;
+
+  // Fetch the legacy/lookup shape, the v3 records/matrix row in parallel.
+  // Both are fetched only for a known load.  A matrix-row-only load answers
+  // 404 on /devices/{id}; it is resolved from the matrix row instead, so the
+  // base lookup is only called when the id is listed in /devices.
+  const [base, v3data] = await Promise.all([
+    canLoadDetail
+      ? fetchDevice(deviceId, signal, { diagnostics, status, list }).catch((err) => {
           if (err && err.name === 'AbortError') throw err;
           return { device: null, models: null, modelsError: null, error: err };
-        }),
-    rawDeviceAlias
-      ? Promise.resolve({ records: [], cells: [], endpoints: [] })
-      : fetchDeviceV3(deviceId, signal),
-    get('/matrix', signal).catch(() => null),
+        })
+      : Promise.resolve({ device: null, models: null, modelsError: null }),
+    canLoadDetail
+      ? fetchDeviceV3(deviceId, signal, endpointsPayload).catch((err) => {
+          if (err && err.name === 'AbortError') throw err;
+          return { records: [], cells: [], endpoints: _endpointList(endpointsPayload) };
+        })
+      : Promise.resolve({ records: [], cells: [], endpoints: _endpointList(endpointsPayload) }),
   ]);
   if (signal.aborted) return;
 
@@ -772,7 +790,7 @@ async function renderDevice(root, signal) {
 
   mainCol.append(deviceHero(device, result));
   mainCol.append(deviceHistoryCard(device));
-  mainCol.append(deviceEvidenceCard(result));
+  mainCol.append(deviceEvidenceCard(result, model));
   // U2 v3: status / identifiability / bounds / group / provisional, the
   // "Observed by readers" row drill, and mapping/model history.
   const cardMaps = { devices: maps.devices, readers: maps.readers };
@@ -1058,6 +1076,9 @@ function deviceEvidenceCard(result, model = null) {
         declared_ceiling: 'the declared ceiling',
       }[basis] || titleCase(String(basis).replace(/_/g, ' '));
       v3Lines.push(`Bounds come from ${plain}.`);
+      if (basis === 'reader_ceiling' && _absent(bounds.lower_w) && _absent(bounds.upper_w)) {
+        v3Lines.push('Not yet bounded — bounds stay unknown until this load has confirmed on/off events, and without them the engine cannot separate it from the other loads on the reader.');
+      }
     }
   }
   const explanation = (result && result.explanation) || [];
@@ -1879,7 +1900,7 @@ function v3DeviceModel(device, cells, records, models, endpoints) {
     has_estimate: hasEstimate,
     identifiability: ident,
     point_w: hasNumber ? point : null,
-    bounds: { lower_w: _absent(low) ? null : low, upper_w: _absent(high) ? null : high },
+    bounds: { lower_w: _absent(low) ? null : low, upper_w: _absent(high) ? null : high, basis: bounds.basis ?? null },
     group_id: _str(estimate.group_id) || _str(facts.group_id)
       || (Array.isArray(estimate.group_members)
         ? 'group' : null),
@@ -2282,11 +2303,13 @@ function endpointScopeCard(model) {
 
 // Wire the v3 cards into the device detail view.  Called by renderDevice with
 // data from the payloads it already fetches plus the additive v3 routes.
-async function fetchDeviceV3(deviceId, signal) {
+async function fetchDeviceV3(deviceId, signal, preloadedEndpoints = undefined) {
   const [records, row, endpoints] = await Promise.all([
     get(`/devices/${encodeURIComponent(deviceId)}/records`, signal).catch(() => []),
     get(`/matrix/rows/${encodeURIComponent(deviceId)}`, signal).catch(() => null),
-    get('/endpoints', signal).catch(() => null),
+    preloadedEndpoints !== undefined
+      ? Promise.resolve(preloadedEndpoints)
+      : get('/endpoints', signal).catch(() => null),
   ]);
   // /matrix/rows/{id} is a RowDetail whose ``cells`` are the device's cells.
   const cells = Array.isArray(row) ? row : (row && Array.isArray(row.cells) ? row.cells : []);

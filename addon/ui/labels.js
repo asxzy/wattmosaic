@@ -24,7 +24,15 @@ function boundsText(bounds) {
   const b = bounds && typeof bounds === 'object' ? bounds : {};
   const low = _absent(b.lower_w) ? null : b.lower_w;
   const high = _absent(b.upper_w) ? null : b.upper_w;
-  if (low === null && high === null) return '—';
+  if (low === null && high === null) {
+    // A reader-ceiling basis with no numeric bound is not "unknown" data:
+    // the engine knows only the reader's own ceiling limits the load.  Say
+    // that plainly instead of a bare em dash.
+    if (String(b.basis || '') === 'reader_ceiling') {
+      return 'Not yet bounded — only the reader’s own ceiling limits it';
+    }
+    return '—';
+  }
   if (low !== null && high === null) return `${watts(low)} – upper bound unknown`;
   if (low === null && high !== null) return `lower bound unknown – ${watts(high)}`;
   return `${watts(low)} – ${watts(high)}`;
@@ -565,9 +573,12 @@ function shortId(id) {
     return `${body.slice(0, 4)}…`;
   }
   if (raw.startsWith('dev_auto_')) {
-    const parts = raw.slice('dev_auto_'.length).split('_').filter(Boolean);
-    const tail = parts[parts.length - 1] || raw;
-    return `${(tail.length >= 4 ? tail : raw.slice(-6))}…`;
+    // Auto-created device ids carry no readable distinguishing name: the
+    // engine minted them from an HA entity object_id.  Never print a hex or
+    // id-tail fragment to tell two same-named loads apart; say plainly what
+    // each is.  An "unknown_model" entity is an unnamed auto-added switch;
+    // any other dev_auto_ load came from a named entity.
+    return raw.startsWith('dev_auto_unknown_model_') ? 'auto-added load' : 'named load';
   }
   const tail = raw.includes('_') ? raw.slice(raw.lastIndexOf('_') + 1) : raw;
   return `${tail.slice(0, 4)}…`;

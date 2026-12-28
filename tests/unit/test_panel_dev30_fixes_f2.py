@@ -473,7 +473,10 @@ def test_cybertruck_card_and_detail_agree_on_null_bounds() -> None:
         "console.log(JSON.stringify({ text: deviceCard(e).textContent }));\n"
     ).replace("API", lit({"/devices": [], "/matrix": matrix, "/endpoints": []})).replace("ID", lit(CYBERTRUCK_ID))
     card_text = run_esm(card_program, shim=EVENT_DOM_SHIM)["text"]
-    assert "Bounds —" in card_text, card_text
+    # dev.32 H4: a reader-ceiling bound with nulls is plain copy, not a bare
+    # em dash that looks like missing data.
+    assert "Not yet bounded — only the reader’s own ceiling limits it" in card_text, card_text
+    assert "Bounds —" not in card_text, card_text
 
     detail = _render_device(CYBERTRUCK_ID, {
         "/devices": [],
@@ -484,7 +487,8 @@ def test_cybertruck_card_and_detail_agree_on_null_bounds() -> None:
         f"/matrix/rows/{CYBERTRUCK_ID}": matrix["cells"],
         f"/models/{CYBERTRUCK_ID}": None,
     })
-    assert "Bounds—" in detail["text"], detail["text"]
+    assert "BoundsNot yet bounded — only the reader’s own ceiling limits it" in detail["text"], detail["text"]
+    assert "Bounds—" not in detail["text"], detail["text"]
     assert "Bounds0.00 W" not in detail["text"]
 
 
