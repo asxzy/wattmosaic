@@ -85,12 +85,15 @@ def test_overview_unknown_residual_prints_the_watt_unit_once(dev15: dict) -> Non
         + "console.log(JSON.stringify({ cards, absent }));\n"
     )
     out = run_esm(program, shim=DOM_SHIM)
-    unknown = next(c for c in out["cards"] if c["label"] == "Unknown residual")
+    # dev.32 H2: a published unknown_w is the "Unknown loads" tile (same label
+    # as Reconciliation) and its hint names the measured residual plainly.
+    unknown = next(c for c in out["cards"] if c["label"] == "Unknown loads")
     assert unknown["units"] == ["W"], unknown
     assert unknown["value"] == "102", unknown
     assert "W" not in unknown["value"], unknown
     assert "102 W W" not in unknown["text"], unknown
     assert "102 W" not in unknown["hint"], unknown
+    assert "Measured residual 4,016 W (98.1% of mains)" in unknown["hint"], unknown
     # Absent unknown model (None, never 0): dev.31 G1 leads with the measured
     # residual (its published number with the W unit) and no unknown-load claim.
     absent = next(c for c in out["absent"] if c["label"] == "Measured residual")

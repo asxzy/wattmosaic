@@ -563,6 +563,39 @@ details.decomp-more.overview-decomp .decomp-more-body .table-wrap { max-height: 
 .residual-decomposition-top { padding-top: 4px; }
 .residual-decomposition-top .table-wrap { overflow-x: auto; max-width: 100%; }
 details.decomp-more.overview-decomp .decomp-more-body { padding-top: 4px; padding-bottom: 6px; }
+/* dev.32 H2: at <=480 px the Overview residual decomposition (top and the
+   opened "Show latest 25" table) stacks each row as labelled key/value lines
+   via td::before[data-label] instead of a 596 px table clipped inside a
+   292 px wrapper.  The opened wrapper stays a bounded vertical scroll window
+   tall enough for ~3 stacked rows; desktop (>480 px) keeps the 7-column
+   table and the 220 px wrapper above. */
+@media (max-width: 480px) {
+  details.decomp-more.overview-decomp .decomp-more-body .table-wrap {
+    max-height: 55vh; overflow-x: hidden; overflow-y: auto;
+  }
+  table.data.overview-decomp-table { min-width: 0; width: 100%; display: block; }
+  table.data.overview-decomp-table thead { display: none; }
+  table.data.overview-decomp-table tbody { display: block; min-width: 0; }
+  table.data.overview-decomp-table tr {
+    display: block; min-width: 0; padding: 6px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  table.data.overview-decomp-table tbody tr:last-child { border-bottom: none; }
+  table.data.overview-decomp-table td {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; min-width: 0; padding: 2px 0; border-bottom: none;
+    text-align: left; overflow-wrap: anywhere;
+  }
+  table.data.overview-decomp-table td.num { text-align: left; }
+  table.data.overview-decomp-table td::before {
+    content: attr(data-label);
+    flex: 0 0 auto;
+    font-size: 11px; letter-spacing: .05em; text-transform: uppercase;
+    color: var(--text-mute);
+  }
+  /* The default top-3 phone rows stay hidden even with the stacked rule. */
+  table.data.overview-decomp-table.residual-decomposition-top tbody tr:nth-child(n+4) { display: none; }
+}
 @media (max-width: 640px) {
   /* The reader-residual fallback list stays short on a phone; the top rows
      are the largest residuals (the full list is on the Matrix readers). */

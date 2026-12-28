@@ -229,10 +229,15 @@ def test_unknown_published_both_null_and_legacy_shapes() -> None:
         + "}));\n"
     )
     out = run_esm(program, shim=EVENT_DOM_SHIM)
-    pub = next(s for s in out["pub"] if s["label"] == "Unknown residual")
+    # dev.32 H2: a published unknown_w is the "Unknown loads" tile (matching
+    # Reconciliation) and its hint names the measured residual plainly; the
+    # legacy payload below keeps its own Unknown residual wording.
+    pub = next(s for s in out["pub"] if s["label"] == "Unknown loads")
     assert pub["value"] == "102", pub
     assert pub["units"] == ["W"], pub
-    assert pub["hint"] == "Never redistributed", pub
+    assert "Measured residual 4,016 W (98.1% of mains)" in pub["hint"], pub
+    assert pub["hint"] != "Never redistributed", pub
+    assert not any(s["label"] == "Unknown residual" for s in out["pub"]), out["pub"]
     nil = next(s for s in out["nil"] if s["label"] == "Measured residual")
     assert nil["value"] == "—", nil
     assert nil["units"] == [], nil
