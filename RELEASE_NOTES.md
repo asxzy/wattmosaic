@@ -1,5 +1,44 @@
 # Release Notes
 
+## Unreleased — dev.32: panel-only fix pass (H1–H4: navigation/Help/topbar, Overview, raw ids/provenance, Devices/Diagnostics)
+
+Panel-only release (addon ingress UI, `addon/ui/*`); no engine, API, contract
+or schema change (contract stays 4.3.0, schema 35), and the live panel
+payload is unchanged from dev.31.
+
+- **H1 Navigation/Help/topbar.** Every route change resets the page scroll to
+  the top (previously a tab click kept the old scroll so a new page opened
+  mid-way); Quality's "Help: Excessive noise" link opens Help with the
+  Excessive noise entry in view (topical anchor/query) instead of landing at
+  the old scroll position; on a phone (≤480 px) the topbar nav wraps so every
+  tab (Overview … Help, Advanced) is visible without clipping or sideways
+  scrolling.
+- **H2 Overview.** With a published unknown-load estimate (e.g. 6.06 W) the
+  top tile is labelled "Unknown loads" and its hint names the measured
+  residual (14,516 W, 96.5% of mains) so the two numbers cannot be confused,
+  and the tile keeps two decimals across the live poll (it no longer drifts to
+  the whole-watt value); when Home Assistant is disconnected the Engine card's
+  Learning badge says Paused (matching Diagnostics) instead of Active; the
+  opened residual decomposition stacks readably on a phone (every cell
+  labelled, no clipped header / sideways scrolling, bounded vertical scroll).
+- **H3 raw ids/provenance.** Matrix header hover titles/aria no longer expose
+  raw plug ids with Raw IDs off; DOM `data-*` raw reader/row ids on
+  Matrix/Topology are omitted with Raw IDs off (non-raw keys drive handlers
+  and drill focus); cell drill and Debug group provenance show plain version
+  numbers (`v220`, `v30`, `v1446`, `v302`, `Group N`) instead of dashes, with
+  raw values kept in hidden raw spans; Topology VERSION tile shows a plain
+  "Active" hint instead of a lone dash.
+- **H4 Devices/Diagnostics.** The two "Soffit South" cards are distinguishable
+  in plain words (no cryptic hex suffixes) and open usable detail pages;
+  unknown device URLs produce zero 404 requests / console errors (detail
+  probes skipped); Cybertruck-style loads with only a reader-ceiling bound get
+  a plain bounds explanation and What-to-do parity; Diagnostics "Channel
+  health" uses plain wording (no "event-aligner/structural" jargon in visible
+  text).
+- **Tests** (`tests/unit/test_panel_dev32_fixes_h1.py`, `_h2.py`, `_h3.py`,
+  `_h4.py`, `tests/unit/test_panel_dev32_fixes_combined.py`, plus updated
+  panel expectations).
+
 ## Unreleased — dev.31: panel-only trust pass (Overview residual/nav, Devices detail, Matrix/Topology/Debug, plain copy/Help/Quality/Diagnostics)
 
 Panel-only release (addon ingress UI, `addon/ui/*`); no engine, API, contract
