@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit.panel_harness import EVENT_DOM_SHIM, DOM_SHIM, lit, node_path, run_esm
+from tests.unit.panel_harness import EVENT_DOM_SHIM, lit, node_path, run_esm
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURE_DIR = REPO_ROOT / "tests" / "fixtures" / "v3_live_dev30_2026-12-27"
@@ -375,7 +375,7 @@ def _render_view(dev30: dict, module: str, fn: str, extra: str = "", api_overrid
     program = (
         _WALK
         + _FETCH
-        + f"import {{ state }} from './core.js';\n"
+        + "import { state } from './core.js';\n"
         + f"import {{ {fn} }} from './{module}';\n"
         + f"globalThis.__api = {lit(api)};\n"
         + "const root = document.createElement('div'); document.body.append(root);\n"
@@ -461,7 +461,7 @@ def test_topology_titles_have_no_raw_ids_with_raw_off(dev30: dict) -> None:
     _require_node()
     out = _render_view(dev30, "view-topology.js", "renderTopology")
     hits = _raw_hits(out["offAttrs"], include_data=True)
-    data_hits = [h for h in hits if h[1].startswith("data-")]
+    [h for h in hits if h[1].startswith("data-")]
     # data-* used only by drag handlers may keep the id for the POST; titles must not.
     title_hits = [h for h in hits if not h[1].startswith("data-")]
     # Version-history rows are G1-owned (_versionValue): their raw-id span
@@ -564,7 +564,7 @@ def test_topology_edges_wording_and_meta_are_plain(dev30: dict) -> None:
         + "console.log(JSON.stringify({ text: card.textContent, visible: visibleText(card), html: walk(card).filter((n) => hasClass(n, 'topo-v3-edge')).map((n) => n.textContent).slice(0, 12) }));\n"
     )
     out = run_esm(program, shim=_SHIM)
-    visible = out["visible"]
+    out["visible"]
     assert "Topology edges" in out["text"], out["text"][:200]
     assert "Typed topology edges (v3)" not in out["text"], out["text"][:200]
     assert "Same wire" in out["text"], out["text"][:400]
