@@ -29,6 +29,36 @@ function _matrixIsUnavailable() {
   );
 }
 
+// dev.31: human version label for titles/tooltips ("Topology v1386",
+// "Mapping v292").  A raw id like topo-1386 / map-292 is reduced to its
+// numeric version; an opaque id is shown as-is only when Raw IDs is on.
+function _plainVersion(raw, kind) {
+  const text = raw === null || raw === undefined ? '' : String(raw).trim();
+  if (!text || text === '—') return `${kind} —`;
+  const m = /^(?:topo|map|mdl|mset)-v?(\d+)$/i.exec(text);
+  if (m) return `${kind} v${m[1]}`;
+  if (/^v?\d+$/.test(text)) return `${kind} v${text.replace(/^v/i, '')}`;
+  return `${kind} ${text}`;
+}
+const _plainVersionPair = (topo, map, topoKind = 'Topology', mapKind = 'Mapping') =>
+  `${_plainVersion(topo, topoKind)} / ${_plainVersion(map, mapKind)}`;
+// A comma-separated list of raw version ids, each reduced to "Topology vN".
+const _plainVersionList = (list, kind) => {
+  const items = (Array.isArray(list) ? list : [list]).filter((v) => v !== null && v !== undefined && String(v) !== '');
+  if (!items.length) return `${kind} —`;
+  const nums = items.map((raw) => {
+    const text = String(raw).trim();
+    const m = /^(?:topo|map|mdl|mset)-v?(\d+)$/i.exec(text);
+    if (m) return m[1];
+    if (/^v?\d+$/.test(text)) return text.replace(/^v/i, '');
+    return null;
+  });
+  if (nums.every((n) => n !== null)) {
+    return `${kind} ${nums.map((n) => `v${n}`).join(', ')}`;
+  }
+  return `${kind} ${items.join(', ')}`;
+};
+
 // Fetch the v3 matrix payload.  A 404 (or any error) returns null so the caller
 // renders the explicit unavailable state — never the legacy /mapping shape.
 async function fetchMatrix(signal) {
@@ -45,8 +75,11 @@ async function fetchMatrix(signal) {
 function _v3Cell(cell, onDrill, payload, rowLabel, readerLabel) {
   const view = cellView(cell);
   const skew = cellProvenanceSkew(cell, payload);
+  const showRawIds = Boolean(state.matrix.showRawIds);
   const skewText = skew.skewed
-    ? `Computed on topology ${skew.cellTopo || '—'} / mapping ${skew.cellMap || '—'}, older than the matrix header (${skew.topo || '—'} / ${skew.map || '—'})`
+    ? (showRawIds
+      ? `Computed on topology ${skew.cellTopo || '—'} / mapping ${skew.cellMap || '—'}, older than the matrix header (${skew.topo || '—'} / ${skew.map || '—'})`
+      : `Computed on ${_plainVersionPair(skew.cellTopo, skew.cellMap)}, older than the matrix header (${_plainVersionPair(skew.topo, skew.map)})`)
     : null;
   const btn = el('button', {
     class: `matrix-cell-btn matrix-cat-${view.category}`,
@@ -385,12 +418,22 @@ function matrixGridCard(payload, onDrill, context, onRow) {
   // Say so once, with both sides and the counts, instead of silently showing
   // old provenance beside new headers.
   const skew = provenanceSkewSummary(data);
+  // Titles/tooltips use plain version labels ("Topology v1386 / Mapping v292")
+  // while Raw IDs is off; the raw ids live in hidden spans and reveal with the
+  // Raw IDs switch.
+  const rawTitles = Boolean(state.matrix.showRawIds);
   const skewTitle = skew
-    ? [
-        `Matrix header: topology ${skew.topo || '—'}, mapping ${skew.map || '—'}.`,
-        `Cells used topology ${skew.cellTopos.join(', ') || '—'} and mapping ${skew.cellMaps.join(', ') || '—'}.`,
-        'The engine serves cells computed under older versions; select a cell for its exact provenance.',
-      ].join(' ')
+    ? (rawTitles
+      ? [
+          `Matrix header: topology ${skew.topo || '—'}, mapping ${skew.map || '—'}.`,
+          `Cells used topology ${skew.cellTopos.join(', ') || '—'} and mapping ${skew.cellMaps.join(', ') || '—'}.`,
+          'The engine serves cells computed under older versions; select a cell for its exact provenance.',
+        ].join(' ')
+      : [
+          `Matrix header: ${_plainVersion(skew.topo, 'Topology')}, ${_plainVersion(skew.map, 'Mapping')}.`,
+          `Cells used ${_plainVersionList(skew.cellTopos, 'Topology')} and ${_plainVersionList(skew.cellMaps, 'Mapping')}.`,
+          'The engine serves cells computed under older versions; select a cell for its exact provenance.',
+        ].join(' '))
     : '';
   const skewBadge = skew
     ? el('span', { class: 'badge', dataset: { tone: 'warn' }, title: skewTitle }, [
