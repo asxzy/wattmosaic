@@ -409,9 +409,11 @@ function matrixGridCard(payload, onDrill, context, onRow) {
     ? el('details', { class: 'matrix-skew-details', title: skewTitle }, [
         el('summary', {}, 'Which versions?'),
         // Raw version ids stay in the DOM/title and show when Raw IDs is on.
-        el('p', {},
+        el('p', {}, [
           el('span', { class: 'matrix-drill-raw', hidden: !showRawIds }, `${cellVersions} ${headerVersions}`),
-          showRawIds ? null : 'Version ids are hidden while Raw IDs is off; turn Raw IDs on to audit them.'),
+          showRawIds ? null : el('span', { class: 'matrix-skew-fallback' },
+            'Version ids are hidden while Raw IDs is off; turn Raw IDs on to audit them.'),
+        ]),
       ])
     : null;
   return card('Mapping matrix', [
