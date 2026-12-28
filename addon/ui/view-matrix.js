@@ -34,6 +34,10 @@ let _drillReturnSelector = null;
 // return focus to the matching header on Close/Escape without relying on raw
 // ids being visible (they are absent from the DOM while Raw IDs is off).
 let _drillSubjectSelectors = new Map();
+// Monotonic token for the asynchronous per-cell detail fetch (dev.37 item 187).
+// A fetch that resolves after another drill was mounted, the drawer was closed
+// or the view re-rendered is ignored instead of overwriting the current card.
+let _cellDetailToken = 0;
 
 function _matrixIsUnavailable() {
   return emptyState(
@@ -77,6 +81,22 @@ const _plainVersionList = (list, kind) => {
 async function fetchMatrix(signal) {
   try {
     return await get('/matrix', signal);
+  } catch {
+    return null;
+  }
+}
+
+// The published per-cell detail (GET /matrix/cells/{row}/{reader}) carries the
+// uncertainty_reasons and contradictions the /matrix list omits (dev.37 item
+// 187).  A missing route or failed call returns null so the drill keeps its
+// honest local fallback instead of breaking.
+async function fetchCellDetail(rowId, readerId, signal) {
+  const row = rowId === null || rowId === undefined ? '' : String(rowId);
+  const reader = readerId === null || readerId === undefined ? '' : String(readerId);
+  if (!row || !reader) return null;
+  try {
+    const detail = await get(`/matrix/cells/${encodeURIComponent(row)}/${encodeURIComponent(reader)}`, signal);
+    return detail && typeof detail === 'object' ? detail : null;
   } catch {
     return null;
   }
@@ -556,6 +576,8 @@ function matrixGridCard(payload, onDrill, context, onRow) {
 // renders the explicit unavailable state.  Polling /status is cheap and only
 // refetches the matrix when mapping_version_id changes.
 async function renderMatrix(root, signal) {
+  // A re-render invalidates any per-cell detail fetch from the previous view.
+  _cellDetailToken += 1;
   const [payload, devices, snapshot, status, health] = await Promise.all([
     fetchMatrix(signal),
     get('/devices', signal).catch(() => []),
@@ -649,6 +671,25 @@ async function renderMatrix(root, signal) {
     });
     v3 = _filterV3RowsByText(v3, words, readerName);
   }
+  // The published cell detail (uncertainty_reasons/contradictions) lives on
+  // GET /matrix/cells/{row}/{reader}, not the /matrix list payload.  The drill
+  // still mounts synchronously with the local data; when the detail arrives it
+  // re-renders the card in place with the published lists (dev.37 item 187).
+  const requestCellDetail = (host, cell) => {
+    const token = ++_cellDetailToken;
+    fetchCellDetail(cell && cell.row_id, cell && cell.reader_id, signal)
+      .then((detail) => {
+        if (!detail || token !== _cellDetailToken || !host || host.hidden) return;
+        _replaceDrillCard(host, matrixDrillDrawer('cell', {
+          cell,
+          payload,
+          devices,
+          snapshot,
+          detail,
+        }));
+      })
+      .catch(() => {});
+  };
   // Clicking a cell, reader header or row opens the drill and pushes a hash
   // the router already understands, so Back closes it, refresh reopens it,
   // and Escape returns to #/matrix.  The drawer is mounted immediately; the
@@ -661,6 +702,7 @@ async function renderMatrix(root, signal) {
       devices,
       snapshot,
     }), event);
+    requestCellDetail(drillHost, cell);
   };
   const onReader = (readerId, event) => {
     _pushDrillHash('readers', [readerId]);
@@ -716,6 +758,7 @@ async function renderMatrix(root, signal) {
         : null;
       _mountDrill(drillHost, matrixDrillDrawer('cell', { cell: hit, payload, devices, snapshot }),
         null, cellSel || rowSel || null);
+      requestCellDetail(drillHost, hit);
     }
   }
 
@@ -899,6 +942,7 @@ function _wireEscape(host) {
 // append the new card, reveal the host and focus its Close button.
 function _mountDrill(host, node, event = null, deepLinkSelector = null) {
   if (!host) return;
+  _cellDetailToken += 1;
   _pendingDrillReturnSelector = null;
   if (event) {
     _drillReturnSelector = null;
@@ -1003,6 +1047,39 @@ function _mountDrill(host, node, event = null, deepLinkSelector = null) {
     }
   } catch {
     // Focusing is best-effort: a host without focus support still shows the drill.
+  }
+}
+
+// Swap the mounted drill card in place without re-running the open side
+// effects (focus, scroll, return-selector): used when the published cell
+// detail arrives after the synchronous first paint.
+function _replaceDrillCard(host, node) {
+  if (!host || host.hidden || !node) return;
+  let hadFocus = false;
+  try {
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    hadFocus = Boolean(active && typeof host.contains === 'function' && host.contains(active));
+  } catch {
+    hadFocus = false;
+  }
+  clear(host);
+  host.append(node);
+  if (hadFocus) {
+    try {
+      const heading = _findHeading(node);
+      const close = _findButton(node, 'Close');
+      const target = (heading && typeof heading.focus === 'function') ? heading
+        : (close && typeof close.focus === 'function') ? close : null;
+      if (target) {
+        if (target === heading && typeof heading.setAttribute === 'function'
+            && !heading.getAttribute('tabindex')) {
+          heading.setAttribute('tabindex', '-1');
+        }
+        target.focus();
+      }
+    } catch {
+      // Focus restoration is best-effort.
+    }
   }
 }
 
