@@ -1428,3 +1428,34 @@ pre.code {
   .topo-stats .stat-hint { font-size: 11px; }
   #topology-edges .card-foot, #topology-hierarchy .card-foot { padding: 7px 14px; font-size: 11.5px; line-height: 1.35; }
 }
+
+/* dev31-g4: Diagnostics Learned models on a phone.  The 560 px table keeps
+   hiding Samples and Confidence off-screen inside a 356 px wrapper at 390 px;
+   at <=480 px each row becomes one labelled block (td::before carries the
+   header text via data-label), so "5 samples", status and confidence are
+   visible without sideways scrolling.  Desktop is untouched. */
+@media (max-width: 480px) {
+  table.data.models-table { min-width: 0; width: 100%; }
+  .models-table thead { display: none; }
+  .models-table, .models-table tbody, .models-table tr, .models-table td { display: block; width: 100%; }
+  .models-table tr {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .models-table tbody tr:last-child { border-bottom: none; }
+  .models-table td {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 3px 0; border-bottom: none; text-align: left;
+  }
+  .models-table td.num { text-align: left; }
+  .models-table td::before {
+    content: attr(data-label);
+    flex: 0 0 auto;
+    font-size: 11px; letter-spacing: .05em; text-transform: uppercase;
+    color: var(--text-mute);
+  }
+  .models-table td.model-device { display: block; }
+  .models-table td.model-device::before { content: none; }
+  .models-table .model-device-link { min-height: 44px; padding: 6px 0; }
+  .models-table .raw-id { margin-top: 0; }
+}

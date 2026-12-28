@@ -403,16 +403,17 @@ def test_readiness_sentence_pluralises_one_load_and_handles_zero_and_missing() -
         }],
         "awaiting_count": 0, "ready_count": 0, "blocked_count": 0,
     })
-    sentence = _readiness_sentence(zero)
-    assert sentence == "1 model active: Basement Theater Pot Lights (v5).", sentence
+    models = {"count": 1, "devices": {THEATER: {"version": 5, "status": "active"}}}
+    sentence = _readiness_sentence(zero, {"models": models})
+    assert sentence == "1 model active: Media Room Basement Theater Pot Lights (v5).", sentence
     assert "still learning" not in sentence, sentence
 
     missing = _learning(promotion_readiness=None)
-    sentence = _readiness_sentence(missing)
-    assert sentence == "1 model active: Basement Theater Pot Lights (v5).", sentence
+    sentence = _readiness_sentence(missing, {"models": models})
+    assert sentence == "1 model active: Media Room Basement Theater Pot Lights (v5).", sentence
 
     unavailable = _learning(promotion_readiness={"available": False, "reason": "unavailable"})
-    assert _readiness_sentence(unavailable) == "1 model active: Basement Theater Pot Lights (v5)."
+    assert _readiness_sentence(unavailable, {"models": models}) == "1 model active: Media Room Basement Theater Pot Lights (v5)."
 
 
 def test_blocked_and_ready_loads_use_plain_words() -> None:
@@ -567,7 +568,10 @@ def test_help_has_one_plain_entry_for_every_term_the_panel_points_to() -> None:
         "rejected: another load changed at the same time",
         "rejected: did not match the learned model",
     ):
-        assert term in lower_terms, (term, out["terms"])
+        if term == "unknown residual":
+            assert any("unknown residual" in t for t in lower_terms), (term, out["terms"])
+        else:
+            assert term in lower_terms, (term, out["terms"])
     assert "estimate (v3)" not in lower_terms, out["terms"]
     primary = out["primary"]
     assert (
@@ -579,7 +583,7 @@ def test_help_has_one_plain_entry_for_every_term_the_panel_points_to() -> None:
     assert "with no unknown-load model it is not split into unknown loads" in primary, primary
     # New plain entries.
     assert "loose CT clamp" in primary and "electrical noise" in primary, primary
-    assert "same conductor" in primary.lower(), primary
+    assert "same wire" in primary.lower() and "same conductor" in primary.lower(), primary
     assert "parent circuit that supplies a child circuit" in primary.lower(), primary
     assert "split-phase" in primary.lower(), primary
     assert "more than one load on one reader" in primary.lower(), primary

@@ -107,7 +107,7 @@ def test_banner_rejected_only_persisted_never_claims_no_sample_offered() -> None
     model = _banner(health, None, _snapshot_with_one_estimate(), None, None)
     assert model["headline"] == "Still learning."
     assert model["detail"] == (
-        "1 of 38 devices estimated so far. Learning has 483 persisted observations: "
+        "1 of 38 devices estimated so far. Learning has 483 readings stored: "
         "483 rejected, mostly because another load changed at the same time."
     ), model
     assert "has not accepted a sample yet" not in model["detail"]
@@ -119,7 +119,7 @@ def test_banner_mixed_persisted_reports_accepted_and_rejected() -> None:
     model = _banner(health, None, _snapshot_with_one_estimate(), None, None)
     assert model["headline"] == "Still learning."
     assert model["detail"] == (
-        "1 of 38 devices estimated so far. Learning has 488 persisted observations: "
+        "1 of 38 devices estimated so far. Learning has 488 readings stored: "
         "5 confirmed, 483 rejected, mostly because another load changed at the same time."
     ), model
     assert "has not accepted a sample yet" not in model["detail"]
@@ -130,7 +130,7 @@ def test_banner_samples_seen_absent_but_persisted_present_uses_persisted_truth()
     health["details"]["samples_ingested"] = 0
     model = _banner(health, None, _snapshot_with_one_estimate(), None, None)
     assert model["headline"] == "Still learning."
-    assert "483 persisted observations" in model["detail"], model
+    assert "483 readings stored" in model["detail"], model
     assert "has not accepted a sample yet" not in model["detail"]
 
 
@@ -214,7 +214,7 @@ def test_banner_ha_disconnected_wins_over_persisted() -> None:
     model = _banner(health, None, _snapshot_with_one_estimate(), None, None)
     assert model["tone"] == "warn"
     assert model["headline"] == "Home Assistant is not connected."
-    assert "persisted observations" not in model["detail"]
+    assert "readings stored" not in model["detail"]
 
 
 def test_models_available_true_empty_registry_does_not_warn() -> None:

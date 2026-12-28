@@ -35,7 +35,9 @@ function _subjectName(subjectId, maps = null) {
 function _rawIdSpan(raw) {
   const value = String(raw || '');
   const shown = Boolean(state && state.matrix && state.matrix.showRawIds);
-  return el('span', { class: 'raw-id', title: value, hidden: !shown }, value);
+  // Raw engine ids never sit in a title while Raw IDs is off; with Raw IDs on
+  // the title keeps the id auditable even where the text is styled compactly.
+  return el('span', { class: 'raw-id', title: shown ? value : null, hidden: !shown }, value);
 }
 
 function _readinessEntry(subject, required, maps = null) {
@@ -126,18 +128,19 @@ function promotionReadinessSentence(learning, options = null) {
   if (awaiting > 0) {
     const listed = awaitingSubjects.length ? awaitingSubjects : subjects;
     const top = listed.map((s) => _readinessEntry(s, required, maps)).join(', ');
-    parts.push(`${awaiting} subject${awaiting === 1 ? ' is' : 's are'} awaiting the promotion gate `
-      + `(${required} independent confirmed events per subject): ${top}`);
+    parts.push(`${awaiting} load${awaiting === 1 ? ' is' : 's are'} still learning — each needs `
+      + `${required} confirmed on/off changes (separate from other loads changing at the same time) `
+      + `before it gets a model: ${top}`);
   }
   if (blocked > 0) {
     const listed = blockedSubjects
       .map((s) => _readinessEntry(s, required, maps)).join(', ');
-    parts.push(`${blocked} subject${blocked === 1 ? '' : 's'} reached ${required} independent `
-      + `confirmed events but failed validation${listed ? ` (${listed})` : ''}`);
+    parts.push(`${blocked} load${blocked === 1 ? '' : 's'} reached ${required} confirmed `
+      + `on/off changes but failed validation${listed ? ` (${listed})` : ''}`);
   }
   if (ready > 0) {
-    parts.push(`${ready} subject${ready === 1 ? '' : 's'} reached ${required} independent `
-      + 'confirmed events and pending promotion');
+    parts.push(`${ready} load${ready === 1 ? '' : 's'} reached ${required} confirmed `
+      + `on/off changes and ${ready === 1 ? 'is' : 'are'} waiting to be promoted`);
   }
   if (!parts.length) return activeLead;
   const body = parts.join('; ');
@@ -212,9 +215,11 @@ async function renderDiagnostics(root, signal) {
     ? Number(liveLearning.samples_seen)
     : null;
   const learningSummary = liveLearning && liveLearning.summary ? String(liveLearning.summary) : null;
-  const learningActiveNow = liveLearning && typeof liveLearning.active === 'boolean'
+  const liveConnected = haConnected(health, status, report);
+  const haDownNow = liveConnected === false;
+  const learningActiveNow = !haDownNow && (liveLearning && typeof liveLearning.active === 'boolean'
     ? liveLearning.active
-    : Boolean(engineHealth.learning_active);
+    : Boolean(engineHealth.learning_active));
   const learningPersisted = liveLearning && typeof liveLearning.persisted === 'object'
     ? liveLearning.persisted : null;
   const persistedSummary = persistedObservationSummary(learningPersisted);
@@ -258,7 +263,6 @@ async function renderDiagnostics(root, signal) {
   // cached ``home_assistant.connected:true`` while /health already reports the
   // live disconnection (dev.13 App).  ``haConnected`` gives live health/status
   // precedence over the cached bundle so the badge never contradicts the banner.
-  const liveConnected = haConnected(health, status, report);
   const haConnectedNow = liveConnected === null ? Boolean(cachedHa.connected) : liveConnected;
   const haStateNow = liveConnected === false
     ? (String((status && status.ha_connected === false ? cachedHa.state : null) || 'disconnected'))
@@ -480,22 +484,27 @@ function modelsTable(models, options = null) {
   const readiness = (models.promotion_readiness && typeof models.promotion_readiness === 'object')
     ? models.promotion_readiness : null;
   const noModelsReason = models.no_models_reason ? String(models.no_models_reason) : null;
+  const showRawIds = Boolean(state && state.matrix && state.matrix.showRawIds);
   const rows = Object.entries(devices).map(([id, model]) => {
     const name = _subjectName(id, maps);
+    const samples = model.sample_count === null || model.sample_count === undefined
+      ? '—'
+      : `${model.sample_count} sample${Number(model.sample_count) === 1 ? '' : 's'}`;
     return el('tr', {}, [
-      el('td', { class: 'model-device' }, [
+      el('td', { class: 'model-device', 'data-label': 'Device' }, [
         el('a', {
           class: 'model-device-link',
           href: `#/device/${encodeURIComponent(id)}`,
-          title: id,
+          // Plain name by default; the raw engine id only while Raw IDs is on.
+          title: showRawIds ? id : name,
         }, name),
         _rawIdSpan(id),
       ]),
-      el('td', {}, titleCase(model.model_type || '—')),
-      el('td', { class: 'num' }, String(model.version ?? '—')),
-      el('td', {}, statusBadge(model.status)),
-      el('td', { class: 'num' }, String(model.sample_count ?? '—')),
-      el('td', { class: 'num' }, model.confidence === null || model.confidence === undefined ? '—' : percent(model.confidence, 0)),
+      el('td', { 'data-label': 'Type' }, titleCase(model.model_type || '—')),
+      el('td', { class: 'num', 'data-label': 'Version' }, String(model.version ?? '—')),
+      el('td', { 'data-label': 'Status' }, statusBadge(model.status)),
+      el('td', { class: 'num', 'data-label': 'Samples' }, samples),
+      el('td', { class: 'num', 'data-label': 'Confidence' }, model.confidence === null || model.confidence === undefined ? '—' : percent(model.confidence, 0)),
     ]);
   });
   return card(
@@ -519,7 +528,7 @@ function modelsTable(models, options = null) {
             el('p', { class: 'stat-hint' }, noModelsReason
               || 'No model has been learned yet. Learning needs repeated, validated cycles.'),
             ...(readiness && readiness.available === true && Array.isArray(readiness.subjects) && readiness.subjects.length
-              ? [el('p', { class: 'stat-hint' }, `Promotion readiness (${readiness.required_events ?? 5} independent confirmed events required per subject): `
+              ? [el('p', { class: 'stat-hint' }, `Still learning (${readiness.required_events ?? 5} confirmed on/off changes each): `
                   + readiness.subjects.map((s) => _readinessEntry(s, Number(readiness.required_events || 5), maps)).join(', ') + '.')]
               : []),
           ]),

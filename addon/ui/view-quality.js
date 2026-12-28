@@ -50,6 +50,9 @@ function _issueLabel(parts) {
   // P1-13: plain words instead of the terse jargon code label.
   if (code === 'phase_unknown') return 'Phase could not be determined';
   if (code === 'sensor_unavailable') return 'Sensor unavailable';
+  // Live engine code for a channel whose readings jump around (quality/engine.py
+  // penalises health.noise_mad_w above the threshold as excessive_noise).
+  if (code === 'excessive_noise') return 'Excessive noise';
   if (code === 'no_channels_available') return 'No channels available';
   return titleCase(code.replace(/_/g, ' '));
 }
@@ -234,7 +237,20 @@ function _issueNextStep(code) {
       linkText: 'Open Topology',
     };
   }
-  return { text: 'What to do: open Help for the plain-language guide to this value.' };
+  if (c === 'excessive_noise') {
+    return {
+      text: 'What to do: the reader’s readings jump around more than expected, often a loose CT clamp or electrical noise. The engine still reads its power but confidence is lower — open Topology to check the reader’s clamp and connection.',
+      href: '#/topology',
+      linkText: 'Open Topology',
+      helpHref: '#/help',
+      helpText: 'Help: Excessive noise',
+    };
+  }
+  // Unknown code: never point at a Help entry that does not exist.  Say there
+  // is no automatic fix and keep the channel in mind when reading confidence.
+  return {
+    text: 'What to do: no automatic fix — note this channel when reading confidence.',
+  };
 }
 
 // Render a next step: a plain sentence plus, when the remedy points at a page
@@ -243,11 +259,11 @@ function _issueNextStep(code) {
 function _nextStepNode(code) {
   const step = _issueNextStep(code);
   if (!step.href) return el('span', { class: 'next-step issue-next' }, step.text);
-  return el('span', { class: 'next-step issue-next' }, [
-    step.text,
-    ' ',
-    el('a', { class: 'help-link', href: step.href }, step.linkText || 'Open'),
-  ]);
+  const links = [el('a', { class: 'help-link', href: step.href }, step.linkText || 'Open')];
+  if (step.helpHref) {
+    links.push(' ', el('a', { class: 'help-link', href: step.helpHref }, step.helpText || 'Help'));
+  }
+  return el('span', { class: 'next-step issue-next' }, [step.text, ' ', ...links]);
 }
 
 // One grouped issue row: humanised label, the affected channels (humanised,
