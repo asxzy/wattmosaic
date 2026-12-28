@@ -177,15 +177,14 @@ def test_unknown_residual_stat_leads_with_measured_residual_and_stays_absent(dev
     _require_node()
     out = _render_overview(_api(dev29))
     stats = {s["label"]: s for s in out["stats"]}
-    assert list(stats) == ["Main power", "Accounted for", "Unknown residual", "Engine", "Snapshot quality"]
-    unknown = stats["Unknown residual"]
-    assert unknown["value"] == "—", unknown
-    assert unknown["units"] == [], unknown
+    # dev.31 G1: no published unknown model -> the tile is the Measured
+    # residual (its real value, W unit, one plain sentence), not Unknown.
+    assert list(stats) == ["Main power", "Accounted for", "Measured residual", "Engine", "Snapshot quality"]
+    unknown = stats["Measured residual"]
+    assert unknown["value"] == "2,329", unknown
+    assert unknown["units"] == ["W"], unknown
     hint = unknown["hint"]
-    assert "Measured residual 2,329 W" in hint, hint
-    assert "99.6%" in hint, hint
-    assert "not yet attributed to any device" in hint, hint
-    assert "not yet known — no unknown-load model" in hint, hint
+    assert hint == "Not yet attributed to any device; no unknown-load model is configured, so it is not split into unknown loads (99.6% of mains).", hint
     # Reconciliation keeps both fields honest in one place, no invented unknown_w.
     recon = out["Reconciliation"]["visible"]
     assert "Measured residual 2,329 W" in recon
@@ -301,20 +300,20 @@ def test_top_consumers_keep_measured_devices_with_a_real_value(dev29: dict) -> N
 # --------------------------------------------------------------------------- #
 
 
-def test_overview_residual_decomposition_shows_rows_without_a_closed_disclosure(dev29: dict) -> None:
+def test_overview_residual_decomposition_shows_largest_rows_with_closed_full_table(dev29: dict) -> None:
     _require_node()
     out = _render_overview(_api(dev29))
     decomp = out["Residual decomposition"]
     assert decomp is not None
-    # Header row + the 25 latest components.
-    assert decomp["rows"] == 26, decomp["rows"]
-    # No closed disclosure hides the rows from the page.
-    assert all(d["open"] for d in decomp["details"]), decomp["details"]
+    # dev.31 G1: the largest rows paint in the card body (8 at wide widths)
+    # and the full latest 25 sit in one CLOSED disclosure: 9 + 26 = 35 rows.
+    assert decomp["rows"] == 35, decomp["rows"]
+    assert decomp["details"] and all(not d["open"] for d in decomp["details"]), decomp["details"]
     visible = decomp["visible"]
     assert "Refoss main panel L1" in visible
     assert "946 W" in visible
     assert "Basis: unknown — no residual model yet" in visible
-    assert "Showing latest 25 of 500" in visible
+    assert "Show latest 25 of 500 rows" in visible
     assert len(decomp["raw"]) >= 25
     assert all(r["hidden"] for r in decomp["raw"])
     assert "refoss_main_panel_l1" not in visible

@@ -483,13 +483,15 @@ def test_overview_e_unknown_residual_has_no_unit_and_quality_is_snapshot_labelle
     )
     out = run_esm(program, shim=EVENT_DOM_SHIM)
     cards = out["cards"]
+    # dev.31 G1: no published unknown model -> the tile leads with the
+    # measured residual number and its W unit, with one plain sentence.
     assert [c["label"] for c in cards] == [
-        "Main power", "Accounted for", "Unknown residual", "Engine", "Snapshot quality",
+        "Main power", "Accounted for", "Measured residual", "Engine", "Snapshot quality",
     ], cards
     unknown = cards[2]
-    assert unknown["value"] == "—", unknown
-    assert unknown["units"] == [], unknown
-    assert "not yet known — no unknown-load model" in unknown["hint"], unknown
+    assert unknown["value"] == "1,724W", unknown
+    assert unknown["units"] == ["W"], unknown
+    assert "Not yet attributed to any device; no unknown-load model is configured" in unknown["hint"], unknown
     quality = cards[4]
     assert "98%" in quality["value"], quality
     assert "snapshot" in quality["hint"].lower(), quality
@@ -497,7 +499,7 @@ def test_overview_e_unknown_residual_has_no_unit_and_quality_is_snapshot_labelle
     hero = out["hero"]
     assert "Measured residual" in hero
     assert "Unknown residual" not in hero
-    assert "not yet known — no unknown-load model" in hero
+    assert "not attributed to any device — no unknown-load model" in hero
     assert "Snapshot quality 98%" in hero
 
 
@@ -669,9 +671,11 @@ def test_overview_bounds_reader_residuals_behind_disclosure_and_humanises_ids(li
     assert out["decompRaw"], "raw reader ids stay secondary in the decomposition"
     assert "Refoss main panel kitchen plug CT1" in decomp, decomp[:800]
     assert "0.10 W" in decomp or "0.00 W" in decomp or "W" in decomp
-    # The Unknown residual stat card is an em dash with no W unit.
-    unknown = next(s for s in out["stats"] if s["label"] == "Unknown residual")
-    assert unknown["value"] == "—" and unknown["units"] == [], unknown
+    # dev.31 G1: with no published unknown model the stat card is the
+    # Measured residual number with its single W unit.
+    unknown = next(s for s in out["stats"] if s["label"] == "Measured residual")
+    assert unknown["units"] == ["W"], unknown
+    assert "Unknown residual" not in [s["label"] for s in out["stats"]]
     assert "dev_auto_" not in decomp
 
 
