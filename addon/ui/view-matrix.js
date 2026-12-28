@@ -685,7 +685,10 @@ function _findHeading(node) {
   if (!node || typeof node !== 'object') return null;
   const tag = String(node.tagName || '').toLowerCase();
   if (tag === 'h2' || tag === 'h3') return node;
-  for (const child of Array.isArray(node.children) ? node.children : []) {
+  // Real DOM children are an HTMLCollection, not an Array, so iterate the
+  // live collection instead of an Array.isArray guard.
+  const children = node.children ? Array.from(node.children) : [];
+  for (const child of children) {
     const hit = _findHeading(child);
     if (hit) return hit;
   }
@@ -697,7 +700,7 @@ function _findButton(node, text) {
   if (!node || typeof node !== 'object') return null;
   const tag = String(node.tagName || '').toLowerCase();
   if (tag === 'button' && String(node.textContent || '').trim() === text) return node;
-  const children = Array.isArray(node.children) ? node.children : [];
+  const children = node.children ? Array.from(node.children) : [];
   for (const child of children) {
     const hit = _findButton(child, text);
     if (hit) return hit;

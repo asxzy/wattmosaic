@@ -17,7 +17,8 @@ const _showRawIds = () => Boolean(state && state.matrix && state.matrix.showRawI
 
 function _rawIdSpan(raw) {
   const value = String(raw);
-  return el('span', { class: 'raw-id', title: value, hidden: !_showRawIds() }, value);
+  const rawOn = _showRawIds();
+  return el('span', { class: 'raw-id', title: rawOn ? value : undefined, hidden: !rawOn }, value);
 }
 
 
@@ -1486,7 +1487,7 @@ function versionHistoryCard(topology, modelPayload, versionPayload) {
       ? `v${number}`
       : (isRawVersionId ? '—' : versionId);
     const versionCell = isRawVersionId
-      ? el('span', { title: versionId }, [number !== null ? `${versionLabel} ` : '— ', _rawIdSpan(versionId)])
+      ? el('span', { title: _showRawIds() ? versionId : undefined }, [number !== null ? `${versionLabel} ` : '— ', _rawIdSpan(versionId)])
       : (versionLabel || '—');
     return [
       versionCell,

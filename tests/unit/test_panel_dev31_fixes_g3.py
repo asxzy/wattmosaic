@@ -461,12 +461,8 @@ def test_topology_titles_have_no_raw_ids_with_raw_off(dev30: dict) -> None:
     _require_node()
     out = _render_view(dev30, "view-topology.js", "renderTopology")
     hits = _raw_hits(out["offAttrs"], include_data=True)
-    [h for h in hits if h[1].startswith("data-")]
     # data-* used only by drag handlers may keep the id for the POST; titles must not.
     title_hits = [h for h in hits if not h[1].startswith("data-")]
-    # Version-history rows are G1-owned (_versionValue): their raw-id span
-    # keeps the id in title per the shared Raw IDs contract (hidden until on).
-    title_hits = [h for h in title_hits if not (h[0] == "span" and h[2] == "topo-1386")]
     assert title_hits == [], title_hits[:10]
     import re
     assert not re.search(RAW_ID_RE, out["offVisible"]), out["offVisible"][:600]
