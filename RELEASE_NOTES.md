@@ -1398,6 +1398,32 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.35 — 2026-12-28 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- fix(matrix): keep active service versions authoritative over a lagging snapshot triple (hb17 step10)
+- docs(release): dev.36 notes (single-device clean path, no-load churn, unknown split, stale cells, per-cell event association, panel minors)
+- Merge branch 'asxzy/dev36-learn': item 163 learning observation churn backstop + clean candidate tests
+- Merge branch 'asxzy/dev36-panel': items 164/165/166 panel copy, Debug ids, reader drill totals
+- Merge branch 'asxzy/dev36-assoc': item 169 per-cell matrix event_association
+- Merge branch 'asxzy/dev36-confirm': item 167 no-load churn must not confirm groups
+- Merge branch 'asxzy/dev36-clean': items 170/171 clean candidate non-light + rebind CONFIRMED
+- Merge branch 'asxzy/stale': item 161 stale matrix cell neutralisation + header model_set_id
+- Merge branch 'asxzy/dev36-unknown': item 162 unknown_estimates own-step scope gating
+- Merge branch 'asxzy/dev35': item 155 clean single-light candidate disaggregation (dev.35 base)
+- fix(panel): honest diagnostics, history, Debug ids and reader totals (items 164-166)
+- fix(matrix): neutralise stale cells in current view
+- fix(learning): admit clean single-device candidates and stop churn rejecting samples (dev.36, item 163)
+- fix(matrix): per-cell event association on shared readers (item 169)
+- fix(grouping): confirm provisional reader groups on version rebind (dev.36 items 170, 171)
+- fix(grouping): reject HA churn as a load trigger (dev.36, items 167/163)
+- fix(inference): publish unknown deltas only for a scope's own stepped row (item 162; HB §18)
+- fix(inference): admit clean single-light candidate mapping on measured CT step (dev.35)
+- test(inference): failing-first clean single-light candidate dev.35 pins
+
 ## v0.3.0-dev.34 — 2026-12-28 (development channel)
 
 Automatic development build.
