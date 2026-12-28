@@ -304,7 +304,7 @@ _CLEAN_NEGATIVE_STATES = frozenset(
 
 @dataclass(frozen=True, slots=True)
 class _CleanCandidate:
-    """The strictly gated single-light candidate solved on a measured CT step."""
+    """The strictly gated single behavioural candidate solved on a measured CT step."""
 
     subject_kind: str
     subject_id: str
@@ -405,7 +405,7 @@ def _clean_restricted_operator(
     )
 
 
-def _clean_single_light_candidate(
+def _clean_single_behavioural_candidate(
     group: EventGroup,
     operator: ObservationOperator,
     scored: Sequence[Any],
@@ -414,15 +414,16 @@ def _clean_single_light_candidate(
     ha_events: Mapping[str, HAEvent] | None,
     ha_subjects: Mapping[str, Sequence[tuple[str, str]]] | None,
 ) -> _CleanCandidate | None:
-    """The dev.35 clean path, or ``None`` when the group is not strictly clean.
+    """The clean single-candidate path, or ``None`` when not strictly clean.
 
     Clean means exactly one genuine behavioural HA state change in the whole
-    group (linked, known transition sign, not an own entity), naming exactly
-    one device subject whose DIRECT mapping edge is unconfirmed and which has a
-    measured, sign-consistent, non-zero delta on that mapped reader.  Anything
-    ambiguous (multi-light scene, concurrent behavioural change, plug step,
-    unlinked event, sign clash, zero/zero-width/missing delta) keeps item 30's
-    honest UNKNOWN.
+    group (linked, known transition sign, not an own entity) of any behavioural
+    domain (light, humidifier, switch, ...), naming exactly one device subject
+    whose DIRECT mapping edge is unconfirmed and which has a measured,
+    sign-consistent, non-zero delta on that mapped reader.  Anything ambiguous
+    (multi-device scene, concurrent behavioural change, plug step, unlinked
+    event, sign clash, zero/zero-width/missing delta) keeps item 30's honest
+    UNKNOWN.
     """
     if ha_events is None or ha_subjects is None:
         return None
@@ -1087,12 +1088,12 @@ def infer_group(
     else:
         devices, group_estimates = [], []
 
-    # -- dev.35 clean single-light candidate path (HB §18, item 30) --------- #
+    # -- clean single-candidate path (HB §18, item 30; dev.36 item 170) ----- #
     # A single genuine behavioural HA change with a clean, sign-consistent
     # measured step on its own candidate-mapped reader is admitted exactly
-    # like a confirmed direct mapping.  Every ambiguous shape stays on the
-    # item-30 honest UNKNOWN path below.
-    clean = _clean_single_light_candidate(
+    # like a confirmed direct mapping, for every behavioural domain.  Every
+    # ambiguous shape stays on the item-30 honest UNKNOWN path below.
+    clean = _clean_single_behavioural_candidate(
         group,
         operator,
         scored,
@@ -1163,7 +1164,7 @@ def infer_group(
     # Every subject whose mapping is unconfirmed has a visible mapping but no
     # attributable watts: an honest UNKNOWN estimate with an explicit reason,
     # never a number, no matter what the group delta or solver says (item 30).
-    # The clean single-light subject already has its solved estimate.
+    # The clean single-candidate subject already has its solved estimate.
     clean_subject = clean.subject_id if clean is not None else None
     devices.extend(
         _unconfirmed_mapping_estimates(

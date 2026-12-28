@@ -2438,8 +2438,9 @@ class GroupingEngine:
         credited to the circuit it left.  So on a promotion every still-open
         group stamped with a different triple is finalized under its *own*
         triple -- with the status :meth:`tick` gives a quiet group: a
-        MATCHING/REVISED group with reader evidence becomes CONFIRMED, any other
-        becomes UNRESOLVED -- and becomes terminal; steps from now on
+        MATCHING/PROVISIONAL/REVISED group with reader evidence becomes
+        CONFIRMED, any other becomes UNRESOLVED -- and becomes terminal; steps
+        from now on
         form new groups under ``versions``.  Closing is a lifecycle transition
         of the same revision, so nothing immutable is rewritten.  Returns the
         groups closed.
@@ -2461,7 +2462,12 @@ class GroupingEngine:
             status = (
                 EventGroupStatus.CONFIRMED
                 if self._has_watts(entry.group)
-                and entry.group.status in (EventGroupStatus.MATCHING, EventGroupStatus.REVISED)
+                and entry.group.status
+                in (
+                    EventGroupStatus.MATCHING,
+                    EventGroupStatus.PROVISIONAL,
+                    EventGroupStatus.REVISED,
+                )
                 else EventGroupStatus.UNRESOLVED
             )
             entry.group = self._persist(
