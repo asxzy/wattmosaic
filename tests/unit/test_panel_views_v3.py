@@ -182,7 +182,9 @@ def test_device_detail_model_exposes_status_bounds_group_and_observers(payload: 
     assert model["identifiability"] == "non_identifiable"
     assert model["point_w"] is None
     assert model["group_id"] == "grp_living_lights"
-    assert set(model["bounds"]) == {"lower_w", "upper_w"}
+    # dev.32 H4: the basis travels with the bounds so the detail can explain a
+    # reader-ceiling pair in plain words instead of a bare em dash.
+    assert {"lower_w", "upper_w"}.issubset(set(model["bounds"]))
     assert len(model["observed_by"]) == 2
     assert all(r["drill"].startswith("/matrix/cells/") for r in model["observed_by"])
 

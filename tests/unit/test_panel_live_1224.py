@@ -693,7 +693,7 @@ def test_matrix_headers_humanised_and_provenance_skew_flagged(live: dict[str, di
         "const card = matrixGridCard(m, null, {}, null);\n"
         "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
         "const nodes = walk(card);\n"
-        "const leaf = (id) => nodes.find((n) => n.tagName === 'th' && n.dataset && n.dataset.kind === 'reader' && n.dataset.reader === id);\n"
+        "const leaf = (id) => nodes.find((n) => n.tagName === 'th' && n.dataset && n.dataset.kind === 'reader' && walk(n).some((c) => String(c.className || '').includes('matrix-hdr-raw') && c.textContent === id));\n"
         "const leaves = nodes.filter((n) => n.tagName === 'th' && n.dataset && n.dataset.kind === 'reader');\n"
         "const l1 = leaf('refoss_main_panel_l1');\n"
         "const raw = (th) => (th ? walk(th).filter((n) => String(n.className || '').includes('matrix-hdr-raw')).map((n) => n.textContent) : []);\n"

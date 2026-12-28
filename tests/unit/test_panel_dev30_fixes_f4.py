@@ -350,7 +350,7 @@ def test_matrix_click_pushes_drill_hash_back_closes_and_deep_link_reopens(dev15:
         + "location.hash = '#/matrix';\n"
         + "await renderMatrix(root, new AbortController().signal);\n"
         + "const host = () => walk(document.body).find((n) => n.id === 'matrix-drill-host');\n"
-        + "const cellBtn = walk(root).find((n) => hasClass(n, 'matrix-cell-btn') && n.dataset.rowId === cellRow && n.dataset.readerId === cellReader);\n"
+        + "const cellBtn = walk(root).find((n) => hasClass(n, 'matrix-cell-btn') && n.attrs['aria-label'] && n.attrs['aria-label'].includes('Soffit East') && n.attrs['aria-label'].includes('Refoss main panel L2'));\n"
         + "cellBtn._listeners.click[0]();\n"
         + "const afterCell = { hash: location.hash, drillOpen: !host().hidden, title: (host().textContent || '').slice(0, 120) };\n"
         + "// Back: browser pops the hash to #/matrix without a click; the router applies it.\n"

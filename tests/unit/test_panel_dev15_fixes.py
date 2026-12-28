@@ -85,12 +85,15 @@ def test_overview_unknown_residual_prints_the_watt_unit_once(dev15: dict) -> Non
         + "console.log(JSON.stringify({ cards, absent }));\n"
     )
     out = run_esm(program, shim=DOM_SHIM)
-    unknown = next(c for c in out["cards"] if c["label"] == "Unknown residual")
+    # dev.32 H2: a published unknown_w is the "Unknown loads" tile (same label
+    # as Reconciliation) and its hint names the measured residual plainly.
+    unknown = next(c for c in out["cards"] if c["label"] == "Unknown loads")
     assert unknown["units"] == ["W"], unknown
     assert unknown["value"] == "102", unknown
     assert "W" not in unknown["value"], unknown
     assert "102 W W" not in unknown["text"], unknown
     assert "102 W" not in unknown["hint"], unknown
+    assert "Measured residual 4,016 W (98.1% of mains)" in unknown["hint"], unknown
     # Absent unknown model (None, never 0): dev.31 G1 leads with the measured
     # residual (its published number with the W unit) and no unknown-load claim.
     absent = next(c for c in out["absent"] if c["label"] == "Measured residual")
@@ -442,7 +445,7 @@ def test_no_estimate_cards_do_not_grade_identifiable_or_show_zero_bounds(dev15: 
 
 
 def test_duplicate_names_carry_readable_distinct_suffixes(dev15: dict) -> None:
-    """dev.15: "Soffit South (sout…)" vs "Soffit South (40a6…)" did not distinguish."""
+    """dev.15/dev.32: Soffit South twins must be plain and distinct, never hex/tail fragments."""
     _require_node()
     program = (
         "import { deviceEntries } from './labels.js';\n"
@@ -456,10 +459,10 @@ def test_duplicate_names_carry_readable_distinct_suffixes(dev15: dict) -> None:
     out = run_esm(program, shim=DOM_SHIM)
     south = out["south"]
     assert len(south) == 2 and len(set(south)) == 2, south
-    assert all(n.startswith("Soffit South (") and n.endswith("…)") for n in south), south
-    assert any("south" in n.lower() for n in south), south
-    assert any("40a6a7" in n for n in south), south
-    assert not any("sout…" in n for n in south), south
+    assert all(n.startswith("Soffit South (") and n.endswith(")") for n in south), south
+    assert sorted(south) == ["Soffit South (auto-added load)", "Soffit South (named load)"], south
+    for n in south:
+        assert "…" not in n and "40a6a7" not in n and "south…" not in n, south
 
 
 def test_device_detail_no_estimate_frames_cell_evidence_not_device_identifiability(dev15: dict) -> None:
@@ -640,13 +643,13 @@ def test_matrix_raw_ids_toggle_is_enabled_without_diagnostic_and_hides_raw_spans
         f"const payload = {lit(dev15['matrix'])};\n"
         "const card = matrixGridCard(payload, null, {}, null);\n"
         "const walk = (n, out = []) => { out.push(n); for (const c of n.children || []) if (c instanceof Node) walk(c, out); return out; };\n"
-        "const leaf = walk(card).find((n) => n.tagName === 'th' && n.dataset && n.dataset.kind === 'reader' && n.dataset.reader === 'refoss_main_panel_l1');\n"
+        "const leaf = walk(card).find((n) => n.tagName === 'th' && n.dataset && n.dataset.kind === 'reader' && n.children.some((c) => String(c.className || '').split(/\\s+/).includes('matrix-hdr-raw') && c.textContent === 'refoss_main_panel_l1'));\n"
         "const rawSpan = leaf ? walk(leaf).find((n) => String(n.className || '').split(/\\s+/).includes('matrix-hdr-raw')) : null;\n"
         "const hiddenOf = (n) => Boolean(n && (n.hidden === true || n.attrs.hidden !== undefined));\n"
         "const off = { hasSpan: Boolean(rawSpan), hidden: hiddenOf(rawSpan), text: rawSpan ? rawSpan.textContent : null, debug: state.matrix.debug, show: state.matrix.showRawIds };\n"
         "state.matrix.showRawIds = true;\n"
         "const cardOn = matrixGridCard(payload, null, {}, null);\n"
-        "const leafOn = walk(cardOn).find((n) => n.tagName === 'th' && n.dataset && n.dataset.kind === 'reader' && n.dataset.reader === 'refoss_main_panel_l1');\n"
+        "const leafOn = walk(cardOn).find((n) => n.tagName === 'th' && n.dataset && n.dataset.kind === 'reader' && n.children.some((c) => String(c.className || '').split(/\\s+/).includes('matrix-hdr-raw') && c.textContent === 'refoss_main_panel_l1'));\n"
         "const rawOn = leafOn ? walk(leafOn).find((n) => String(n.className || '').split(/\\s+/).includes('matrix-hdr-raw')) : null;\n"
         "console.log(JSON.stringify({ off, on: { hidden: hiddenOf(rawOn), text: rawOn ? rawOn.textContent : null } }));\n"
     )

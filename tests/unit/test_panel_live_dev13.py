@@ -565,7 +565,7 @@ def test_matrix13_grid_and_headers_use_human_disambiguated_names_and_titles(live
         + "const leaves = nodes.filter((n) => n.tagName === 'th' && n.dataset && n.dataset.kind === 'reader');\n"
         + "const hdrLabel = (th) => (walk(th).filter((n) => hasClass(n, 'matrix-hdr-label'))[0] || {}).textContent;\n"
         + "const hdrRaw = (th) => (walk(th).filter((n) => hasClass(n, 'matrix-hdr-raw'))[0] || {}).textContent || null;\n"
-        + "const headers = leaves.map((th) => ({ id: th.dataset.reader, label: hdrLabel(th), raw: hdrRaw(th), title: th.attrs && th.attrs.title }));\n"
+        + "const headers = leaves.map((th) => ({ id: hdrRaw(th), label: hdrLabel(th), raw: hdrRaw(th), title: th.attrs && th.attrs.title }));\n"
         + "const cellTitles = nodes.filter((n) => n.tagName === 'td' && hasClass(n, 'matrix-grid-empty')).map((n) => n.attrs && n.attrs.title).filter(Boolean);\n"
         + "console.log(JSON.stringify({ rowLabels, rowTitles, headers, cellTitles }));\n"
     )
@@ -577,7 +577,8 @@ def test_matrix13_grid_and_headers_use_human_disambiguated_names_and_titles(live
     assert all("…" in x and "pd_from_ha_" not in x for x in plugs), plugs
     south = [x for x in out["rowLabels"] if x and x.startswith("Soffit South (")]
     assert len(south) == 2 and len(set(south)) == 2, south
-    assert all("…" in x and "dev_auto_" not in x for x in south), south
+    assert sorted(south) == ["Soffit South (auto-added load)", "Soffit South (named load)"], south
+    assert all("…" not in x and "40a6a7" not in x and "dev_auto_" not in x for x in south), south
     # Row titles never carry a raw row id.
     for title in out["rowTitles"]:
         assert "pd_from_ha_" not in title and "dev_auto_" not in title, title
@@ -621,7 +622,8 @@ def test_matrix_grid_card_humanises_without_endpoints(live13: dict) -> None:
         + "const label = (th) => (walk(th).filter((n) => hasClass(n, 'matrix-hdr-label'))[0] || {}).textContent;\n"
         + "const rows = walk(card).filter((n) => n.tagName === 'th' && n.dataset && n.dataset.rowKind === 'device');\n"
         + "const rowLabel = (th) => (walk(th).filter((n) => hasClass(n, 'matrix-row-label'))[0] || {}).textContent;\n"
-        + "console.log(JSON.stringify({ headers: leaves.map((th) => [th.dataset.reader, label(th)]), rows: rows.map(rowLabel) }));\n"
+        + "const hdrRaw = (th) => (walk(th).filter((n) => hasClass(n, 'matrix-hdr-raw'))[0] || {}).textContent || null;\n"
+        + "console.log(JSON.stringify({ headers: leaves.map((th) => [hdrRaw(th), label(th)]), rows: rows.map(rowLabel) }));\n"
     )
     out = run_esm(program, shim=EVENT_DOM_SHIM)
     plug3 = [lbl for i, lbl in out["headers"] if i in (

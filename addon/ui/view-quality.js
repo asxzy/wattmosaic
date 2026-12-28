@@ -242,7 +242,7 @@ function _issueNextStep(code) {
       text: 'What to do: the reader’s readings jump around more than expected, often a loose CT clamp or electrical noise. The engine still reads its power but confidence is lower — open Topology to check the reader’s clamp and connection.',
       href: '#/topology',
       linkText: 'Open Topology',
-      helpHref: '#/help',
+      helpHref: '#/help?topic=excessive_noise',
       helpText: 'Help: Excessive noise',
     };
   }

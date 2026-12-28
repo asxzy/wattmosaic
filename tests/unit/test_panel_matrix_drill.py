@@ -174,7 +174,7 @@ def test_reader_header_leaves_are_clickable_only_with_callback(payload: dict) ->
         "for (const fn of (leaf._listeners.click || [])) fn({ target: leaf });\n"
         "console.log(JSON.stringify({\n"
         "  clicked,\n"
-        "  readerId: leaf.dataset.reader,\n"
+        "  readerId: (leaf.children.find((c) => String(c.className || '').includes('matrix-hdr-raw')) || {}).textContent,\n"
         "  headerRows: plain.children[0].children.length,\n"
         "  leafColspan: leaf.getAttribute('colspan'),\n"
         "  plainClickable: (plainLeaf._listeners.click || []).length > 0,\n"

@@ -777,6 +777,23 @@ function parseHash() {
   const known = ['overview', 'devices', 'topology', 'quality', 'diagnostics', 'matrix', 'debug', 'help'];
   if (!known.includes(section)) return { view: 'overview', deviceId: null };
   const route = { view: section, deviceId: null };
+  // dev.32 H1: a Help link may name a glossary entry to open at:
+  //   #/help?topic=excessive_noise   (a plain code, never a raw engine id)
+  // The Help view scrolls the matching entry into view.  Plain #/help keeps
+  // its pinned shape exactly (no `topic` key).
+  if (section === 'help' && queryPart) {
+    for (const pair of queryPart.split('&')) {
+      const eq = pair.indexOf('=');
+      if (eq < 0) continue;
+      const key = decodeURIComponent(pair.slice(0, eq).replace(/\+/g, ' ')).toLowerCase();
+      if (key !== 'topic' && key !== 'q') continue;
+      const value = decodeURIComponent(pair.slice(eq + 1).replace(/\+/g, ' ')).trim();
+      if (value) {
+        route.topic = value;
+        break;
+      }
+    }
+  }
   // P1-10: deep links into Matrix keep their query and drill sub-route:
   //   #/matrix?filter=Plug
   //   #/matrix/readers/<readerId>
@@ -822,6 +839,49 @@ function syncAdvancedNav(view) {
   else details.open = false;
 }
 
+// dev.32 H1: every route change starts at the top of the new view; hash
+// routes never share a scroll position.  Called from applyRoute only, never
+// from render()/the refresh button or the poll tick (a data refresh must not
+// jump the page).
+function resetScrollTop() {
+  try {
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo(0, 0);
+    }
+  } catch {
+    // A reduced DOM has no scroll surface.
+  }
+}
+
+// Keep a data refresh (the Refresh button, the banner Retry, a poll tick)
+// from changing the scroll position.  render() briefly replaces the view with
+// a short skeleton; when the document shrinks the browser clamps scrollY to 0
+// and does not restore it when the real content paints again.  While
+// ``keepScroll`` is set, render() records the offset before clearing the root
+// and re-applies it after the view has painted.
+let _scrollRestore = null;
+
+function rememberScroll() {
+  try {
+    if (typeof window !== 'undefined' && typeof window.scrollY === 'number') {
+      _scrollRestore = window.scrollY || 0;
+    }
+  } catch {
+    _scrollRestore = null;
+  }
+}
+
+function restoreScroll() {
+  const y = _scrollRestore;
+  _scrollRestore = null;
+  if (!y || typeof window === 'undefined' || typeof window.scrollTo !== 'function') return;
+  try {
+    window.scrollTo(0, y);
+  } catch {
+    // A reduced DOM has no scroll surface.
+  }
+}
+
 function applyRoute() {
   const route = parseHash();
   // Cancel any in-flight discovery poll: its cached generation no longer
@@ -850,6 +910,10 @@ function applyRoute() {
     state.view === 'device'
       ? 'Device · WattMosaic'
       : `${titleCase(state.view)} · WattMosaic`;
+  // A topical Help link is the one exception: the Help view scrolls the
+  // matching glossary entry into view itself (and falls back to the top for
+  // an absent or unknown topic).
+  if (!(route.view === 'help' && route.topic)) resetScrollTop();
   render();
 }
 
@@ -1003,9 +1067,16 @@ async function fetchDevice(deviceId, signal, signals) {
  * Rendering
  * ---------------------------------------------------------------------- */
 
-async function render() {
+// ``opts.keepScroll`` is set by data refreshes (Refresh, Retry): the route did
+// not change, so the page must not jump when the skeleton replaces the view.
+// Route changes go through applyRoute() -> resetScrollTop() instead.
+async function render(opts = {}) {
   const root = viewRoot();
   if (!root) return;
+  // A refresh keeps the reader's place; every other repaint (a filter, a
+  // toggle, a route change) starts the skeleton from the top of the view.
+  if (opts && opts.keepScroll) rememberScroll();
+  else _scrollRestore = null;
 
   if (state.abort) state.abort.abort();
   state.abort = new AbortController();
@@ -1073,10 +1144,11 @@ async function render() {
     state.lastError = err;
     setConnection(null, err);
     clear(root);
-    root.append(errorState('Could not load this view', err, () => render()));
+    root.append(errorState('Could not load this view', err, () => render({ keepScroll: true })));
   } finally {
     root.removeAttribute('aria-busy');
     if (state.view !== 'topology') root.setAttribute('aria-live', 'polite');
+    restoreScroll();
   }
 }
 
@@ -1149,7 +1221,17 @@ function updateOverviewLive(health, status, snapshot, devices) {
     // The stat stays an em dash with no unit (matching overviewStats); the
     // measured residual is shown in the hero and reconciliation card.
     if (recon.unknown_w !== null && recon.unknown_w !== undefined) {
-      unknownText = num(recon.unknown_w, 0);
+      // Digits follow overviewStats/_unknownText (watts): 0 decimals at 100 W
+      // and up, 1 at 10 W, 2 below 10 W — so a poll does not turn "6.06 W"
+      // into "6 W".
+      const n = Number(recon.unknown_w);
+      if (Number.isFinite(n)) {
+        const abs = Math.abs(n);
+        const d = abs >= 100 ? 0 : abs >= 10 ? 1 : 2;
+        unknownText = num(n, d);
+      } else {
+        unknownText = '—';
+      }
     } else {
       unknownText = '—';
     }
@@ -1262,6 +1344,7 @@ export {
   loadTiers,
   tierDescription,
   parseHash,
+  resetScrollTop,
   applyRoute,
   fetchOverview,
   fetchOverviewLive,

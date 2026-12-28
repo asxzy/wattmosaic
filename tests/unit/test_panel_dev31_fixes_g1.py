@@ -229,10 +229,15 @@ def test_unknown_published_both_null_and_legacy_shapes() -> None:
         + "}));\n"
     )
     out = run_esm(program, shim=EVENT_DOM_SHIM)
-    pub = next(s for s in out["pub"] if s["label"] == "Unknown residual")
+    # dev.32 H2: a published unknown_w is the "Unknown loads" tile (matching
+    # Reconciliation) and its hint names the measured residual plainly; the
+    # legacy payload below keeps its own Unknown residual wording.
+    pub = next(s for s in out["pub"] if s["label"] == "Unknown loads")
     assert pub["value"] == "102", pub
     assert pub["units"] == ["W"], pub
-    assert pub["hint"] == "Never redistributed", pub
+    assert "Measured residual 4,016 W (98.1% of mains)" in pub["hint"], pub
+    assert pub["hint"] != "Never redistributed", pub
+    assert not any(s["label"] == "Unknown residual" for s in out["pub"]), out["pub"]
     nil = next(s for s in out["nil"] if s["label"] == "Measured residual")
     assert nil["value"] == "—", nil
     assert nil["units"] == [], nil
@@ -449,6 +454,10 @@ def test_reconciliation_omits_nested_sentence_when_no_nested_nonzero_reader() ->
 
 
 def test_mobile_topbar_is_single_scrollable_row_at_480_and_desktop_unchanged() -> None:
+    # dev.32 H1 supersedes the dev.31 single scrollable row: at <=480 px the
+    # nav now wraps into two compact rows so every section (Help, Advanced)
+    # is visible without sideways swiping.  The compact-phone intent (brand +
+    # connection chip on one line, 44 px links, desktop rule untouched) stays.
     css = (UI_DIR / "app.css").read_text(encoding="utf-8")
     base = re.search(r"^\.topbar-inner\s*\{([^}]*)\}", css, re.MULTILINE)
     assert base is not None and "min-height: var(--topbar-h);" in base.group(1), base and base.group(1)
@@ -457,8 +466,9 @@ def test_mobile_topbar_is_single_scrollable_row_at_480_and_desktop_unchanged() -
     block = "\n".join(phone_blocks)
     nav = re.search(r"\.nav\s*\{([^}]*)\}", block)
     assert nav is not None, block
-    assert "flex-wrap: nowrap" in nav.group(1), nav.group(1)
-    assert "overflow-x: auto" in nav.group(1), nav.group(1)
+    assert "flex-wrap: wrap" in nav.group(1), nav.group(1)
+    assert "nowrap" not in nav.group(1), nav.group(1)
+    assert "overflow-x: auto" not in nav.group(1), nav.group(1)
     inner = re.search(r"\.topbar-inner\s*\{([^}]*)\}", block)
     assert inner is not None, block
     assert "padding" in inner.group(1) or "gap" in inner.group(1), inner.group(1)

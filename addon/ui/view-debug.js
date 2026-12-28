@@ -12,7 +12,7 @@
    ========================================================================== */
 
 import { badge, card, clear, clock, copyWithFallback, describeError, el, emptyState, get, kv, label, notice, notify, num, rawCaptureText, render, state, statusBadge, watts } from './core.js';
-import { buildLabelMaps, displayLabel, labelCounts } from './labels.js';
+import { buildLabelMaps, displayLabel, labelCounts, shortId } from './labels.js';
 import { renderStatusBanner, statusBanner } from './reasons.js';
 
 //: Selected event group id.  Module-level so a manual refresh (render()) keeps
@@ -75,6 +75,52 @@ const _rawText = (value, fallback = '—') => {
     el('span', { class: 'raw-id raw-inline', hidden: !on }, raw),
   ]);
 };
+// The plain version label for a topology/mapping/model-set id: numeric
+// versions show "v1446" / "v302" / "v5"; an opaque id falls back to its short
+// audit form (never the full raw id or raw prefix) while Raw IDs is off.
+function _versionPlainLabel(raw) {
+  const value = String(raw === null || raw === undefined ? '' : raw).trim();
+  if (!value) return '';
+  const m = /^v(\d+)$/i.exec(value) || /-(\d+)$/.exec(value);
+  if (m) return `v${m[1]}`;
+  return shortId(value) || '';
+}
+
+// A plain-labelled version/model-set value with the raw id kept hidden in the
+// DOM and carried in the title only when Raw IDs is on.
+function _plainVersionText(value, fallback = '—') {
+  if (value === null || value === undefined || String(value) === '') return fallback;
+  const raw = String(value);
+  const on = _debugRawOn();
+  const plain = _versionPlainLabel(raw) || fallback;
+  return el('span', { title: on ? raw : undefined }, [
+    on ? null : `${plain} `,
+    el('span', { class: 'raw-id raw-inline', hidden: !on }, raw),
+  ]);
+}
+
+// A plain group label: "Group N" by its position in the event list (matching
+// the event-groups table), falling back to a short audit form.  The full raw
+// group id stays hidden in the DOM and is the title only with Raw IDs on.
+function _groupLabel(model, groupId) {
+  const id = groupId === null || groupId === undefined ? '' : String(groupId);
+  if (!id) return '—';
+  const events = _list(model && model.events);
+  const idx = events.findIndex((row) => String(_obj(row).group_id || '') === id);
+  return idx >= 0 ? `Group ${idx + 1}` : (shortId(id) || 'Group');
+}
+
+function _plainGroupText(groupId, model, fallback = '—') {
+  if (groupId === null || groupId === undefined || String(groupId) === '') return fallback;
+  const raw = String(groupId);
+  const on = _debugRawOn();
+  const plain = _groupLabel(model, raw);
+  return el('span', { title: on ? raw : undefined }, [
+    on ? null : `${plain} `,
+    el('span', { class: 'raw-id raw-inline', hidden: !on }, raw),
+  ]);
+}
+
 const _refText = (ref) => {
   const r = _obj(ref);
   if (!r.kind && !r.id) return '—';
@@ -358,7 +404,7 @@ function debugSelectedEventCard(model) {
   const versions = model.versions;
   const body = [
     kv([
-      ['Group id', _rawText(model.groupId)],
+      ['Group id', _plainGroupText(model.groupId, model)],
       ['Latest revision', _text(model.groupRevision)],
       ['Status', statusBadge(model.status || 'unknown')],
       ['Opened', _instant(latest.opened_at)],
@@ -366,9 +412,9 @@ function debugSelectedEventCard(model) {
       ['Grouping reasons', _list(latest.grouping_reasons).length
         ? _list(latest.grouping_reasons).join(', ')
         : '—'],
-      ['Topology version', _rawText(versions.topology_version_id)],
-      ['Mapping version', _rawText(versions.mapping_version_id)],
-      ['Model set', _rawText(versions.model_set_id)],
+      ['Topology version', _plainVersionText(versions.topology_version_id)],
+      ['Mapping version', _plainVersionText(versions.mapping_version_id)],
+      ['Model set', _plainVersionText(versions.model_set_id)],
     ]),
   ];
 
@@ -615,7 +661,7 @@ function debugEvidenceCard(model) {
           ['Sigma', _watts(evidence.sigma_w)],
           ['Delta', _watts(evidence.delta_w)],
           ['Quality flags', _flags(evidence.quality_flags)],
-          ['Topology version', _rawText(evidence.topology_version_id)],
+          ['Topology version', _plainVersionText(evidence.topology_version_id)],
           ['Samples', `${_list(evidence.samples).length} retained`],
         ]),
         _evidenceSamples(evidence),
@@ -651,7 +697,7 @@ function _deviceEstimatesTable(estimates, model = null) {
         el('td', {}, _boundsText(est.bounds)),
         el('td', {}, statusBadge(est.status || 'unknown')),
         el('td', {}, statusBadge(est.identifiability || 'unknown')),
-        el('td', {}, _rawText(est.group_id)),
+        el('td', {}, _plainGroupText(est.group_id, model)),
         el('td', {}, label(est.method || 'unknown')),
         el('td', {}, _debugLabelList(readers, 'reader', model)),
         el('td', {}, refs.length ? refs.join(', ') : '—'),
@@ -678,7 +724,7 @@ function _groupEstimatesTable(estimates, model = null) {
       const readers = _list(est.source_reader_ids);
       const refs = _list(est.evidence_refs).map(_refText);
       return el('tr', {}, [
-        el('td', {}, _rawText(est.group_id)),
+        el('td', {}, _plainGroupText(est.group_id, model)),
         el('td', {}, _debugLabelList(members, 'device', model)),
         el('td', { class: 'num' }, _watts(est.point_w)),
         el('td', {}, _boundsText(est.bounds)),
@@ -736,9 +782,9 @@ function _recordBlock(record, index, model = null) {
       ['Created', _instant(rec.created_at)],
       ['Computed', _instant(result.computed_at)],
       ['Result id', _rawText(result.result_id)],
-      ['Topology version', _rawText(versions.topology_version_id)],
-      ['Mapping version', _rawText(versions.mapping_version_id)],
-      ['Model set', _rawText(versions.model_set_id)],
+      ['Topology version', _plainVersionText(versions.topology_version_id)],
+      ['Mapping version', _plainVersionText(versions.mapping_version_id)],
+      ['Model set', _plainVersionText(versions.model_set_id)],
       ['Residual by reader', residualText],
     ]),
   ];
@@ -937,7 +983,7 @@ function debugChainCard(model) {
     foot: model.hasDetail
       ? el('span', {}, [
         'Traced group ',
-        _rawText(model.groupId, 'selected above'),
+        _plainGroupText(model.groupId, model, 'selected above'),
         `, revision ${_text(model.groupRevision)}. Every count is a stored row; nothing is computed here.`,
       ])
       : 'Select an event group below to trace it through the chain.',

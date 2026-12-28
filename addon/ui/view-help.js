@@ -10,7 +10,7 @@
    to the in-panel place where that step happens.  Every link stays ``#/…``.
    ========================================================================== */
 
-import { card, el } from './core.js';
+import { card, el, parseHash } from './core.js';
 
 // Raw engine values (enum tokens, payload field names) are useful to someone
 // reading the API, but they are not the help an owner needs first.  Each
@@ -175,6 +175,104 @@ function _glossaryList() {
   return Object.values(terms);
 }
 
+// dev.32 H1: map a Help topic from the hash (#/help?topic=excessive_noise) to
+// the glossary term's visible title.  Topics are the plain engine issue codes
+// (or a lowercased title); the comparison ignores case, spaces, hyphens and
+// underscores so `excessive_noise`, `excessive-noise` and `Excessive noise`
+// all land on the same entry.  Returns null for an absent or unknown topic,
+// which opens Help at the top like plain #/help.
+function _topicKey(value) {
+  return String(value || '').toLowerCase().replace(/[\s_-]+/g, '');
+}
+
+function helpTopicTerm(topic) {
+  const want = _topicKey(topic);
+  if (!want) return null;
+  for (const [title] of _glossaryList()) {
+    if (_topicKey(title) === want) return title;
+  }
+  // A few short topic names point at a glossary entry whose visible title is
+  // longer (e.g. the residual entry).
+  const aliases = {
+    residual: 'Measured residual (Unknown residual)',
+    unexplained: 'Measured residual (Unknown residual)',
+    ct: 'CT (current transformer) or reader',
+    stale: 'Stale reader',
+    phase: 'Phase could not be determined',
+  };
+  for (const [alias, title] of Object.entries(aliases)) {
+    if (_topicKey(alias) === want) return title;
+  }
+  return null;
+}
+
+// Find the rendered .help-term for a glossary title inside the current root.
+// Walks the root's children directly (class + child <dt>) because the node
+// test shim has no full CSS selector engine on every element.
+function _classList(node) {
+  return String((node && node.className) || '').split(/\s+/).filter(Boolean);
+}
+
+function _helpTermNode(root, title) {
+  const host = root || (typeof document !== 'undefined' ? document : null);
+  if (!host || typeof host.querySelectorAll !== 'function') return null;
+  const shown = _topicKey(title);
+  const candidates = _classList(host).includes('help-term')
+    ? [host]
+    : Array.from(host.querySelectorAll('.help-term'));
+  for (const node of candidates) {
+    const kids = Array.from((node && node.children) || []);
+    const dt = kids.find((c) => c && String(c.tagName || '').toLowerCase() === 'dt');
+    const label = dt ? dt.textContent : (node.textContent || '');
+    if (_topicKey(label) === shown) return node;
+  }
+  return null;
+}
+
+// Scroll the targeted entry into view inside the viewport (not merely into
+// some scroll container) and mark it so it reads as the link's destination.
+// Uses getBoundingClientRect + window.scrollTo because the browser's own
+// scrollIntoView is not implemented in the node test shim and can be blocked
+// by the sticky topbar; a small top margin keeps the term clear of the header.
+function _revealHelpTerm(root, title) {
+  if (!title || typeof window === 'undefined') return false;
+  const node = _helpTermNode(root, title);
+  if (!node) return false;
+  if (node.classList && typeof node.classList.add === 'function') {
+    node.classList.add('help-term-target');
+  } else if (typeof node.className === 'string') {
+    node.className = `${node.className} help-term-target`.trim();
+  }
+  if (node.setAttribute) node.setAttribute('data-help-target', '1');
+  try {
+    if (typeof node.scrollIntoView === 'function') {
+      // Instant scroll only: route changes must land deterministically at the
+      // entry (the reduced-motion rule already disables animation).
+      node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+    }
+  } catch {
+    // Fall through to the geometric scroll below.
+  }
+  try {
+    if (typeof node.getBoundingClientRect === 'function' && typeof window.scrollTo === 'function') {
+      const rect = node.getBoundingClientRect();
+      const bar = document.querySelector ? document.querySelector('.topbar') : null;
+      const barBottom = bar && typeof bar.getBoundingClientRect === 'function'
+        ? Math.max(0, bar.getBoundingClientRect().bottom) : 0;
+      const top = (typeof window.scrollY === 'number' ? window.scrollY : 0) + rect.top - barBottom - 12;
+      const height = typeof window.innerHeight === 'number' && window.innerHeight > 0
+        ? window.innerHeight : (typeof document !== 'undefined' ? document.documentElement.clientHeight : 0) || 844;
+      // Only scroll when the entry is not already fully in the viewport
+      // (some shims report a zero rect for every node; leave those at the top).
+      const visible = rect.height > 0 && rect.top >= barBottom && rect.bottom <= height;
+      if (!visible && rect.height > 0) window.scrollTo(0, Math.max(0, Math.round(top)));
+    }
+  } catch {
+    // Reduced DOM: the highlight class is still applied.
+  }
+  return true;
+}
+
 function _step(text, href, linkText) {
   return el('li', {}, [
     el('span', {}, text),
@@ -269,6 +367,17 @@ async function renderHelp(root, _signal) {
     ])
   );
   root.append(...renderHelpBody());
+  // dev.32 H1: a topical link (#/help?topic=excessive_noise) lands with that
+  // glossary entry visible in the viewport.  An absent or unknown topic opens
+  // Help at the top, exactly like plain #/help.
+  let topic = null;
+  try {
+    topic = parseHash().topic || null;
+  } catch {
+    topic = null;
+  }
+  const target = helpTopicTerm(topic);
+  if (target) _revealHelpTerm(root, target);
 }
 
-export { renderHelp, helpModel, renderHelpBody };
+export { renderHelp, helpModel, renderHelpBody, helpTopicTerm };
