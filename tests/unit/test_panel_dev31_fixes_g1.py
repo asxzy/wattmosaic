@@ -109,10 +109,14 @@ def _api(dev: dict, **overrides) -> dict:
     return api
 
 
-def _render_overview(api: dict) -> dict:
+def _render_overview(api: dict, *, now_iso: str | None = None) -> dict:
+    # Pin Date.now() so relative hints (core.ago) are deterministic regardless
+    # of when the suite runs relative to the captured fixture timestamps.
+    freeze = "" if now_iso is None else f"Date.now = () => Date.parse({lit(now_iso)});\n"
     program = (
         _FETCH
         + _WALK
+        + freeze
         + "import { renderOverview } from './view-overview.js';\n"
         + "import { state } from './core.js';\n"
         + f"globalThis.__api = {lit(api)};\n"
@@ -404,13 +408,32 @@ def test_show_all_summary_updates_when_details_toggle(dev30: dict) -> None:
 
 def test_snapshot_quality_hint_includes_absolute_utc_time(dev30: dict) -> None:
     _require_node()
-    out = _render_overview(_api(dev30))
+    # Fixture quality timestamp is 2026-12-27T23:09:55Z; pin "now" 5 minutes
+    # later so the hint always renders the fresh relative form.
+    out = _render_overview(_api(dev30), now_iso="2026-12-27T23:14:55.336471Z")
     stats = {s["label"]: s for s in out["stats"]}
     hint = stats["Snapshot quality"]["hint"]
-    assert re.match(
-        r"^Snapshot 23:09 UTC \(.+ ago\) — reader freshness, not explained power; the channel audit is under Data quality$",
-        hint,
+    assert hint == (
+        "Snapshot 23:09 UTC (5m ago) — reader freshness, not explained power; "
+        "the channel audit is under Data quality"
     ), hint
+
+
+def test_snapshot_quality_hint_uses_date_when_over_a_day_old(dev30: dict) -> None:
+    _require_node()
+    # Pin "now" 25 hours after the fixture snapshot: core.ago() falls back to a
+    # locale date (never an "ago" duration) once the age passes 24 h.
+    out = _render_overview(_api(dev30), now_iso="2026-12-29T00:10:00.000000Z")
+    stats = {s["label"]: s for s in out["stats"]}
+    hint = stats["Snapshot quality"]["hint"]
+    match = re.match(
+        r"^Snapshot 23:09 UTC \(([^)]+)\) — reader freshness, not explained power; "
+        r"the channel audit is under Data quality$",
+        hint,
+    )
+    assert match is not None, hint
+    assert "ago" not in match.group(1), hint
+    assert re.search(r"\d", match.group(1)), hint
 
 
 # --------------------------------------------------------------------------- #
