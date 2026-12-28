@@ -381,6 +381,13 @@ table.data.matrix-grid tbody th.matrix-grid-identity {
 }
 .matrix-drill-labelled { display: flex; flex-direction: column; gap: 1px; }
 .matrix-cell-skew-note { color: var(--warn); }
+.matrix-drill-older {
+  margin-left: 6px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--warn);
+  white-space: nowrap;
+}
 /* Drill tables keep header case and do not stick under the sticky topbar. */
 #matrix-drill-host table.data th {
   text-transform: none;

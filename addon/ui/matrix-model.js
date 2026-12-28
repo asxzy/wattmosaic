@@ -338,8 +338,17 @@ function cellView(cell) {
   const bounds = power.bounds || {};
   const status = String(mapping.mapping_status || '').toLowerCase();
   const obs = String(mapping.observability || '').toLowerCase();
+  const measureStatus = String(power.measurement_status || '').toLowerCase();
+  const estimateAbsent = _isAbsent(power.estimated_power_w);
   let category = String(c.visual || '').toLowerCase();
-  if (!CATEGORY_BY_ID[category]) {
+  // dev.37 (item 186): a neutralised cell (no current estimate, measurement
+  // status unknown) keeps its stored ``visual`` for audit, but the panel must
+  // not present a stored measured / confirmed-inferred category or glyph as
+  // current.  Any other category (group_only, provisional, retired, conflicted,
+  // not_observable) is an honest lifecycle state on its own.
+  const staleMeasuredVisual = (category === 'directly_measured' || category === 'confirmed_inferred')
+    && (measureStatus === 'unknown' || estimateAbsent);
+  if (!CATEGORY_BY_ID[category] || staleMeasuredVisual) {
     if (obs === 'not_observable') category = 'not_observable';
     else if (status === 'retired') category = 'retired';
     else if (status === 'conflicted') category = 'conflicted';
@@ -347,8 +356,9 @@ function cellView(cell) {
     else if (status === 'unknown' || obs === 'unknown') category = 'unknown';
     else if (String(c.identifiability || '').toLowerCase() === 'non_identifiable'
              || c.group_id) category = 'group_only';
-    else if (String(power.measurement_status || '').toLowerCase() === 'measured') category = 'directly_measured';
-    else if (status === 'confirmed') category = 'confirmed_inferred';
+    else if (staleMeasuredVisual) category = 'unknown';
+    else if (measureStatus === 'measured' && !estimateAbsent) category = 'directly_measured';
+    else if (status === 'confirmed' && !estimateAbsent) category = 'confirmed_inferred';
     else category = 'unknown';
   }
   const meta = CATEGORY_BY_ID[category] || CATEGORY_BY_ID.unknown;
@@ -556,7 +566,7 @@ function applyFilters(payload, filters) {
     const c = cell || {};
     if (hasColumnFilter && !readerSet.has(String(c.reader_id))) return false;
     if (f.status && String((c.mapping || {}).mapping_status || '') !== String(f.status)) return false;
-    if (f.category && String(c.visual || '') !== String(f.category)) return false;
+    if (f.category && cellView(c).category !== String(f.category)) return false;
     if (f.identifiability && String(c.identifiability || '') !== String(f.identifiability)) return false;
     if (f.unknownOnly && String(c.row_kind || '') !== 'unknown_profile') return false;
     if (f.type && String(c.row_kind || '') !== String(f.type)) return false;
