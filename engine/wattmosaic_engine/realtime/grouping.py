@@ -69,6 +69,7 @@ from ..contracts import (
     TopologyEdgeState,
     VersionTriple,
 )
+from ..ingestion.normalize import is_behavioural_state_change
 from ..runtime.interfaces import TopologyView
 from .candidate_ring import CandidateRing
 from .step_journal import StepEntry
@@ -90,6 +91,7 @@ __all__ = [
     "DEFAULT_STEP_COINCIDENCE_S",
     "AMBIGUOUS_REASON",
     "CADENCE_LAG_REASON",
+    "NO_BEHAVIOURAL_CHANGE_REASON",
     "GroupConfig",
     "GroupPersistence",
     "GroupSink",
@@ -138,6 +140,9 @@ DEFAULT_MAX_SPAN_S = 180.0
 #: logarithmic in time instead of quadratic in members.
 DEFAULT_PERSIST_COALESCE_S = 2.0
 DEFAULT_PERSIST_MAX_INTERVAL_S = 60.0
+#: Plain grouping reason recorded when a group holds HA sub-events but none is
+#: a behavioural load state change (attribute-only / availability-only churn).
+NO_BEHAVIOURAL_CHANGE_REASON = "no_behavioural_state_change"
 
 GroupSink = Callable[[EventGroup], None]
 GroupPersistence = Callable[[EventGroup], None]
@@ -1218,6 +1223,54 @@ class GroupingEngine:
         """
         return any(d.delta_w is not None for d in group.reader_deltas)
 
+    @staticmethod
+    def _has_behavioural_state_change(entry: _Entry) -> bool:
+        """Whether ``entry`` holds at least one genuine behavioural HA change.
+
+        Attribute-only updates, availability churn (a missing/unavailable
+        ``to_state`` or a transition out of ``unknown``/``unavailable``),
+        same-state events, telemetry domains and WattMosaic's own output entities
+        are not load switching.  A reader-only group (no HA sub-event at all) is
+        not blocked by this (dev.36).
+        """
+        return any(
+            is_behavioural_state_change(
+                event.entity_id,
+                event.from_state,
+                event.to_state,
+            )
+            for event in entry.ha_events
+        )
+
+    @classmethod
+    def _confirms(cls, entry: _Entry) -> bool:
+        """Whether ``entry`` may close CONFIRMED (numeric delta + real trigger).
+
+        A numeric reader delta confirms only when the same group also carries a
+        genuine behavioural load state change, or carries no HA sub-event at all
+        (a reader-only step group such as a fridge compressor).  A group whose
+        only HA sub-events are attribute-only / availability-only churn stays
+        UNRESOLVED even if a delta arrived: the delta came from an unrelated
+        load and has no candidate (dev.36).
+        """
+        group = entry.group
+        if not cls._has_watts(group):
+            return False
+        if not entry.ha_events:
+            return True
+        return cls._has_behavioural_state_change(entry)
+
+    @staticmethod
+    def _mark_no_behavioural_change(entry: _Entry) -> EventGroup:
+        """Record the plain reason a churn-only group did not confirm."""
+        reasons = set(entry.group.grouping_reasons)
+        if NO_BEHAVIOURAL_CHANGE_REASON not in reasons:
+            reasons.add(NO_BEHAVIOURAL_CHANGE_REASON)
+            entry.group = entry.group.model_copy(
+                update={"grouping_reasons": sorted(reasons)}
+            )
+        return entry.group
+
     def _update_deltas(self, entry: _Entry) -> None:
         deltas: list[ReaderDelta] = []
         for step in entry.steps:
@@ -2223,18 +2276,28 @@ class GroupingEngine:
                 self._refresh_ready(entry)
 
         # A fully-explained group with all windows closed and quiet becomes
-        # CONFIRMED (DEC-14/§12.3).  HA-only groups stay DETECTED.
+        # CONFIRMED (DEC-14/§12.3).  HA-only groups stay DETECTED.  A group
+        # holding an HA sub-event but no genuine behavioural state change
+        # (attribute/availability churn) never confirms: the delta is kept as
+        # evidence but has no candidate (dev.36).
         if (
             entry.group.status in (EventGroupStatus.MATCHING, EventGroupStatus.PROVISIONAL)
             and self._has_watts(entry.group)
             and self._all_closed(entry, now)
             and (now - entry.last_activity) >= timedelta(seconds=self.config.quiet_s)
         ):
-            entry.group = self._persist(
-                entry.group.model_copy(
-                    update={"status": EventGroupStatus.CONFIRMED, "closed_at": now}
+            if self._confirms(entry):
+                entry.group = self._persist(
+                    entry.group.model_copy(
+                        update={"status": EventGroupStatus.CONFIRMED, "closed_at": now}
+                    )
                 )
-            )
+            elif entry.ha_events:
+                entry.group = self._persist(
+                    self._mark_no_behavioural_change(entry).model_copy(
+                        update={"status": EventGroupStatus.UNRESOLVED, "closed_at": now}
+                    )
+                )
         return entry.group
 
     def _all_closed(self, entry: _Entry, now: datetime) -> bool:
@@ -2462,8 +2525,16 @@ class GroupingEngine:
                 EventGroupStatus.CONFIRMED
                 if self._has_watts(entry.group)
                 and entry.group.status in (EventGroupStatus.MATCHING, EventGroupStatus.REVISED)
+                and self._confirms(entry)
                 else EventGroupStatus.UNRESOLVED
             )
+            if (
+                status == EventGroupStatus.UNRESOLVED
+                and self._has_watts(entry.group)
+                and entry.ha_events
+                and not self._has_behavioural_state_change(entry)
+            ):
+                self._mark_no_behavioural_change(entry)
             entry.group = self._persist(
                 entry.group.model_copy(update={"status": status, "closed_at": now})
             )
@@ -2487,9 +2558,11 @@ class GroupingEngine:
             group = entry.group
             quiet_enough = (now - entry.last_activity) >= timedelta(seconds=self.config.quiet_s)
             has_watts = self._has_watts(group)
+            confirms = self._confirms(entry)
             if (
                 group.status in (EventGroupStatus.MATCHING, EventGroupStatus.PROVISIONAL)
                 and has_watts
+                and confirms
                 and self._all_closed(entry, now)
                 and quiet_enough
             ):
@@ -2497,7 +2570,8 @@ class GroupingEngine:
                 # CONFIRMED (design §4).  P4's first post-sample moves a reader
                 # group to PROVISIONAL; that is the normal path to CONFIRMED,
                 # never to UNRESOLVED (which would starve T5 and L4 of every
-                # reader-step group).
+                # reader-step group).  A churn-only group (HA sub-events but no
+                # behavioural state change) never confirms (dev.36).
                 entry.group = self._persist(
                     group.model_copy(update={"status": EventGroupStatus.CONFIRMED, "closed_at": now})
                 )
@@ -2522,6 +2596,30 @@ class GroupingEngine:
                     # The honest HA-only outcome (a null/group, never silence)
                     # must be (re)delivered when the group closes so its record
                     # carries the closed status.
+                    self.on_ha_group(entry.group)
+            elif (
+                group.status
+                in (
+                    EventGroupStatus.DETECTED,
+                    EventGroupStatus.PROVISIONAL,
+                    EventGroupStatus.MATCHING,
+                )
+                and has_watts
+                and not confirms
+                and quiet_enough
+            ):
+                # Numeric delta arrived but the only HA sub-events are
+                # attribute-only / availability-only churn: no behavioural load
+                # state change, so the delta has no candidate.  Keep the delta
+                # visible as evidence and close UNRESOLVED with the plain
+                # reason (dev.36).
+                entry.group = self._persist(
+                    self._mark_no_behavioural_change(entry).model_copy(
+                        update={"status": EventGroupStatus.UNRESOLVED, "closed_at": now}
+                    )
+                )
+                changed.append(entry.group)
+                if self.on_ha_group is not None:
                     self.on_ha_group(entry.group)
         self._evict_closed(now)
         return changed

@@ -42,7 +42,7 @@ from ..electrical.topology_graph import topology_root_readers
 from ..inference.matching import MatchStore
 from ..inference.orchestrator import infer_group, infer_steady
 from ..inference.records import EventRecordStore, RecordWriter
-from ..ingestion.normalize import is_own_entity
+from ..ingestion.normalize import is_behavioural_state_change
 from ..ingestion.queue import BoundedQueue
 from ..learning.reporting import LearningAccounting
 from ..learning.thresholds import LearningThresholds
@@ -2622,9 +2622,11 @@ class RuntimeMixin:
           ``update``, ``automation``, ...): only domains that describe a load's
           control/behavioural state can qualify as a concurrent sibling.
 
-        When a group carries HA sub-events but none is a genuine behavioural
-        state change (an attribute-only group, for example), the group is not
-        independent: noise must never confirm a learning sample by itself.
+        When a group carries only attribute/availability/telemetry churn and no
+        genuine behavioural state change, that churn is not an unexplained
+        sibling: the gate leaves the subjects independent (dev.36).  Grouping
+        itself refuses to close such a churn-only group CONFIRMED, so a noise
+        group never reaches this gate as a learning sample.
         """
         subjects = {str(o.subject_id) for o in observations}
         if not subjects:
@@ -2714,19 +2716,19 @@ class RuntimeMixin:
                 else:
                     from_state = getattr(event, "from_state", None)
                     to_state = getattr(event, "to_state", None)
-                    if _is_unavailable_state(from_state) or _is_unavailable_state(to_state):
-                        continue
-                    if from_state == to_state:
-                        # Same state with only attributes changed: not a load
-                        # switching, even if the sub-event kind was missing or
-                        # mislabelled.
-                        continue
-                    if _is_non_behavioural_entity(event.entity_id):
-                        continue
                     links = _links_for(event_id)
-                    if is_own_entity(event.entity_id) and not any(
-                        sid for _kind, sid in links
+                    # A real HA device that carries an own-output prefix but is
+                    # linked to a subject is not own output (dev.29).
+                    allow_own = any(sid for _kind, sid in links)
+                    if not is_behavioural_state_change(
+                        event.entity_id,
+                        from_state,
+                        to_state,
+                        allow_own=allow_own,
                     ):
+                        # Attribute-only, availability churn, telemetry domain
+                        # or unlinked own output: not a load switching, even
+                        # when the sub-event kind was mislabelled.
                         continue
                     has_genuine_state_change = True
                 links = _links_for(event_id)
@@ -2740,8 +2742,10 @@ class RuntimeMixin:
                     break
         if has_ha_sub_events and not has_genuine_state_change:
             # Only noise (attribute/availability/own-output/telemetry) in the
-            # group: never let a non-event confirm a learning sample.
-            return {subject: False for subject in subjects}
+            # group: churn is not an unexplained sibling (dev.36).  Grouping
+            # keeps a churn-only group from confirming, so no learning sample
+            # is created from it in the first place.
+            return {subject: True for subject in subjects}
         return {subject: not unexplained for subject in subjects}
 
     def _unknown_share_for_subject(
@@ -5977,44 +5981,6 @@ def _merge_window_samples(
 def _lifecycle_text(value: Any) -> str:
     """A relationship edge's lifecycle as its lowercase string value."""
     return str(getattr(value, "value", value) or "").strip().lower()
-
-
-def _is_unavailable_state(value: Any) -> bool:
-    """True for an absent Home Assistant state (``None``, empty, unavailable)."""
-    if value is None:
-        return True
-    text = str(value).strip().lower()
-    return text in {"", "none", "unavailable", "unknown"}
-
-
-#: Domains whose state change describes a load's control/behavioural state.
-#: Numeric telemetry (``sensor``), mode selectors and automation bookkeeping
-#: (``select``, ``input_select``, ``update``, ``number``, ``automation``) are
-#: not load switching; only real behavioural domains can be an unexplained
-#: sibling in the learning independence gate (dev.29 fix A).
-_BEHAVIOURAL_DOMAINS = frozenset(
-    {
-        "light",
-        "switch",
-        "fan",
-        "climate",
-        "cover",
-        "lock",
-        "media_player",
-        "vacuum",
-        "humidifier",
-        "water_heater",
-        "input_boolean",
-        "binary_sensor",
-    }
-)
-
-
-def _is_non_behavioural_entity(entity_id: Any) -> bool:
-    """True when ``entity_id``'s domain cannot describe a load switching."""
-    text = str(entity_id or "").strip().lower()
-    domain = text.split(".", 1)[0] if "." in text else ""
-    return domain not in _BEHAVIOURAL_DOMAINS
 
 
 def _inference_fingerprint(group: EventGroup) -> tuple[Any, ...]:

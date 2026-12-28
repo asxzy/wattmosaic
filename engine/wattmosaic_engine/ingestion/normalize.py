@@ -155,6 +155,75 @@ def is_own_entity(entity_id: str, platform: str | None = None) -> bool:
     return any(name.startswith(prefix) for prefix in OWN_ENTITY_PREFIXES)
 
 
+#: Domains whose state change describes a load's control/behavioural state.
+#: Numeric telemetry (``sensor``), mode selectors and automation bookkeeping
+#: (``select``, ``input_select``, ``update``, ``number``, ``automation``) are
+#: not load switching; only real behavioural domains can be a load switching
+#: (grouping confirmation and the learning independence gate, dev.29 / dev.36).
+BEHAVIOURAL_DOMAINS = frozenset(
+    {
+        "light",
+        "switch",
+        "fan",
+        "climate",
+        "cover",
+        "lock",
+        "media_player",
+        "vacuum",
+        "humidifier",
+        "water_heater",
+        "input_boolean",
+        "binary_sensor",
+    }
+)
+
+
+def is_unavailable_state(value: object) -> bool:
+    """True for an absent Home Assistant state (``None``, empty, unavailable)."""
+    if value is None:
+        return True
+    text = str(value).strip().lower()
+    return text in {"", "none", "unavailable", "unknown"}
+
+
+def is_non_behavioural_entity(entity_id: object) -> bool:
+    """True when ``entity_id``'s domain cannot describe a load switching."""
+    text = str(entity_id or "").strip().lower()
+    domain = text.split(".", 1)[0] if "." in text else ""
+    return domain not in BEHAVIOURAL_DOMAINS
+
+
+def is_behavioural_state_change(
+    entity_id: str,
+    from_state: object,
+    to_state: object,
+    *,
+    allow_own: bool = False,
+) -> bool:
+    """Whether an HA event is a genuine behavioural load state change.
+
+    A real load switching needs a behavioural domain, a present ``to_state``
+    that differs from the previous state, and must not be WattMosaic's own
+    output entity.  Attribute-only updates (``from_state == to_state``),
+    availability churn (a missing or ``unavailable``/``unknown`` ``to_state``,
+    or a transition out of ``unknown``/``unavailable``) and telemetry domains
+    are not load switching.  ``from_state=None`` with a real present
+    ``to_state`` is an initial state report (the replay/HA stream supplied no
+    prior state), which is a state change, not availability churn.  ``allow_own``
+    lets a caller with an entity link table accept a real HA device that
+    happens to carry an own-output prefix.
+    """
+    if to_state is None or is_unavailable_state(to_state):
+        return False
+    if from_state is not None and is_unavailable_state(from_state):
+        return False
+    if from_state == to_state:
+        return False
+    if is_non_behavioural_entity(entity_id):
+        return False
+    return not (not allow_own and is_own_entity(entity_id))
+
+
 def entity_allowed(
     entity_id: str,
     *,
@@ -181,6 +250,7 @@ def entity_allowed(
 
 
 __all__ = [
+    "BEHAVIOURAL_DOMAINS",
     "ENERGY_DEVICE_CLASSES",
     "ENERGY_UNITS",
     "OWN_DOMAIN",
@@ -189,8 +259,11 @@ __all__ = [
     "POWER_UNITS",
     "canonical_unit",
     "entity_allowed",
+    "is_behavioural_state_change",
     "is_finite_number",
+    "is_non_behavioural_entity",
     "is_own_entity",
+    "is_unavailable_state",
     "normalize_unit",
     "parse_float",
     "parse_state_timestamp",
