@@ -1,5 +1,36 @@
 # Release Notes
 
+## Unreleased — dev.34: panel-only polish pass (J1–J5: Overview "Accounted for" through live polls, phone topbar with Advanced open, Diagnostics Refresh, Debug reader members, device-detail footnote)
+
+Panel-only release (addon ingress UI, `addon/ui/*`); no engine, API, contract
+or schema change (contract stays 4.3.0, schema 35), and the live panel
+payload is unchanged from dev.33.
+
+- **J1 Overview "Accounted for" through live polls.** The tile keeps
+  `Accounted for <1%` (with the "Under 0.5% of main power is attributed to a
+  device yet" hint) after the 8 s live refresh instead of flipping to `0%`,
+  and the Still-learning notice says `Accounted for says <1% …` — one shared
+  `accountedText(value, legacy)` rule in `core.js` drives first paint, the
+  poll and the notice (an exact zero reads `0%`, absent stays `—`, numeric
+  and legacy cases unchanged).
+- **J2 Phone topbar with Advanced open.** At ≤480 px the expanded Advanced
+  row (Diagnostics/Debug) now fits the same two 44 px rows (133 px tall
+  instead of 177 px), with all nine links visible and tappable and no
+  horizontal overflow.
+- **J3 Diagnostics Refresh.** Diagnostics gets an in-page `Refresh` button
+  that reloads its data without jumping to the top, matching the other tabs.
+- **J4 Debug reader members.** In "Recorded group members" the Subject
+  column names the reader (e.g. "main floor humidifier") via `reader_id`
+  instead of a generic "Reader evidence"; raw `evd-…` evidence ids stay
+  hidden in `.raw-id` while Raw IDs is off, and an unmapped reader falls back
+  to "Reader evidence".
+- **J5 Device-detail footnote.** The "No estimate yet for this device"
+  footnote reads `Status and bounds come from the engine’s latest reading for
+  this load.` (plain words; Help link, explanation and What to do kept, status
+  chip unchanged).
+- **Tests** (`tests/unit/test_panel_dev34_fixes.py`, plus updated panel
+  expectations).
+
 ## Unreleased — dev.33: panel-only fix pass (I1–I5: Overview residual tile poll, Debug provenance, Refresh scroll, residual decomposition, Matrix drill focus)
 
 Panel-only release (addon ingress UI, `addon/ui/*`); no engine, API, contract
