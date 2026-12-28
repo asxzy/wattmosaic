@@ -633,6 +633,68 @@ function caseOnlyDuplicates(maps) {
 // The note shown when two Home Assistant entries differ only by letter case.
 const CASE_ONLY_NOTE = 'Two Home Assistant entries differ only by letter case';
 
+// One subject's Home Assistant entity id from /endpoints, so a card can tell
+// two look-alike names apart by their entity ("sensor.tesla_charger_power").
+function endpointEntityIds(endpoints) {
+  const map = new Map();
+  for (const ep of _endpointList(endpoints)) {
+    if (!ep || typeof ep !== 'object') continue;
+    const subject = ep.scope_subject_id || ep.subject_id;
+    const entity = ep.entity_id;
+    if (!subject || !entity) continue;
+    const id = String(subject);
+    const list = map.get(id) || [];
+    if (!list.includes(String(entity))) list.push(String(entity));
+    map.set(id, list);
+  }
+  return map;
+}
+
+// Look-alike names across one label map: names that differ only by letter
+// case, only by spacing, or where the shorter is a whole-word prefix of the
+// longer with a short remainder ("Cybertruck" / "CyberTruck Beast").  Returns
+// {devices: [], readers: []} with {names, kind} per pair; order-independent.
+function lookAlikeDuplicates(maps) {
+  const m = maps || {};
+  const scan = (map) => {
+    const values = map instanceof Map ? [...map.values()] : Object.values(map || {});
+    const names = [...new Set(values.filter(Boolean).map(String))];
+    const norm = (s) => s.toLowerCase().replace(/\s+/g, '');
+    const pairs = [];
+    for (let i = 0; i < names.length; i += 1) {
+      for (let j = i + 1; j < names.length; j += 1) {
+        const a = names[i];
+        const b = names[j];
+        if (a === b) continue;
+        const na = norm(a);
+        const nb = norm(b);
+        if (!na || !nb) continue;
+        let kind = null;
+        if (a.toLowerCase() === b.toLowerCase()) kind = 'case';
+        else if (na === nb) kind = 'spacing';
+        else {
+          const [short, long] = na.length <= nb.length ? [a, b] : [b, a];
+          const ns = norm(short);
+          const nl = norm(long);
+          if (nl.startsWith(ns) && ns.length >= 2) {
+            const tokens = long.trim().split(/\s+/);
+            if (tokens.length > 1) {
+              const remainder = tokens[tokens.length - 1].toLowerCase();
+              const prefixTokens = norm(tokens.slice(0, -1).join(' '));
+              if (prefixTokens === ns && remainder.length <= 12 && /^[a-z0-9]+$/.test(remainder)) {
+                kind = 'prefix-word';
+              }
+            }
+          }
+        }
+        if (kind) pairs.push({ names: [a, b].sort((x, y) => x.toLowerCase().localeCompare(y.toLowerCase())), kind });
+      }
+    }
+    return pairs.sort((p, q) => p.names.join('|').toLowerCase().localeCompare(q.names.join('|').toLowerCase()));
+  };
+  return { devices: scan(m.devices), readers: scan(m.readers) };
+}
+
 export {
   labelCounts,
   shortId,
@@ -642,4 +704,6 @@ export {
   annotationLabel,
   caseOnlyDuplicates,
   CASE_ONLY_NOTE,
+  lookAlikeDuplicates,
+  endpointEntityIds,
 };

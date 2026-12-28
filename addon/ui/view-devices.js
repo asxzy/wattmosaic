@@ -7,7 +7,7 @@
 
 import { absentNextStep, absentReason, estimateCounts, renderStatusBanner, statusBanner } from './reasons.js';
 import { TIER_ORDER, ago, badge, card, clear, clock, copyWithFallback, describeError, duration, el, emptyState, fetchDevice, get, kWh, kv, label, notify, num, percent, post, sourceTone, statCard, state, statusBadge, tierBadge, tierInfo, titleCase, toneFor, watts } from './core.js';
-import { CASE_ONLY_NOTE, boundsText, buildLabelMaps, caseOnlyDuplicates, deviceCellFacts, deviceCellsFor, deviceEntries, deviceEstimate, deviceLabelMap, displayLabel, labelCounts, readerLabelMap, shortId } from './labels.js';
+import { CASE_ONLY_NOTE, boundsText, buildLabelMaps, caseOnlyDuplicates, deviceCellFacts, deviceCellsFor, deviceEntries, deviceEstimate, deviceLabelMap, displayLabel, endpointEntityIds, labelCounts, lookAlikeDuplicates, readerLabelMap, shortId } from './labels.js';
 
 /* --- Devices ---------------------------------------------------------- */
 
@@ -21,22 +21,53 @@ function _rawIdSpan(raw) {
   return el('span', { class: 'raw-id', title: rawOn ? value : undefined, hidden: !rawOn }, value);
 }
 
+// A plain-name wrapper title: the human label when Raw IDs is off, the raw
+// engine id only once the Raw IDs switch is on.
+function _rawTitle(plain, raw) {
+  return _showRawIds() ? String(raw) : String(plain);
+}
+
+// Look-alike note text: case-only (existing wording), spacing/word-break, or
+// prefix-word pairs ("Cybertruck" / "CyberTruck Beast").  Never renames.
+function _lookAlikeNoteText(alikes) {
+  const pairs = [
+    ...((alikes && alikes.devices) || []),
+    ...((alikes && alikes.readers) || []),
+  ];
+  const caseNames = new Set();
+  const other = new Set();
+  for (const pair of pairs) {
+    if (!pair || !Array.isArray(pair.names)) continue;
+    if (pair.kind === 'case') for (const n of pair.names) caseNames.add(String(n));
+    else other.add(pair.names.slice().sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase())).join(' / '));
+  }
+  const parts = [];
+  if (caseNames.size) parts.push(`${CASE_ONLY_NOTE} (${[...caseNames].sort().join(', ')})`);
+  if (other.size) parts.push(`Look-alike names (${[...other].sort().join('; ')}) — each card shows its Home Assistant entity`);
+  return parts.length ? parts.join(' · ') : null;
+}
+
 
 // The Devices tab reads the v3 DeviceEstimate list plus the active Matrix rows
 // (the load list and its human labels) and the endpoint list.  Every request is
 // tolerant: an older engine without /matrix still shows the estimates it has.
 async function renderDevices(root, signal) {
-  const [devices, matrix, endpoints, health, status, snapshot] = await Promise.all([
+  const [devices, matrix, endpoints, health, status, snapshot, diagnostics] = await Promise.all([
     get('/devices', signal).catch(() => []),
     get('/matrix', signal).catch(() => null),
     get('/endpoints', signal).catch(() => null),
     get('/health', signal).catch(() => null),
     get('/status', signal).catch(() => null),
     get('/snapshot', signal).catch(() => null),
+    // One /diagnostics per Devices render: it names each load's active learned
+    // model (version) without a /models/{id} request per card.
+    get('/diagnostics', signal).catch(() => null),
   ]);
   if (signal.aborted) return;
   const entries = deviceEntries(devices, matrix, endpoints);
   const caseMaps = buildLabelMaps(matrix, endpoints);
+  const entityMap = endpointEntityIds(endpoints);
+  const cardOptions = { entityMap, diagnostics };
   state.lastDevices = entries;
   devicesExpanded = false;
 
@@ -66,13 +97,19 @@ async function renderDevices(root, signal) {
 
   const summary = deviceSummary(entries);
   root.append(summary);
-  root.append(deviceToolbar(entries));
-  const caseNote = _caseOnlyNote(caseMaps);
-  if (caseNote) root.append(caseNote);
+  root.append(deviceToolbar(entries, cardOptions));
+  const noteText = _lookAlikeNoteText(lookAlikeDuplicates(caseMaps)) || _caseOnlyNoteText(
+    [...(caseOnlyDuplicates(caseMaps).devices || []), ...(caseOnlyDuplicates(caseMaps).readers || [])]);
+  // The combined look-alike note already includes the case-only wording.
+  if (_lookAlikeNoteText(lookAlikeDuplicates(caseMaps))) {
+    root.append(el('p', { class: 'stat-hint case-only-note' }, _lookAlikeNoteText(lookAlikeDuplicates(caseMaps))));
+  } else if (noteText) {
+    root.append(el('p', { class: 'stat-hint case-only-note' }, noteText));
+  }
 
   const container = el('div', { class: 'device-grid', id: 'device-grid' });
   root.append(container);
-  paintDeviceGrid(container, entries);
+  paintDeviceGrid(container, entries, cardOptions);
 }
 
 // Count one entry per topology load.  v3 estimates carry ``status``/``method``
@@ -133,7 +170,7 @@ function deviceSummary(devices) {
   ]);
 }
 
-function deviceToolbar(devices) {
+function deviceToolbar(devices, options = null) {
   const search = el('input', {
     type: 'search',
     placeholder: 'Filter by name or id…',
@@ -141,7 +178,7 @@ function deviceToolbar(devices) {
     'aria-label': 'Filter devices',
     oninput: (event) => {
       state.devicesFilter = event.target.value;
-      paintDeviceGrid(document.getElementById('device-grid'), devices);
+      paintDeviceGrid(document.getElementById('device-grid'), devices, options);
     },
   });
 
@@ -161,7 +198,7 @@ function deviceToolbar(devices) {
           for (const btn of event.currentTarget.parentNode.children) {
             btn.setAttribute('aria-pressed', String(btn.textContent === text));
           }
-          paintDeviceGrid(document.getElementById('device-grid'), devices);
+          paintDeviceGrid(document.getElementById('device-grid'), devices, options);
         },
       }, text)
     )
@@ -186,7 +223,7 @@ function deviceToolbar(devices) {
 const DEVICE_BATCH = 10;
 let devicesExpanded = false;
 
-function paintDeviceGrid(container, devices) {
+function paintDeviceGrid(container, devices, options = null) {
   if (!container) return;
   clear(container);
   container.className = devicesExpanded ? 'device-grid' : 'device-grid device-grid-collapsed';
@@ -201,7 +238,19 @@ function paintDeviceGrid(container, devices) {
     );
   }
   const tierRank = (d) => tierInfo(d.confidence_tier).index;
-  const powerOf = (d) => (d.has_power && d.point_w !== null ? Number(d.point_w) : 0);
+  // A measured reading (including an honest 0.0 W) is a real power value and
+  // ranks above a load that has no value yet; only within the "has power"
+  // and "not yet estimated" groups do watt/name ties decide the order.
+  const hasPowerOf = (d) => Boolean(d.has_power && d.point_w !== null && d.point_w !== undefined
+    && Number.isFinite(Number(d.point_w)));
+  const powerOf = (d) => (hasPowerOf(d) ? Number(d.point_w) : 0);
+  const byPower = (a, b) => {
+    const ga = hasPowerOf(a) ? 0 : 1;
+    const gb = hasPowerOf(b) ? 0 : 1;
+    if (ga !== gb) return ga - gb;
+    if (ga === 0) return powerOf(b) - powerOf(a);
+    return 0;
+  };
   // Ties keep name order, then id order, so two paints of the same list are
   // identical (the live install has many 0 W / unknown rows).
   const byName = (a, b) =>
@@ -210,9 +259,9 @@ function paintDeviceGrid(container, devices) {
   if (state.devicesSort === 'name') {
     list.sort((a, b) => byName(a, b));
   } else if (state.devicesSort === 'tier') {
-    list.sort((a, b) => tierRank(b) - tierRank(a) || powerOf(b) - powerOf(a) || byName(a, b));
+    list.sort((a, b) => tierRank(b) - tierRank(a) || byPower(a, b) || byName(a, b));
   } else {
-    list.sort((a, b) => powerOf(b) - powerOf(a) || byName(a, b));
+    list.sort((a, b) => byPower(a, b) || byName(a, b));
   }
 
   if (list.length === 0) {
@@ -222,7 +271,7 @@ function paintDeviceGrid(container, devices) {
     return;
   }
   const hiddenCount = devicesExpanded ? 0 : Math.max(0, list.length - DEVICE_BATCH);
-  for (const device of list) container.append(deviceCard(device));
+  for (const device of list) container.append(deviceCard(device, options));
   if (hiddenCount) {
     const more = el('button', {
       class: 'btn device-more-btn',
@@ -274,8 +323,26 @@ function _estimateAbsentReason(d) {
   });
 }
 
-function deviceCard(device) {
+function _diagnosticsLearnedHint(diagnostics, id) {
+  const devices = diagnostics && diagnostics.models && diagnostics.models.devices;
+  if (!id || !devices || typeof devices !== 'object') return null;
+  const entry = devices[String(id)];
+  if (!entry || typeof entry !== 'object') return null;
+  const version = entry.version ?? entry.number ?? null;
+  const versionText = version !== null && version !== undefined ? `v${version}` : 'published';
+  const sample = entry.sample_count ?? null;
+  const sampleText = sample !== null && sample !== undefined && Number.isFinite(Number(sample))
+    ? ` (${sample} learned reading${Number(sample) === 1 ? '' : 's'})` : '';
+  return `Learned model ${versionText}${sampleText} — no device estimate yet`;
+}
+
+function deviceCard(device, options = null) {
   const d = device && device.adapted ? device : deviceEstimate(device);
+  const opts = options && typeof options === 'object' ? options : {};
+  const entityIds = opts.entityMap instanceof Map
+    ? (opts.entityMap.get(String(d.id)) || [])
+    : [];
+  const learnedHint = _diagnosticsLearnedHint(opts.diagnostics, d.id);
   const hasEstimate = d.has_estimate !== false;
   const result = hasEstimate ? d : null;
   const hasPower = d.has_power
@@ -365,7 +432,7 @@ function deviceCard(device) {
       el('span', { class: 'k' }, 'Readers '),
       el('span', { class: 'dc-reader-fallback' }, d.source_reader_ids.map((raw, idx) => [
         idx ? ', ' : '',
-        el('span', { title: String(raw) }, _rawIdSpan(raw)),
+        el('span', { title: _rawTitle(shortId(raw) || '—', raw) }, _rawIdSpan(raw)),
       ])),
     ]));
   }
@@ -399,12 +466,18 @@ function deviceCard(device) {
       el('div', { class: 'dc-head' }, [
         el('div', { style: 'min-width:0;flex:1 1 auto' }, [
           el('div', { class: 'dc-name' }, name),
+          entityIds.length
+            ? el('div', { class: 'dc-entity' }, entityIds.join(' · '))
+            : null,
         ]),
         d.double_pole ? badge('240 V', 'info') : null,
       ]),
       el('div', { class: 'dc-body' }, [
         powerNode,
         tags,
+        learnedHint
+          ? el('div', { class: 'dc-learned stat-hint' }, learnedHint)
+          : null,
         facts.length ? el('div', { class: 'dc-facts' }, facts) : null,
         reason
           ? el('div', { class: 'dc-reason absent-reason stat-hint' }, reason)
@@ -426,22 +499,59 @@ function deviceCard(device) {
 
 /* --- Device detail ---------------------------------------------------- */
 
+// Resolve a raw-ish device hash against the /devices collection without
+// leaking or probing: plug_<hex> maps to the load it measures
+// (pd_from_ha_<hex>, or plug_<hex> itself when listed as a device row); any
+// other id stays exact.  Returns null when a plug alias is not a known device.
+function _resolveDeviceId(requestedId, list) {
+  const id = String(requestedId || '');
+  const items = Array.isArray(list) ? list : [];
+  const ids = items.map((item) => item && typeof item === 'object'
+    ? String(item.subject_id ?? item.device_id ?? '') : '');
+  if (!id || ids.includes(id)) return id;
+  const match = /^plug_([0-9a-f]{8,})$/i.exec(id);
+  if (!match) return id;
+  const hex = match[1].toLowerCase();
+  for (const candidate of [`pd_from_ha_${hex}`, `plug_${hex}`]) {
+    if (ids.includes(candidate)) return candidate;
+  }
+  return null;
+}
+
 async function renderDevice(root, signal) {
-  const deviceId = state.deviceId;
+  const requestedId = String(state.deviceId || '');
+
+  // Fetch the /devices list, diagnostics and status once; the model gate reads
+  // diagnostics/status and the v3 detail routes need the resolved device id
+  // (a pasted #/device/plug_<hex> URL lands on its pd_from_ha_<hex> load).
+  const [listResult, diagnostics, status] = await Promise.all([
+    get('/devices', signal).then((list) => ({ list }), (err) => ({ err })),
+    get('/diagnostics', signal).catch(() => null),
+    get('/status', signal).catch(() => null),
+  ]);
+  if (signal.aborted) return;
+  if (listResult.err && listResult.err.name === 'AbortError') throw listResult.err;
+  const list = Array.isArray(listResult.list) ? listResult.list : null;
+  const resolved = list ? _resolveDeviceId(requestedId, list) : requestedId;
+  const deviceId = resolved === null ? requestedId : resolved;
+  const rawDeviceAlias = list !== null && resolved === null;
 
   // Fetch the legacy/lookup shape, the v3 records/matrix row and the live
   // matrix in parallel.  Each is tolerated independently: a v3 device whose
   // subject exists in /matrix but has no estimate yet answers 404 on
   // /devices/{id}; it must render "No estimate yet for this device" with the
   // load's entry state, not "Device not found" (P0-2).
-  const [base, v3data, matrix, diagnostics] = await Promise.all([
-    fetchDevice(deviceId, signal).catch((err) => {
-      if (err && err.name === 'AbortError') throw err;
-      return { device: null, models: null, modelsError: null, error: err };
-    }),
-    fetchDeviceV3(deviceId, signal),
+  const [base, v3data, matrix] = await Promise.all([
+    rawDeviceAlias
+      ? Promise.resolve({ device: null, models: null, modelsError: null })
+      : fetchDevice(deviceId, signal, { diagnostics, status, list }).catch((err) => {
+          if (err && err.name === 'AbortError') throw err;
+          return { device: null, models: null, modelsError: null, error: err };
+        }),
+    rawDeviceAlias
+      ? Promise.resolve({ records: [], cells: [], endpoints: [] })
+      : fetchDeviceV3(deviceId, signal),
     get('/matrix', signal).catch(() => null),
-    get('/diagnostics', signal).catch(() => null),
   ]);
   if (signal.aborted) return;
 
@@ -506,18 +616,24 @@ async function renderDevice(root, signal) {
   }
 
   if (!device) {
+    // Never print a raw engine id as the heading: the raw token stays in a
+    // hidden raw-id span (revealed only with Raw IDs on), links use names.
     root.append(
       el('div', { class: 'page-head' }, [
         el('div', {}, [
           el('div', { style: 'display:flex;gap:10px;align-items:center;margin-bottom:4px' }, [
             el('a', { class: 'btn btn-sm btn-ghost', href: '#/devices' }, '← Devices'),
           ]),
-          el('h1', {}, deviceId || 'Device'),
+          el('h1', { class: 'device-not-found-title' }, 'Device not found'),
         ]),
       ])
     );
     root.append(
-      emptyState('Device not found', 'The engine does not know this device. It may have been removed from the topology.')
+      emptyState('Device not found', [
+        'The engine does not know this device. It may have been removed from the topology. ',
+        'Links use device names, not engine ids — pick the load from the Devices list. ',
+        el('span', { class: 'device-not-found-raw' }, _rawIdSpan(requestedId || '')),
+      ])
     );
     return;
   }
@@ -605,7 +721,7 @@ async function renderDevice(root, signal) {
     root.append(
       emptyState(
         'No estimate yet for this device',
-        `The load is in the active topology, but the engine has not published a power estimate for it yet. ${parts.join(' ')}${learnedLine ? ` ${learnedLine}` : ''} It appears here once inference produces one.`
+        `The load is in the active topology, but the engine has not published a power estimate for it yet. ${parts.join(' ')}${learnedLine ? ` ${learnedLine}` : ''}${learnedLine ? '' : ' It appears here once inference produces one.'}`
       )
     );
     root.append(el('div', { class: 'next-step-panel' }, [
@@ -763,9 +879,23 @@ function deviceHistoryCard(device) {
   if (!history.length) {
     const latest = device.latest_result && typeof device.latest_result === 'object'
       ? device.latest_result : null;
-    const measured = Boolean(latest
-      && String(latest.status || '').toLowerCase() === 'measured');
-    const hasRun = measured || Boolean(device.updated_at || device.estimate);
+    const estimate = device.estimate && typeof device.estimate === 'object'
+      ? device.estimate : null;
+    const measured = Boolean((latest
+      && String(latest.status || '').toLowerCase() === 'measured')
+      || (estimate && String(estimate.status || '').toLowerCase() === 'measured'));
+    if (measured) {
+      // A directly measured load is read live from its plug/CT; the engine
+      // stores no estimate cycle history for it, so say that plainly.
+      const source = String((latest && latest.source) || (estimate && estimate.source) || '').toLowerCase();
+      const isPlug = source === 'direct_measured' || source === 'direct_reading' || source === 'plug';
+      return card('History', [
+        el('p', { class: 'stat-hint measured-history-note' }, isPlug
+          ? 'Measured directly — this load is read from a plug, so the engine keeps no estimate history for it.'
+          : 'Measured directly — this load is read from its own sensor, so the engine keeps no estimate history for it.'),
+      ]);
+    }
+    const hasRun = Boolean(device.updated_at || device.estimate);
     return card('History', [
       hasRun
         ? emptyState('No estimate history stored yet',
@@ -779,7 +909,7 @@ function deviceHistoryCard(device) {
     [
       sparkline(history),
       el('div', { class: 'table-wrap', style: 'margin-top:14px' }, [
-        el('table', { class: 'data' }, [
+        el('table', { class: 'data device-stack' }, [
           el('thead', {}, el('tr', {}, [
             el('th', {}, 'Time'),
             el('th', { class: 'num' }, 'Power'),
@@ -791,12 +921,12 @@ function deviceHistoryCard(device) {
           el('tbody', {},
             history.slice(0, 12).map((row) =>
               el('tr', {}, [
-                el('td', {}, ago(row.timestamp)),
-                el('td', { class: 'num' }, watts(row.power_w)),
-                el('td', {}, badge(label(row.source), sourceTone(row.source))),
-                el('td', { class: 'num' }, row.confidence === null || row.confidence === undefined ? '—' : percent(row.confidence, 0)),
-                el('td', {}, statusBadge(row.quality_status)),
-                el('td', {}, row.operating_stage ? titleCase(row.operating_stage) : '—'),
+                el('td', { 'data-label': 'Time' }, ago(row.timestamp)),
+                el('td', { class: 'num', 'data-label': 'Power' }, watts(row.power_w)),
+                el('td', { 'data-label': 'Source' }, badge(label(row.source), sourceTone(row.source))),
+                el('td', { class: 'num', 'data-label': 'Confidence' }, row.confidence === null || row.confidence === undefined ? '—' : percent(row.confidence, 0)),
+                el('td', { 'data-label': 'Quality' }, statusBadge(row.quality_status)),
+                el('td', { 'data-label': 'Stage' }, row.operating_stage ? titleCase(row.operating_stage) : '—'),
               ])
             )),
         ]),
@@ -1176,12 +1306,12 @@ function residualDecompositionCard(payload, maps = null) {
     if (hasReaders) {
       const text = displayLabel('reader', raw, maps, { duplicates: counts });
       if (text && text !== raw) {
-        return el('span', { title: raw }, [text, _rawIdSpan(raw)]);
+        return el('span', { title: _rawTitle(text, raw) }, [text, _rawIdSpan(raw)]);
       }
     }
     // No human label: the short code stays visible, the raw id is hidden
     // behind Raw IDs (and in the title).
-    return el('span', { title: raw }, [shortId(raw) || '— ', _rawIdSpan(raw)]);
+    return el('span', { title: _rawTitle(shortId(raw) || '—', raw) }, [shortId(raw) || '— ', _rawIdSpan(raw)]);
   };
   const basisText = (basis) => {
     const b = String(basis || 'unknown');
@@ -1487,7 +1617,7 @@ function versionHistoryCard(topology, modelPayload, versionPayload) {
       ? `v${number}`
       : (isRawVersionId ? '—' : versionId);
     const versionCell = isRawVersionId
-      ? el('span', { title: _showRawIds() ? versionId : undefined }, [number !== null ? `${versionLabel} ` : '— ', _rawIdSpan(versionId)])
+      ? el('span', { title: _rawTitle(versionLabel, versionId) }, [number !== null ? `${versionLabel} ` : '— ', _rawIdSpan(versionId)])
       : (versionLabel || '—');
     return [
       versionCell,
@@ -1795,12 +1925,12 @@ function observedByReadersCard(model, maps = null) {
   const readerCell = (id) => {
     const raw = _absent(id) ? '—' : String(id);
     if (raw === '—') return raw;
-    if (!maps) return el('span', { title: raw }, [shortId(raw) || '— ', _rawIdSpan(raw)]);
+    if (!maps) return el('span', { title: _rawTitle(shortId(raw) || '—', raw) }, [shortId(raw) || '— ', _rawIdSpan(raw)]);
     const text = displayLabel('reader', raw, maps, { duplicates: maps.counts || labelCounts(maps) });
     if (!text || text === raw) {
-      return el('span', { title: raw }, [shortId(raw) || '— ', _rawIdSpan(raw)]);
+      return el('span', { title: _rawTitle(shortId(raw) || '—', raw) }, [shortId(raw) || '— ', _rawIdSpan(raw)]);
     }
-    return el('span', { title: raw }, [text, _rawIdSpan(raw)]);
+    return el('span', { title: _rawTitle(text, raw) }, [text, _rawIdSpan(raw)]);
   };
   return card('Observed by readers', rows.length ? rows.map((r) =>
     el('div', { class: 'device-observer-row' }, [
@@ -1997,7 +2127,7 @@ function v3DeviceEstimateCard(model) {
       ? el('p', { class: 'stat-hint absent-reason' },
           absentReason('card', { identifiability: m.identifiability, group_id: m.group_id }))
       : null,
-  ], { foot: 'Status, identifiability and bounds are published by the engine’s latest estimate for this load (estimate format v3), not inferred by this panel.' });
+  ], { foot: 'Status, identifiability and bounds are published by the engine’s latest estimate for this load, not inferred by this panel.' });
 }
 
 // Mapping/model history from /devices/{id}/records and /matrix/rows/{id}, plus
@@ -2007,12 +2137,12 @@ function v3HistoryCard(model, maps = null) {
   const readerCell = (id) => {
     const raw = _absent(id) ? '—' : String(id);
     if (raw === '—') return raw;
-    if (!maps) return el('span', { title: raw }, [shortId(raw) || '— ', _rawIdSpan(raw)]);
+    if (!maps) return el('span', { title: _rawTitle(shortId(raw) || '—', raw) }, [shortId(raw) || '— ', _rawIdSpan(raw)]);
     const text = displayLabel('reader', raw, maps, { duplicates: maps.counts || labelCounts(maps) });
     if (!text || text === raw) {
-      return el('span', { title: raw }, [shortId(raw) || '— ', _rawIdSpan(raw)]);
+      return el('span', { title: _rawTitle(shortId(raw) || '—', raw) }, [shortId(raw) || '— ', _rawIdSpan(raw)]);
     }
-    return el('span', { title: raw }, [text, _rawIdSpan(raw)]);
+    return el('span', { title: _rawTitle(text, raw) }, [text, _rawIdSpan(raw)]);
   };
   const recordRows = (m.records || []).slice(0, 12).map((r) => [
     _str(r && (r.record_id || r.id)) || '—',
@@ -2070,10 +2200,14 @@ function v3HistoryCard(model, maps = null) {
       : (measuredOnly
         ? 'No model version published yet — a directly measured load needs no learned model.'
         : 'No learned model published yet — a model is created after repeated, validated cycles.'));
+  // Each cell carries its column heading in data-label so the phone layout
+  // (<=480 px, CSS block "dev31-g2") stacks a row as labelled key/value lines
+  // instead of hiding the right-hand columns behind sideways scroll.
   const table = (headings, rows, empty) => rows.length
-    ? el('div', { class: 'table-wrap' }, [el('table', { class: 'data' }, [
+    ? el('div', { class: 'table-wrap' }, [el('table', { class: 'data device-stack' }, [
         el('thead', {}, el('tr', {}, headings.map((h) => el('th', {}, h)))),
-        el('tbody', {}, rows.map((cells) => el('tr', {}, cells.map((c) => el('td', {}, c))))),
+        el('tbody', {}, rows.map((cells) => el('tr', {}, cells.map((c, i) =>
+          el('td', { 'data-label': headings[i] || '' }, c))))),
       ])])
     : el('p', { class: 'stat-hint' }, empty);
   return card('Mapping & model history', [
