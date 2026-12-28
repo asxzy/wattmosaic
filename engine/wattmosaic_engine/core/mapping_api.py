@@ -375,8 +375,25 @@ class MappingApiMixin:
         )
 
     def matrix_reader_detail(self, reader_id: str) -> Any:
+        """Reader drill-down, folding the published snapshot like ``/matrix``.
+
+        Without the snapshot the drill-down reported null measured and residual
+        totals beside the matrix column's real ones (HB §19.4).  When no
+        snapshot is published yet it falls back to the cell-only totals.
+        """
+        try:
+            snapshot = getattr(self, "_v3_snapshot", lambda: None)()
+        except Exception:  # noqa: BLE001 - no snapshot yet: cell-only totals
+            snapshot = None
+        roots: tuple[str, ...] = ()
+        root_readers = getattr(self, "_root_readers", None)
+        if snapshot is not None and callable(root_readers):
+            try:
+                roots = tuple(root_readers(getattr(snapshot, "versions", None)))
+            except Exception:  # noqa: BLE001 - unknown topology: no root residual
+                roots = ()
         return self._matrix_service().reader_detail(
-            reader_id, snapshot=self._current_snapshot_or_none()
+            reader_id, snapshot=snapshot, root_reader_ids=roots
         )
 
     def matrix_row_detail(self, row_id: str) -> Any:

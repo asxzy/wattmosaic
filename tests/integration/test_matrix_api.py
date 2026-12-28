@@ -766,3 +766,66 @@ def test_current_view_totals_come_from_the_published_snapshot(db_path: Path) -> 
     assert total.residual_w == 1120.0
     assert total.total_w == 1200.0
 
+
+
+def test_reader_detail_folds_published_snapshot_like_matrix(db_path: Path) -> None:
+    """``/matrix/readers/{id}`` agrees with ``/matrix`` reader totals (HB §19.4).
+
+    Regression: the drill-down read cells only, so it reported null
+    measured/residual beside the matrix column's folded values.
+    """
+    from types import SimpleNamespace
+
+    db = Database(db_path)
+    _set_active_map(db)
+    _seed_hb17_topology(db)
+    _seed(
+        db,
+        [
+            _make_cell("dev_tv", "Circuit A", power_w=80.0, at=_ORIGIN),
+            _make_cell("dev_tv", "Main", power_w=80.0, at=_ORIGIN),
+            _make_cell("dev_lamp", "Circuit C", power_w=12.0, at=_ORIGIN,
+                       status=EstimateStatus.MEASURED, measured=True),
+        ],
+    )
+
+    def reading(reader: str, watts: float) -> Any:
+        return SimpleNamespace(reader_id=reader, active_power_w=watts)
+
+    def residual(reader: str, watts: float | None) -> Any:
+        return SimpleNamespace(reader_id=reader, residual_w=watts)
+
+    snapshot = SimpleNamespace(
+        versions=SimpleNamespace(topology_version_id="topo-1"),
+        reader_measurements=[reading("Main", 1200.0), reading("Circuit A", 80.0), reading("Circuit B", 40.0)],
+        residual_estimates=[residual("Main", 1120.0), residual("Circuit A", 0.0), residual("Circuit B", 40.0)],
+        device_estimates=[
+            SimpleNamespace(subject_id="dev_tv", point_w=80.0, status="estimated", identifiability="identifiable")
+        ],
+        group_estimates=[],
+        stale_sources=["Circuit B: silent past missing_after_s"],
+    )
+    facade = MatrixFacade(db_path)
+    facade._v3_snapshot = lambda: snapshot  # type: ignore[attr-defined]
+    facade._root_readers = lambda versions: ("Main",)  # type: ignore[attr-defined]
+
+    async def fn(session: aiohttp.ClientSession, base: str) -> None:
+        async with session.get(f"{base}/matrix/readers/Main", headers=HEADERS) as resp:
+            assert resp.status == 200
+            main = await resp.json()
+        detail = ReaderDetail.model_validate(main)
+        assert detail.measured_w == 1200.0
+        assert detail.known_contrib_w == 80.0
+        assert detail.residual_w == 1120.0
+        async with session.get(f"{base}/matrix/readers/Circuit%20A", headers=HEADERS) as resp:
+            assert resp.status == 200
+            circuit_a = await resp.json()
+        assert circuit_a["measured_w"] == 80.0
+        assert circuit_a["residual_w"] == 0.0
+        async with session.get(f"{base}/matrix/readers/Circuit%20B", headers=HEADERS) as resp:
+            assert resp.status == 200
+            stale = await resp.json()
+        assert stale["measured_w"] is None
+        assert stale["residual_w"] is None
+
+    asyncio.run(_with_server(facade, fn))

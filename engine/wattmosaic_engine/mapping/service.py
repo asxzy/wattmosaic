@@ -962,14 +962,25 @@ class MatrixService:
             contradictions=contradictions,
         )
 
-    def reader_detail(self, reader_id: str, *, snapshot: Any = None) -> ReaderDetail:
+    def reader_detail(
+        self,
+        reader_id: str,
+        *,
+        snapshot: Any = None,
+        root_reader_ids: Sequence[str] = (),
+    ) -> ReaderDetail:
         cells = self.source.page({"reader_id": str(reader_id)}, page=1, page_size=MatrixFilters.MAX_PAGE_SIZE)
         if snapshot is not None and cells:
             _, versions = self._version_info(cells, snapshot)
             cells = self._neutralise_current_cells(cells, versions, snapshot)
-        totals: ReaderColumnSummary = reader_totals_from_cells(cells, None).get(
-            str(reader_id), ReaderColumnSummary()
-        )
+        if snapshot is not None:
+            totals: ReaderColumnSummary = totals_from_snapshot(
+                cells, snapshot, root_reader_ids=root_reader_ids
+            )[0].get(str(reader_id), ReaderColumnSummary())
+        else:
+            totals = reader_totals_from_cells(cells, None).get(
+                str(reader_id), ReaderColumnSummary()
+            )
         relations: list[dict[str, Any]] = []
         getter = getattr(self.topology_view, "edges", None) if self.topology_view is not None else None
         if callable(getter):
