@@ -2795,3 +2795,19 @@ not hidden by the apply path.
   project PROVISIONAL with `point_w=None`.
 * `tests/unit/test_grouping_owner_light_off_2026_12_25.py` — exact 3/13 owner
   fixture honesty.
+
+---
+
+## Negative consumer transitions publish UNKNOWN with a reason (item 181)
+
+`RuntimeMixin._publishable` publishes a negative consumer transition (a clean
+OFF step, `ΔP < 0`) as `UNKNOWN` with `point_w = None`, `method = none`,
+non-negativity bounds, `identifiability = insufficient_evidence`, an empty
+`ConfidenceVectorV3()` and
+`unavailable_reason = "negative_transition_published_as_unknown"` instead of
+`identifiable` with a 100% identifiability score and no reason.  The signed
+delta stays in the event record, learning observation and history; generators
+whose model predicts negative power keep their signed value; positive/zero
+points, steady results and already-unknown estimates are unchanged.  Additive
+use of the existing `DeviceEstimate.unavailable_reason` field (contract 4.3.0),
+no schema or validator change (HB §8.1 sign rules, HB §18, DEC-19).

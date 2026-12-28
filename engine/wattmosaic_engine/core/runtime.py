@@ -75,6 +75,13 @@ SAMPLE_FLUSH_INTERVAL_S = 2.0
 #: How often housekeeping (retention, integrity cache) runs.
 MAINTENANCE_INTERVAL_S = 60.0
 
+#: ``DeviceEstimate.unavailable_reason`` for a negative consumer transition
+#: (an OFF step) that has no honest current power level: the signed delta stays
+#: in the record and learning evidence, while the published estimate is UNKNOWN
+#: with the non-negativity bound (HB §8.1 sign rules, HB §18).  A steady reading
+#: or a positive transition replaces it with an estimated level.
+NEGATIVE_TRANSITION_REASON = "negative_transition_published_as_unknown"
+
 
 def filter_excluded_from_window(window: Any, excluded: Mapping[str, str]) -> tuple[Any, dict[str, str]]:
     """Drop excluded readers from a coerced window, returning (window, excluded).
@@ -1980,14 +1987,25 @@ class RuntimeMixin:
         impossible for a non-generating subject (HB §8.1 sign rules).  A
         negative delta says the subject *decreased*; it does not identify the
         level it decreased to, so the subject is published UNKNOWN with the
-        non-negativity bound (absent is None, never a fabricated level).  A
-        subject an exclusive reader measures is re-published from that reader
-        right after (:meth:`_refresh_measured_readers`).  A subject whose power
-        model predicts negative power (a generator) keeps its value.
+        non-negativity bound (absent is None, never a fabricated level).  It is
+        also marked ``insufficient_evidence`` with
+        ``unavailable_reason = NEGATIVE_TRANSITION_REASON`` and an empty
+        confidence vector: an OFF transition says nothing about the remaining
+        level, so neither an "identifiable" grade nor a 100% identifiability
+        score is honest (DEC-19, HB §18).  A subject an exclusive reader
+        measures is re-published from that reader right after
+        (:meth:`_refresh_measured_readers`).  A subject whose power model
+        predicts negative power (a generator) keeps its value.
         """
         if result.event_group_id is None:
             return result
-        from ..contracts import Bounds, EstimateStatus, InferenceMethod
+        from ..contracts import (
+            Bounds,
+            ConfidenceVectorV3,
+            EstimateStatus,
+            IdentifiabilityStatus,
+            InferenceMethod,
+        )
 
         changed = False
         estimates = []
@@ -2003,6 +2021,9 @@ class RuntimeMixin:
                         "method": InferenceMethod.NONE,
                         "bounds": Bounds(lower_w=0.0, upper_w=None, basis="non_negativity"),
                         "level": None,
+                        "identifiability": IdentifiabilityStatus.INSUFFICIENT_EVIDENCE,
+                        "confidence": ConfidenceVectorV3(),
+                        "unavailable_reason": NEGATIVE_TRANSITION_REASON,
                     }
                 )
                 changed = True
