@@ -476,7 +476,9 @@ def test_hierarchy_shows_devices_and_move_controls() -> None:
     circuits = [r for r in rows if r["kind"] == "circuit"]
     devices = [r for r in rows if r["kind"] == "device"]
     assert circuits and devices
-    assert all(r["draggable"] == "true" and r["reader"] for r in circuits)
+    assert all(r["draggable"] == "true" for r in circuits)
+    # dev.32 H3: raw data-reader-id is emitted only with Raw IDs on.
+    assert all(r["reader"] is None for r in circuits)
     assert all(r["draggable"] is None for r in devices)
     # Drag-and-drop is the only way to move a circuit: no Move… button.
     assert expanded["moves"] == []

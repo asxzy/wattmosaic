@@ -46,7 +46,7 @@ function _plainVersion(raw, kind) {
   const m = /^(?:topo|map|mdl|mset)-v?(\d+)$/i.exec(text);
   if (m) return `${kind} v${m[1]}`;
   if (/^v?\d+$/.test(text)) return `${kind} v${text.replace(/^v/i, '')}`;
-  return `${kind} ${text}`;
+  return `${kind} ${shortId(text)}`;
 }
 const _plainVersionPair = (topo, map, topoKind = 'Topology', mapKind = 'Mapping') =>
   `${_plainVersion(topo, topoKind)} / ${_plainVersion(map, mapKind)}`;
@@ -64,7 +64,7 @@ const _plainVersionList = (list, kind) => {
   if (nums.every((n) => n !== null)) {
     return `${kind} ${nums.map((n) => `v${n}`).join(', ')}`;
   }
-  return `${kind} ${items.join(', ')}`;
+  return `${kind} ${items.map((raw) => shortId(String(raw))).join(', ')}`;
 };
 
 // Fetch the v3 matrix payload.  A 404 (or any error) returns null so the caller
@@ -80,7 +80,7 @@ async function fetchMatrix(signal) {
 // Render one matrix body cell from a v3 cell, wired to the cell drill drawer.
 // A cell computed under older versions than the matrix header carries a small
 // marker (with the versions in its title) so version skew is visible per cell.
-function _v3Cell(cell, onDrill, payload, rowLabel, readerLabel) {
+function _v3Cell(cell, onDrill, payload, rowLabel, readerLabel, rowIndex = -1, colIndex = -1) {
   const view = cellView(cell);
   const skew = cellProvenanceSkew(cell, payload);
   const showRawIds = Boolean(state.matrix.showRawIds);
@@ -92,7 +92,12 @@ function _v3Cell(cell, onDrill, payload, rowLabel, readerLabel) {
   const btn = el('button', {
     class: `matrix-cell-btn matrix-cat-${view.category}`,
     type: 'button',
-    dataset: { rowId: cell.row_id || '', readerId: cell.reader_id || '', category: view.category },
+    dataset: {
+      rowIndex: String(rowIndex),
+      colIndex: String(colIndex),
+      category: view.category,
+      ...(showRawIds ? { rowId: cell.row_id || '', readerId: cell.reader_id || '' } : {}),
+    },
     title: skewText || (rowLabel && readerLabel ? `${rowLabel} × ${readerLabel}` : null),
     'aria-label': rowLabel && readerLabel ? `Open cell: ${rowLabel} × ${readerLabel}` : null,
     onclick: (event) => onDrill && onDrill(cell, event),
@@ -325,6 +330,7 @@ function matrixGridCard(payload, onDrill, context, onRow) {
   // produce; the grid scrolls inside its wrapper with the identity column
   // pinned.  The reader count feeds the table width via --matrix-readers, so
   // the narrow-screen media query can shrink the pinned columns.
+  const rowsRendered = [];
   const colgroup = el('colgroup', {}, [
     el('col', { class: 'matrix-col-identity' }),
     el('col', { class: 'matrix-col-now' }),
@@ -335,10 +341,16 @@ function matrixGridCard(payload, onDrill, context, onRow) {
     const tag = node.unregistered ? 'not in device registry' : _KIND_TAG[node.kind];
     const rowClickable = Boolean(rowClick && node.kind !== 'room' && node.rowId);
     const rowHuman = node.kind === 'room' ? String(node.label || '') : rowLabelFor(node);
+    const rowIndex = rowsRendered.length;
     const thProps = {
       class: `matrix-grid-identity matrix-row-${node.kind}${rowClickable ? ' matrix-row-clickable' : ''}`,
       scope: 'row',
-      dataset: { rowKind: node.kind, rowId: node.rowId || '', depth: String(depth), nodeId: node.nodeId },
+      dataset: {
+        rowKind: node.kind,
+        rowIndex: String(rowIndex),
+        depth: String(depth),
+        ...(showRawIds ? { rowId: node.rowId || '', nodeId: node.nodeId } : {}),
+      },
       title: rowHuman,
     };
     if (rowClickable) {
@@ -357,15 +369,24 @@ function matrixGridCard(payload, onDrill, context, onRow) {
       el('span', { class: 'matrix-row-label' }, `${node.kind === 'room' ? '▾ ' : ''}${rowHuman}`),
       tag ? el('span', { class: 'matrix-row-tag' }, tag) : null,
     ]);
-    const tds = leaves.map((leaf) => {
+    const tds = leaves.map((leaf, colIndex) => {
       if (!leaf.readerId || !node.rowId || node.kind === 'room') {
         return el('td', { class: 'matrix-grid-cell matrix-grid-empty' }, '');
       }
       const cell = byPair.get(`${node.rowId}|${leaf.readerId}`);
-      return cell ? _v3Cell(cell, onDrill, data, rowHuman, leaf.label) : _absentCell(rowHuman, leaf.label);
+      return cell ? _v3Cell(cell, onDrill, data, rowHuman, leaf.label, rowIndex, colIndex) : _absentCell(rowHuman, leaf.label);
     });
     const now = node.kind === 'room' ? el('td', { class: 'matrix-grid-now' }, '') : _nowCell(node, ctx);
-    return el('tr', { dataset: { rowKind: node.kind, rowId: node.rowId || '', depth: String(depth) } }, [th, now, ...tds]);
+    const tr = el('tr', {
+      dataset: {
+        rowKind: node.kind,
+        rowIndex: String(rowIndex),
+        depth: String(depth),
+        ...(showRawIds ? { rowId: node.rowId || '' } : {}),
+      },
+    }, [th, now, ...tds]);
+    rowsRendered.push(tr);
+    return tr;
   };
 
   const body = [];
@@ -830,16 +851,27 @@ function _mountDrill(host, node, event = null) {
     if (trigger) host._wmReturnFocus = trigger;
     // The drill hash change re-renders the grid, replacing the clicked node; a
     // selector lets close/Escape find the matching row/reader button again.
-    if (trigger && trigger.dataset && trigger.dataset.rowId !== undefined
-        && trigger.dataset.readerId !== undefined) {
-      host._wmReturnSelector = `.matrix-cell-btn[data-row-id="${CSS.escape(trigger.dataset.rowId)}"]`
-        + `[data-reader-id="${CSS.escape(trigger.dataset.readerId)}"]`;
-    } else if (trigger && trigger.dataset && trigger.dataset.readerId !== undefined
-        && trigger.classList && trigger.classList.contains('matrix-hdr-clickable')) {
-      host._wmReturnSelector = `th.matrix-hdr-clickable[data-reader="${CSS.escape(trigger.dataset.readerId)}"]`;
-    } else if (trigger && trigger.dataset && trigger.dataset.device !== undefined
-        && trigger.classList && trigger.classList.contains('matrix-row-clickable')) {
-      host._wmReturnSelector = `th.matrix-row-clickable[data-device="${CSS.escape(trigger.dataset.device)}"]`;
+    const ds = trigger && trigger.dataset;
+    const cls = trigger && trigger.classList;
+    if (ds && ds.rowIndex !== undefined && ds.colIndex !== undefined
+        && cls && cls.contains('matrix-cell-btn')) {
+      host._wmReturnSelector = `.matrix-cell-btn[data-row-index="${CSS.escape(ds.rowIndex)}"]`
+        + `[data-col-index="${CSS.escape(ds.colIndex)}"]`;
+    } else if (ds && ds.rowId !== undefined && ds.readerId !== undefined) {
+      host._wmReturnSelector = `.matrix-cell-btn[data-row-id="${CSS.escape(ds.rowId)}"]`
+        + `[data-reader-id="${CSS.escape(ds.readerId)}"]`;
+    } else if (ds && ds.colIndex !== undefined
+        && cls && cls.contains('matrix-hdr-clickable')) {
+      host._wmReturnSelector = `th.matrix-hdr-clickable[data-col-index="${CSS.escape(ds.colIndex)}"]`;
+    } else if (ds && ds.readerId !== undefined
+        && cls && cls.contains('matrix-hdr-clickable')) {
+      host._wmReturnSelector = `th.matrix-hdr-clickable[data-reader="${CSS.escape(ds.readerId)}"]`;
+    } else if (ds && ds.rowIndex !== undefined
+        && cls && cls.contains('matrix-row-clickable')) {
+      host._wmReturnSelector = `th.matrix-row-clickable[data-row-index="${CSS.escape(ds.rowIndex)}"]`;
+    } else if (ds && ds.device !== undefined
+        && cls && cls.contains('matrix-row-clickable')) {
+      host._wmReturnSelector = `th.matrix-row-clickable[data-device="${CSS.escape(ds.device)}"]`;
     }
     if (host._wmReturnSelector) {
       _drillReturnSelector = host._wmReturnSelector;

@@ -331,7 +331,7 @@ def test_drill_host_is_dialog_focus_moves_in_and_restores_to_trigger(dev30: dict
         + "state.view = 'matrix'; location.hash = '#/matrix';\n"
         + "await renderMatrix(root, new AbortController().signal);\n"
         + "const host = () => walk(root).find((n) => n.id === 'matrix-drill-host');\n"
-        + "const cellBtn = walk(root).find((n) => hasClass(n, 'matrix-cell-btn') && n.dataset.rowId === row && n.dataset.readerId === reader);\n"
+        + "const cellBtn = walk(root).find((n) => hasClass(n, 'matrix-cell-btn') && n.attrs['aria-label'] && n.attrs['aria-label'].includes('Upper Laundry Pot Lights') && n.attrs['aria-label'].includes('main floor bidet'));\n"
         + "cellBtn._listeners.click[0]({ target: cellBtn });\n"
         + "const h = host();\n"
         + "const activeInside = walk(h).includes(globalThis.__active) && h.children.length > 0;\n"
