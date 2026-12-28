@@ -538,13 +538,25 @@ function modelsTable(models, options = null) {
 }
 
 function channelHealthCard(channels, aligner) {
-  const entries = Object.entries(channels);
+  const entries = Object.entries(channels || {});
+  const a = aligner && typeof aligner === 'object' ? aligner : {};
+  const count = a.channels ?? entries.length;
+  const hasSamples = a.samples !== undefined && a.samples !== null;
+  const plain = count > 0 || entries.length > 0
+    ? `Reading channels buffered: ${count}${hasSamples ? ` · ${a.samples} samples held.` : '.'}`
+    : 'No reading channels have been buffered yet. Channel readings and their quality are on the Data quality tab.';
+  const engineDetail = count > 0 || entries.length > 0 || (hasSamples && Number(a.samples) > 0)
+    ? el('details', { class: 'panel' }, [
+        el('summary', {}, 'Engine detail'),
+        el('p', { class: 'stat-hint' },
+          `Event-aligner channels (structural): ${count} tracked in the aligner`
+          + (hasSamples ? ` · ${a.samples} samples buffered.` : '.')),
+      ])
+    : null;
   return card(
     'Channel health',
     [
-      el('p', { class: 'stat-hint', style: 'margin-bottom:10px' },
-        `Event-aligner channels (structural): ${aligner.channels ?? entries.length} tracked in the aligner`
-        + (aligner.samples !== undefined ? ` · ${aligner.samples} samples buffered.` : '.')),
+      el('p', { class: 'stat-hint', style: 'margin-bottom:10px' }, plain),
       entries.length
         ? el('div', { class: 'table-wrap' }, [
             el('table', { class: 'data' }, [
@@ -574,8 +586,9 @@ function channelHealthCard(channels, aligner) {
                 })),
             ]),
           ])
-        : el('p', { class: 'stat-hint' }, 'No event-aligner channels are tracked yet. Data-quality channel health lives on the Data quality tab.'),
-    ],
+        : null,
+      engineDetail,
+    ].filter(Boolean),
     { flush: true }
   );
 }
