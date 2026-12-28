@@ -1,5 +1,36 @@
 # Release Notes
 
+## Unreleased — dev.33: panel-only fix pass (I1–I5: Overview residual tile poll, Debug provenance, Refresh scroll, residual decomposition, Matrix drill focus)
+
+Panel-only release (addon ingress UI, `addon/ui/*`); no engine, API, contract
+or schema change (contract stays 4.3.0, schema 35), and the live panel
+payload is unchanged from dev.32.
+
+- **I1 Overview residual tile through live polls.** The "Measured residual /
+  Unknown loads" top tile keeps its number and W unit after the 8 s live
+  refresh (previously the null-`unknown_w` case blanked to "—" while the rest
+  of the page still showed 20,258 W); one shared `residualStat` rule drives
+  initial paint and live updates (`updateOverviewLive` rewrites
+  label/unit/hint), and a numeric Unknown loads estimate keeps its two
+  decimals (6.06 W), legacy shape unchanged.
+- **I2 Debug provenance.** Reader-kind members in "Recorded group members"
+  show a plain "Reader evidence" label instead of a raw `evd-…` id while Raw
+  IDs is off; raw evidence ids stay in the hidden `.raw-id` span and appear
+  again with Raw IDs on.
+- **I3 Refresh keeps your place.** Every in-page Refresh / Re-evaluate / live
+  poll repaint uses `render({ keepScroll: true })` on Overview, Matrix and the
+  other tabs, so Refresh no longer jumps to the top of the page (the topbar
+  refresh already kept position); changing tabs still starts at the top.
+- **I4 Residual decomposition.** The expanded "Show latest N of M rows" list
+  shows only the remaining rows after the top 3 (≤480 px) or 8 (wide) already
+  displayed above, and its summary text matches the remaining count.
+- **I5 Matrix drill focus.** Closing a row or reader drill with Escape/Close
+  returns keyboard focus to the header that opened it via index-based
+  selectors (cell drills already did); a deep link returns focus to the
+  matching header or the Matrix heading, never the page body.
+- **Tests** (`tests/unit/test_panel_dev33_fixes.py`, plus updated panel
+  expectations).
+
 ## Unreleased — dev.32: panel-only fix pass (H1–H4: navigation/Help/topbar, Overview, raw ids/provenance, Devices/Diagnostics)
 
 Panel-only release (addon ingress UI, `addon/ui/*`); no engine, API, contract
