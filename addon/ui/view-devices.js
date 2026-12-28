@@ -2164,7 +2164,7 @@ function v3DeviceEstimateCard(model) {
       ? el('p', { class: 'stat-hint absent-reason' },
           absentReason('card', { identifiability: m.identifiability, group_id: m.group_id }))
       : null,
-  ], { foot: 'Status, identifiability and bounds are published by the engine’s latest estimate for this load, not inferred by this panel.' });
+  ], { foot: 'Status and bounds come from the engine’s latest reading for this load.' });
 }
 
 // Mapping/model history from /devices/{id}/records and /matrix/rows/{id}, plus

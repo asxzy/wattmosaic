@@ -56,17 +56,21 @@ function _debugLabel(kind, id, model) {
 const _debugDevice = (id, model) => _debugLabel('device', id, model);
 const _debugReader = (id, model) => _debugLabel('reader', id, model);
 // A recorded group member's subject: device rows keep the device label; a
-// reader member's subject_id is an evidence id, not a device id, so it reads
-// as the plain reader label (or "Reader evidence") with the stored id kept
-// hidden in a .raw-id span until Raw IDs is on.
+// reader member's subject_id is an evidence id, not a device id, so resolve
+// the member's reader_id through the shared reader labels and show that plain
+// reader name (or "Reader evidence" when no label map resolves it).  The
+// stored subject id stays hidden in a .raw-id span until Raw IDs is on.
 function _debugMemberSubject(member, model) {
   const m = _obj(member);
   const kind = String(m.subject_kind || '').toLowerCase();
   const id = m.subject_id;
   const raw = id === null || id === undefined || id === '' ? '' : String(id);
   let plain;
-  if (kind === 'reader') plain = _debugReader(id, model);
-  else if (kind === 'device' || kind === '') plain = _debugDevice(id, model);
+  if (kind === 'reader' || kind === 'reader_residual' || kind === 'endpoint') {
+    const readerId = m.reader_id;
+    const hasReader = readerId !== null && readerId !== undefined && readerId !== '';
+    plain = _debugReader(hasReader ? readerId : id, model);
+  } else if (kind === 'device' || kind === '') plain = _debugDevice(id, model);
   else plain = _debugLabel(kind, id, model);
   if (!raw) return plain;
   const rawOn = _debugRawOn();

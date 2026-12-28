@@ -6,7 +6,7 @@
    ========================================================================== */
 
 import { slots } from './slots.js';
-import { SOURCE_SWATCH, ago, badge, card, clock, duration, el, emptyState, get, kv, label, notice, num, percent, render, residualStat, setConnection, setFooter, sourceTone, statCard, state, statusBadge, tierBadge, titleCase, toneFor, watts } from './core.js';
+import { SOURCE_SWATCH, accountedText, ago, badge, card, clock, duration, el, emptyState, get, kv, label, notice, num, percent, render, residualStat, setConnection, setFooter, sourceTone, statCard, state, statusBadge, tierBadge, titleCase, toneFor, watts } from './core.js';
 import { cellView } from './matrix-model.js';
 import { buildLabelMaps, deviceEntries, deviceEstimate, displayLabel, labelCounts } from './labels.js';
 import { absentReason, effectiveLearningState, estimateCounts, haConnected, persistedLearning, persistedObservationSummary, renderStatusBanner, statusBanner } from './reasons.js';
@@ -600,7 +600,7 @@ function overviewFirstRunState(health, status, recon, snapshot) {
   if (r.identified !== null || r.group !== null) {
     const explained = (Number(r.identified) || 0) + (Number(r.group) || 0);
     if (main !== null && main > 0) {
-      parts.push(`Accounted for says ${accounted === null ? '—' : percent(accounted, 0)} because only ${watts(explained)} of ${watts(main)} is attributed to a device.`);
+      parts.push(`Accounted for says ${accountedText(accounted, r.legacy)} because only ${watts(explained)} of ${watts(main)} is attributed to a device.`);
     }
   }
   if (qualityText) parts.push(qualityText);
@@ -773,10 +773,10 @@ function overviewStats(health, status, recon, snapshot = null) {
       hint: 'Sum of confirmed main CTs',
       tone: 'accent',
     }),
-    statCard('Accounted for', r.accounted === null ? '—' : (r.accounted > 0 && r.accounted < 0.005 ? '<1%' : percent(r.accounted, 0)), {
+    statCard('Accounted for', accountedText(r.accounted, r.legacy), {
       hint: r.accounted === null
         ? 'Attributed to a device'
-        : (r.accounted < 0.005 && !r.legacy
+        : (r.accounted > 0 && r.accounted < 0.005 && !r.legacy
             ? 'Under 0.5% of main power is attributed to a device yet'
             : 'Attributed to a device'),
       tone: r.accounted === null ? null : r.accounted >= 0.8 ? 'ok' : r.accounted >= 0.4 ? 'warn' : null,

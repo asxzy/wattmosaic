@@ -213,6 +213,19 @@ const percent = (value, digits = 0) => {
   return `${num(n * 100, digits)}%`;
 };
 
+// dev.34 J1: one accounted-for rule shared by the Overview "Accounted for"
+// tile at first paint, the 8 s poll and the Still-learning notice.  A tiny
+// positive non-legacy share reads "<1%" (never "0%" beside the "Under 0.5%"
+// hint); an exact zero reads "0%"; absent stays "—" (HB §18); the legacy flat
+// shape keeps its old rounding unchanged.
+const accountedText = (value, legacy = false) => {
+  if (value === null || value === undefined || value === '') return '—';
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '—';
+  if (!legacy && n > 0 && n < 0.005) return '<1%';
+  return percent(n, 0);
+};
+
 const duration = (seconds) => {
   const s = Number(seconds);
   if (!Number.isFinite(s) || s < 0) return '—';
@@ -1311,7 +1324,20 @@ function updateOverviewLive(health, status, snapshot, devices) {
       if (unit) node.append(unit);
     };
     set(0, main === null ? '—' : num(main, 0));
-    set(1, accounted === null || accounted === undefined ? '—' : percent(accounted, 0));
+    set(1, accountedText(accounted, legacy));
+    // Keep the Accounted-for hint in step with the value (the "<1%" hint must
+    // never sit beside "0%" and vice versa).
+    const stat1 = stats[1];
+    if (stat1 && typeof stat1.querySelector === 'function') {
+      const hint1 = stat1.querySelector('.stat-hint');
+      if (hint1) {
+        hint1.textContent = accounted === null || accounted === undefined
+          ? 'Attributed to a device'
+          : (accounted > 0 && accounted < 0.005 && !legacy
+              ? 'Under 0.5% of main power is attributed to a device yet'
+              : 'Attributed to a device');
+      }
+    }
     set(2, unknownText);
     // Keep the tile's label, unit text and hint in step with the value.
     const unit = statValues[2] && typeof statValues[2].querySelector === 'function'
@@ -1377,6 +1403,7 @@ export {
   watts,
   kWh,
   percent,
+  accountedText,
   duration,
   clock,
   ago,

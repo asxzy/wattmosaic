@@ -178,6 +178,7 @@ async function renderDiagnostics(root, signal) {
           'A redacted support bundle: what the engine is doing, what it rejected, and why. Safe to attach to an issue.'),
       ]),
       el('div', { class: 'head-actions' }, [
+        el('button', { class: 'btn', type: 'button', onclick: () => render({ keepScroll: true }) }, 'Refresh'),
         el('button', { class: 'btn', type: 'button', onclick: () => downloadDiagnostics(report) }, 'Download JSON'),
         el('button', { class: 'btn btn-ghost', type: 'button', onclick: () => copyDiagnostics(report) }, 'Copy'),
       ]),
