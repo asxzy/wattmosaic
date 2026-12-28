@@ -789,7 +789,7 @@ async function renderDevice(root, signal) {
   }
 
   mainCol.append(deviceHero(device, result));
-  mainCol.append(deviceHistoryCard(device));
+  mainCol.append(deviceHistoryCard(device, { records: model.records, model }));
   mainCol.append(deviceEvidenceCard(result, model));
   // U2 v3: status / identifiability / bounds / group / provisional, the
   // "Observed by readers" row drill, and mapping/model history.
@@ -900,7 +900,7 @@ function deviceHero(device, result) {
   ]);
 }
 
-function deviceHistoryCard(device) {
+function deviceHistoryCard(device, context = null) {
   const history = (device.history || []).slice().reverse();
   if (!history.length) {
     const latest = device.latest_result && typeof device.latest_result === 'object'
@@ -921,11 +921,33 @@ function deviceHistoryCard(device) {
           : 'Measured directly — this load is read from its own sensor, so the engine keeps no estimate history for it.'),
       ]);
     }
-    const hasRun = Boolean(device.updated_at || device.estimate);
+    // Branch on what the engine actually returned: stored records (when the
+    // caller passes them) or, for direct 1-arg callers, an update timestamp.
+    // The adapted /devices entries always carry ``estimate`` (even status
+    // "unknown"), so that field alone cannot mean the engine has run.
+    const ctx = context && typeof context === 'object' ? context : null;
+    const records = Array.isArray(ctx && ctx.records) ? ctx.records : null;
+    const hasRecords = records ? records.length > 0 : false;
+    // The adapted /devices entries always carry ``estimate`` (even status
+    // "unknown"), so only an actual stored row or an engine update timestamp
+    // means inference has touched this load.
+    const hasRun = Boolean(device.updated_at || (latest && latest.timestamp)
+      || (estimate && estimate.updated_at)) || hasRecords;
+    if (hasRecords) {
+      return card('History', [
+        el('p', { class: 'stat-hint' },
+          `No estimate history table is available here; ${records.length} interpretation record${records.length === 1 ? ' is' : 's are'} listed below.`),
+      ]);
+    }
+    const unavailable = estimate && estimate.unavailable_reason
+      ? String(estimate.unavailable_reason) : '';
+    const shared = unavailable === 'shared_ct_mapping_unconfirmed';
     return card('History', [
       hasRun
         ? emptyState('No estimate history stored yet',
-            'The engine has run, but no estimate cycles have been recorded for this load yet.')
+            shared
+              ? 'The engine has run, but no estimate history is stored for this load yet. Its readings are on a shared circuit mapping that is not confirmed, so it has no individual estimate.'
+              : 'The engine has run, but no estimate history is stored for this load yet.')
         : emptyState('No stored history',
             'Inference results appear here once the engine has run a few cycles for this device.'),
     ]);

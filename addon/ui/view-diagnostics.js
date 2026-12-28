@@ -144,8 +144,28 @@ function promotionReadinessSentence(learning, options = null) {
   }
   if (!parts.length) return activeLead;
   const body = parts.join('; ');
-  if (activeLead) return `${activeLead} ${body}.`;
-  return `No model version yet: ${body}.`;
+  const lead = activeLead ? `${activeLead} ${body}.` : `No model version yet: ${body}.`;
+  // Honest scope for a stalled install: the readiness list only covers loads
+  // with confirmed observations, and when the newest stored learning reading
+  // is many hours older than the last inference run the counts above are
+  // stale by that much.  Only shown when the caller supplies the live
+  // inference timestamp (always the case in renderDiagnostics); synthetic and
+  // fresh fixtures keep the exact earlier sentence.
+  const newestRaw = (learning && (learning.newest_observation_at
+    || (learning.persisted && learning.persisted.newest_observation_at))) || null;
+  const runRaw = opts.inference_last_run_at || null;
+  const newest = newestRaw ? Date.parse(String(newestRaw)) : NaN;
+  const runAt = runRaw ? Date.parse(String(runRaw)) : NaN;
+  const gapMs = Number.isFinite(newest) && Number.isFinite(runAt) ? runAt - newest : NaN;
+  if (!Number.isFinite(gapMs) || gapMs <= 6 * 60 * 60 * 1000) return lead;
+  const hours = Math.round(gapMs / (60 * 60 * 1000));
+  const stamp = new Date(newest);
+  const hh = String(stamp.getUTCHours()).padStart(2, '0');
+  const mm = String(stamp.getUTCMinutes()).padStart(2, '0');
+  const scope = 'Only loads with confirmed readings are listed here.';
+  const stalled = `The newest stored learning reading is from ${hh}:${mm} UTC, `
+    + `about ${hours} h before the last inference run.`;
+  return `${lead} ${stalled} ${scope}`;
 }
 
 // Raw CT capture (ADR-0042) is described by the shared ``rawCaptureText`` in
@@ -226,7 +246,11 @@ async function renderDiagnostics(root, signal) {
   const persistedSummary = persistedObservationSummary(learningPersisted);
   const persistedUnavailable = Boolean(learningPersisted && learningPersisted.available === false);
   const models = report.models || {};
-  const readinessSentence = promotionReadinessSentence(liveLearning, { maps, models });
+  const readinessSentence = promotionReadinessSentence(liveLearning, {
+    maps,
+    models,
+    inference_last_run_at: engineHealth.inference_last_run_at,
+  });
   const readiness = (liveLearning && liveLearning.promotion_readiness
     && typeof liveLearning.promotion_readiness === 'object')
     ? liveLearning.promotion_readiness : null;
@@ -306,7 +330,9 @@ async function renderDiagnostics(root, signal) {
   );
 
   root.append(modelsTable(models, { maps }));
-  root.append(channelHealthCard(report.channels || {}, report.aligner || {}));
+  const qualityChannels = (report.inference_quality && report.inference_quality.report
+    && report.inference_quality.report.channels) || null;
+  root.append(channelHealthCard(report.channels || {}, report.aligner || {}, qualityChannels));
   root.append(errorsCard(report.errors || {}));
 
   // Additive B4-UIb: suspected changes (from the status audit bundle and the
@@ -538,14 +564,31 @@ function modelsTable(models, options = null) {
   );
 }
 
-function channelHealthCard(channels, aligner) {
+function channelHealthCard(channels, aligner, qualityChannels = null) {
   const entries = Object.entries(channels || {});
   const a = aligner && typeof aligner === 'object' ? aligner : {};
   const count = a.channels ?? entries.length;
   const hasSamples = a.samples !== undefined && a.samples !== null;
-  const plain = count > 0 || entries.length > 0
+  // The aligner buffer can be empty while the quality audit has already
+  // scored every configured channel.  Say both, or the page reads as "no
+  // channels" beside a Data quality tab that shows 41 audited channels.
+  const audited = qualityChannels && typeof qualityChannels === 'object'
+    ? Object.values(qualityChannels) : [];
+  const tally = {};
+  for (const item of audited) {
+    const st = String((item && typeof item === 'object' ? item.status : '') || 'unknown');
+    tally[st] = (tally[st] || 0) + 1;
+  }
+  const auditedParts = ['good', 'missing', 'stale'].filter((k) => tally[k])
+    .map((k) => `${tally[k]} ${k}`);
+  const auditedText = audited.length
+    ? ` ${audited.length} channel${audited.length === 1 ? ' is' : 's are'} audited on the Data quality tab`
+      + `${auditedParts.length ? `: ${auditedParts.join(', ')}` : ''}.`
+    : '';
+  const plainBuffer = count > 0 || entries.length > 0
     ? `Reading channels buffered: ${count}${hasSamples ? ` · ${a.samples} samples held.` : '.'}`
     : 'No reading channels have been buffered yet. Channel readings and their quality are on the Data quality tab.';
+  const plain = `${plainBuffer}${auditedText}`;
   const engineDetail = count > 0 || entries.length > 0 || (hasSamples && Number(a.samples) > 0)
     ? el('details', { class: 'panel' }, [
         el('summary', {}, 'Engine detail'),

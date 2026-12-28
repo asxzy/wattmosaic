@@ -117,6 +117,13 @@ const _rawText = (value, fallback = '—') => {
     el('span', { class: 'raw-id raw-inline', hidden: !on }, raw),
   ]);
 };
+// Debug is the audit surface: record, result and sub-event ids are the
+// operator's handle on a stored row, so they stay visible and copyable even
+// with Raw IDs off.  No hidden raw-id span, no raw title/aria/data-*.
+const _debugIdText = (value, fallback = '—') => {
+  if (value === null || value === undefined || value === '') return fallback;
+  return String(value);
+};
 // The plain version label for a topology/mapping/model-set id: numeric
 // versions show "v1446" / "v302" / "v5"; an opaque id falls back to its short
 // audit form (never the full raw id or raw prefix) while Raw IDs is off.
@@ -438,12 +445,70 @@ function debugEventGroupsCard(model) {
   );
 }
 
+// The newest stored interpretation record: max interpretation_revision, not
+// array order (records are append-only but a group's rows may arrive unsorted
+// after a revision replay).  Absent when no record was stored.
+function _debugLatestRecord(records) {
+  let best = null;
+  let bestRev = -Infinity;
+  for (const row of _list(records)) {
+    const rec = _obj(row);
+    const rev = Number(rec.interpretation_revision);
+    const rank = Number.isFinite(rev) ? rev : -Infinity;
+    if (!best || rank >= bestRev) {
+      best = rec;
+      bestRev = rank;
+    }
+  }
+  return best;
+}
+
+// Compare the live group revision with what was actually interpreted.  A
+// group can advance a revision (an unresolved revision, or a later event) with
+// no matching record yet; saying "the latest stored revision is the live group
+// state" there was false.  Normal traces where the newest record matches the
+// live revision keep the plain immutable-revisions sentence.
+function _debugRevisionState(model) {
+  const liveRev = Number(model.groupRevision);
+  const hasLive = model.groupRevision !== null && model.groupRevision !== undefined
+    && Number.isFinite(liveRev);
+  const stored = _debugLatestRecord(model.records);
+  const storedRev = stored ? Number(stored.interpretation_revision) : NaN;
+  const hasStored = stored !== null && Number.isFinite(storedRev);
+  const storedStatusRaw = stored && stored.result && stored.result.status
+    ? String(stored.result.status) : null;
+  const storedStatus = storedStatusRaw ? label(storedStatusRaw) : null;
+  const storedEgr = stored && stored.result && stored.result.event_group_revision !== undefined
+    && stored.result.event_group_revision !== null
+    ? Number(stored.result.event_group_revision) : null;
+  const drift = hasLive && (!hasStored || storedRev !== liveRev
+    || (Number.isFinite(storedEgr) && storedEgr !== liveRev));
+  const note = hasLive && !hasStored
+    ? `No interpretation is stored for any revision yet (live group revision is ${liveRev}).`
+    : (hasLive && hasStored && storedRev < liveRev
+      ? `No interpretation stored for revision ${liveRev} yet (latest stored: revision ${storedRev}${storedStatus ? `, ${storedStatus}` : ''}).`
+      : (hasLive && hasStored && storedRev > liveRev
+        ? `The newest stored record is for revision ${storedRev}${storedStatus ? ` (${storedStatus})` : ''}, ahead of the live group revision ${liveRev}.`
+        : (hasLive && hasStored && Number.isFinite(storedEgr) && storedEgr !== liveRev
+          ? `The newest stored record is revision ${storedRev} but was computed for group revision ${storedEgr}; the live group revision is ${liveRev}.`
+          : null)));
+  const foot = drift
+    ? 'Revisions are immutable; a stored record can lag the live group revision until inference writes the next interpretation.'
+    : 'Revisions are immutable; the latest stored revision is the live group state.';
+  return { drift, note, foot };
+}
+
+function _debugRevisionFoot(model) {
+  return _debugRevisionState(model).foot;
+}
+
 function debugSelectedEventCard(model) {
   if (!model.hasDetail) {
     return null;
   }
   const latest = model.latest;
   const versions = model.versions;
+  const revisionState = _debugRevisionState(model);
   const body = [
     kv([
       ['Group id', _plainGroupText(model.groupId, model)],
@@ -459,6 +524,9 @@ function debugSelectedEventCard(model) {
       ['Model set', _plainVersionText(versions.model_set_id)],
     ]),
   ];
+  if (revisionState.note) {
+    body.push(el('p', { class: 'stat-hint revision-drift-note' }, revisionState.note));
+  }
 
   body.push(_heading('Stored revisions'));
   if (!model.revisions.length) {
@@ -512,7 +580,7 @@ function debugSelectedEventCard(model) {
           el('td', {}, _refText(sub.ref)),
           el('td', {}, _instant(sub.observed_at)),
           el('td', { class: 'num' }, _seconds(sub.timestamp_uncertainty_s)),
-          el('td', {}, _rawText(sub.sub_event_id)),
+          el('td', {}, _debugIdText(sub.sub_event_id)),
         ]);
       })
     ));
@@ -581,7 +649,7 @@ function debugSelectedEventCard(model) {
         onclick: () => { copyDebugGroupId(model.groupId); },
       }, 'Copy group id'),
     ],
-    foot: 'Revisions are immutable; the latest stored revision is the live group state.',
+    foot: _debugRevisionFoot(model),
   });
 }
 
@@ -818,12 +886,12 @@ function _recordBlock(record, index, model = null) {
       badge(label(rec.reason || 'unknown'), 'mute'),
     ]),
     kv([
-      ['Record id', _rawText(rec.record_id)],
-      ['Previous record', _rawText(rec.previous_record_id)],
+      ['Record id', _debugIdText(rec.record_id)],
+      ['Previous record', _debugIdText(rec.previous_record_id)],
       ['Reason', label(rec.reason || 'unknown')],
       ['Created', _instant(rec.created_at)],
       ['Computed', _instant(result.computed_at)],
-      ['Result id', _rawText(result.result_id)],
+      ['Result id', _debugIdText(result.result_id)],
       ['Topology version', _plainVersionText(versions.topology_version_id)],
       ['Mapping version', _plainVersionText(versions.mapping_version_id)],
       ['Model set', _plainVersionText(versions.model_set_id)],
