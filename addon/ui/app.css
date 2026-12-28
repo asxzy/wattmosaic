@@ -558,6 +558,10 @@ table.data .raw-id { margin-top: 2px; }
    compact so the 390 layout does not balloon. */
 .overview-mains-note, .overview-residual-note { font-size: 12px; line-height: 1.4; }
 details.decomp-more.overview-decomp .decomp-more-body .table-wrap { max-height: 220px; }
+/* Largest residual rows paint directly in the card body (8 wide, 3 at <=480
+   via the phone rule below); the full latest 25 stay in the closed details. */
+.residual-decomposition-top { padding-top: 4px; }
+.residual-decomposition-top .table-wrap { overflow-x: auto; max-width: 100%; }
 details.decomp-more.overview-decomp .decomp-more-body { padding-top: 4px; padding-bottom: 6px; }
 @media (max-width: 640px) {
   /* The reader-residual fallback list stays short on a phone; the top rows
@@ -578,7 +582,6 @@ details.decomp-more.overview-decomp .decomp-more-body { padding-top: 4px; paddin
   .overview-recon .explain li { padding: 4px 0; font-size: 12px; }
   /* Keep the now-open decomposition compact on a phone: a bounded scroll
      window (rows still in the DOM) and tighter Overview notes. */
-  details.decomp-more.overview-decomp .decomp-more-body .table-wrap { max-height: 58px; }
   details.decomp-more.overview-decomp .decomp-more-body { padding-top: 2px; padding-bottom: 2px; }
   .overview-mains-note, .overview-residual-note { font-size: 11px; line-height: 1.3; }
   .grid.cols-5 .stat-hint { font-size: 11.5px; line-height: 1.3; }
@@ -1261,6 +1264,20 @@ pre.code {
   .brand-sub { display: none; }
   .conn { padding: 4px 8px; font-size: 11.5px; }
   .device-grid { grid-template-columns: minmax(0, 1fr); }
+  /* Compact sticky header on a phone (~46 px + status banner) instead of two
+     wrapped nav rows: brand and connection chip on one line, the section
+     links in ONE horizontally scrollable row below.  Every link keeps its
+     44 px tap target and the page itself never scrolls sideways. */
+  .topbar-inner { flex-wrap: wrap; gap: 0 8px; min-height: 0; padding: 0 12px; }
+  .topbar-inner .brand { min-height: 44px; }
+  .nav { order: 3; width: 100%; flex-wrap: nowrap; overflow-x: auto; gap: 2px; padding-bottom: 2px; }
+  .nav a { padding: 7px 10px; min-height: 44px; }
+  .nav-advanced { flex-wrap: nowrap; flex: 0 0 auto; }
+  .nav-advanced > summary { padding: 7px 8px; min-height: 44px; }
+  .topbar-actions { margin-left: auto; position: absolute; right: 12px; top: 4px; }
+  .topbar-inner { position: relative; }
+  .brand-text { padding-right: 116px; }
+  .residual-decomposition-top tbody tr:nth-child(n+4) { display: none; }
 }
 
 /* Phone list bounds (dev.16 P1): the first batch paints, the rest stay in the

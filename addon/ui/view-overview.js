@@ -30,13 +30,27 @@ const _rawIdSpan = (raw) => {
   const value = String(raw);
   return el('span', { class: 'raw-id', title: value, hidden: !_showRawIds() }, value);
 };
-// A raw engine version id (topology/mapping/model): shown as — with the raw
-// id hidden in the DOM and title until the shared Raw IDs switch is on.
+// A version id (topology/mapping/model).  A numeric version is not a raw id:
+// it reads plainly as "v1386" (never "vtopo-1386"); the raw id stays in the
+// hidden span for the Raw IDs switch and the title stays plain.  A
+// non-numeric id keeps the raw-id hiding rule (— until Raw IDs is on).
+const _versionNumber = (value) => {
+  const text = String(value);
+  const m = /^v(\d+)$/i.exec(text) || /^[a-z][a-z0-9_]*-?(\d+)$/i.exec(text);
+  return m ? m[1] : null;
+};
 const _versionValue = (raw) => {
   if (_absent(raw) || raw === '') return '—';
   const value = String(raw);
   const rawOn = _showRawIds();
-  return el('span', { title: value }, [
+  const digits = _versionNumber(value);
+  if (digits !== null) {
+    return el('span', { class: 'version-value' }, [
+      rawOn ? null : `v${digits} `,
+      el('span', { class: 'raw-id', hidden: !rawOn }, value),
+    ]);
+  }
+  return el('span', {}, [
     rawOn ? null : '— ',
     el('span', { class: 'raw-id', hidden: !rawOn }, value),
   ]);
@@ -293,16 +307,24 @@ function _numberCard(title, items, foot, emptyText = 'No values published for th
   // A long list stays bounded: only the first ``limit`` rows paint in the
   // card body, the rest sit behind a native closed <details> (no JS, CSP-safe,
   // still in the DOM for find-in-page once opened).
-  const body = typeof limit === 'number' && limit > 0 && list.length > limit
-    ? [
-        ...list.slice(0, limit).map(_numberRow),
-        el('details', { class: 'more-rows' }, [
-          el('summary', {},
-            `Show all ${list.length} (${list.length - limit} more)`),
-          el('div', { class: 'more-rows-body' }, list.slice(limit).map(_numberRow)),
-        ]),
-      ]
-    : list.map(_numberRow);
+  let body;
+  if (typeof limit === 'number' && limit > 0 && list.length > limit) {
+    const closed = `Show all ${list.length} (${list.length - limit} more)`;
+    const summary = el('summary', {}, closed);
+    const disclosure = el('details', { class: 'more-rows' }, [summary,
+      el('div', { class: 'more-rows-body' }, list.slice(limit).map(_numberRow)),
+    ]);
+    // Keep the summary honest after opening: the rows are now on screen, so
+    // "(N more)" would be false (CSP-safe listener, no inline handler).
+    disclosure.addEventListener('toggle', () => {
+      summary.textContent = disclosure.open
+        ? `Showing all ${list.length} — collapse`
+        : closed;
+    });
+    body = [...list.slice(0, limit).map(_numberRow), disclosure];
+  } else {
+    body = list.map(_numberRow);
+  }
   return card(title, body, { foot });
 }
 
@@ -719,31 +741,45 @@ function overviewStats(health, status, recon, snapshot = null) {
       (status && status.quality && status.quality.overall_score) ??
       (state.lastSnapshot && state.lastSnapshot.quality && state.lastSnapshot.quality.overall_score);
   }
-  // The unknown-residual estimate and the measured (unattributed) residual are
+  // The unknown-load estimate and the measured (unattributed) residual are
   // different facts.  When the engine publishes no unknown-load model
-  // (unknown_w === null), the stat is an em dash with NO unit and the reason
-  // lives in the hint — the residual figure appears on its own row and in the
-  // hero, never dressed up as the unknown estimate (HB §18, defect E).
-  const unknownAbsent = r.unknown === null && !r.legacy;
-  const unknownValue = unknownAbsent
-    ? '—'
-    : _unknownText(r.unknown !== null ? r.unknown : r.residual);
-  const unknownUnit = unknownAbsent ? null : 'W';
-  // The measured residual is a real published number even when the unknown
-  // load estimate is absent (unknown_w null).  Lead the hint with what is
-  // measured and keep the unknown-model absence explicit, never contradictory.
+  // (unknown_w === null) the tile leads with the Measured residual — its real
+  // published number with the W unit, or an em dash with NO unit when there
+  // is no number either — and one plain sentence; it is never called an
+  // unknown load (HB §18).  A published unknown_w keeps the old Unknown
+  // residual tile, and a legacy payload keeps its own residual wording.
   const residualShare = r.main !== null && r.main > 0 && r.residual !== null
     ? Number(r.residual) / Number(r.main)
     : null;
-  const absentHint = r.residual !== null && Number(r.residual) !== 0
-    ? `Measured residual ${watts(r.residual)}` +
-      `${residualShare !== null ? ` (${percent(residualShare, 1)} of mains)` : ''} ` +
-      `not yet attributed to any device; ${UNKNOWN_NOT_KNOWN}`
-    : UNKNOWN_NOT_KNOWN;
+  const shareText = residualShare !== null && Number(r.residual) !== 0
+    ? ` (${percent(residualShare, 1)} of mains)` : '';
+  const publishedUnknown = r.legacy || (r.unknown !== null && r.unknown !== undefined);
+  let residualTile;
+  if (publishedUnknown) {
+    const value = r.legacy
+      ? _unknownText(r.residual)
+      : _unknownText(r.unknown);
+    residualTile = statCard('Unknown residual', value, {
+      unit: 'W',
+      hint: 'Never redistributed',
+      tone: 'warn',
+    });
+  } else if (r.residual !== null && r.residual !== undefined && Number.isFinite(Number(r.residual))) {
+    residualTile = statCard('Measured residual', num(r.residual, 0), {
+      unit: 'W',
+      hint: `Not yet attributed to any device; no unknown-load model is configured, so it is not split into unknown loads${shareText}.`,
+      tone: 'warn',
+    });
+  } else {
+    residualTile = statCard('Measured residual', '—', {
+      hint: 'Not yet attributed to any device; no unknown-load model is configured.',
+      tone: 'warn',
+    });
+  }
   const qualityHint = qualityScore === null || qualityScore === undefined
     ? 'No snapshot score yet — reader freshness, not explained power; the channel audit is under Data quality'
     : (quality.timestamp
-        ? `Snapshot ${ago(quality.timestamp)} — reader freshness, not explained power; the channel audit is under Data quality`
+        ? `Snapshot ${_utcTime(quality.timestamp)} (${ago(quality.timestamp)}) — reader freshness, not explained power; the channel audit is under Data quality`
         : 'Latest snapshot score — reader freshness, not explained power; the channel audit is under Data quality');
   return el('div', { class: 'grid cols-5', style: 'margin-bottom:16px' }, [
     statCard('Main power', r.main === null ? '—' : num(r.main, 0), {
@@ -759,11 +795,7 @@ function overviewStats(health, status, recon, snapshot = null) {
             : 'Attributed to a device'),
       tone: r.accounted === null ? null : r.accounted >= 0.8 ? 'ok' : r.accounted >= 0.4 ? 'warn' : null,
     }),
-    statCard('Unknown residual', unknownValue, {
-      unit: unknownUnit,
-      hint: unknownAbsent ? absentHint : 'Never redistributed',
-      tone: 'warn',
-    }),
+    residualTile,
     statCard('Engine', label(health.status), {
       hint: health.engine_version ? `v${health.engine_version}` : '',
       tone: toneFor(health.status),
@@ -774,6 +806,15 @@ function overviewStats(health, status, recon, snapshot = null) {
         : qualityScore >= 0.85 ? 'ok' : qualityScore >= 0.6 ? 'warn' : 'bad',
     }),
   ]);
+}
+
+// Absolute UTC wall time (23:09 UTC) so a "9m ago" hint is traceable.
+function _utcTime(iso) {
+  const date = new Date(String(iso));
+  if (Number.isNaN(date.getTime())) return '';
+  const hh = String(date.getUTCHours()).padStart(2, '0');
+  const mm = String(date.getUTCMinutes()).padStart(2, '0');
+  return `${hh}:${mm} UTC`;
 }
 
 function overviewHero(recon, health, snapshot) {
@@ -845,6 +886,7 @@ function reconciliationBreakdown(recon, snapshot = null) {
   const r = _reconciliation(recon, snapshot);
   // Contract 4.x split: direct measured == identified, model estimated ==
   // group; the legacy flat vocabulary is kept below for an old engine.
+  const noUnknownModel = !r.legacy && r.unknown === null;
   const rows = r.legacy
     ? [
         ['direct_measured', 'Direct measured', r.direct_measured_w, 'var(--ok)'],
@@ -857,7 +899,8 @@ function reconciliationBreakdown(recon, snapshot = null) {
         ['direct_measured', 'Identified', r.identified, 'var(--ok)'],
         ['model_estimated', 'Group', r.group, 'var(--accent)'],
         ['unknown', 'Measured residual', r.residual, 'var(--mute)'],
-      ].filter(([, , value]) => value !== null && value !== undefined);
+      ].filter(([key, , value]) => (value !== null && value !== undefined)
+        || (noUnknownModel && key === 'unknown'));
 
   const total = Math.max(
     Number(r.main) || 0,
@@ -890,20 +933,19 @@ function reconciliationBreakdown(recon, snapshot = null) {
     'div',
     { class: 'legend' },
     [
-      ...rows.map(([, name, value, colour]) =>
+      ...rows.map(([key, name, value, colour]) =>
         el('span', { class: 'legend-item' }, [
           el('span', { class: 'legend-swatch', style: `background:${colour}` }),
           el('span', {}, name),
           el('span', { class: 'val' }, watts(value)),
+          !r.legacy && key === 'unknown' && r.unknown === null
+            ? el('span', {
+                class: 'stat-hint legend-note',
+                dataset: { reason: absentReason('matrix', { unknown_model: true }) },
+              }, 'not attributed to any device — no unknown-load model')
+            : null,
         ])
       ),
-      r.unknown === null && !r.legacy
-        ? el('span', { class: 'legend-item' }, [
-            el('span', { class: 'legend-swatch', style: 'background:var(--mute)' }),
-            el('span', {}, 'Unknown'),
-            el('span', { class: 'val', dataset: { reason: absentReason('matrix', { unknown_model: true }) } }, UNKNOWN_NOT_KNOWN),
-          ])
-        : null,
     ].filter(Boolean)
   );
 
@@ -942,6 +984,61 @@ function _rootMeters(matrix) {
   };
   visit(matrix.columns);
   return out;
+}
+
+// The largest nested non-zero reader under a listed root meter, if any.
+// Root meters are the direct reader children of an L1 panel in the matrix
+// column tree; a reader further down a subpanel/circuit is nested inside a
+// listed root and must never be added to the mains total a second time.
+function _nestedReaders(matrix) {
+  if (!matrix || !Array.isArray(matrix.columns)) return [];
+  const totals = matrix.reader_totals && typeof matrix.reader_totals === 'object'
+    ? matrix.reader_totals
+    : {};
+  const out = [];
+  const measured = (id) => {
+    const row = totals[id];
+    if (!row || row.measured_w === null || row.measured_w === undefined) return null;
+    const value = Number(row.measured_w);
+    return Number.isFinite(value) ? value : null;
+  };
+  const nestedLeaves = (node, acc) => {
+    for (const child of node.children || []) {
+      if (!child || typeof child !== 'object') continue;
+      if (String(child.kind || '') === 'reader' && child.reader_id) {
+        acc.push(child);
+      } else if (Array.isArray(child.children) && child.children.length) {
+        nestedLeaves(child, acc);
+      }
+    }
+  };
+  const visit = (nodes) => {
+    for (const node of nodes || []) {
+      if (!node || typeof node !== 'object') continue;
+      if (String(node.kind || '') === 'panel' && String(node.level || '') === 'L1') {
+        const hasRoot = (node.children || []).some((child) =>
+          child && String(child.kind || '') === 'reader' && child.reader_id
+          && measured(String(child.reader_id)) !== null);
+        if (hasRoot) {
+          for (const child of node.children || []) {
+            if (!child || String(child.kind || '') === 'reader') continue;
+            const leaves = [];
+            nestedLeaves(child, leaves);
+            for (const leaf of leaves) {
+              const id = String(leaf.reader_id);
+              const value = measured(id);
+              if (value === null || value <= 0) continue;
+              out.push({ reader_id: id, label: String(leaf.label || id), measured_w: value });
+            }
+          }
+        }
+        continue;
+      }
+      if (Array.isArray(node.children)) visit(node.children);
+    }
+  };
+  visit(matrix.columns);
+  return out.sort((a, b) => b.measured_w - a.measured_w);
 }
 
 function reconciliationCard(recon, snapshot = null, matrix = null) {
@@ -992,6 +1089,11 @@ function reconciliationCard(recon, snapshot = null, matrix = null) {
       : 'The mains figure sums the root CTs the engine reads as the whole-home total; per-reader rows show each CT separately, so they are not expected to add up to it.');
   // Measured residual is a published measurement; unknown_w null only means
   // the engine has no unknown-load model, not that the residual is absent.
+  const nested = _nestedReaders(matrix);
+  const nestedNote = nested.length && roots.length
+    ? el('p', { class: 'stat-hint overview-nested-note', style: 'margin-top:10px' },
+        `Nested readers (e.g. ${nested[0].label}, ${watts(nested[0].measured_w)}) sit inside a listed root meter, are measured separately, and are therefore not added again to the mains total.`)
+    : null;
   const measuredResidualNote = !r.legacy && r.unknown === null
     && residual !== null && residual !== undefined && Number(residual) !== 0
     ? el('p', { class: 'stat-hint overview-residual-note', style: 'margin-top:10px' },
@@ -1028,6 +1130,7 @@ function reconciliationCard(recon, snapshot = null, matrix = null) {
     [
       kv(rows),
       mainsNote,
+      nestedNote,
       measuredResidualNote,
       arithmeticNote,
       explanations.length
@@ -1201,10 +1304,11 @@ function overviewDevices(devices, snapshot, matrix = null, maps = null) {
   ]);
 }
 
-// Overview-local residual decomposition card.  The Overview shows the latest
-// rows open (the closed disclosure in view-devices.js left the card looking
-// empty); when /residuals carries no usable components the card is omitted
-// entirely rather than showing an empty block with a count.
+// Overview-local residual decomposition card.  The Overview paints the
+// largest rows directly in the card body (CSS shows the 3 largest at <=480 px
+// and 8 at wider widths) so a phone first screen is never header-only, then a
+// CLOSED disclosure opens the latest 25 rows in a bounded scrollable table.
+// When /residuals carries no usable components the card is omitted entirely.
 function overviewResidualDecomposition(payload, maps = null) {
   const data = payload || {};
   const components = Array.isArray(data.components) ? data.components : [];
@@ -1229,7 +1333,8 @@ function overviewResidualDecomposition(payload, maps = null) {
     if (b === 'unknown') return 'Basis: unknown — no residual model yet';
     return `Basis: ${label(b)}`;
   };
-  const rows = components.slice(0, 25).map((c) => {
+  const latest = components.slice(0, 25);
+  const renderCells = (c) => {
     if (isBasisShape) {
       const at = c && (c.at || c.timestamp);
       return [
@@ -1253,30 +1358,42 @@ function overviewResidualDecomposition(payload, maps = null) {
       c && c.resolved === true ? 'Resolved' : 'Unresolved',
       label((c && c.kind) || 'unknown'),
     ];
-  });
+  };
   const headings = isBasisShape
     ? ['Time', 'Reader', 'Residual', 'Baseline', 'Dynamic', 'Noise', 'Basis']
       .map((h, i) => el('th', i >= 2 && i <= 5 ? { class: 'num' } : {}, h))
     : ['Time', 'Residual', 'Baseline', 'Dynamic', 'Noise', 'Estimator', 'State', 'Kind']
       .map((h, i) => el('th', i >= 1 && i <= 4 ? { class: 'num' } : {}, h));
-  const countLine = isBasisShape && total > rows.length
-    ? `Showing latest ${rows.length} of ${total}`
-    : `Showing all ${rows.length} of ${total}`;
-  const table = el('div', { class: 'table-wrap' }, [
-    el('table', { class: 'data residual-decomposition' }, [
+  const tableFor = (items, extraClass = '') => el('div', { class: 'table-wrap' }, [
+    el('table', { class: `data residual-decomposition${extraClass ? ` ${extraClass}` : ''}` }, [
       el('thead', {}, el('tr', {}, headings)),
-      el('tbody', {}, rows.map((cells) => el('tr', {}, cells.map((v) => el('td', {}, v))))),
+      el('tbody', {}, items.map((c) => el('tr', {}, renderCells(c).map((v) => el('td', {}, v))))),
     ]),
   ]);
-  const details = el('details', { class: 'decomp-more', open: '' }, [
+  // The largest rows among the latest 25 paint in the card body: 3 on a phone
+  // (CSS hides the rest) and 8 on wider screens.
+  const largest = latest
+    .map((c, i) => ({ c, i }))
+    .sort((a, b) => {
+      const av = Math.abs(Number(a.c && a.c.residual_w));
+      const bv = Math.abs(Number(b.c && b.c.residual_w));
+      const an = Number.isFinite(av) ? av : -1;
+      const bn = Number.isFinite(bv) ? bv : -1;
+      return bn - an || a.i - b.i;
+    })
+    .slice(0, 8)
+    .map(({ c }) => c);
+  const topTable = tableFor(largest, 'residual-decomposition-top');
+  const countLine = total > latest.length
+    ? `Show latest ${latest.length} of ${total} rows`
+    : `Show all ${latest.length} rows`;
+  const details = el('details', { class: 'decomp-more overview-decomp' }, [
     el('summary', {}, countLine),
-    el('div', { class: 'decomp-more-body' }, [table]),
+    el('div', { class: 'decomp-more-body' }, [tableFor(latest)]),
   ]);
-  details.open = true;
-  const node = card('Residual decomposition', [el('div', {}, [details])], {
+  const node = card('Residual decomposition', [topTable, details], {
     foot: 'A signed measurement of what the engine could not attribute. Baseline, dynamic and noise are the residual’s own split — never redistributed to a device.',
   });
-  details.className = 'decomp-more overview-decomp';
   return node;
 }
 
