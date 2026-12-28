@@ -2373,6 +2373,42 @@ class RuntimeMixin:
             clock=lambda: result.computed_at,
             single_subject_endpoints=anchors,
         )
+        # A churn-only group (HA sub-events present but none is a genuine
+        # behavioural load state change) must never create a learning
+        # observation, confirmed or rejected (dev.36).  Grouping refuses to
+        # close such a group CONFIRMED; this is the runtime-side backstop for
+        # groups built or persisted before that rule.
+        if group is not None and getattr(group, "sub_events", None):
+            ha_events = (bundle or {}).get("ha_events") or {}
+            ha_subjects = (bundle or {}).get("ha_subjects") or {}
+            has_ha = False
+            has_genuine = False
+            for sub in group.sub_events:
+                ref = getattr(sub, "ref", None)
+                if getattr(ref, "kind", None) != "ha_event":
+                    continue
+                has_ha = True
+                event = ha_events.get(str(ref.id)) if isinstance(ha_events, Mapping) else None
+                if event is None:
+                    continue
+                links = (
+                    ha_subjects.get(str(event.event_id), ())
+                    if isinstance(ha_subjects, Mapping)
+                    else ()
+                )
+                if is_behavioural_state_change(
+                    getattr(event, "entity_id", ""),
+                    getattr(event, "from_state", None),
+                    getattr(event, "to_state", None),
+                    allow_own=any(
+                        str(kind) in {"device", "component"}
+                        for kind, _sid in links
+                    ),
+                ):
+                    has_genuine = True
+                    break
+            if has_ha and not has_genuine:
+                return []
         transitions, attrs_by_subject = self._ha_observation_context(group, bundle)
         if not transitions and not attrs_by_subject:
             return observations
@@ -2743,8 +2779,9 @@ class RuntimeMixin:
         if has_ha_sub_events and not has_genuine_state_change:
             # Only noise (attribute/availability/own-output/telemetry) in the
             # group: churn is not an unexplained sibling (dev.36).  Grouping
-            # keeps a churn-only group from confirming, so no learning sample
-            # is created from it in the first place.
+            # keeps a churn-only group from confirming, and the runtime
+            # backstop emits no learning rows for one, so churn never
+            # becomes a learning sample.
             return {subject: True for subject in subjects}
         return {subject: not unexplained for subject in subjects}
 
