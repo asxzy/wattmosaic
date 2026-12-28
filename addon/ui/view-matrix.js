@@ -22,6 +22,14 @@ import { shortId } from './labels.js';
 
 // The compact default hides the debug trace, raw ids, source ledger and
 // identifiability cards.  They move behind the "Diagnostic" toggle (DEC-29).
+// The selector for the button that opened the drill, remembered across the
+// hash-change re-render so closing can put focus back on the matching button.
+let _pendingDrillReturnSelector = null;
+// The selector for the button that opened the current drill, remembered across
+// the hash-change re-render (which builds a fresh drill host) so close/Escape
+// can put focus back on the matching button.
+let _drillReturnSelector = null;
+
 function _matrixIsUnavailable() {
   return emptyState(
     'Matrix API unavailable',
@@ -674,6 +682,9 @@ async function renderMatrix(root, signal) {
   }
 
   matrixApplyFilter();
+  // Only put focus back on the invoking button once the drawer is closed; a
+  // re-render caused by opening the drill must leave focus inside the dialog.
+  if (drillHost.hidden) _focusPendingDrillReturn();
 
   // Cheap poll: only /status.mapping_version_id.  A refetch happens solely when
   // the version changes; an unchanged version never re-requests /matrix.
@@ -733,6 +744,42 @@ function _pushDrillHash(kind, parts) {
   }
 }
 
+// Return focus to the element that opened the drill.  The original node may
+// have been replaced by a re-render after the hash change; in that case find
+// the matching button by its dataset selector.  Best-effort and a no-op when
+// neither exists (deep-link refresh).
+function _restoreDrillFocus(host) {
+  const selector = (host && host._wmReturnSelector) || _drillReturnSelector
+    || (typeof document !== 'undefined' ? document._wmDrillReturnSelector : null);
+  if (selector) _pendingDrillReturnSelector = selector;
+  let target = host && host._wmReturnFocus;
+  if ((!target || (typeof target.isConnected === 'boolean' && !target.isConnected))
+      && selector && typeof document !== 'undefined'
+      && typeof document.querySelector === 'function') {
+    try { target = document.querySelector(selector); } catch { target = null; }
+  }
+  if (target && typeof target.focus === 'function') {
+    try { target.focus(); } catch { /* best-effort focus restore */ }
+  }
+}
+
+// After the grid re-renders (a close changes the hash and the router redraws),
+// put focus back on the row/reader/cell button that opened the drill.
+function _focusPendingDrillReturn() {
+  let selector = _pendingDrillReturnSelector;
+  if (!selector && typeof document !== 'undefined' && document._wmDrillReturnSelector) {
+    selector = document._wmDrillReturnSelector;
+    document._wmDrillReturnSelector = null;
+  }
+  if (!selector) return;
+  _pendingDrillReturnSelector = null;
+  if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
+  try {
+    const el = document.querySelector(selector);
+    if (el && typeof el.focus === 'function') el.focus();
+  } catch { /* best-effort focus restore */ }
+}
+
 // Escape closes an open Matrix drill and returns to the plain #/matrix route.
 // Bound once per document; the handler checks the live host so a re-render
 // never stacks listeners.
@@ -747,10 +794,7 @@ function _wireEscape(host) {
       const live = document.getElementById('matrix-drill-host');
       if (!live || live.hidden) return;
       live.hidden = true;
-      const active = live._wmReturnFocus;
-      if (active && typeof active.focus === 'function') {
-        try { active.focus(); } catch { /* best-effort focus restore */ }
-      }
+      _restoreDrillFocus(live);
       try {
         if (/^#\/matrix\/(cells|rows|readers)\//.test(String(location.hash || ''))) location.hash = '#/matrix';
       } catch { /* read-only location */ }
@@ -764,6 +808,11 @@ function _wireEscape(host) {
 // append the new card, reveal the host and focus its Close button.
 function _mountDrill(host, node, event = null) {
   if (!host) return;
+  _pendingDrillReturnSelector = null;
+  if (event) {
+    _drillReturnSelector = null;
+    if (typeof document !== 'undefined') document._wmDrillReturnSelector = null;
+  }
   clear(host);
   if (!node) {
     host.hidden = true;
@@ -779,6 +828,22 @@ function _mountDrill(host, node, event = null) {
       ? target.closest('.matrix-cell-btn, th.matrix-row-clickable, th.matrix-hdr-clickable') : null;
     if (!trigger && target && typeof target.focus === 'function') trigger = target;
     if (trigger) host._wmReturnFocus = trigger;
+    // The drill hash change re-renders the grid, replacing the clicked node; a
+    // selector lets close/Escape find the matching row/reader button again.
+    if (trigger && trigger.dataset && trigger.dataset.rowId !== undefined
+        && trigger.dataset.readerId !== undefined) {
+      host._wmReturnSelector = `.matrix-cell-btn[data-row-id="${CSS.escape(trigger.dataset.rowId)}"]`
+        + `[data-reader-id="${CSS.escape(trigger.dataset.readerId)}"]`;
+    } else if (trigger && trigger.dataset && trigger.dataset.readerId !== undefined
+        && trigger.classList && trigger.classList.contains('matrix-hdr-clickable')) {
+      host._wmReturnSelector = `th.matrix-hdr-clickable[data-reader="${CSS.escape(trigger.dataset.readerId)}"]`;
+    } else if (trigger && trigger.dataset && trigger.dataset.device !== undefined
+        && trigger.classList && trigger.classList.contains('matrix-row-clickable')) {
+      host._wmReturnSelector = `th.matrix-row-clickable[data-device="${CSS.escape(trigger.dataset.device)}"]`;
+    }
+    if (host._wmReturnSelector) {
+      _drillReturnSelector = host._wmReturnSelector;
+    }
   } catch {
     // Focus restoration is best-effort.
   }

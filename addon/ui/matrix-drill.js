@@ -263,8 +263,18 @@ function _closeDrill(event) {
   } catch {
     // A read-only location in a test shim simply skips the hash reset.
   }
-  if (host && host._wmReturnFocus && typeof host._wmReturnFocus.focus === 'function') {
-    try { host._wmReturnFocus.focus(); } catch { /* best-effort focus restore */ }
+  if (host) {
+    const target = host._wmReturnFocus;
+    const selector = host._wmReturnSelector
+      || (typeof document !== 'undefined' ? document._wmDrillReturnSelector : null);
+    if (target && typeof target.focus === 'function') {
+      try { target.focus(); } catch { /* best-effort focus restore */ }
+    }
+    // The close resets the hash, which redraws the grid and replaces the
+    // trigger node; view-matrix re-focuses the matching button after render.
+    if (selector && typeof document !== 'undefined') {
+      document._wmDrillReturnSelector = selector;
+    }
   }
 }
 
