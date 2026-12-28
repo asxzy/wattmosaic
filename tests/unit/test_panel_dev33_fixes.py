@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit.panel_harness import DOM_SHIM, EVENT_DOM_SHIM, lit, node_path, run_esm
+from tests.unit.panel_harness import EVENT_DOM_SHIM, lit, node_path, run_esm
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 UI_DIR = REPO_ROOT / "addon" / "ui"
@@ -608,3 +608,316 @@ def test_i4_disclosure_absent_when_every_latest_row_is_shown_above() -> None:
     out = _decomp_rows(_basis_rows(5))
     assert len(out["top"]) == 5, out["top"]
     assert out["details"] is False and out["more"] == [], out
+
+
+# --------------------------------------------------------------------------- #
+# I5 — Matrix row/reader drills return focus to their invoking header
+# --------------------------------------------------------------------------- #
+
+_MATRIX_DOM = r"""
+if (!('hidden' in Node.prototype)) {
+  Object.defineProperty(Node.prototype, 'hidden', {
+    get() { return this._hidden === true; },
+    set(v) { this._hidden = Boolean(v); },
+    configurable: true,
+  });
+}
+if (!('focused' in Node.prototype)) { Node.prototype.focused = false; }
+Node.prototype.focus = function focus() {
+  this.focused = true;
+  globalThis.__active = this;
+  document.activeElement = this;
+};
+Node.prototype.scrollIntoView = function () {};
+Node.prototype.removeAttribute = function (k) {
+  delete this.attrs[k];
+};
+Node.prototype.getAttribute = function (k) {
+  return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null;
+};
+const _matchSimple = (n, sel) => {
+  if (!(n instanceof Node)) return false;
+  const m = /^([a-z0-9]*)?(?:#([A-Za-z0-9_-]+))?((?:\.[A-Za-z0-9_-]+)*)((?:\[[^\]]+\])*)$/i.exec(sel);
+  if (!m) return false;
+  const [, tag, id, classes, attrs] = m;
+  if (tag && String(n.tagName || '').toLowerCase() !== tag.toLowerCase()) return false;
+  if (id && n.id !== id) return false;
+  if (classes) {
+    for (const c of classes.split('.').filter(Boolean)) {
+      if (!String(n.className || '').split(/\s+/).includes(c)) return false;
+    }
+  }
+  if (attrs) {
+    for (const part of attrs.match(/\[[^\]]+\]/g) || []) {
+      const am = /^\[([A-Za-z0-9_-]+)(?:="([^"]*)")?\]$/.exec(part);
+      if (!am) return false;
+      const key = am[1];
+      let val = n.attrs ? n.attrs[key] : undefined;
+      if (val === undefined && key.startsWith('data-')) {
+        const camel = key.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+        if (n.dataset && n.dataset[camel] !== undefined) val = n.dataset[camel];
+      }
+      if (val === undefined) return false;
+      if (am[2] !== undefined && String(val) !== am[2]) return false;
+    }
+  }
+  return true;
+};
+const _descendants = (root, out = []) => {
+  for (const c of root.children || []) {
+    if (!(c instanceof Node)) continue;
+    out.push(c);
+    _descendants(c, out);
+  }
+  return out;
+};
+const _matches = (n, sel) => {
+  const parts = String(sel).trim().split(/\s+/);
+  if (!_matchSimple(n, parts[parts.length - 1])) return false;
+  if (parts.length === 1) return true;
+  let idx = parts.length - 2;
+  for (let p = n._parent; p && idx >= 0; p = p._parent) {
+    if (_matchSimple(p, parts[idx])) idx -= 1;
+  }
+  return idx < 0;
+};
+document.querySelector = (sel) => _descendants(document.body).find((n) => _matches(n, sel)) || null;
+document.querySelectorAll = (sel) => _descendants(document.body).filter((n) => _matches(n, sel));
+Node.prototype.querySelectorAll = function (sel) { return _descendants(this).filter((n) => _matches(n, sel)); };
+Node.prototype.querySelector = function (sel) { return _descendants(this).find((n) => _matches(n, sel)) || null; };
+document._listeners = {};
+document.addEventListener = (t, fn) => { (document._listeners[t] ||= []).push(fn); };
+if (!document.getElementById) document.getElementById = () => null;
+const __origGet = document.getElementById.bind(document);
+document.getElementById = (id) => __origGet(id) || _descendants(document.body).find((n) => n.id === id) || null;
+Node.prototype.closest = function (sel) {
+  const parts = String(sel).split(',').map((s) => s.trim());
+  for (let n = this; n instanceof Node; n = n._parent) {
+    if (parts.some((p) => _matchSimple(n, p))) return n;
+  }
+  return null;
+};
+if (!('classList' in Node.prototype)) {
+  Object.defineProperty(Node.prototype, 'classList', {
+    get() {
+      const self = this;
+      return {
+        contains: (c) => String(self.className || '').split(/\s+/).includes(c),
+      };
+    },
+    configurable: true,
+  });
+}
+globalThis.__scrollCalls = [];
+globalThis.scrollY = 0;
+globalThis.window = globalThis;
+globalThis.window.scrollTo = (x, y) => { globalThis.__scrollCalls.push([x, y]); globalThis.scrollY = y; };
+globalThis.window.innerHeight = 900;
+"""
+
+_MATRIX_FETCH = r"""
+const __requests = [];
+globalThis.__api = {};
+globalThis.fetch = async (url, init) => {
+  const method = (init && init.method) || 'GET';
+  const path = String(url).replace(/^.*\/api\/v1/, '');
+  __requests.push([method, path]);
+  const key = path.split('?')[0];
+  if (method === 'GET' && key in globalThis.__api && globalThis.__api[key] !== null) {
+    return { ok: true, status: 200, text: async () => JSON.stringify(globalThis.__api[key]) };
+  }
+  return { ok: false, status: 404, text: async () => '{"error":"not_found"}' };
+};
+"""
+
+# The live dev30 matrix + devices/status/health/snapshot payloads, loaded in
+# Python so the JS program stays small.
+def _matrix_api() -> dict:
+    return {
+        "/health": _load("health"),
+        "/status": _load("status"),
+        "/snapshot": _load("snapshot"),
+        "/devices": _load("devices"),
+        "/matrix": _load("matrix"),
+        "/endpoints": _load("endpoints"),
+    }
+
+
+def _matrix_ids() -> tuple[str, str]:
+    matrix = _load("matrix")
+    row_id = None
+    for row in matrix["rows"]:
+        if row.get("row_id") and row.get("kind") not in ("room", "summary"):
+            row_id = row["row_id"]
+            break
+    assert row_id
+
+    def find_reader(nodes):
+        for n in nodes:
+            if n.get("reader_id"):
+                return n["reader_id"]
+            hit = find_reader(n.get("children") or [])
+            if hit:
+                return hit
+        return None
+
+    reader_id = find_reader(matrix["columns"])
+    assert reader_id
+    return row_id, reader_id
+
+
+_MATRIX_SHIM = EVENT_DOM_SHIM + _MATRIX_DOM + _MATRIX_FETCH
+
+
+def _i5_program(body: str) -> str:
+    api = _matrix_api()
+    return (
+        "import { state, applyRoute, parseHash } from './core.js';\n"
+        + "import { renderMatrix } from './view-matrix.js';\n"
+        + "import { slots } from './slots.js';\n"
+        + "slots.isHidden = () => false;\n"
+        + "slots.topbarHeight = () => 0;\n"
+        + "slots.discoverWindowSelect = () => null;\n"
+        + "slots.topologyDiscoverSlot = () => null;\n"
+        + "slots.topologyLearningBanner = () => null;\n"
+        + "slots.runDiscovery = () => {};\n"
+        + f"globalThis.__api = {lit(api)};\n"
+        + "const banner = document.createElement('div'); banner.id = 'banner'; document.body.append(banner);\n"
+        + "const root = document.createElement('div'); root.id = 'view'; document.body.append(root);\n"
+        + "slots.renderMatrix = renderMatrix;\n"
+        + body
+    )
+
+
+def _describe_active() -> str:
+    return (
+        "const describe = (n) => n && ({ tag: String(n.tagName || '').toLowerCase(), "
+        "text: String(n.textContent || '').trim().slice(0, 60), "
+        "cls: String(n.className || ''), "
+        "rowIndex: n.dataset ? n.dataset.rowIndex : undefined, "
+        "colIndex: n.dataset ? n.dataset.colIndex : undefined, "
+        "isBody: n.tagName === 'BODY' || n === document.body });\n"
+    )
+
+
+def test_i5_row_drill_escape_returns_focus_to_row_header() -> None:
+    _require_node()
+    row_id, _ = _matrix_ids()
+    program = _i5_program(
+        "state.view = 'matrix'; location.hash = '#/matrix';\n"
+        "state.matrix.showRawIds = false;\n"
+        "await renderMatrix(root, new AbortController().signal);\n"
+        "const rowTh = document.querySelector('th.matrix-row-clickable');\n"
+        "rowTh._listeners.click[0]({ target: rowTh });\n"
+        "const host = document.getElementById('matrix-drill-host');\n"
+        "const open = { hidden: host.hidden, activeIsHeading: globalThis.__active === host ? false : (String((globalThis.__active || {}).tagName || '').toLowerCase() === 'h2' || String((globalThis.__active || {}).tagName || '').toLowerCase() === 'h3') };\n"
+        "// The hashchange re-renders the Matrix grid (fresh nodes); run applyRoute.\n"
+        "applyRoute();\n"
+        "await new Promise((r) => setTimeout(r, 80));\n"
+        "globalThis.__active = null; document.activeElement = null;\n"
+        "for (const fn of document._listeners.keydown || []) fn({ key: 'Escape' });\n"
+        + _describe_active()
+        + "console.log(JSON.stringify({ open, hash: location.hash, escape: describe(globalThis.__active), body: describe(document.body) })); process.exit(0);\n"
+    )
+    out = run_esm(program, shim=_MATRIX_SHIM)
+    assert out["open"]["hidden"] is False, out
+    esc = out["escape"]
+    assert esc is not None and not esc["isBody"], out
+    assert esc["tag"] == "th", out
+    assert "matrix-row-clickable" in esc["cls"], out
+    assert esc["rowIndex"] is not None, out
+    assert out["hash"] == "#/matrix", out
+
+
+def test_i5_reader_drill_escape_returns_focus_to_reader_header() -> None:
+    _require_node()
+    _, reader_id = _matrix_ids()
+    program = _i5_program(
+        "state.view = 'matrix'; location.hash = '#/matrix';\n"
+        "state.matrix.showRawIds = false;\n"
+        "await renderMatrix(root, new AbortController().signal);\n"
+        "const header = document.querySelector('th.matrix-hdr-clickable');\n"
+        "header._listeners.click[0]({ target: header });\n"
+        "const host = document.getElementById('matrix-drill-host');\n"
+        "const open = { hidden: host.hidden, title: String(host.textContent || '').slice(0, 80) };\n"
+        "applyRoute();\n"
+        "await new Promise((r) => setTimeout(r, 80));\n"
+        "globalThis.__active = null; document.activeElement = null;\n"
+        "for (const fn of document._listeners.keydown || []) fn({ key: 'Escape' });\n"
+        + _describe_active()
+        + "console.log(JSON.stringify({ open, hash: location.hash, escape: describe(globalThis.__active) })); process.exit(0);\n"
+    )
+    out = run_esm(program, shim=_MATRIX_SHIM)
+    assert out["open"]["hidden"] is False, out
+    esc = out["escape"]
+    assert esc is not None and not esc["isBody"], out
+    assert esc["tag"] == "th", out
+    assert "matrix-hdr-clickable" in esc["cls"], out
+    assert esc["colIndex"] is not None, out
+    assert out["hash"] == "#/matrix", out
+
+
+def test_i5_cell_drill_escape_still_returns_focus_to_cell_button() -> None:
+    _require_node()
+    program = _i5_program(
+        "state.view = 'matrix'; location.hash = '#/matrix';\n"
+        "state.matrix.showRawIds = false;\n"
+        "await renderMatrix(root, new AbortController().signal);\n"
+        "const btn = document.querySelector('.matrix-cell-btn');\n"
+        "btn._listeners.click[0]({ target: btn });\n"
+        "applyRoute();\n"
+        "await new Promise((r) => setTimeout(r, 80));\n"
+        "globalThis.__active = null; document.activeElement = null;\n"
+        "for (const fn of document._listeners.keydown || []) fn({ key: 'Escape' });\n"
+        + _describe_active()
+        + "console.log(JSON.stringify({ hash: location.hash, escape: describe(globalThis.__active) })); process.exit(0);\n"
+    )
+    out = run_esm(program, shim=_MATRIX_SHIM)
+    esc = out["escape"]
+    assert esc is not None and not esc["isBody"], out
+    assert esc["tag"] == "button", out
+    assert "matrix-cell-btn" in esc["cls"], out
+
+
+def test_i5_deep_link_escape_focuses_matching_reader_header_or_matrix_heading() -> None:
+    _require_node()
+    _, reader_id = _matrix_ids()
+    # 1. Deep link to a reader that exists: Escape focuses that reader header.
+    url = f"#/matrix/readers/{reader_id}"
+    program = _i5_program(
+        f"state.view = 'matrix'; location.hash = {lit(url)};\n"
+        "state.matrix.showRawIds = false; state.matrix.drill = parseHash().drill;\n"
+        "await renderMatrix(root, new AbortController().signal);\n"
+        "const host = document.getElementById('matrix-drill-host');\n"
+        "const open = { hidden: host.hidden };\n"
+        "globalThis.__active = null; document.activeElement = null;\n"
+        "for (const fn of document._listeners.keydown || []) fn({ key: 'Escape' });\n"
+        + _describe_active()
+        + "console.log(JSON.stringify({ open, hash: location.hash, escape: describe(globalThis.__active) })); process.exit(0);\n"
+    )
+    out = run_esm(program, shim=_MATRIX_SHIM)
+    assert out["open"]["hidden"] is False, out
+    esc = out["escape"]
+    assert esc is not None and not esc["isBody"], out
+    assert esc["tag"] == "th" and "matrix-hdr-clickable" in esc["cls"], out
+
+    # 2. Deep link to an absent reader: Escape focuses the Matrix heading, never BODY.
+    absent = "#/matrix/readers/refoss_not_a_reader"
+    program = _i5_program(
+        f"state.view = 'matrix'; location.hash = {lit(absent)};\n"
+        "state.matrix.showRawIds = false; state.matrix.drill = parseHash().drill;\n"
+        "await renderMatrix(root, new AbortController().signal);\n"
+        "const h1 = document.querySelector('#view h1');\n"
+        "const host = document.getElementById('matrix-drill-host');\n"
+        "const open = { hidden: host.hidden };\n"
+        "globalThis.__active = null; document.activeElement = null;\n"
+        "for (const fn of document._listeners.keydown || []) fn({ key: 'Escape' });\n"
+        + _describe_active()
+        + "console.log(JSON.stringify({ open, hash: location.hash, escape: describe(globalThis.__active), heading: h1 ? describe(h1) : null })); process.exit(0);\n"
+    )
+    out = run_esm(program, shim=_MATRIX_SHIM)
+    assert out["open"]["hidden"] is False, out
+    esc = out["escape"]
+    assert esc is not None and not esc["isBody"], out
+    assert esc["tag"] == "h1", out
+    assert esc["text"] == "Matrix", out

@@ -289,8 +289,10 @@ function _closeDrill(event) {
     }
     // The close resets the hash, which redraws the grid and replaces the
     // trigger node; view-matrix re-focuses the matching button after render.
-    if (selector && typeof document !== 'undefined') {
-      document._wmDrillReturnSelector = selector;
+    // dev.33 I5: an empty string still records the request so a deep-link
+    // Close lands on the Matrix heading rather than BODY.
+    if (typeof document !== 'undefined') {
+      document._wmDrillReturnSelector = selector || '';
     }
   }
 }
