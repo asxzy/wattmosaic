@@ -856,6 +856,12 @@ def infer_group(
                 if has_confirmed_solve
                 else ()
             ),
+            measured_scopes={
+                rd.reader_id
+                for rd in group.reader_deltas
+                if _finite(rd.delta_w) is not None
+            },
+            declared_scopes={rd.reader_id for rd in group.reader_deltas},
         ),
         candidates=scored,
         matches=_result_matches(matches, match_delta),
@@ -1091,6 +1097,9 @@ def _unknown_estimates(
     solved_scopes: Sequence[str],
     u: np.ndarray,
     constrained_scopes: frozenset[str] | Collection[str] = (),
+    *,
+    measured_scopes: Collection[str] | None = None,
+    declared_scopes: Collection[str] | None = None,
 ) -> list[UnknownEstimate]:
     """Publish one :class:`UnknownEstimate` per scope on the operator.
 
@@ -1098,8 +1107,16 @@ def _unknown_estimates(
     solver emits a numeric ``u`` for every declared column even when the row
     that would constrain it had no sigma and was excluded, so that number is not
     a measurement and must never be published (especially not as 0.0).  Only a
-    scope in ``constrained_scopes`` — those with a non-zero ΔU column on an
-    active row — gets the solver's value.
+    scope in ``constrained_scopes`` — those whose own row with a non-zero ΔU
+    column is active — gets the solver's value.  When ``measured_scopes`` is
+    given, a scope must also have its own reader row among the group's measured
+    deltas: a scope that only shares ancestor rows with a stepped reader stays
+    absent (dev.36 item 162).
+
+    A *synthetic* missing-child scope (no row of its own, never declared in the
+    group's ``reader_deltas``) is not published at all: it only mirrors an
+    ancestor row that belongs to another scope, and publishing it as ``None``
+    would make the whole unknown total uncomputable for an unrelated reader.
     """
     scopes: list[str] = list(dict.fromkeys(solved_scopes))
     for candidate in candidates:
@@ -1108,9 +1125,20 @@ def _unknown_estimates(
     for scope, _rows in operator.unknown_scopes:
         scopes.append(scope)
     constrained = set(constrained_scopes)
+    if measured_scopes is not None:
+        constrained &= set(measured_scopes)
+    row_readers = {str(meta.reader_id) for meta in operator.rows}
+    declared = None if declared_scopes is None else set(declared_scopes)
     solved_index = {scope: i for i, scope in enumerate(solved_scopes)}
     result: list[UnknownEstimate] = []
     for scope in dict.fromkeys(scopes):
+        if (
+            declared is not None
+            and scope not in row_readers
+            and scope not in declared
+        ):
+            # A synthetic missing-child scope: not part of this group's rows.
+            continue
         if scope not in constrained:
             # No solved row constrains this scope: absent, never a measured 0.
             result.append(UnknownEstimate(scope_reader_id=scope, delta_w=None))
