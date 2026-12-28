@@ -2373,6 +2373,40 @@ class RuntimeMixin:
             clock=lambda: result.computed_at,
             single_subject_endpoints=anchors,
         )
+        # A churn-only group (HA sub-events present but none is a genuine
+        # behavioural load state change) must never create a learning
+        # observation, confirmed or rejected (dev.36).  Grouping refuses to
+        # close such a group CONFIRMED; this is the runtime-side backstop for
+        # groups built or persisted before that rule.
+        if group is not None and getattr(group, "sub_events", None):
+            ha_events = (bundle or {}).get("ha_events") or {}
+            ha_subjects = (bundle or {}).get("ha_subjects") or {}
+            has_ha = False
+            has_genuine = False
+            for sub in group.sub_events:
+                ref = getattr(sub, "ref", None)
+                if getattr(ref, "kind", None) != "ha_event":
+                    continue
+                has_ha = True
+                event = ha_events.get(str(ref.id)) if isinstance(ha_events, Mapping) else None
+                if event is None:
+                    continue
+                links = (
+                    ha_subjects.get(str(event.event_id), ())
+                    if isinstance(ha_subjects, Mapping)
+                    else ()
+                )
+                if _is_genuine_behavioural_change(
+                    event,
+                    allow_own=any(
+                        str(kind) in {"device", "component"}
+                        for kind, _sid in links
+                    ),
+                ):
+                    has_genuine = True
+                    break
+            if has_ha and not has_genuine:
+                return []
         transitions, attrs_by_subject = self._ha_observation_context(group, bundle)
         if not transitions and not attrs_by_subject:
             return observations
@@ -2712,21 +2746,12 @@ class RuntimeMixin:
                         continue
                     has_genuine_state_change = True
                 else:
-                    from_state = getattr(event, "from_state", None)
-                    to_state = getattr(event, "to_state", None)
-                    if _is_unavailable_state(from_state) or _is_unavailable_state(to_state):
-                        continue
-                    if from_state == to_state:
-                        # Same state with only attributes changed: not a load
-                        # switching, even if the sub-event kind was missing or
-                        # mislabelled.
-                        continue
-                    if _is_non_behavioural_entity(event.entity_id):
-                        continue
                     links = _links_for(event_id)
-                    if is_own_entity(event.entity_id) and not any(
-                        sid for _kind, sid in links
-                    ):
+                    allow_own = any(sid for _kind, sid in links)
+                    if not _is_genuine_behavioural_change(event, allow_own=allow_own):
+                        # Attribute-only, availability churn, telemetry domain
+                        # or unlinked own output: not a load switching, even
+                        # when the sub-event kind was mislabelled.
                         continue
                     has_genuine_state_change = True
                 links = _links_for(event_id)
@@ -2740,8 +2765,10 @@ class RuntimeMixin:
                     break
         if has_ha_sub_events and not has_genuine_state_change:
             # Only noise (attribute/availability/own-output/telemetry) in the
-            # group: never let a non-event confirm a learning sample.
-            return {subject: False for subject in subjects}
+            # group: churn is not an unexplained sibling (dev.36).  Grouping
+            # keeps a churn-only group from confirming, and _learning_observations
+            # emits no rows for one, so churn never becomes a learning sample.
+            return {subject: True for subject in subjects}
         return {subject: not unexplained for subject in subjects}
 
     def _unknown_share_for_subject(
@@ -6015,6 +6042,28 @@ def _is_non_behavioural_entity(entity_id: Any) -> bool:
     text = str(entity_id or "").strip().lower()
     domain = text.split(".", 1)[0] if "." in text else ""
     return domain not in _BEHAVIOURAL_DOMAINS
+
+
+def _is_genuine_behavioural_change(event: Any, *, allow_own: bool = False) -> bool:
+    """Whether an HA event really switches a behavioural load (dev.36).
+
+    Attribute-only updates (same state), availability churn, telemetry domains
+    and WattMosaic's own output entities are not load switching.  A missing
+    prior state with a present target state is an initial state report, which
+    counts as a change.
+    """
+    from_state = getattr(event, "from_state", None)
+    to_state = getattr(event, "to_state", None)
+    if to_state is None or _is_unavailable_state(to_state):
+        return False
+    if from_state is not None and _is_unavailable_state(from_state):
+        return False
+    if from_state == to_state:
+        return False
+    entity_id = getattr(event, "entity_id", None)
+    if _is_non_behavioural_entity(entity_id):
+        return False
+    return allow_own or not is_own_entity(str(entity_id or ""))
 
 
 def _inference_fingerprint(group: EventGroup) -> tuple[Any, ...]:

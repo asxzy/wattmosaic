@@ -510,8 +510,15 @@ def test_direct_gate_falls_back_to_bundle_lookups_when_bundle_has_no_events() ->
     assert core2._independent_subjects(group2, result, bundle2, [_obs("lamp")]) == {"lamp": False}  # noqa: SLF001
 
 
-def test_direct_gate_attribute_only_group_with_linked_entity_is_not_independent() -> None:
-    """A group whose only HA sub-events are attribute-only is never independent."""
+def test_direct_gate_attribute_only_group_with_linked_entity_is_independent() -> None:
+    """An attribute-only group is churn, not an unexplained concurrent sibling.
+
+    Superseded by dev.36: grouping now refuses to close an attribute-only /
+    availability-only group CONFIRMED at all, so the learning gate never sees
+    one as a confirmed sample; if it is called directly on such a group the
+    churn is no longer reported as ``not_independent`` (which was the live
+    485-rejection symptom).
+    """
     attr = _event("light.lamp", "on", "on")
     attr = attr.model_copy(update={"attributes_delta": {"brightness": 100}})
     group = _fake_group([(attr, SubEventKind.HA_ATTRIBUTE)])
@@ -522,4 +529,4 @@ def test_direct_gate_attribute_only_group_with_linked_entity_is_not_independent(
     }
     result = _result("lamp")
     verdict = core._independent_subjects(group, result, bundle, [_obs("lamp")])  # noqa: SLF001
-    assert verdict == {"lamp": False}
+    assert verdict == {"lamp": True}
