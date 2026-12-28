@@ -538,7 +538,13 @@ async function renderMatrix(root, signal) {
 
   // A stable host for every drill-down (cell, reader, row).  The drawer is
   // mounted here and Close hides the host again; it is never discarded.
-  const drillHost = el('section', { id: 'matrix-drill-host', hidden: true });
+  const drillHost = el('section', {
+    id: 'matrix-drill-host',
+    hidden: true,
+    role: 'dialog',
+    'aria-modal': 'true',
+    'aria-label': 'Matrix detail',
+  });
 
   const ctx = _gridContext(devices, snapshot);
   const structured = _parseFilters(dbg.filter);
@@ -629,6 +635,18 @@ async function renderMatrix(root, signal) {
   // Cheap poll: only /status.mapping_version_id.  A refetch happens solely when
   // the version changes; an unchanged version never re-requests /matrix.
   _scheduleVersionPoll(signal);
+}
+
+// Find the first heading inside a drill card (the drawer's accessible name).
+function _findHeading(node) {
+  if (!node || typeof node !== 'object') return null;
+  const tag = String(node.tagName || '').toLowerCase();
+  if (tag === 'h2' || tag === 'h3') return node;
+  for (const child of Array.isArray(node.children) ? node.children : []) {
+    const hit = _findHeading(child);
+    if (hit) return hit;
+  }
+  return null;
 }
 
 // Find a descendant button whose visible text is exactly ``text``.
@@ -735,8 +753,19 @@ function _mountDrill(host, node, event = null) {
     // Scrolling is best-effort: an environment without layout still shows it.
   }
   try {
+    // dev.31 a11y: move focus into the dialog on open — the heading first,
+    // then the Close button as a fallback, so activeElement is never BODY.
+    const heading = _findHeading(node);
     const close = _findButton(node, 'Close');
-    if (close && typeof close.focus === 'function') close.focus();
+    const target = (heading && typeof heading.focus === 'function') ? heading
+      : (close && typeof close.focus === 'function') ? close : null;
+    if (target) {
+      if (target === heading && typeof heading.setAttribute === 'function'
+          && !heading.getAttribute('tabindex')) {
+        heading.setAttribute('tabindex', '-1');
+      }
+      target.focus();
+    }
   } catch {
     // Focusing is best-effort: a host without focus support still shows the drill.
   }

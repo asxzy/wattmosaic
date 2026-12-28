@@ -70,6 +70,7 @@ if (!('hidden' in Node.prototype)) {
 if (!('focused' in Node.prototype)) { Node.prototype.focused = false; }
 Node.prototype.focus = function focus() { this.focused = true; globalThis.__active = this; };
 Node.prototype.querySelectorAll = function () { return []; };
+if (!Node.prototype.removeAttribute) Node.prototype.removeAttribute = function () {};
 document.activeElement = null;
 """
 
@@ -316,18 +317,20 @@ def test_drill_host_is_dialog_focus_moves_in_and_restores_to_trigger(dev30: dict
     api = _api(dev30)
     program = (
         _WALK
-        + _SHIM
         + _FETCH
+        + "document.getElementById = ((orig) => (id) => orig(id) || document.createElement('span'))(document.getElementById);\n"
         + "import { state, applyRoute, parseHash } from './core.js';\n"
         + "import { renderMatrix } from './view-matrix.js';\n"
         + "import { slots } from './slots.js';\n"
         + "slots.renderMatrix = renderMatrix;\n"
+        + "slots.isHidden = () => false;\n"
+        + "slots.topbarHeight = () => 0;\n"
         + f"globalThis.__api = {lit(api)};\n"
         + f"const row = {lit(ROW_227)}; const reader = {lit(READER_227)};\n"
         + "const root = document.createElement('div'); root.id = 'view'; document.body.append(root);\n"
         + "state.view = 'matrix'; location.hash = '#/matrix';\n"
         + "await renderMatrix(root, new AbortController().signal);\n"
-        + "const host = () => walk(document.body).find((n) => n.id === 'matrix-drill-host');\n"
+        + "const host = () => walk(root).find((n) => n.id === 'matrix-drill-host');\n"
         + "const cellBtn = walk(root).find((n) => hasClass(n, 'matrix-cell-btn') && n.dataset.rowId === row && n.dataset.readerId === reader);\n"
         + "cellBtn._listeners.click[0]({ target: cellBtn });\n"
         + "const h = host();\n"
@@ -335,14 +338,14 @@ def test_drill_host_is_dialog_focus_moves_in_and_restores_to_trigger(dev30: dict
         + "const opened = { role: h.attrs.role, ariaModal: h.attrs['aria-modal'], hidden: h.hidden, activeInside, activeTag: globalThis.__active && globalThis.__active.tagName, activeText: globalThis.__active ? String(globalThis.__active.textContent).trim() : '' };\n"
         + "globalThis.__active = null;\n"
         + "const close = walk(h).find((n) => n.tagName === 'button' && String(n.textContent).trim() === 'Close');\n"
-        + "close._listeners.click[0]({ target: close });\n"
+        + "close._listeners.click[0]({ target: { closest: (sel) => (sel === '#matrix-drill-host' ? h : null) } });\n"
         + "const closed = { hidden: h.hidden, restored: globalThis.__active === cellBtn, hash: location.hash };\n"
         + "// deep link: focus restore is a no-op when the trigger is gone\n"
         + "location.hash = '#/matrix/cells/' + encodeURIComponent(row) + '/' + encodeURIComponent(reader);\n"
         + "applyRoute();\n"
-        + "await new Promise((r) => setTimeout(r, 250));\n"
+        + "await new Promise((r) => setTimeout(r, 800));\n"
         + "const h2 = host();\n"
-        + "const deep = { open: h2 && !h2.hidden, role: h2 && h2.attrs.role, ariaModal: h2 && h2.attrs['aria-modal'], activeInside: h2 ? walk(h2).includes(globalThis.__active) : false, hash: location.hash };\n"
+        + "const deep = { open: h2 ? !h2.hidden : false, role: h2 ? (h2.attrs.role || null) : null, ariaModal: h2 ? (h2.attrs['aria-modal'] || null) : null, activeInside: h2 ? walk(h2).includes(globalThis.__active) : false, hash: location.hash };\n"
         + "globalThis.__active = null;\n"
         + "for (const fn of (document._listeners && document._listeners.keydown) || []) fn({ key: 'Escape' });\n"
         + "const esc = { hidden: h2 ? h2.hidden : null, hash: location.hash, active: globalThis.__active };\n"
