@@ -76,6 +76,59 @@ __all__: list[str] = [
 
 _FIXED_ORIGIN = datetime(2026, 1, 1, tzinfo=UTC)
 
+#: Reader quality statuses that mean the reader is not a live evidence source
+#: right now (kept local so ``mapping`` never imports the quality engine).
+_NO_EVIDENCE_READER_STATUSES = frozenset({"bad", "degraded", "stale", "missing"})
+_MODEL_SET_PLACEHOLDER = "mset-unknown"
+
+
+def _active_stale_readers(snapshot: Any) -> set[str]:
+    """Reader ids the published snapshot says are stale/missing right now."""
+    out: set[str] = set()
+    if snapshot is None:
+        return out
+    for entry in getattr(snapshot, "stale_sources", None) or ():
+        reader = str(entry).split(":", 1)[0].strip()
+        if reader:
+            out.add(reader)
+    quality = getattr(snapshot, "system_quality", None)
+    if quality is None:
+        return out
+    channels = (
+        quality.get("channels")
+        if isinstance(quality, MappingABC)
+        else getattr(quality, "channels", None)
+    )
+    if isinstance(channels, MappingABC):
+        for reader, entry in channels.items():
+            status = (
+                entry.get("status")
+                if isinstance(entry, MappingABC)
+                else getattr(entry, "status", None)
+            )
+            if str(status or "").lower() in _NO_EVIDENCE_READER_STATUSES:
+                out.add(str(reader))
+    return out
+
+
+def _neutralised_cell(cell: MappingCell) -> MappingCell:
+    """A current-view cell with no stale watts/bounds; provenance preserved.
+
+    The stored row is never mutated: the returned cell is a validated copy with
+    ``measurement_status=unknown``, no estimate/bounds and
+    ``identifiability=insufficient_evidence``.  Mapping status, observability,
+    visual category, lifecycle (``derived``), events, confidence, timestamps and
+    provenance all stay intact so the panel can still audit the skew.
+    """
+    data = cell.model_dump()
+    power = dict(data.get("power") or {})
+    power["measurement_status"] = "unknown"
+    power["estimated_power_w"] = None
+    power["bounds"] = None
+    data["power"] = power
+    data["identifiability"] = "insufficient_evidence"
+    return MappingCell.model_validate(data)
+
 #: Columns that may be used as SQL equality filters on ``matrix_cells``.  These
 #: mirror the S15 table's indexed scalar columns; a key outside this set is
 #: dropped before it reaches SQL.
@@ -618,10 +671,12 @@ class MatrixService:
 
     # -- version metadata ---------------------------------------------------- #
 
-    def _version_info(self, cells: Sequence[MappingCell]) -> tuple[str, VersionTriple]:
+    def _version_info(
+        self, cells: Sequence[MappingCell], snapshot: Any = None
+    ) -> tuple[str, VersionTriple]:
         topo = "topo-1"
         mapping = self._mapping_version_id or "map-1"
-        model: str | None = "mset-unknown"
+        model: str | None = _MODEL_SET_PLACEHOLDER
         if self._versions is not None:
             if isinstance(self._versions, MappingABC):
                 topo = str(self._versions.get("topology_version_id") or topo)
@@ -631,7 +686,27 @@ class MatrixService:
                 topo = str(getattr(self._versions, "topology_version_id", topo) or topo)
                 mapping = str(getattr(self._versions, "mapping_version_id", mapping) or mapping)
                 model = str(getattr(self._versions, "model_set_id", model) or model)
-        elif cells:
+        # The published snapshot's active triple is authoritative for the
+        # current view.  A partial snapshot (e.g. topology only) leaves the
+        # other fields to the service/cell provenance below.
+        snap_versions = getattr(snapshot, "versions", None) if snapshot is not None else None
+        if snap_versions is not None:
+            def _sv(name: str) -> str | None:
+                if isinstance(snap_versions, MappingABC):
+                    value = snap_versions.get(name)
+                else:
+                    value = getattr(snap_versions, name, None)
+                text = str(value or "").strip()
+                return text or None
+
+            topo = _sv("topology_version_id") or topo
+            mapping = _sv("mapping_version_id") or mapping
+            snap_model = _sv("model_set_id")
+            if snap_model and snap_model != _MODEL_SET_PLACEHOLDER:
+                model = snap_model
+        if (not model or model == _MODEL_SET_PLACEHOLDER) and cells:
+            model = str(cells[0].provenance.model_version_id or model)
+        if model == _MODEL_SET_PLACEHOLDER and cells:
             prov = cells[0].provenance
             topo = str(prov.topology_version_id or topo)
             mapping = str(prov.mapping_version_id or mapping)
@@ -639,7 +714,7 @@ class MatrixService:
         return mapping, VersionTriple(
             topology_version_id=topo,
             mapping_version_id=mapping,
-            model_set_id=model or "mset-unknown",
+            model_set_id=model or _MODEL_SET_PLACEHOLDER,
         )
 
     # -- payload ------------------------------------------------------------- #
@@ -672,9 +747,17 @@ class MatrixService:
         else:
             all_cells = self.source.page({}, page=1, page_size=MatrixFilters.MAX_PAGE_SIZE)
 
-        mapping, versions = self._version_info(all_cells)
+        mapping, versions = self._version_info(all_cells, snapshot)
         if mapping != (self._mapping_version_id or "map-1"):
             self._mapping_version_id = mapping
+
+        stale: list[str] = []
+        if snapshot is not None and filters.at is None:
+            stale = list(getattr(snapshot, "stale_sources", None) or [])
+            # Current-view only: stale cells from an older version or a
+            # stale/missing reader keep their evidence shape but publish no
+            # watts or bounds.  Stored history is never rewritten.
+            all_cells = self._neutralise_current_cells(all_cells, versions, snapshot)
 
         cells = self._filter_cells(all_cells, filters)
         if snapshot is not None and filters.at is None:
@@ -694,7 +777,35 @@ class MatrixService:
             cells=cells,
             reader_totals=reader_totals,
             physical_total=total,
+            stale_sources=stale,
         )
+
+    def _neutralise_current_cells(
+        self,
+        cells: Sequence[MappingCell],
+        versions: VersionTriple,
+        snapshot: Any,
+    ) -> list[MappingCell]:
+        stale_readers = _active_stale_readers(snapshot)
+        known_model = str(versions.model_set_id or "")
+        model_known = bool(known_model) and known_model != _MODEL_SET_PLACEHOLDER
+        out: list[MappingCell] = []
+        for cell in cells:
+            prov = cell.provenance
+            older = (
+                (bool(prov.topology_version_id) and prov.topology_version_id != versions.topology_version_id)
+                or (bool(prov.mapping_version_id) and prov.mapping_version_id != versions.mapping_version_id)
+                or (
+                    model_known
+                    and bool(prov.model_version_id)
+                    and prov.model_version_id != known_model
+                )
+            )
+            if older or cell.reader_id in stale_readers:
+                out.append(_neutralised_cell(cell))
+            else:
+                out.append(cell)
+        return out
 
     def _filter_cells(self, cells: Sequence[MappingCell], filters: MatrixFilters) -> list[MappingCell]:
         out = list(cells)
@@ -735,9 +846,17 @@ class MatrixService:
 
     # -- drill-downs (HB §19.4) ---------------------------------------------- #
 
-    def cell_detail(self, row_id: str, reader_id: str, *, row_kind: str | None = None) -> CellDetail:
+    def cell_detail(
+        self,
+        row_id: str,
+        reader_id: str,
+        *,
+        row_kind: str | None = None,
+        snapshot: Any = None,
+    ) -> CellDetail:
         kind = row_kind or "device"
-        cells = self.source.history(str(row_id), str(reader_id), kind)
+        history = self.source.history(str(row_id), str(reader_id), kind)
+        cells = history
         if not cells:
             page = self.source.page(
                 {"row_id": str(row_id), "reader_id": str(reader_id), "row_kind": kind},
@@ -746,6 +865,9 @@ class MatrixService:
             )
             cells = page
         cell = cells[-1] if cells else None
+        if cell is not None and snapshot is not None:
+            _, versions = self._version_info([cell], snapshot)
+            cell = self._neutralise_current_cells([cell], versions, snapshot)[0]
         if cell is None:
             # Honest empty detail: no fabricated cell, no zero-valued estimate.
             from wattmosaic_engine.contracts import (
@@ -813,7 +935,7 @@ class MatrixService:
                 )
         return CellDetail(
             cell=cell,
-            mapping_history=cells,
+            mapping_history=history,
             event_groups=event_groups,
             evidence_refs=list(cell.provenance.evidence_refs),
             confidence_components=cell.confidence,
@@ -821,8 +943,11 @@ class MatrixService:
             contradictions=contradictions,
         )
 
-    def reader_detail(self, reader_id: str) -> ReaderDetail:
+    def reader_detail(self, reader_id: str, *, snapshot: Any = None) -> ReaderDetail:
         cells = self.source.page({"reader_id": str(reader_id)}, page=1, page_size=MatrixFilters.MAX_PAGE_SIZE)
+        if snapshot is not None and cells:
+            _, versions = self._version_info(cells, snapshot)
+            cells = self._neutralise_current_cells(cells, versions, snapshot)
         totals: ReaderColumnSummary = reader_totals_from_cells(cells, None).get(
             str(reader_id), ReaderColumnSummary()
         )
@@ -878,8 +1003,12 @@ class MatrixService:
             unknown_w=totals.unknown_w,
         )
 
-    def row_detail(self, row_id: str) -> RowDetail:
-        cells = self.source.page({"row_id": str(row_id)}, page=1, page_size=MatrixFilters.MAX_PAGE_SIZE)
+    def row_detail(self, row_id: str, *, snapshot: Any = None) -> RowDetail:
+        raw_cells = self.source.page({"row_id": str(row_id)}, page=1, page_size=MatrixFilters.MAX_PAGE_SIZE)
+        cells = raw_cells
+        if snapshot is not None and cells:
+            _, versions = self._version_info(cells, snapshot)
+            cells = self._neutralise_current_cells(cells, versions, snapshot)
         readers = sorted({cell.reader_id for cell in cells})
         operating_state = next(
             (cell.power.operating_state for cell in cells if cell.power.operating_state is not None),
@@ -897,7 +1026,7 @@ class MatrixService:
                 "updated_at": cell.timestamps.updated_at.isoformat(),
                 "estimated_power_w": cell.power.estimated_power_w,
             }
-            for cell in cells
+            for cell in raw_cells
         ]
         label = next(
             (
