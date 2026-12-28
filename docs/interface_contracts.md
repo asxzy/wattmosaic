@@ -58,7 +58,7 @@ Error shape: `ErrorResponse` with HTTP 4xx/5xx.
 | GET | `/health`, `/status` | health + engine/DB/learning summary |
 | GET | `/snapshot` | `InferenceSnapshot` — latest persisted estimates + groups + residual |
 | GET | `/devices`, `/devices/{id}` | `DeviceEstimate[]` / one `DeviceEstimate` (with optional `display_name`) |
-| GET | `/devices/{id}/records` | paged event inference records |
+| GET | `/devices/{id}/records` | the device's v3 interpretation chain from `event_inference_records`, oldest first (newest `limit`, default 200, max 5000) |
 | GET | `/groups`, `/groups/{id}` | `DeviceGroupEstimate` |
 | GET | `/events`, `/events/{group_id}` | event groups + record revisions |
 | GET | `/endpoints`, `POST /endpoints/{id}/scope` | endpoints; confirm/reject single-subject scope |

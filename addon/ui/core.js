@@ -593,6 +593,8 @@ const discoverLongRun = (hours) => {
 const state = {
   view: 'overview',
   deviceId: null,
+  //: One-shot group chosen by a #/debug?group=<id> deep link; null otherwise.
+  debugGroup: null,
   tiers: null,
   tierMap: new Map(),
   pollTimer: null,
@@ -807,6 +809,24 @@ function parseHash() {
       }
     }
   }
+  // A Debug deep link may name one event group to trace:
+  //   #/debug?group=<groupId>
+  // The group id is the operator's handle on a stored record (the same audit
+  // id Debug already shows), so it is parsed verbatim and only carried when
+  // present; a plain #/debug keeps its pinned shape exactly (no `group` key).
+  if (section === 'debug' && queryPart) {
+    for (const pair of queryPart.split('&')) {
+      const eq = pair.indexOf('=');
+      if (eq < 0) continue;
+      const key = decodeURIComponent(pair.slice(0, eq).replace(/\+/g, ' ')).toLowerCase();
+      if (key !== 'group') continue;
+      const value = decodeURIComponent(pair.slice(eq + 1).replace(/\+/g, ' ')).trim();
+      if (value) {
+        route.group = value;
+        break;
+      }
+    }
+  }
   // P1-10: deep links into Matrix keep their query and drill sub-route:
   //   #/matrix?filter=Plug
   //   #/matrix/readers/<readerId>
@@ -902,6 +922,12 @@ function applyRoute() {
   slots.discoveryGeneration += 1;
   state.view = route.view;
   state.deviceId = route.deviceId;
+  // A #/debug?group=... deep link selects that group once; plain #/debug
+  // clears the override so the Debug view's own selection (a clicked group)
+  // stays authoritative.
+  state.debugGroup = route.view === 'debug' && typeof route.group === 'string'
+    ? route.group
+    : null;
   // Route-driven Matrix state: a filter query and a one-shot drill request.
   // Editing the filter in the box does not touch the hash, so this only runs
   // on navigation (or a deep link arriving).

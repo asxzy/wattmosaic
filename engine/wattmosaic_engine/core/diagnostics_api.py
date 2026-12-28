@@ -347,16 +347,30 @@ class DiagnosticsApiMixin:
     def inference_records(
         self, device_id: str, *, limit: int = 200
     ) -> list[dict[str, Any]]:
-        """The append-only revision chain for one device, oldest first."""
+        """The v3 append-only interpretation chain for one device, oldest first.
+
+        Reads ``event_inference_records`` through the evidence repository (the
+        legacy contract-2 table is empty since the 3.0 cutover and is no longer
+        consulted).  Unknown devices and direct-measured loads with no v3
+        records answer ``[]``; a missing repository or a read failure degrades
+        to ``[]`` rather than a crash loop.
+        """
         if not device_id:
             return []
         try:
-            rows = self.db.inference_records_for_device(
-                device_id, limit=max(1, int(limit))
-            )
+            repos = getattr(self.db, "repos", None)
+            evidence = getattr(repos, "evidence", None) if repos is not None else None
+            reader = getattr(evidence, "device_records_from_v3", None)
+            if not callable(reader):
+                return []
+            rows = reader(device_id, limit=max(1, int(limit)))
         except Exception:  # noqa: BLE001
             return []
         return [self._jsonable(row) for row in rows]
+
+    def v3_device_records(self, device_id: str, *, limit: int = 200) -> list[dict[str, Any]]:
+        """Alias used by the unregistered ``events.device_records`` handler."""
+        return self.inference_records(device_id, limit=limit)
 
     def residual_components(self, *, hours: float = 24.0, limit: int = 500) -> dict[str, Any]:
         """Recent residual observations, never re-signed or zeroed."""

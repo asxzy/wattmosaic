@@ -1123,7 +1123,13 @@ async function renderDebug(root, signal) {
   if (signal.aborted) return;
 
   const events = Array.isArray(eventsRaw) ? eventsRaw : [];
-  let chosen = debugChosenGroup(events, debugSelection);
+  // A #/debug?group=<id> deep link picks that group once (when it exists in
+  // the list); a plain #/debug keeps the operator's click selection and
+  // otherwise falls back to the newest group.
+  const linked = typeof state.debugGroup === 'string' && state.debugGroup
+    ? state.debugGroup
+    : null;
+  let chosen = debugChosenGroup(events, linked || debugSelection);
   debugSelection = chosen;
 
   let detail = null;
