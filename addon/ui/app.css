@@ -558,6 +558,10 @@ table.data .raw-id { margin-top: 2px; }
    compact so the 390 layout does not balloon. */
 .overview-mains-note, .overview-residual-note { font-size: 12px; line-height: 1.4; }
 details.decomp-more.overview-decomp .decomp-more-body .table-wrap { max-height: 220px; }
+/* Largest residual rows paint directly in the card body (8 wide, 3 at <=480
+   via the phone rule below); the full latest 25 stay in the closed details. */
+.residual-decomposition-top { padding-top: 4px; }
+.residual-decomposition-top .table-wrap { overflow-x: auto; max-width: 100%; }
 details.decomp-more.overview-decomp .decomp-more-body { padding-top: 4px; padding-bottom: 6px; }
 @media (max-width: 640px) {
   /* The reader-residual fallback list stays short on a phone; the top rows
@@ -578,7 +582,6 @@ details.decomp-more.overview-decomp .decomp-more-body { padding-top: 4px; paddin
   .overview-recon .explain li { padding: 4px 0; font-size: 12px; }
   /* Keep the now-open decomposition compact on a phone: a bounded scroll
      window (rows still in the DOM) and tighter Overview notes. */
-  details.decomp-more.overview-decomp .decomp-more-body .table-wrap { max-height: 58px; }
   details.decomp-more.overview-decomp .decomp-more-body { padding-top: 2px; padding-bottom: 2px; }
   .overview-mains-note, .overview-residual-note { font-size: 11px; line-height: 1.3; }
   .grid.cols-5 .stat-hint { font-size: 11.5px; line-height: 1.3; }
@@ -1261,6 +1264,20 @@ pre.code {
   .brand-sub { display: none; }
   .conn { padding: 4px 8px; font-size: 11.5px; }
   .device-grid { grid-template-columns: minmax(0, 1fr); }
+  /* Compact sticky header on a phone (~46 px + status banner) instead of two
+     wrapped nav rows: brand and connection chip on one line, the section
+     links in ONE horizontally scrollable row below.  Every link keeps its
+     44 px tap target and the page itself never scrolls sideways. */
+  .topbar-inner { flex-wrap: wrap; gap: 0 8px; min-height: 0; padding: 0 12px; }
+  .topbar-inner .brand { min-height: 44px; }
+  .nav { order: 3; width: 100%; flex-wrap: nowrap; overflow-x: auto; gap: 2px; padding-bottom: 2px; }
+  .nav a { padding: 7px 10px; min-height: 44px; }
+  .nav-advanced { flex-wrap: nowrap; flex: 0 0 auto; }
+  .nav-advanced > summary { padding: 7px 8px; min-height: 44px; }
+  .topbar-actions { margin-left: auto; position: absolute; right: 12px; top: 4px; }
+  .topbar-inner { position: relative; }
+  .brand-text { padding-right: 116px; }
+  .residual-decomposition-top tbody tr:nth-child(n+4) { display: none; }
 }
 
 /* Phone list bounds (dev.16 P1): the first batch paints, the rest stay in the
@@ -1427,4 +1444,83 @@ pre.code {
   .grid.topo-stats .stat { padding: 6px 9px; }
   .topo-stats .stat-hint { font-size: 11px; }
   #topology-edges .card-foot, #topology-hierarchy .card-foot { padding: 7px 14px; font-size: 11.5px; line-height: 1.35; }
+}
+
+/* ==========================================================================
+   dev.31 G2 (view-devices.js) — dev31-g2: phone device-detail tables.  At <=480 px the
+   labelled tables (model versions, mapping cells, inference records, recent
+   history) stack each row as key/value lines via td::before[data-label]
+   instead of scrolling sideways; 1440 px keeps the normal table.  Rows that
+   link to targets stay >=44 px.
+   ========================================================================== */
+.device-card .dc-entity {
+  font-size: 11.5px; color: var(--text-mute); font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+.device-card .dc-learned { color: var(--text-dim); }
+.device-not-found-title { overflow-wrap: anywhere; }
+.device-not-found-raw .raw-id { display: inline; overflow-wrap: anywhere; }
+.measured-history-note { margin: 0; }
+@media (max-width: 480px) {
+  .table-wrap:has(table.data.device-stack) { overflow-x: visible; }
+  table.data.device-stack { min-width: 0; width: 100%; display: block; }
+  table.data.device-stack thead { display: none; }
+  table.data.device-stack tbody { display: block; min-width: 0; }
+  table.data.device-stack tr {
+    display: block; min-width: 0; padding: 8px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  table.data.device-stack tbody tr:last-child { border-bottom: none; }
+  table.data.device-stack td {
+    display: grid; grid-template-columns: minmax(86px, 38%) minmax(0, 1fr);
+    gap: 8px; align-items: start; min-width: 0;
+    padding: 4px 14px; border-bottom: none; text-align: left;
+    overflow-wrap: anywhere;
+  }
+  table.data.device-stack td::before {
+    content: attr(data-label);
+    color: var(--text-mute); font-size: 11px; font-weight: 600;
+    letter-spacing: .04em; text-transform: uppercase; line-height: 1.5;
+  }
+  table.data.device-stack td.num { text-align: left; }
+  table.data.device-stack td > * { min-width: 0; overflow-wrap: anywhere; }
+}
+
+/* dev31-g4: Diagnostics Learned models on a phone.  The 560 px table keeps
+   hiding Samples and Confidence off-screen inside a 356 px wrapper at 390 px;
+   at <=480 px each row becomes one labelled block (td::before carries the
+   header text via data-label), so "5 samples", status and confidence are
+   visible without sideways scrolling.  Desktop is untouched. */
+@media (max-width: 480px) {
+  table.data.models-table { min-width: 0; width: 100%; }
+  .models-table thead { display: none; }
+  .models-table, .models-table tbody, .models-table tr, .models-table td { display: block; width: 100%; }
+  .models-table tr {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .models-table tbody tr:last-child { border-bottom: none; }
+  .models-table td {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 3px 0; border-bottom: none; text-align: left;
+  }
+  .models-table td.num { text-align: left; }
+  .models-table td::before {
+    content: attr(data-label);
+    flex: 0 0 auto;
+    font-size: 11px; letter-spacing: .05em; text-transform: uppercase;
+    color: var(--text-mute);
+  }
+  .models-table td.model-device { display: block; }
+  .models-table td.model-device::before { content: none; }
+  .models-table .model-device-link { min-height: 44px; padding: 6px 0; }
+  .models-table .raw-id { margin-top: 0; }
+}
+/* dev31-g4: Help search box is a real control: 44 px touch target. */
+.help-search-row { margin: 0 0 10px; }
+.help-search {
+  width: 100%; min-height: 44px; box-sizing: border-box;
+  font: inherit; font-size: 13.5px; color: var(--text);
+  background: var(--bg-elev); border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm); padding: 8px 10px;
 }

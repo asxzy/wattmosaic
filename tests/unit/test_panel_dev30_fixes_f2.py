@@ -220,11 +220,13 @@ def _theater_api(*, models: dict | None = None, diagnostics: dict | None = None)
 
 
 # --------------------------------------------------------------------------- #
-# 1. fetchDevice asks /models/{id} for every detail
+# 1. fetchDevice asks /models/{id} when the model signal is unavailable (or
+#    lists the subject), and skips it when a loaded signal does not list it
+#    (dev.31 G2; the full gate matrix lives in test_panel_dev31_fixes_g2.py).
 # --------------------------------------------------------------------------- #
 
 
-def test_fetch_device_always_asks_models_for_the_detail() -> None:
+def test_fetch_device_falls_back_to_asking_models_when_no_signal_is_given() -> None:
     _require_node()
     program = r"""
 const calls = [];
@@ -260,6 +262,35 @@ console.log(JSON.stringify({ first, firstCalls, absent, failed, abortName }));
     assert out["failed"]["models"] is None
     assert out["failed"]["modelsError"]["status"] == 500
     assert out["abortName"] == "AbortError"
+
+    # dev.31 G2: a loaded signal (diagnostics/status) that does not list the
+    # subject makes zero /models requests and reports the honest absent model.
+    gated = r"""
+const calls = [];
+const send = (status, body) => ({ ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(body) });
+globalThis.fetch = async (url) => {
+  const path = String(url).replace(/^.*\/api\/v1/, '');
+  calls.push(path);
+  if (path === '/devices') return send(200, [{ subject_id: 'pd_x', display_name: 'Plug', status: 'measured', point_w: 0.0 }]);
+  if (path === '/models/pd_x') return send(200, { active: { number: 5 }, versions: [] });
+  return send(404, { error: 'not_found' });
+};
+import { fetchDevice } from './core.js';
+const signal = new AbortController().signal;
+const listed = await fetchDevice('pd_x', signal, { diagnostics: { models: { devices: { pd_x: { version: 5 } } } }, status: null });
+const listedCalls = calls.slice(); calls.length = 0;
+const unlisted = await fetchDevice('pd_x', signal, { diagnostics: { models: { available: true, devices: {}, subjects: [] } }, status: null });
+const unlistedCalls = calls.slice(); calls.length = 0;
+const bothDown = await fetchDevice('pd_x', signal, { diagnostics: null, status: null });
+console.log(JSON.stringify({ listed, listedCalls, unlisted, unlistedCalls, bothDown, bothCalls: calls.slice() }));
+"""
+    g = run_esm(gated, shim=DOM_SHIM)
+    assert g["listedCalls"] == ["/devices", "/models/pd_x"], g
+    assert g["listed"]["models"]["active"]["number"] == 5
+    assert g["unlistedCalls"] == ["/devices"], g
+    assert g["unlisted"]["models"] is None
+    assert g["unlisted"]["modelsError"] == {"status": 404, "source": "not-listed"}, g
+    assert g["bothCalls"] == ["/devices", "/models/pd_x"], g
 
 
 def test_devices_list_never_asks_models() -> None:
@@ -298,7 +329,9 @@ console.log(JSON.stringify({ calls }));
 
 
 def test_theater_detail_fetches_and_shows_the_active_learned_model() -> None:
-    out = _render_device(THEATER_ID, _theater_api())
+    # The theater is listed by diagnostics (the gate signal); unlisted loads
+    # make zero /models requests (dev.31 G2).
+    out = _render_device(THEATER_ID, _theater_api(diagnostics=_theater_diagnostics()))
     assert f"/models/{THEATER_ID}" in out["requests"], out["requests"]
     text = out["visible"]
     assert THEATER_NAME in text
@@ -322,7 +355,8 @@ def test_theater_detail_fetches_and_shows_the_active_learned_model() -> None:
     assert THEATER_ID not in text, text
     assert out["rawVisible"] == 0, out["rawSpans"]
     assert out["rawSpans"] >= 2
-    assert THEATER_VERSION_ID in out["titles"]
+    assert THEATER_VERSION_ID not in out["titles"]
+    assert "v5" in out["titles"]
     # No filler reason or jargon footnote; concrete next step.
     assert "reason not reported" not in text
     assert "reason not reported" not in out["text"]
@@ -348,7 +382,13 @@ def test_theater_detail_with_models_404_does_not_claim_a_model_and_never_says_re
 
 
 def test_theater_detail_with_models_500_says_it_could_not_load_rather_than_no_model() -> None:
+    # Listed by the status signal so the gate asks /models, while diagnostics
+    # carries no summary; the route's 500 is then reported as a load failure,
+    # not "no model" (dev.31 G2).
     api = _theater_api()
+    api["/status"] = {"learning": {"promotion_readiness": {"subjects": [
+        {"subject_id": THEATER_ID, "has_active_model": True},
+    ]}}}
     api[f"/models/{THEATER_ID}"] = {"__status": 500}
     out = _render_device(THEATER_ID, api)
     text = out["visible"]
@@ -471,6 +511,8 @@ def test_plug_detail_history_copy_and_plain_footnote() -> None:
     out = _render_device(PLUG_ID, api)
     text = out["visible"]
     assert "Inference results appear here once the engine has run a few cycles" not in text
-    assert "No estimate history stored yet" in text, text
+    # dev.31 G2: a directly measured load says so in one plain line.
+    assert "Measured directly" in text and "read from a plug" in text, text
+    assert "No estimate history stored yet" not in text
     assert "v3 estimate format" not in text
     assert "latest estimate for this load" in text, text

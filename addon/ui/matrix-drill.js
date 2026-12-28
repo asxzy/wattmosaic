@@ -142,18 +142,35 @@ function _evidenceRefs(refs) {
   });
   if (!list.length) return el('p', { class: 'stat-hint' }, 'No evidence references published.');
   const rawOn = _rawIdsOn();
-  return el('div', { class: 'matrix-evidence-refs' }, list.map((r) => {
+  // dev.31: never render a chip whose only visible content is a bare
+  // "kind:" prefix.  With Raw IDs off and no plain label the chip is dropped;
+  // with Raw IDs on the kind + raw id is the audit chip; a plain label shows
+  // in both modes.  Rule holds for every kind (observation, ha_event, record…).
+  const chips = [];
+  list.forEach((r) => {
     const kind = String((r && r.kind) || 'evidence');
     const id = r && r.id !== null && r.id !== undefined ? String(r.id).trim() : '';
     const lbl = r && r.label !== null && r.label !== undefined ? String(r.label).trim() : '';
-    return el('span', { class: 'chip', title: id ? `${kind}: ${id}` : `${kind}: ${lbl || kind}` }, [
-      `${kind}: `,
-      lbl ? el('span', { class: 'matrix-drill-label' }, lbl) : null,
-      !lbl
-        ? el('span', { class: 'matrix-drill-raw matrix-drill-evidence-id', hidden: !rawOn }, id)
-        : null,
-    ]);
-  }));
+    if (!lbl && !rawOn) return;
+    const plain = lbl || (id ? `${label(kind)} ${id}` : label(kind));
+    const title = rawOn ? (id ? `${kind}: ${id}` : `${kind}: ${lbl || kind}`) : plain;
+    chips.push(el('span', {
+      class: `chip matrix-evidence-chip${rawOn ? ' raw-ids-on' : ''}`,
+      dataset: { kind },
+      title,
+    }, [
+      el('span', { class: 'matrix-drill-kind' }, rawOn ? `${kind}: ` : `${label(kind)}: `),
+      rawOn
+        ? (lbl
+          ? el('span', { class: 'matrix-drill-label' }, lbl)
+          : el('span', { class: 'matrix-drill-evidence-id' }, id))
+        : el('span', { class: 'matrix-drill-label' }, lbl),
+    ]));
+  });
+  if (!chips.length) {
+    return el('p', { class: 'stat-hint' }, 'No evidence references published.');
+  }
+  return el('div', { class: 'matrix-evidence-refs' }, chips);
 }
 
 // A raw engine id value: visible only with Raw IDs on, always in title and in
@@ -161,7 +178,9 @@ function _evidenceRefs(refs) {
 function _rawValueNode(raw, cls = 'matrix-drill-raw') {
   const value = String(raw);
   const rawOn = _rawIdsOn();
-  return el('span', { title: value }, [
+  // dev.31: the title carries the raw id only with Raw IDs on; off it is a
+  // plain em dash (the id stays hidden in the DOM for auditing).
+  return el('span', { title: rawOn ? value : undefined }, [
     rawOn ? null : '— ',
     el('span', { class: cls, hidden: !rawOn }, value),
   ]);
@@ -201,7 +220,7 @@ function _provenanceRows(prov, versions, skew) {
     _versionRow('Topology version', prov.topology_version_id),
     _versionRow('Model version', prov.model_version_id),
     _versionRow('Mapping version', prov.mapping_version_id),
-    ['Matrix header', el('span', { title: matrixHeader }, [
+    ['Matrix header', el('span', { title: rawOn ? matrixHeader : undefined }, [
       rawOn ? null : '— ',
       el('span', { class: 'matrix-drill-raw', hidden: !rawOn }, matrixHeader),
     ])],
@@ -217,13 +236,13 @@ function _skewNote(skew) {
     el('span', {
       class: 'matrix-drill-raw',
       hidden: !rawOn,
-      title: `topology ${skew.cellTopo || '—'} / mapping ${skew.cellMap || '—'}`,
+      title: rawOn ? `topology ${skew.cellTopo || '—'} / mapping ${skew.cellMap || '—'}` : undefined,
     }, ` (topology ${skew.cellTopo || '—'} / mapping ${skew.cellMap || '—'})`),
     ' than the matrix header now serves',
     el('span', {
       class: 'matrix-drill-raw',
       hidden: !rawOn,
-      title: `topology ${skew.topo || '—'} / mapping ${skew.map || '—'}`,
+      title: rawOn ? `topology ${skew.topo || '—'} / mapping ${skew.map || '—'}` : undefined,
     }, ` (topology ${skew.topo || '—'} / mapping ${skew.map || '—'})`),
     '.',
   ]);
@@ -244,8 +263,18 @@ function _closeDrill(event) {
   } catch {
     // A read-only location in a test shim simply skips the hash reset.
   }
-  if (host && host._wmReturnFocus && typeof host._wmReturnFocus.focus === 'function') {
-    try { host._wmReturnFocus.focus(); } catch { /* best-effort focus restore */ }
+  if (host) {
+    const target = host._wmReturnFocus;
+    const selector = host._wmReturnSelector
+      || (typeof document !== 'undefined' ? document._wmDrillReturnSelector : null);
+    if (target && typeof target.focus === 'function') {
+      try { target.focus(); } catch { /* best-effort focus restore */ }
+    }
+    // The close resets the hash, which redraws the grid and replaces the
+    // trigger node; view-matrix re-focuses the matching button after render.
+    if (selector && typeof document !== 'undefined') {
+      document._wmDrillReturnSelector = selector;
+    }
   }
 }
 
@@ -282,7 +311,7 @@ function _oneLabel(kind, id, maps, rawId = null) {
 // appended as a quiet secondary line when they differ from the labels.
 function _titleWithRaw(title, rawParts) {
   const hasRaw = Boolean(rawParts && rawParts.length);
-  return el('div', { class: 'matrix-drill-title', title: hasRaw ? rawParts.join(' × ') : undefined }, [
+  return el('div', { class: 'matrix-drill-title', title: hasRaw && _rawIdsOn() ? rawParts.join(' × ') : undefined }, [
     el('span', { class: 'matrix-drill-title-main' }, title),
     hasRaw
       ? el('span', { class: 'matrix-drill-title-raw', hidden: !_rawIdsOn() }, rawParts.join(' × '))
@@ -342,8 +371,21 @@ function matrixCellDrill(cell, payload, context = null) {
   // engine has published no device estimate for this load yet (dev.17: Soffit
   // East read "Identifiable" beside 0.00 W – 0.00 W), the drill must not grade
   // the row as a device or print cell bounds as device bounds.
+  // dev.31: a cell that publishes a numeric estimate with a usable
+  // identifiability grade (e.g. the 227 W laundry cell) IS a real estimate;
+  // never demote it to "Not yet estimated — cell evidence only".  The override
+  // is only for a cell that carries no published device estimate at all.
+  const estimate = power.estimated_power_w;
+  const numericEstimate = estimate !== null && estimate !== undefined && estimate !== ''
+    && Number.isFinite(Number(estimate));
+  const ident = String(c.identifiability || '').toLowerCase();
+  const measureStatus = String(power.measurement_status || '').toLowerCase();
+  const hasEstimate = numericEstimate
+    && (measureStatus === 'estimated' || measureStatus === 'measured')
+    && ident !== 'non_identifiable' && ident !== 'group_identifiable' && ident !== 'insufficient_evidence';
   const noDeviceEstimate = Boolean(context) && typeof context === 'object'
     && String(c.row_kind || '') === 'device'
+    && !hasEstimate
     && !_publishedDeviceEstimate(context.devices, context.snapshot, c.row_id);
   if (noDeviceEstimate) {
     let intervalNote = 'Per-reader cell bounds are evidence only and are not a device-level bound.';
@@ -490,7 +532,7 @@ function matrixReaderDrill(payload, readerId) {
   const readerCell = (reader, raw) => {
     const info = _oneLabel('reader', raw || reader, maps);
     if (info.isRaw) return info.raw;
-    return el('span', { class: 'matrix-drill-labelled', title: info.raw }, [
+    return el('span', { class: 'matrix-drill-labelled', title: rawOn ? info.raw : undefined }, [
       info.label,
       el('span', { class: 'matrix-drill-raw', hidden: !rawOn }, info.raw),
     ]);
@@ -571,7 +613,7 @@ function matrixRowDrill(payload, rowId) {
     const info = _oneLabel('reader', readerId, maps);
     const node = info.isRaw
       ? info.raw
-      : el('span', { title: info.raw }, [
+      : el('span', { title: rawOn ? info.raw : undefined }, [
           rawOn ? `${info.label} (${info.raw})` : info.label,
           rawOn ? null : el('span', { class: 'matrix-drill-raw', hidden: true }, info.raw),
         ]);
@@ -597,7 +639,7 @@ function matrixRowDrill(payload, rowId) {
     const id = String(rowId);
     const rcells = byRow.get(id) || [];
     const label = rowName(id);
-    body.append(el('div', { class: 'matrix-drill-title', title: label !== id ? id : undefined }, [
+    body.append(el('div', { class: 'matrix-drill-title', title: rawOn && label !== id ? id : undefined }, [
       el('span', { class: 'matrix-drill-title-main' }, label),
       label !== id ? el('span', { class: 'matrix-drill-title-raw', hidden: !rawOn }, id) : null,
     ]));
@@ -619,7 +661,7 @@ function matrixRowDrill(payload, rowId) {
         `: ${cellView(c).text}`,
       ].filter((x) => x !== null)));
       body.append(el('div', { class: 'matrix-row-drill-item' }, [
-        el('div', { class: 'matrix-drill-title', title: rowName(rid) !== rid ? rid : undefined }, [
+        el('div', { class: 'matrix-drill-title', title: rawOn && rowName(rid) !== rid ? rid : undefined }, [
           el('span', { class: 'matrix-drill-title-main' }, rowName(rid)),
           rowName(rid) !== rid ? el('span', { class: 'matrix-drill-title-raw', hidden: !rawOn }, rid) : null,
         ]),

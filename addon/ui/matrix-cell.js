@@ -10,6 +10,31 @@ import { CATEGORIES, cellView, headerRows, mappingSummary, matrixConfidence, mat
 import { absentReason } from './reasons.js';
 import { annotationLabel, displayLabel, labelCounts, shortId } from './labels.js';
 
+// A version value (topology/mapping/reader config): numeric versions are not
+// raw ids, so they read plainly as "v1386" / "v7" and the raw id stays in a
+// hidden span revealed by the Raw IDs switch.  A non-numeric id keeps the
+// raw-id hiding rule: a dash while Raw IDs is off, the raw value when on.
+// Titles stay plain (never carry the raw id).
+function _versionValue(raw) {
+  if (raw === null || raw === undefined || String(raw) === '') return '—';
+  const value = String(raw);
+  const rawOn = Boolean(state && state.matrix && state.matrix.showRawIds);
+  const digits = (() => {
+    const m = /^v(\d+)$/i.exec(value) || /^[a-z][a-z0-9_]*-?(\d+)$/i.exec(value);
+    return m ? m[1] : null;
+  })();
+  if (digits !== null) {
+    return el('span', { class: 'version-value' }, [
+      rawOn ? null : `v${digits} `,
+      el('span', { class: 'raw-id', hidden: !rawOn }, value),
+    ]);
+  }
+  return el('span', {}, [
+    rawOn ? null : '— ',
+    el('span', { class: 'raw-id', hidden: !rawOn }, value),
+  ]);
+}
+
 function matrixTraceCard(trace, mapping) {
   const dbg = state.matrix;
   const rows = (trace || []).map((entry) =>
@@ -23,7 +48,7 @@ function matrixTraceCard(trace, mapping) {
     kv([
       ['Changes observed', String(dbg.changeCount)],
       ['Last changed at', changed],
-      ['Topology version', String((mapping && mapping.topology_version) || '—')],
+      ['Topology version', _versionValue((mapping && (mapping.topology_version || (mapping.versions || {}).topology_version_id)) || null)],
     ]),
     rows.length
       ? el('div', { class: 'matrix-trace' }, rows)
@@ -206,9 +231,8 @@ function matrixPivotCard(mapping, ctx) {
           ? '—' : String(c.evidence_count)],
         ['Model version', c.model_version === undefined || c.model_version === null
           ? '—' : `v${c.model_version}`],
-        ['Topology version', c.topology_version ? String(c.topology_version) : '—'],
-        ['Reader config', data.reader_configuration_version
-          ? String(data.reader_configuration_version) : '—'],
+        ['Topology version', _versionValue(c.topology_version)],
+        ['Reader config', _versionValue(data.reader_configuration_version)],
         ['Sources used', sources.length ? sources.join(', ') : '—'],
         ['Unknown load', c.is_unknown_load ? badge('unknown load', 'warn') : '—'],
       ]),
@@ -225,6 +249,14 @@ function matrixPivotCard(mapping, ctx) {
     const path = context.readerPath[String(reader)];
     if (path && path.circuit) return String(path.circuit);
     return _labelFromMaps('reader', reader, context, false) || String(reader);
+  };
+  // dev.31: tooltips never expose a raw engine id while Raw IDs is off.  The
+  // rendered label is always a human name; the raw id stays in dataset / the
+  // quiet hidden span and becomes a title again only when Raw IDs is on.
+  const readerTitle = (reader) => (showRaw ? String(reader) : readerLabel(reader));
+  const deviceTitle = (device) => {
+    const plain = matrixDeviceLabel(device, context, false);
+    return showRaw ? `${plain} · ${device}` : plain;
   };
   // The header is a STACK: one row for the panel/group level, one for the
   // circuit/reader level, instead of a single flat line of opaque ids.  Each
@@ -243,7 +275,7 @@ function matrixPivotCard(mapping, ctx) {
   const circuitRow = el('tr', { class: 'matrix-hdr-circuit' },
     readers.map((reader) => el('th', {
       class: 'matrix-pivot-reader', dataset: { reader: String(reader) },
-      title: String(reader),
+      title: readerTitle(reader),
     }, readerLabel(reader)))
   );
   const header = [panelRow, circuitRow];
@@ -251,7 +283,7 @@ function matrixPivotCard(mapping, ctx) {
   const bodyRows = devices.map((device) => el('tr', {}, [
     el('th', {
       class: 'matrix-pivot-device', scope: 'row', dataset: { device: String(device) },
-      title: String(device),
+      title: deviceTitle(device),
     }, matrixDeviceLabel(device, context, showRaw)),
     ...readers.map((reader) => {
       const c = byPair.get(`${device}|${reader}`);
@@ -260,7 +292,7 @@ function matrixPivotCard(mapping, ctx) {
         return el('td', {
           class: 'matrix-pivot-cell matrix-pivot-empty',
           dataset: { device: String(device), reader: String(reader), filterText },
-          title: `No mapping for ${matrixDeviceLabel(device, context, showRaw)} / ${readerLabel(reader)}`,
+          title: `No mapping for ${deviceTitle(device)} / ${readerLabel(reader)}`,
         }, '—');
       }
       return el('td', {
@@ -378,8 +410,7 @@ function matrixCellsCard(mapping, ctx) {
       el('td', {}, (c.model_version === undefined || c.model_version === null)
         ? (prov.model_version_id ? String(prov.model_version_id) : '—')
         : `v${c.model_version}`),
-      el('td', {}, (c.topology_version || prov.topology_version_id)
-        ? String(c.topology_version || prov.topology_version_id) : '—'),
+      el('td', {}, _versionValue(c.topology_version || prov.topology_version_id)),
       el('td', {}, c.is_unknown_load ? badge('unknown load', 'warn') : '—'),
     ]);
   });
@@ -388,8 +419,8 @@ function matrixCellsCard(mapping, ctx) {
   const byStatus = coverage.by_status || {};
   const byCardinality = coverage.by_cardinality || {};
   const summaryRows = [
-    ['Reader config version', String(data.reader_configuration_version || '—')],
-    ['Matrix topology version', String(data.topology_version || '—')],
+    ['Reader config version', _versionValue(data.reader_configuration_version)],
+    ['Matrix topology version', _versionValue(data.topology_version || (data.versions || {}).topology_version_id)],
     ['Cells', String(coverage.cell_count === undefined ? cells.length : coverage.cell_count)],
     ['Unknown loads', String(coverage.unknown_load_count === undefined ? 0 : coverage.unknown_load_count)],
     ...Object.keys(byStatus).sort().map((key) => [`Status: ${label(key)}`, String(byStatus[key])]),

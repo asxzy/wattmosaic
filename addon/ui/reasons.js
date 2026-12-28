@@ -176,7 +176,7 @@ function persistedObservationSummary(p) {
     : null;
   const tail = rejectionTail(total, rejected, dominant);
   const body = parts.length ? `: ${parts.join(', ')}${tail}` : '';
-  return `Learning has ${total} persisted observation${total === 1 ? '' : 's'}${body}.`;
+  return `Learning has ${total} reading${total === 1 ? '' : 's'} stored${body}.`;
 }
 
 // Whether Home Assistant is connected, with the most direct evidence winning.
@@ -370,7 +370,7 @@ function statusBanner(health, status, snapshot, quality, diagnostics) {
     const persistedUnavailable = Boolean(_obj(persisted) && persisted.available === false);
     const observedNote = persistedSummary
       || (persistedUnavailable
-        ? 'Persisted learning observations are unavailable; no learning history can be reported.'
+        ? 'Stored readings are unavailable; no learning history can be reported.'
         : null);
     // A count is only quoted when a snapshot (or topology) actually supports
     // it: "estimated so far" needs the snapshot, not just the topology total.

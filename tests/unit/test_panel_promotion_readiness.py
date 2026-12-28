@@ -124,7 +124,7 @@ def test_awaiting_subject_keeps_the_promotion_gate_wording() -> None:
     )
     sentence = _sentence(learning)
     assert sentence is not None
-    assert "1 subject is awaiting the promotion gate" in sentence, sentence
+    assert "1 load is still learning — each needs 5 confirmed on/off changes" in sentence, sentence
     assert "Media Room Basement Theater Pot Lights 1/5" in sentence, sentence
     assert SUBJECT not in sentence, sentence
     assert "failed validation" not in sentence, sentence
@@ -144,10 +144,10 @@ def test_mixed_awaiting_and_blocked_names_both_without_contradiction() -> None:
     )
     sentence = _sentence(learning)
     assert sentence is not None
-    assert "1 subject is awaiting the promotion gate" in sentence, sentence
+    assert "1 load is still learning — each needs 5 confirmed on/off changes" in sentence, sentence
     assert "Awaiting 1/5" in sentence, sentence
     assert "dev_awaiting" not in sentence, sentence
-    assert "1 subject reached 5 independent confirmed events but failed validation" in sentence, sentence
+    assert "1 load reached 5 confirmed on/off changes but failed validation" in sentence, sentence
     assert f"Media Room Basement Theater Pot Lights 5/5 (failed validation: {REASON})" in sentence, sentence
     assert SUBJECT not in sentence, sentence
 
@@ -159,7 +159,7 @@ def test_ready_subject_is_reported_as_pending_promotion_not_awaiting() -> None:
     )
     sentence = _sentence(learning)
     assert sentence is not None
-    assert "1 subject reached 5 independent confirmed events and pending promotion" in sentence, sentence
+    assert "1 load reached 5 confirmed on/off changes and is waiting to be promoted" in sentence, sentence
     assert "awaiting" not in sentence.lower(), sentence
 
 
@@ -228,7 +228,7 @@ def test_diagnostics_engine_cell_and_models_card_show_blocked_reason() -> None:
     models = out["models"] or ""
     assert REASON in engine, engine
     assert "failed validation" in engine, engine
-    assert "awaiting the promotion gate" not in engine, engine
+    assert "promotion gate" not in engine, engine
     assert REASON in models, models
     assert f"Media Room Basement Theater Pot Lights 5/5 (failed validation: {REASON})" in models, models
-    assert "awaiting the promotion gate" not in models, models
+    assert "promotion gate" not in models, models

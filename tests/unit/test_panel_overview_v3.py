@@ -142,7 +142,10 @@ def test_overview_reads_v3_reconciliation_snapshot_and_topology(live: dict[str, 
     # time, never /status.quality (0.33 -> 33%).
     assert "96%" in stats, stats
     assert "33%" not in stats, stats
-    assert reason in stats, stats
+    # dev.31 G1: no published unknown model -> Measured residual tile (not an
+    # Unknown residual card) with one plain sentence in its hint.
+    assert "Measured residual" in stats and "Unknown residual" not in stats, stats
+    assert "no unknown-load model" in stats, stats
 
     # Hero: real main total, residual 2063.246 W, topology version/state,
     # Updated from observed_at (never a bare dash), snapshot quality.
@@ -156,7 +159,7 @@ def test_overview_reads_v3_reconciliation_snapshot_and_topology(live: dict[str, 
     assert "Topology v—" not in hero and "vtopo" not in hero, hero
     # The old all-dash hero must not survive.
     assert not re.search(r"Total incoming power\s*—", hero), hero
-    assert reason in hero, hero
+    assert "not attributed to any device — no unknown-load model" in hero, hero
 
     # Reconciliation card: main, identified 0.0 W, residual 2,063 W, share,
     # and the null-unknown explanation.

@@ -91,11 +91,13 @@ def test_overview_unknown_residual_prints_the_watt_unit_once(dev15: dict) -> Non
     assert "W" not in unknown["value"], unknown
     assert "102 W W" not in unknown["text"], unknown
     assert "102 W" not in unknown["hint"], unknown
-    # Absent unknown model (None, never 0): em dash, no unit, reason in hint.
-    absent = next(c for c in out["absent"] if c["label"] == "Unknown residual")
-    assert absent["value"] == "—", absent
-    assert absent["units"] == [], absent
-    assert "not yet known — no unknown-load model" in absent["hint"], absent
+    # Absent unknown model (None, never 0): dev.31 G1 leads with the measured
+    # residual (its published number with the W unit) and no unknown-load claim.
+    absent = next(c for c in out["absent"] if c["label"] == "Measured residual")
+    assert absent["value"] == "4,016", absent
+    assert absent["units"] == ["W"], absent
+    assert "no unknown-load model" in absent["hint"], absent
+    assert "Unknown residual" not in [c["label"] for c in out["absent"]]
 
 
 def test_overview_legacy_unknown_residual_also_prints_one_unit() -> None:
@@ -715,7 +717,10 @@ def test_topology_summary_explains_ha_devices_topology_placement_and_unplaced_me
     assert "20 placed on circuits" in text, text
     assert "45 measurement endpoints" in text, text
     assert "18 of the 38 Home Assistant devices are not placed on a circuit in this topology yet" in text, text
-    assert "0 devices / 15 measurement circuits unplaced" in text, text
+    # dev.31 G3: never "0 devices unplaced"; show the placed/known split.
+    assert "20 / 38 placed on circuits" in text, text
+    assert "15 measurement circuits unplaced" in text, text
+    assert "0 devices" not in text, text
     assert "Tree stats count 15 unplaced measurement circuits — circuits, not devices" in text, text
     # Devices page uses the same "Not placed on a circuit" wording.
     assert "not placed on a circuit" in text.lower(), text

@@ -334,8 +334,7 @@ def test_overview_hero_and_lists_show_reasons_and_labelled_ids() -> None:
         + "const snapshot = globalThis.__api['/snapshot'];\n"
         + "const health = globalThis.__api['/health'];\n"
         + "const hero = overviewHero(snapshot.reconciliation, health, snapshot);\n"
-        + "const unknownLegend = __walk(hero, (n) => __hasClass(n, 'legend-item'))\n"
-        + "  .find((n) => n.textContent.startsWith('Unknown') && !n.textContent.includes('residual'));\n"
+        + "const unknownLegend = __walk(hero, (n) => __hasClass(n, 'legend-note'))[0] || null;\n"
         + "const top = overviewDevices(globalThis.__api['/devices'], snapshot, globalThis.__api['/matrix']);\n"
         + "const root = document.createElement('div');\n"
         + "document.body.append(root);\n"
@@ -354,7 +353,11 @@ def test_overview_hero_and_lists_show_reasons_and_labelled_ids() -> None:
     )
     out = run_esm(program, shim=EVENT_DOM_SHIM)
     assert "no unknown-load model" in out["heroText"]
+    # dev.31 G1: the Breakdown's Measured residual legend item carries the
+    # no-unknown-load-model reason (the separate Unknown legend item is gone).
     assert out["unknownLegendReason"] == "no unknown-load model"
+    assert "Measured residual" in out["heroText"]
+    assert "Unknown" not in out["heroText"]
     # Overview top consumers (dev.30 F3): no device has a real value on this
     # fixture, so reader residual rows lead with the plain reader name and
     # keep the raw reader id secondary (hidden span).

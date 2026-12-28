@@ -184,8 +184,10 @@ def test_matrix_drills_hide_raw_ids_until_raw_ids_toggle(dev15: dict) -> None:
     # A cell drill for a real reader/row keeps raw ids available in the DOM.
     assert out["off"]["cell"]["rawSpans"] >= 1
     assert out["on"]["cell"]["rawSpans"] >= 1
-    # An evidence chip hides its raw id behind the same switch but keeps the kind visible.
-    assert "observation" in out["off"]["cell"]["visible"], out["off"]["cell"]["visible"]
+    # dev.31 G3: a chip with no plain label is dropped while Raw IDs is off
+    # (never a bare "observation:"); the label/kind returns with Raw IDs on.
+    assert "observation:" not in out["off"]["cell"]["visible"], out["off"]["cell"]["visible"]
+    assert "refoss_main_panel_l2" not in out["off"]["cell"]["visible"], out["off"]["cell"]["visible"]
 
 
 def test_device_cards_hide_raw_reader_ids_until_toggle() -> None:
@@ -322,7 +324,9 @@ def test_topology_devices_hint_uses_measurement_circuit_noun(dev15: dict) -> Non
     )
     out = run_esm(program, shim=EVENT_DOM_SHIM)
     assert "0 devices / 15 measurements unplaced" not in out["live"], out["live"]
-    assert "0 devices / 15 measurement circuits unplaced" in out["live"], out["live"]
+    assert "20 / 38 placed on circuits" in out["live"], out["live"]
+    assert "15 measurement circuits unplaced" in out["live"], out["live"]
+    assert "0 devices" not in out["live"], out["live"]
     assert "2 devices / 10 measurement circuits unplaced" in out["split"], out["split"]
     assert "unplaced" not in out["clean"] and "each placed once" in out["clean"], out["clean"]
     assert "each placed once" in out["absent"], out["absent"]

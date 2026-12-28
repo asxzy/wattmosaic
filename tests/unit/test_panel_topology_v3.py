@@ -304,7 +304,7 @@ def test_edges_card_renders_suggestions_with_in_version_flag() -> None:
     api["/topology/v3"]["discovery"] = _discovery(provisional=1)
     result = _render(api)
     text = result["text"]
-    assert "Typed topology edges (v3)" in text
+    assert "Topology edges" in text
     # P1-7: endpoint display names lead; raw ids stay only in the drill href.
     assert "Main feed → Sub panel" in text
     assert "Main feed → Oven" in text
@@ -580,7 +580,7 @@ def test_edges_card_offers_pin_and_reject_only_on_click() -> None:
     ]
     result = _render(_api(edges=edges))
     text = result["text"]
-    assert "Typed topology edges (v3)" in text
+    assert "Topology edges" in text
     assert "Pin" in text and "Reject" in text
     assert "Pinned" in text
     assert "Main feed → Sub panel" in text

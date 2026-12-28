@@ -69,7 +69,8 @@ const _rawText = (value, fallback = '—') => {
   if (value === null || value === undefined || value === '') return fallback;
   const raw = String(value);
   const on = _debugRawOn();
-  return el('span', { title: raw }, [
+  // dev.31: the title carries the raw id only with Raw IDs on.
+  return el('span', { title: on ? raw : undefined }, [
     on ? null : `${fallback} `,
     el('span', { class: 'raw-id raw-inline', hidden: !on }, raw),
   ]);
@@ -80,7 +81,7 @@ const _refText = (ref) => {
   if (r.id === null || r.id === undefined || r.id === '') return _text(r.kind);
   const id = String(r.id);
   const on = _debugRawOn();
-  return el('span', { title: `${_text(r.kind)}:${id}` }, [
+  return el('span', { title: on ? `${_text(r.kind)}:${id}` : _text(r.kind) }, [
     _text(r.kind),
     el('span', { class: `raw-inline${on ? '' : ' raw-id'}`, hidden: !on }, `:${id}`),
   ]);
@@ -313,7 +314,7 @@ function debugEventGroupsCard(model) {
           },
         }, [
           rawOn ? null : `Group ${index + 1} `,
-          el('span', { class: 'raw-id raw-inline', title: _text(group.group_id), hidden: !rawOn }, _text(group.group_id)),
+          el('span', { class: 'raw-id raw-inline', title: rawOn ? _text(group.group_id) : undefined, hidden: !rawOn }, _text(group.group_id)),
         ]),
         // A real space node keeps the row's text from reading
         // "grp-…Selected"; the CSS rule adds the visual gap.
@@ -645,7 +646,7 @@ function _deviceEstimatesTable(estimates, model = null) {
       const readers = _list(est.source_reader_ids);
       const refs = _list(est.evidence_refs).map(_refText);
       return el('tr', {}, [
-        el('td', { title: _text(est.subject_id) }, `${_text(est.subject_kind)}:${_debugDevice(est.subject_id, model)}`),
+        el('td', { title: _debugRawOn() ? _text(est.subject_id) : undefined }, `${_text(est.subject_kind)}:${_debugDevice(est.subject_id, model)}`),
         el('td', { class: 'num' }, _watts(est.point_w)),
         el('td', {}, _boundsText(est.bounds)),
         el('td', {}, statusBadge(est.status || 'unknown')),

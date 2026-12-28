@@ -884,32 +884,119 @@ async function fetchOverviewLive(signal) {
   return { health, status, snapshot, devices };
 }
 
+// Which subjects the engine has told the panel have a learned model, read
+// from the two no-404 signals a detail view already loads: /diagnostics
+// (models.devices keys + models.subjects) and /status
+// (learning.promotion_readiness.subjects with has_active_model: true).
+// Returns a Set of listed subject ids when at least one signal is available,
+// or null when neither signal loaded (old engine / both requests failed):
+// null means "unknown", so the caller falls back to asking /models/{id}.
+function modelListedSubjects(diagnostics, status) {
+  let available = false;
+  const listed = new Set();
+  if (diagnostics && typeof diagnostics === 'object') {
+    const models = diagnostics.models;
+    if (models && typeof models === 'object') {
+      const devices = models.devices;
+      const subjects = models.subjects;
+      const hasDevices = Boolean(devices && typeof devices === 'object' && !Array.isArray(devices));
+      const hasSubjects = Array.isArray(subjects);
+      if (hasDevices || hasSubjects) {
+        available = true;
+        if (hasDevices) {
+          for (const [key, value] of Object.entries(devices)) {
+            if (key && value !== null && value !== undefined && value !== false) listed.add(String(key));
+          }
+        }
+        if (hasSubjects) {
+          for (const entry of subjects) {
+            if (entry === null || entry === undefined) continue;
+            if (typeof entry === 'string' || typeof entry === 'number') listed.add(String(entry));
+            else if (typeof entry === 'object') {
+              const id = entry.subject_id ?? entry.device_id ?? entry.subject ?? null;
+              if (id !== null && id !== undefined) listed.add(String(id));
+            }
+          }
+        }
+      }
+    }
+  }
+  if (status && typeof status === 'object') {
+    const learning = status.learning;
+    const promo = learning && typeof learning === 'object' ? learning.promotion_readiness : null;
+    if (promo && typeof promo === 'object' && Array.isArray(promo.subjects)) {
+      available = true;
+      for (const entry of promo.subjects) {
+        if (!entry || typeof entry !== 'object') continue;
+        const id = entry.subject_id ?? entry.device_id ?? entry.subject ?? null;
+        if (id !== null && id !== undefined && entry.has_active_model === true) listed.add(String(id));
+      }
+    }
+  }
+  return available ? listed : null;
+}
+
 // Device detail looks up a legacy/v3 estimate from the /devices collection
-// the snapshot publishes, instead of probing /devices/{id}.  The list holds
-// only loads that already have a published estimate, so a load with a learned
-// model (or a matrix-only load) is not in it; the learned model lives on
-// /models/{id}, which is therefore asked for every detail view and judged on
-// its own answer: 200 renders the model, 404 is an honest "no model
-// published", any other failure is reported as unavailable rather than
-// silently called absent.  List views never call /models.  A genuine failure
-// on the list still propagates; an abort always propagates.
-async function fetchDevice(deviceId, signal) {
+// the snapshot publishes, instead of probing /devices/{id}.  A learned model
+// lives on /models/{id}, which is only asked when the engine has listed this
+// subject as having a model (diagnostics / status signals, passed in
+// ``signals``) or when neither signal is available (old engine / offline), in
+// which case the old fallback applies: ask /models/{id} and treat 404 as an
+// honest "no model published", any other failure as unavailable.  When a
+// signal loaded and does not list the subject, /models is not requested at
+// all; the result is an honest absent model ({status: 404, source:
+// 'not-listed'}).  List views never call /models.  A genuine failure on the
+// list still propagates; an abort always propagates.
+async function fetchDevice(deviceId, signal, signals) {
   const id = String(deviceId || '');
-  const list = await get('/devices', signal);
+  const preloaded = signals && typeof signals === 'object' && Array.isArray(signals.list)
+    ? signals.list : null;
+  const list = preloaded || await get('/devices', signal);
   const items = Array.isArray(list)
     ? list
     : (list && Array.isArray(list.devices) ? list.devices : []);
-  const device = items.find((item) => item && typeof item === 'object'
-    && String(item.subject_id ?? item.device_id ?? '') === id) || null;
+  const pick = (wanted) => items.find((item) => item && typeof item === 'object'
+    && String(item.subject_id ?? item.device_id ?? '') === wanted) || null;
+  let resolvedId = id;
+  let device = pick(id);
+  if (!device) {
+    // A raw plug endpoint id resolves to the load it measures so a pasted
+    // #/device/plug_<hex> URL lands on the known pd_from_ha_<hex>/plug_<hex>
+    // device instead of "Device not found".
+    const m = /^(?:plug|pd_from_ha)_([0-9a-f]{8,})$/i.exec(id);
+    if (m) {
+      const hex = m[1].toLowerCase();
+      for (const cand of [`pd_from_ha_${hex}`, `plug_${hex}`]) {
+        const found = pick(cand);
+        if (found) {
+          device = found;
+          resolvedId = String(found.subject_id ?? found.device_id ?? cand);
+          break;
+        }
+      }
+    }
+  }
   let models = null;
   let modelsError = null;
+  const signalsObj = signals && typeof signals === 'object' ? signals : null;
+  const listing = signalsObj
+    ? modelListedSubjects(signalsObj.diagnostics, signalsObj.status)
+    : null;
+  if (listing && !listing.has(resolvedId) && !listing.has(id)) {
+    return {
+      device,
+      models: null,
+      modelsError: { status: 404, source: 'not-listed' },
+      resolvedId,
+    };
+  }
   try {
-    models = await get(`/models/${encodeURIComponent(id)}`, signal);
+    models = await get(`/models/${encodeURIComponent(resolvedId)}`, signal);
   } catch (err) {
     if (err && err.name === 'AbortError') throw err;
     modelsError = { status: err && err.status ? err.status : 0, code: err && err.code ? err.code : 'error' };
   }
-  return { device, models, modelsError };
+  return { device, models, modelsError, resolvedId };
 }
 
 /* ---------------------------------------------------------------------- *

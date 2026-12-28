@@ -581,19 +581,22 @@ function _versionTile(topology) {
   const rawOn = _showRawIds();
   const hasNumber = topology.version !== null && topology.version !== undefined;
   const rawId = String(topology.version_id || '');
+  // dev.31: the visible label is "v1386" (never a bare number); the raw id
+  // stays in a hidden span (and only carries a title) when Raw IDs is on.
+  const labelText = hasNumber ? `v${String(topology.version).replace(/^v/i, '')}` : '';
   const valueNodes = hasNumber
-    ? [String(topology.version),
-       rawId ? el('span', { class: 'raw-id', hidden: !rawOn, title: rawId }, rawId) : null]
+    ? [labelText,
+       rawId ? el('span', { class: 'raw-id', hidden: !rawOn, title: rawOn ? rawId : undefined }, rawId) : null]
     : [rawOn || !rawId ? (rawId || '—') : '—',
-       rawId ? el('span', { class: 'raw-id', hidden: !rawOn, title: rawId }, rawId) : null];
+       rawId ? el('span', { class: 'raw-id', hidden: !rawOn, title: rawOn ? rawId : undefined }, rawId) : null];
   const main = el('span', { class: 'v3-version-value' }, valueNodes);
   const hint = topology.created_at
     ? ago(topology.created_at)
     : (hasNumber && rawId
-      ? el('span', { title: rawId }, [rawOn ? null : '— ', el('span', { class: 'raw-id', hidden: !rawOn }, rawId)])
+      ? el('span', { title: rawOn ? rawId : undefined }, [rawOn ? null : '— ', el('span', { class: 'raw-id', hidden: !rawOn }, rawId)])
       : '');
   const card = statCard('Version', main, { hint });
-  if (rawId) card.setAttribute('title', rawId);
+  if (rawId && rawOn) card.setAttribute('title', rawId);
   return card;
 }
 
@@ -633,13 +636,28 @@ function topologySummary(topology, tree) {
   // that the two counts come from different sets (tree vs HA registry) so
   // "0 devices unplaced" never contradicts "18 of 38 not placed".  Only claim a
   // zero when the engine actually published tree stats.
+  // dev.31: the Devices tile must not read "0 devices unplaced" above the
+  // "18 of the 38 ... not placed" explanation.  Real unplaced devices keep
+  // the split wording; when only measurement circuits are unplaced show the
+  // placed/known split ("20 / 38 placed on circuits") beside the circuit count
+  // instead of a misleading zero devices.  A clean tree keeps "each placed
+  // once".
   const treeVsRegistry = haNotPlaced > 0
     ? '; the tree and the Home Assistant registry are different sets' : '';
-  const unplacedHint = stats
-    ? (unplaced
-        ? `${unplacedDevices} device${unplacedDevices === 1 ? '' : 's'} / ${unplacedCircuits} measurement circuit${unplacedCircuits === 1 ? '' : 's'} unplaced — shown, never dropped${treeVsRegistry}`
-        : `each placed once${treeVsRegistry}`)
-    : `each placed once${treeVsRegistry}`;
+  let unplacedHint;
+  if (!stats) {
+    unplacedHint = `each placed once${treeVsRegistry}`;
+  } else if (unplacedDevices > 0) {
+    unplacedHint = `${unplacedDevices} device${unplacedDevices === 1 ? '' : 's'} / ${unplacedCircuits} measurement circuit${unplacedCircuits === 1 ? '' : 's'} unplaced — shown, never dropped${treeVsRegistry}`;
+  } else if (unplacedCircuits > 0) {
+    const placedSplit = (haDevices !== null && haDevices !== undefined && !Number.isNaN(haDevices)
+      && placed !== null && !Number.isNaN(placed))
+      ? `${placed} / ${haDevices} placed on circuits`
+      : (placed !== null && !Number.isNaN(placed) ? `${placed} placed on circuits` : '');
+    unplacedHint = `${placedSplit ? `${placedSplit}; ` : ''}${unplacedCircuits} measurement circuit${unplacedCircuits === 1 ? '' : 's'} unplaced — shown, never dropped${treeVsRegistry}`;
+  } else {
+    unplacedHint = `each placed once${treeVsRegistry}`;
+  }
   const countPairs = [];
   if (haDevices !== null && haDevices !== undefined && !Number.isNaN(haDevices)) {
     countPairs.push(`${haDevices} devices in Home Assistant`);
@@ -1780,6 +1798,33 @@ async function rejectProvisionalEdge(edgeId, http = post) {
   return http(`/topology/edges/${encodeURIComponent(String(edgeId))}/reject`, {});
 }
 
+// dev.31: plain words for the typed-edge kinds and lifecycle states.  The
+// engine publishes enum-like ids (same_conductor, contains, structural); they
+// belong in data-* / the raw tooltip, never as visible text.
+function _edgeTypeLabel(kind) {
+  const key = String(kind || '').trim().toLowerCase();
+  const known = {
+    contains: 'Feeds',
+    same_conductor: 'Same wire',
+    paired_leg: 'Paired leg',
+  };
+  if (known[key]) return known[key];
+  return label(key || 'unknown');
+}
+function _lifecycleLabel(state) {
+  const key = String(state || '').trim().toLowerCase();
+  const known = {
+    structural: 'Structural',
+    candidate: 'Candidate',
+    provisional: 'Provisional',
+    confirmed: 'Confirmed',
+    conflicted: 'Conflicted',
+    rejected: 'Rejected',
+    retired: 'Retired',
+  };
+  return known[key] || label(key || 'unknown');
+}
+
 const edgeAction = (text, cls, action, ok, fail) =>
   el('button', {
     class: cls,
@@ -1816,12 +1861,12 @@ function _v3EdgeRow(edge, { neutral = false, labels = null } = {}) {
       version: edge.in_version === false ? 'suggestion' : 'active',
     },
   }, [
-    badge(label(edge.edge_type), neutral || conflicted ? 'mute' : 'info'),
-    badge(label(edge.state || edge.lifecycle), stateTone),
+    badge(_edgeTypeLabel(edge.edge_type), neutral || conflicted ? 'mute' : 'info'),
+    badge(_lifecycleLabel(edge.state || edge.lifecycle), stateTone),
     edge.in_version === false ? badge('suggestion', 'info') : null,
     edge.pinned ? badge('Pinned', 'ok') : null,
     el('span', {}, `${parentName} → ${childName}`),
-    el('span', { class: 'stat-hint' }, `state ${edge.state || edge.lifecycle} · strength ${edge.strength.toFixed(1)} · conflict ${Math.round((edge.conflict_ratio || 0) * 100)}%`),
+    el('span', { class: 'stat-hint' }, `${_lifecycleLabel(edge.state || edge.lifecycle)} · strength ${edge.strength.toFixed(1)} · conflict ${Math.round((edge.conflict_ratio || 0) * 100)}%`),
     el('a', {
       class: 'v3-provenance',
       href: `#${edge.matrix_drill}`,
@@ -1880,7 +1925,7 @@ function v3EdgesCard(model) {
     el('p', { class: 'stat-hint' }, 'No typed edges published by the topology service yet.'),
   ];
   if (m.discovery) body.unshift(m.discovery);
-  return card('Typed topology edges (v3)', body, {
+  return card('Topology edges', body, {
     id: 'topology-edges',
     foot: 'State and strength come from the topology service and follow recent evidence. Only an operator Pin or Reject writes; a single event never promotes an edge past candidate.',
   });
