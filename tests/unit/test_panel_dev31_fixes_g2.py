@@ -821,7 +821,7 @@ def test_unknown_raw_device_url_shows_clean_not_found_without_overflow() -> None
     assert raw not in visible and "deadbeef" not in visible, visible
     assert out["h1"].strip() == "Device not found", out["h1"]
     assert "names, not" in visible.lower() or "name" in visible.lower(), visible
-    assert any(l["href"] == "#/devices" for l in out["links"]), out["links"]
+    assert any(link["href"] == "#/devices" for link in out["links"]), out["links"]
     # Raw token stays hidden behind the Raw IDs rule, never visible.
     assert any(raw in s["text"] and s["hidden"] for s in out["rawSpans"]), out["rawSpans"]
     shown = _render_device(raw, api, show_raw=True)
