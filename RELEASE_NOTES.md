@@ -1276,6 +1276,31 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.32 — 2026-12-28 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.32 notes (panel fix pass H1-H4: navigation/Help/topbar, Overview residual/decomp/HA-down, raw ids/provenance, Devices/Diagnostics)
+- Merge branch 'asxzy/dev32-integration': dev.32 panel fixes H1-H4 (navigation/Help/topbar, Overview residual/decomp/HA-down, raw ids/provenance, Devices/Diagnostics)
+- test(panel): combined dev.32 H1-H4 behaviour on the live payload
+- fix(panel): keep two decimals on the Overview Unknown loads tile across live polls (dev.32 H2)
+- Merge branch 'asxzy/redshank': dev.32 H4 Soffit labels/devices detail/channel health
+- Merge branch 'asxzy/fix-panel-h3-raw': dev.32 H3 raw ids/provenance
+- Merge branch 'asxzy/teal': dev.32 H2 Overview residual/decomp/HA-down
+- Merge branch 'asxzy/saltmarsh': dev.32 H1 navigation/scroll/help/topbar
+- fix(panel): preserve drill return-focus selector across deep-link re-render
+- fix(panel): hide raw ids in Matrix/Topology DOM and show plain provenance (dev.32 H3)
+- test(panel): dev32 H4 regressions (Soffit twins, unknown id, Cybertruck bounds, channel health)
+- fix(panel): skip detail probes for unknown device ids, plain channel health copy
+- fix(panel): plain distinct Soffit South labels and reader-ceiling bounds text
+- fix(panel): wrap the topbar nav at <=480px so every tab is visible (dev.32 H1)
+- fix(panel): reset scroll on route change and land Help topical links on the entry (dev.32 H1)
+- fix(panel): stack Overview residual decomposition at <=480 px (dev.32 H2)
+- fix(panel): Overview residual decomposition labels every td (dev.32 H2)
+- fix(panel): Overview names Unknown loads and measured residual; HA-down Learning Paused (dev.32 H2)
+
 ## v0.3.0-dev.31 — 2026-12-28 (development channel)
 
 Automatic development build.
