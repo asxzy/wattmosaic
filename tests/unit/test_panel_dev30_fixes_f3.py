@@ -219,10 +219,15 @@ def test_unknown_residual_with_a_value_keeps_its_single_watt_unit_and_never_redi
         + "console.log(JSON.stringify({ stats, zero: zeroCard.textContent }));\n"
     )
     out = run_esm(program, shim=EVENT_DOM_SHIM)
-    unknown = next(s for s in out["stats"] if s["label"] == "Unknown residual")
+    # dev.32 H2: a published unknown_w is the "Unknown loads" tile, and its
+    # hint names the measured residual (4,016 W, 98.1% of mains) so the 102 W
+    # estimate is never read as the whole unexplained gap.
+    unknown = next(s for s in out["stats"] if s["label"] == "Unknown loads")
     assert unknown["value"] == "102", unknown
     assert unknown["units"] == ["W"], unknown
-    assert "Never redistributed" in unknown["hint"], unknown
+    assert "Measured residual" in unknown["hint"], unknown
+    assert "4,016" in unknown["hint"] and "98.1%" in unknown["hint"], unknown
+    assert unknown["hint"] != "Never redistributed", unknown
     assert "W W" not in (unknown["value"] + "".join(unknown["units"])), unknown
     # A published unknown_w is not described as absent; a zero residual is not
     # called unattributed residual watts.

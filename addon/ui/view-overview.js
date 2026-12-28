@@ -749,25 +749,36 @@ function overviewStats(health, status, recon, snapshot = null) {
   // (unknown_w === null) the tile leads with the Measured residual — its real
   // published number with the W unit, or an em dash with NO unit when there
   // is no number either — and one plain sentence; it is never called an
-  // unknown load (HB §18).  A published unknown_w keeps the old Unknown
-  // residual tile, and a legacy payload keeps its own residual wording.
+  // unknown load (HB §18).  A published unknown_w is the "Unknown loads"
+  // figure (same label as Reconciliation); its hint names the measured
+  // residual plainly so 6 W of unmodelled load is never read as "only 6 W is
+  // unexplained" (dev.32 H2, Dana N1 / Marcus).  A legacy payload keeps its
+  // own Unknown residual wording.
   const residualShare = r.main !== null && r.main > 0 && r.residual !== null
     ? Number(r.residual) / Number(r.main)
     : null;
   const shareText = residualShare !== null && Number(r.residual) !== 0
     ? ` (${percent(residualShare, 1)} of mains)` : '';
-  const publishedUnknown = r.legacy || (r.unknown !== null && r.unknown !== undefined);
+  const residualKnown = r.residual !== null && r.residual !== undefined
+    && Number.isFinite(Number(r.residual));
+  const publishedUnknown = !r.legacy && r.unknown !== null && r.unknown !== undefined;
   let residualTile;
-  if (publishedUnknown) {
-    const value = r.legacy
-      ? _unknownText(r.residual)
-      : _unknownText(r.unknown);
-    residualTile = statCard('Unknown residual', value, {
+  if (r.legacy) {
+    residualTile = statCard('Unknown residual', _unknownText(r.residual), {
       unit: 'W',
       hint: 'Never redistributed',
       tone: 'warn',
     });
-  } else if (r.residual !== null && r.residual !== undefined && Number.isFinite(Number(r.residual))) {
+  } else if (publishedUnknown) {
+    const hint = residualKnown && Number(r.residual) !== 0
+      ? `Estimated unmodelled load — not the whole gap: Measured residual ${watts(r.residual)}${shareText} is not yet attributed to any device.`
+      : 'Estimated unmodelled load — never redistributed to a device.';
+    residualTile = statCard('Unknown loads', _unknownText(r.unknown), {
+      unit: 'W',
+      hint,
+      tone: 'warn',
+    });
+  } else if (residualKnown) {
     residualTile = statCard('Measured residual', num(r.residual, 0), {
       unit: 'W',
       hint: `Not yet attributed to any device; no unknown-load model is configured, so it is not split into unknown loads${shareText}.`,
@@ -1181,7 +1192,13 @@ function systemCard(health, status, snapshot = null) {
     ...learning,
     persisted,
   });
-  const learningCell = learning.active
+  // HA disconnected means nothing can be ingested, so learning is not
+  // progressing even when /status (or a stale learning block) still says
+  // active — the same gate Diagnostics uses (dev.32 H2, Priya P4).
+  const haDown = haConnected(health, status, null) === false;
+  const learningCell = haDown
+    ? [badge('Paused', 'mute', { dot: true })]
+    : learning.active
     ? (persistedObserved
         ? [learningState === 'blocked'
           ? badge('Blocked', 'warn', { dot: true })
