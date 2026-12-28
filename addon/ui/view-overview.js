@@ -1379,15 +1379,19 @@ function overviewResidualDecomposition(payload, maps = null) {
       label((c && c.kind) || 'unknown'),
     ];
   };
-  const headings = isBasisShape
+  const labels = isBasisShape
     ? ['Time', 'Reader', 'Residual', 'Baseline', 'Dynamic', 'Noise', 'Basis']
-      .map((h, i) => el('th', i >= 2 && i <= 5 ? { class: 'num' } : {}, h))
-    : ['Time', 'Residual', 'Baseline', 'Dynamic', 'Noise', 'Estimator', 'State', 'Kind']
-      .map((h, i) => el('th', i >= 1 && i <= 4 ? { class: 'num' } : {}, h));
+    : ['Time', 'Residual', 'Baseline', 'Dynamic', 'Noise', 'Estimator', 'State', 'Kind'];
+  const headings = labels
+    .map((h, i) => el('th', (isBasisShape ? i >= 2 && i <= 5 : i >= 1 && i <= 4) ? { class: 'num' } : {}, h));
+  // Every cell carries its column heading in data-label so the <=480 px
+  // rule can stack each row as labelled key/value lines (app.css
+  // overview-decomp-table) instead of a clipped 596 px sideways table.
   const tableFor = (items, extraClass = '') => el('div', { class: 'table-wrap' }, [
-    el('table', { class: `data residual-decomposition${extraClass ? ` ${extraClass}` : ''}` }, [
+    el('table', { class: `data residual-decomposition overview-decomp-table${extraClass ? ` ${extraClass}` : ''}` }, [
       el('thead', {}, el('tr', {}, headings)),
-      el('tbody', {}, items.map((c) => el('tr', {}, renderCells(c).map((v) => el('td', {}, v))))),
+      el('tbody', {}, items.map((c) => el('tr', {}, renderCells(c).map((v, i) =>
+        el('td', { 'data-label': labels[i] || '' }, v))))),
     ]),
   ]);
   // The largest rows among the latest 25 paint in the card body: 3 on a phone

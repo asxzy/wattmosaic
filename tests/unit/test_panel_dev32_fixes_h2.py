@@ -300,3 +300,120 @@ def test_system_card_blocked_when_connected_and_learning_is_blocked() -> None:
     learning = out["learning"]
     assert "Blocked" in learning["value"], learning
     assert "Paused" not in learning["value"], learning
+
+
+# --------------------------------------------------------------------------- #
+# 3. Residual decomposition: data-labels + 390 px stacked CSS
+# --------------------------------------------------------------------------- #
+
+
+def _decomp(components: list[dict]) -> dict:
+    _require_node()
+    program = (
+        _WALK
+        + "import { overviewResidualDecomposition } from './view-overview.js';\n"
+        + f"const payload = {lit({'count': len(components), 'components': components})};\n"
+        + "const node = overviewResidualDecomposition(payload, null);\n"
+        + "const tables = __walk(node).filter((n) => n.tagName === 'table');\n"
+        + "console.log(JSON.stringify({\n"
+        + "  tables: tables.map((t) => ({\n"
+        + "    cls: String(t.className || ''),\n"
+        + "    headings: __walk(t).filter((n) => n.tagName === 'th').map((n) => n.textContent),\n"
+        + "    rows: __walk(t).filter((n) => n.tagName === 'tbody').flatMap((b) => b.children.filter((r) => r.tagName === 'tr'))\n"
+        + "      .map((r) => r.children.filter((c) => c.tagName === 'td').map((c) => ({\n"
+        + "        label: (c.attrs && c.attrs['data-label']) || '', text: c.textContent,\n"
+        + "        visibleText: __visibleText(c),\n"
+        + "      }))),\n"
+        + "  })),\n"
+        + "  details: __walk(node).filter((n) => n.tagName === 'details').map((d) => ({ open: Boolean(d.open || (d.attrs && d.attrs.open !== undefined)) })),\n"
+        + "}));\n"
+    )
+    return run_esm(program, shim=EVENT_DOM_SHIM)
+
+
+def _basis_component(i: int) -> dict:
+    return {
+        "reader_id": f"refoss_reader_{i}",
+        "at": f"2026-12-28T02:44:{i:02d}+00:00",
+        "residual_w": 11641.071 + i,
+        "baseline_w": 11641.071,
+        "dynamic_w": 0.0,
+        "noise_sigma_w": 1.0,
+        "topology_version_id": "topo-1446",
+        "basis": "unknown",
+    }
+
+
+def _legacy_component(i: int) -> dict:
+    return {
+        "timestamp": f"2026-12-28T02:44:{i:02d}+00:00",
+        "residual_w": 120.5 + i,
+        "baseline_w": 100.0,
+        "dynamic_w": 20.5,
+        "noise_w": 1.0,
+        "baseline_estimator": "rolling_median",
+        "resolved": i % 2 == 0,
+        "kind": "plug",
+    }
+
+
+def test_decomposition_labels_every_td_for_the_basis_shape() -> None:
+    out = _decomp([_basis_component(i) for i in range(4)])
+    assert out["details"] == [{"open": False}], out["details"]
+    top = next(t for t in out["tables"] if "residual-decomposition-top" in t["cls"].split())
+    more = next(t for t in out["tables"] if "residual-decomposition-top" not in t["cls"].split())
+    for table in (top, more):
+        assert "overview-decomp-table" in table["cls"].split(), table["cls"]
+        assert table["headings"] == ["Time", "Reader", "Residual", "Baseline", "Dynamic", "Noise", "Basis"], table["headings"]
+        assert table["rows"], table
+        for row in table["rows"]:
+            assert len(row) == len(table["headings"]), row
+            assert [c["label"] for c in row] == table["headings"], row
+            assert all(c["label"] for c in row), row
+            assert all(c["visibleText"] for c in row), row
+
+
+def test_decomposition_labels_every_td_for_the_legacy_shape() -> None:
+    out = _decomp([_legacy_component(i) for i in range(3)])
+    headings = ["Time", "Residual", "Baseline", "Dynamic", "Noise", "Estimator", "State", "Kind"]
+    for table in out["tables"]:
+        assert "overview-decomp-table" in table["cls"].split(), table["cls"]
+        assert table["headings"] == headings, table["headings"]
+        for row in table["rows"]:
+            assert len(row) == len(headings), row
+            assert [c["label"] for c in row] == headings, row
+            assert all(c["visibleText"] for c in row), row
+
+
+def _phone_css() -> str:
+    css = (UI_DIR / "app.css").read_text(encoding="utf-8")
+    blocks = re.findall(r"@media\s*\(max-width:\s*480px\)\s*\{(.*?)\n\}", css, re.DOTALL)
+    assert blocks, "app.css has no <=480px media block"
+    return "\n".join(blocks)
+
+
+def test_app_css_stacks_overview_decomp_table_at_phone_without_horizontal_scroll() -> None:
+    css = (UI_DIR / "app.css").read_text(encoding="utf-8")
+    phone = _phone_css()
+    assert "overview-decomp-table" in phone, "no <=480px rule for the decomposition table"
+    assert "table.data.overview-decomp-table" in phone
+    assert re.search(r"table\.data\.overview-decomp-table\s*\{[^}]*min-width:\s*0", phone, re.DOTALL), phone
+    assert re.search(r"table\.data\.overview-decomp-table\s+thead\s*\{[^}]*display:\s*none", phone, re.DOTALL), phone
+    assert re.search(r"table\.data\.overview-decomp-table\s+td::before\s*\{[^}]*content:\s*attr\(data-label\)", phone, re.DOTALL), phone
+    # Rows stack as blocks; cells no longer right-align their numbers.
+    assert re.search(r"table\.data\.overview-decomp-table\s+tr\s*\{", phone), phone
+    assert re.search(r"table\.data\.overview-decomp-table\s+td\s*\{", phone), phone
+    # The phone wrapper stays bounded vertically but shows several stacked rows.
+    m = re.search(r"details\.decomp-more\.overview-decomp\s+\.decomp-more-body\s+\.table-wrap\s*\{([^}]*)\}", phone)
+    assert m, phone
+    assert "max-height" in m.group(1) and "overflow-y: auto" in m.group(1), m.group(1)
+    # Desktop (outside <=480) keeps the bounded 220px wrapper and the normal table.
+    assert "details.decomp-more.overview-decomp .decomp-more-body .table-wrap { max-height: 220px; }" in css
+    desktop = css.split("@media (max-width: 480px)")[0]
+    assert "table.data.overview-decomp-table" not in desktop, desktop
+    # The default top-3 phone rows stay hidden even with the stacked display rule.
+    assert re.search(
+        r"table\.data\.overview-decomp-table\.residual-decomposition-top\s+tbody\s+tr:nth-child\(n\+4\)\s*\{\s*display:\s*none",
+        phone,
+    ), phone
+    assert ".residual-decomposition-top" in phone and "nth-child(n+4)" in phone
