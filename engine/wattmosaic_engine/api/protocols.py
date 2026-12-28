@@ -89,6 +89,13 @@ class MappingProvider(Protocol):
 
 
 @runtime_checkable
+class EventRecordsProvider(Protocol):
+    """The v3 per-device interpretation chain (``events.device_records``)."""
+
+    def v3_device_records(self, device_id: str, *, limit: int = 200) -> Any: ...
+
+
+@runtime_checkable
 class EndpointsProvider(Protocol):
     """Measurement Endpoint reads, the D2 scope/update writes and declarations.
 
@@ -158,6 +165,7 @@ __all__ = [
     "DiagnosticsProvider",
     "DiscoveryProvider",
     "EndpointsProvider",
+    "EventRecordsProvider",
     "MappingProvider",
     "ModelsProvider",
     "SnapshotProvider",

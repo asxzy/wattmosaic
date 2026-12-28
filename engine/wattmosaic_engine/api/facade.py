@@ -24,6 +24,7 @@ from .protocols import (
     DiagnosticsProvider,
     DiscoveryProvider,
     EndpointsProvider,
+    EventRecordsProvider,
     MappingProvider,
     ModelsProvider,
     SnapshotProvider,
@@ -92,6 +93,7 @@ class EngineFacade(
     ModelsProvider,
     DiscoveryProvider,
     EndpointsProvider,
+    EventRecordsProvider,
     DiagnosticsProvider,
     Protocol,
 ):
@@ -146,6 +148,9 @@ class NullFacade:
         return self._unavailable()
 
     def inference_records(self, device_id: str, *, limit: int = 200) -> Any:
+        return self._unavailable()
+
+    def v3_device_records(self, device_id: str, *, limit: int = 200) -> Any:
         return self._unavailable()
 
     def residual_components(self, *, hours: float = 24.0, limit: int = 500) -> Any:
@@ -284,6 +289,9 @@ class StubFacade(NullFacade):
         return {"generated_at": "2026-01-01T00:00:00+00:00", "facade": "stub", "ok": True}
 
     def inference_records(self, device_id: str, *, limit: int = 200) -> list[dict[str, Any]]:
+        return []
+
+    def v3_device_records(self, device_id: str, *, limit: int = 200) -> list[dict[str, Any]]:
         return []
 
     def residual_components(self, *, hours: float = 24.0, limit: int = 500) -> dict[str, Any]:

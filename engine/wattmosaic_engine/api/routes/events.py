@@ -23,7 +23,7 @@ from aiohttp import web
 from ...contracts import EventGroupStatus
 from ...inference.records import EventRecordStore
 from ..facade import FacadeUnavailable
-from ..server import _facade, _ok, maybe_await
+from ..server import _bounded_float, _facade, _ok, maybe_await
 
 #: App key under which a caller injects the I6 record store for these routes.
 EVENT_RECORD_STORE_KEY = web.AppKey("event_record_store", EventRecordStore)
@@ -96,18 +96,23 @@ async def event(request: web.Request) -> web.Response:
 
 
 async def device_records(request: web.Request) -> web.Response:
-    """The append-only record chain for one device, oldest revision first."""
-    device_id = request.match_info["device_id"]
-    limit_raw = request.query.get("limit")
-    try:
-        limit = int(limit_raw) if limit_raw is not None else 200
-    except ValueError as exc:
-        raise web.HTTPBadRequest(reason="limit must be an integer") from exc
-    limit = max(1, min(limit, 5000))
+    """The v3 interpretation chain for one device, oldest revision first.
 
-    method = getattr(_facade(request), "v3_device_records", None)
+    Matches the registered ``devices.inference_records`` route's rules: the
+    same bounded ``limit`` (1..5000, default 200, 400 on an invalid value), the
+    same keyword ``limit`` call, the newest ``limit`` matching records returned
+    oldest-first, and 503 when neither a facade hook nor a record store exists.
+    """
+    device_id = request.match_info["device_id"]
+    limit_raw = _bounded_float(request, "limit", default=200.0, minimum=1.0, maximum=5000.0)
+    limit = int(limit_raw)
+
+    facade = _facade(request)
+    method = getattr(facade, "v3_device_records", None)
     if method is not None:
-        payload = await maybe_await(await asyncio.to_thread(method, device_id, limit))
+        payload = await maybe_await(
+            await asyncio.to_thread(method, device_id, limit=limit)
+        )
         return _ok(payload if payload is not None else [])
 
     store = get_event_store(request)
@@ -117,8 +122,15 @@ async def device_records(request: web.Request) -> web.Response:
             for record in store.records.values()
             if any(est.subject_id == device_id for est in record.result.device_estimates)
         ]
-        records.sort(key=lambda r: (r.created_at, r.interpretation_revision))
-        return _ok([r.model_dump(mode="json") for r in records[:limit]])
+        records.sort(
+            key=lambda r: (
+                r.created_at,
+                r.event_group_id,
+                r.interpretation_revision,
+                r.record_id,
+            )
+        )
+        return _ok([r.model_dump(mode="json") for r in records[-limit:]])
     raise FacadeUnavailable("device records are not supported by this backend")
 
 
