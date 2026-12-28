@@ -310,3 +310,199 @@ def test_j1_ha_down_poll_keeps_under_one_percent() -> None:
         tile = out[phase][1]
         assert tile["value"] == "<1%", (phase, tile)
         assert tile["hint"] == "Under 0.5% of main power is attributed to a device yet", (phase, tile)
+
+
+# --------------------------------------------------------------------------- #
+# J2 — 390 px topbar height budget with Advanced open
+# --------------------------------------------------------------------------- #
+
+_BROWSER_GLOBS = (
+    "Library/Caches/ms-playwright/chromium-*/chrome-mac-*/"
+    "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+)
+
+
+def _pw() -> tuple[str, str, str] | None:
+    node = shutil.which("node")
+    if not node:
+        return None
+    probe = subprocess.run(
+        [node, "-e", "console.log(require.resolve('playwright'))"],
+        capture_output=True, text=True,
+    )
+    if probe.returncode != 0:
+        return None
+    playwright_dir = str(Path(probe.stdout.strip()).parents[1])
+    exe = None
+    for pattern in _BROWSER_GLOBS:
+        p = Path(pattern)
+        if p.exists():
+            exe = str(p)
+            break
+        matches = sorted(Path.home().glob(pattern))
+        if matches:
+            exe = str(matches[-1])
+            break
+    if not exe:
+        return None
+    return node, playwright_dir, exe
+
+
+_PW = _pw()
+
+
+def _bundle(api: dict) -> dict:
+    index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+    css = (UI_DIR / "app.css").read_text(encoding="utf-8")
+    matrix_css = (UI_DIR / "matrix.css").read_text(encoding="utf-8")
+    ingress = "/api/hassio_ingress/fake-token/"
+    html = (
+        index_html.replace('<link rel="stylesheet" href="ui/app.css">', f"<style>{css}</style>")
+        .replace('<link rel="stylesheet" href="ui/matrix.css">', f"<style>{matrix_css}</style>")
+        .replace('<script type="module" src="ui/main.js"></script>',
+                 f'<script type="module" src="{ingress}ui/main.js"></script>')
+    )
+    modules = {p.name: p.read_text(encoding="utf-8") for p in UI_DIR.glob("*.js")}
+    return {"html": html, "api": api, "modules": modules}
+
+
+def _fixture_api() -> dict:
+    names = ("health", "status", "snapshot", "devices", "matrix", "endpoints",
+             "residuals", "quality", "diagnostics")
+    api = {f"/{name}": _load(name) for name in names}
+    api["/topology/tree"] = _load("topology_tree")
+    api["/topology/v3"] = _load("topology_v3")
+    api["/events"] = []
+    api["/runtime-metrics"] = {}
+    api["/samples"] = {"samples": [], "count": 0}
+    return api
+
+
+_TOPBAR_SCRIPT = r"""
+const { chromium } = require('playwright');
+const fs = require('fs');
+const [exe, payloadPath, ingress] = process.argv.slice(1);
+const bundle = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
+const { html, api, modules } = bundle;
+(async () => {
+  const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const pageErrors = [];
+  page.on('pageerror', e => pageErrors.push(e.message));
+  await page.route('**/api/v1/**', route => {
+    const pathname = new URL(route.request().url()).pathname;
+    const key = pathname.slice(pathname.lastIndexOf('/api/v1') + '/api/v1'.length);
+    if (!(key in api) || api[key] === null) {
+      return route.fulfill({ status: 404, contentType: 'application/json',
+        body: JSON.stringify({ error: 'not_found', detail: 'Not Found', retryable: false }) });
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(api[key]) });
+  });
+  for (const [name, source] of Object.entries(modules)) {
+    await page.route('http://panel.test' + ingress + 'ui/' + name, route =>
+      route.fulfill({ status: 200, contentType: 'text/javascript', body: source }));
+  }
+  await page.route('http://panel.test' + ingress, route =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: html }));
+  const snap = () => page.evaluate(() => {
+    const bar = document.querySelector('.topbar');
+    const br = bar.getBoundingClientRect();
+    const links = [...bar.querySelectorAll('.nav a, .nav details.nav-advanced > summary')]
+      .filter((el) => {
+        if (!el.checkVisibility) return true;
+        return el.checkVisibility({ visibilityProperty: true });
+      })
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        return {
+          text: (el.textContent || '').trim(),
+          h: Math.round(r.height), w: Math.round(r.width),
+          top: Math.round(r.top), bottom: Math.round(r.bottom),
+          left: Math.round(r.left), right: Math.round(r.right),
+          inside: r.top >= br.top - 0.5 && r.bottom <= br.bottom + 0.5 && r.left >= br.left - 0.5 && r.right <= br.right + 0.5,
+          visible: r.width > 0 && r.height > 0,
+        };
+      });
+    return {
+      topbar: Math.round(br.height),
+      scrollW: document.documentElement.scrollWidth,
+      innerW: window.innerWidth,
+      links,
+    };
+  });
+  await page.goto('http://panel.test' + ingress + '#/overview', { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(900);
+  const closed = await snap();
+  const out = { closed, routes: {}, pageErrors };
+  for (const route of ['diagnostics', 'debug']) {
+    await page.goto('http://panel.test' + ingress + '#/' + route, { waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(900);
+    out.routes[route] = await snap();
+  }
+  console.log('__RESULT__' + JSON.stringify(out));
+  await browser.close();
+})().catch(e => { console.error('SCRIPT_FAIL', e); process.exit(2); });
+"""
+
+
+def _measure_topbar() -> dict:
+    import tempfile
+
+    node, playwright_dir, exe = _PW  # type: ignore[misc]
+    env = dict(**__import__("os").environ)
+    env["NODE_PATH"] = playwright_dir
+    with tempfile.TemporaryDirectory(prefix="wm-dev34-") as tmp:
+        payload = Path(tmp) / "bundle.json"
+        payload.write_text(json.dumps(_bundle(_fixture_api())), encoding="utf-8")
+        proc = subprocess.run(
+            [node, "-e", _TOPBAR_SCRIPT, exe, str(payload), "/api/hassio_ingress/fake-token/"],
+            capture_output=True, text=True, timeout=120, env=env,
+        )
+        assert proc.returncode == 0, proc.stderr[-1000:]
+        line = [l for l in proc.stdout.splitlines() if l.startswith("__RESULT__")][-1]
+        return json.loads(line[len("__RESULT__"):])
+
+
+def test_j2_css_keeps_phone_topbar_links_at_44px_without_sideways_scroll() -> None:
+    css = (UI_DIR / "app.css").read_text(encoding="utf-8")
+    phone_blocks = re.findall(r"@media\s*\(max-width:\s*480px\)\s*\{(.*?)\n\}", css, re.DOTALL)
+    assert phone_blocks
+    block = "\n".join(phone_blocks)
+    for sel in (r"\.nav a", r"\.nav-advanced\s*>\s*summary"):
+        m = re.search(sel + r"\s*\{([^}]*)\}", block)
+        assert m is not None, (sel, block[:1200])
+        mh = re.search(r"min-height:\s*(\d+)px", m.group(1))
+        assert mh and int(mh.group(1)) >= 44, m.group(1)
+    nav = re.search(r"\.nav\s*\{([^}]*)\}", block)
+    assert nav is not None and "overflow-x: visible" in nav.group(1), nav and nav.group(1)
+
+
+def test_j2_phone_topbar_open_advanced_height_budget() -> None:
+    if not _PW:
+        pytest.skip("Playwright/Chromium is unavailable; the panel does not need it at runtime")
+    out = _measure_topbar()
+    assert out["pageErrors"] == [], out["pageErrors"]
+    closed = out["closed"]
+    # Closed topbar stays at its 133 px two-row height (7 links + Advanced summary).
+    assert closed["topbar"] == 133, closed
+    assert closed["scrollW"] <= closed["innerW"], closed
+    closed_links = [l for l in closed["links"] if l["visible"]]
+    assert len(closed_links) == 7, closed_links  # 6 primary tabs + Advanced summary
+    for l in closed_links:
+        assert l["h"] >= 44, l
+        assert l["inside"], l
+    for route in ("diagnostics", "debug"):
+        snap = out["routes"][route]
+        assert snap["scrollW"] <= snap["innerW"], (route, snap)
+        links = [l for l in snap["links"] if l["visible"]]
+        names = [l["text"] for l in links]
+        for expected in ("Overview", "Devices", "Topology", "Matrix", "Data quality",
+                         "Help", "Advanced", "Diagnostics", "Debug"):
+            assert any(t == expected or t.startswith(expected) for t in names), (route, names)
+        assert len(links) == 9, (route, links)
+        for l in links:
+            assert l["inside"], (route, l)
+            assert l["h"] >= 44 and l["w"] >= 44, (route, l)
+        # Open-Advanced topbar must stay within the phone height budget (<= ~160 px).
+        assert snap["topbar"] <= 160, (route, snap["topbar"])

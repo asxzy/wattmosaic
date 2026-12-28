@@ -1303,15 +1303,20 @@ pre.code {
      Each link keeps its 44 px tap target and the page itself never scrolls
      sideways.  Tightened padding/font keeps the wrapped nav two rows tall
      (sticky header <= ~140 px) while "Data quality" stays fully readable. */
+  /* dev.34 J2: with Advanced open Diagnostics/Debug must not add a third
+     nav row (177 px) on those two routes.  A slightly tighter horizontal
+     padding lets all nine links fit the same two 44 px nav rows, so the
+     topbar stays 133 px with Advanced closed OR open; every link keeps its
+     44 px tap target, stays visible in the topbar and never scrolls sideways. */
   .topbar-inner { flex-wrap: wrap; gap: 0 8px; min-height: 0; padding: 0 12px; }
   .topbar-inner .brand { min-height: 44px; }
   .nav {
     order: 3; width: 100%; flex-wrap: wrap; overflow-x: visible;
     gap: 0 2px; padding: 0; align-content: center;
   }
-  .nav a { padding: 5px 8px; min-height: 44px; font-size: 13px; }
+  .nav a { padding: 5px 6px; min-height: 44px; min-width: 44px; font-size: 13px; }
   .nav-advanced { flex-wrap: wrap; flex: 0 0 auto; }
-  .nav-advanced > summary { padding: 5px 7px; min-height: 44px; font-size: 12px; }
+  .nav-advanced > summary { padding: 5px 6px; min-height: 44px; min-width: 44px; font-size: 12px; }
   .topbar-actions { margin-left: auto; position: absolute; right: 12px; top: 4px; }
   .topbar-inner { position: relative; }
   .brand-text { padding-right: 116px; }
