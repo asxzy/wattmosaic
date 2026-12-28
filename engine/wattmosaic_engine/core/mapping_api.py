@@ -282,10 +282,32 @@ class MappingApiMixin:
                     topo = candidate
         except Exception:  # noqa: BLE001
             pass
+        model = "mset-unknown"
+        versions = getattr(self, "version_service", None)
+        if versions is not None:
+            try:
+                current = versions.current()
+                candidate = str(getattr(current, "model_set_id", "") or "").strip()
+                if candidate:
+                    model = candidate
+            except Exception:  # noqa: BLE001
+                pass
+        if model == "mset-unknown":
+            registry = getattr(self, "model_registry_v3", None)
+            if registry is None:
+                registry = getattr(self, "_model_registry_v3", None)
+            if registry is not None:
+                try:
+                    value = getattr(registry, "model_set_id", None)
+                    candidate = str(value() if callable(value) else value or "").strip()
+                    if candidate:
+                        model = candidate
+                except Exception:  # noqa: BLE001
+                    pass
         return {
             "topology_version_id": topo,
             "mapping_version_id": mapping,
-            "model_set_id": "mset-unknown",
+            "model_set_id": model,
         }
 
     def matrix_fingerprint(self) -> str:
@@ -338,14 +360,29 @@ class MappingApiMixin:
             stamp = datetime.fromisoformat(str(at).replace("Z", "+00:00"))
         return self._matrix_service().source.cells_as_of(stamp)
 
+    def _current_snapshot_or_none(self) -> Any:
+        getter = getattr(self, "_v3_snapshot", None)
+        if not callable(getter):
+            return None
+        try:
+            return getter()
+        except Exception:  # noqa: BLE001 - no published snapshot yet
+            return None
+
     def matrix_cell_detail(self, row_id: str, reader_id: str, *, row_kind: str | None = None) -> Any:
-        return self._matrix_service().cell_detail(row_id, reader_id, row_kind=row_kind)
+        return self._matrix_service().cell_detail(
+            row_id, reader_id, row_kind=row_kind, snapshot=self._current_snapshot_or_none()
+        )
 
     def matrix_reader_detail(self, reader_id: str) -> Any:
-        return self._matrix_service().reader_detail(reader_id)
+        return self._matrix_service().reader_detail(
+            reader_id, snapshot=self._current_snapshot_or_none()
+        )
 
     def matrix_row_detail(self, row_id: str) -> Any:
-        return self._matrix_service().row_detail(row_id)
+        return self._matrix_service().row_detail(
+            row_id, snapshot=self._current_snapshot_or_none()
+        )
 
     # -- declarative writes (POST /mapping-edges) --------------------------- #
 
