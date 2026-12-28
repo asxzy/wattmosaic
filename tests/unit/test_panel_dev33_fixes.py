@@ -250,3 +250,205 @@ def test_i1_legacy_unknown_residual_keeps_its_wording_through_poll() -> None:
         assert tile["units"] == ["W"], (phase, tile)
         assert tile["hint"] == "Never redistributed", (phase, tile)
     assert out["again"][2]["value"] == "610", out["again"][2]
+
+
+# --------------------------------------------------------------------------- #
+# I2 — Debug "Recorded group members" never shows a raw id while Raw IDs is off
+# --------------------------------------------------------------------------- #
+
+_DEBUG_FETCH = r"""
+const __requests = [];
+globalThis.__api = {};
+globalThis.__state = null;
+globalThis.fetch = async (url, init) => {
+  const method = (init && init.method) || 'GET';
+  const path = String(url).replace(/^.*\/api\/v1/, '');
+  __requests.push([method, path]);
+  const key = path.split('?')[0];
+  if (method === 'GET' && key in globalThis.__api) {
+    const body = JSON.stringify(globalThis.__api[key]);
+    return { ok: true, status: 200, text: async () => body };
+  }
+  return { ok: false, status: 404, text: async () => '{"error":"not_found"}' };
+};
+"""
+
+_DEBUG_WALK = r"""
+const walk = (n, out = []) => {
+  if (!(n instanceof Node)) return out;
+  out.push(n);
+  for (const c of n.children || []) if (c instanceof Node) walk(c, out);
+  return out;
+};
+const hasClass = (n, cls) => String((n && n.className) || '').split(/\s+/).includes(cls);
+const isHidden = (n) => {
+  for (let p = n; p instanceof Node; p = p._parent) {
+    if (p.hidden === true || (p.attrs && p.attrs.hidden !== undefined)) return true;
+  }
+  return false;
+};
+const visibleTextOf = (root) => {
+  const parts = [];
+  const rec = (n) => {
+    if (!(n instanceof Node)) return;
+    if (isHidden(n)) return;
+    if (n._text) parts.push(String(n._text));
+    for (const c of n.children || []) {
+      if (c instanceof Node) rec(c); else parts.push(String(c));
+    }
+  };
+  rec(root);
+  return parts.join(' ').replace(/\s+/g, ' ').trim();
+};
+const fullTextOf = (n) => String(n.textContent || '');
+const rawTokens = (s) => {
+  const re = /refoss_|plug_?[0-9a-f]{6,}|pd_from_ha_|dev_auto_|mdl-|mset-|topo-\d|map-\d|hae-|evd-|vec_\d/g;
+  return (String(s || '').match(re) || []);
+};
+const hiddenRawText = (root) => walk(root)
+  .filter((n) => hasClass(n, 'raw-id') && isHidden(n))
+  .map((n) => fullTextOf(n)).join('|');
+const visibleAttrHits = (root) => {
+  const hits = [];
+  for (const n of walk(root)) {
+    if (isHidden(n)) continue;
+    for (const k of ['title', 'aria-label']) {
+      const v = n.attrs ? n.attrs[k] : undefined;
+      if (v && rawTokens(v).length) hits.push([k, v]);
+    }
+    for (const [k, v] of Object.entries(n.dataset || {})) {
+      if (rawTokens(v).length) hits.push(['data-' + k, v]);
+    }
+  }
+  return hits;
+};
+const findTable = (root, headingText) => {
+  for (const n of walk(root)) {
+    if (String(n.tagName || '').toLowerCase() === 'h3' && fullTextOf(n).trim() === headingText) {
+      let p = n._parent;
+      while (p && !hasClass(p, 'card')) p = p._parent;
+      return p || null;
+    }
+  }
+  return null;
+};
+const findSectionHeading = (root, headingText) => {
+  for (const n of walk(root)) {
+    if (String(n.tagName || '').toLowerCase() === 'h3' && fullTextOf(n).trim() === headingText) {
+      let p = n._parent;
+      while (p && !hasClass(p, 'card')) p = p._parent;
+      return p || null;
+    }
+  }
+  return null;
+};
+"""
+
+
+def _render_debug_members(show_raw: bool = False) -> dict:
+    """Render Debug with recorded members: reader evidence subject + raw reader ids."""
+    _require_node()
+    group_id = "grp-1"
+    evidence_id = "evd-mev-1b7476221661472f-20261228T055536087300Z"
+    reader_id = "refoss_main_panel_ev_charger"
+    detail = {
+        "group_id": group_id,
+        "group_revision": 1,
+        "status": "confirmed",
+        "versions": {"topology_version_id": "topo-1",
+                     "mapping_version_id": "map-1", "model_set_id": "mset-1"},
+        "latest_group": {
+            "group_id": group_id, "revision": 1, "status": "confirmed",
+            "opened_at": "2026-01-01T12:00:00+00:00",
+            "closed_at": "2026-01-01T12:00:30+00:00",
+            "grouping_reasons": ["temporal_overlap"],
+            "sub_events": [], "reader_deltas": [],
+        },
+        "revisions": [],
+        "records": [],
+        "event_evidence": [],
+        "ha_events": [],
+        "members": [
+            {
+                "subject_kind": "reader",
+                "subject_id": evidence_id,
+                "reader_id": reader_id,
+                "delta_w": 12.5,
+                "sigma_w": 1.0,
+                "member_id": "m-evidence",
+            },
+            {
+                "subject_kind": "device",
+                "subject_id": "pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf",
+                "reader_id": reader_id,
+                "delta_w": 45.0,
+                "sigma_w": 1.5,
+                "member_id": "m-device-raw",
+            },
+            {
+                "subject_kind": "reader_residual",
+                "subject_id": evidence_id,
+                "reader_id": reader_id,
+                "delta_w": -3.0,
+                "sigma_w": 0.5,
+                "member_id": "m-residual",
+            },
+        ],
+    }
+    api = {
+        "/events": [{"group_id": group_id, "revision": 1, "status": "confirmed",
+                     "opened_at": "2026-01-01T12:00:00+00:00",
+                     "closed_at": "2026-01-01T12:00:30+00:00",
+                     "sub_events": [], "reader_deltas": []}],
+        f"/events/{group_id}": detail,
+        "/runtime-metrics": {},
+        "/health": {"status": "ok", "engine_version": "0.3.0-dev.33"},
+        "/samples": {"samples": [], "count": 0},
+    }
+    program = (
+        _DEBUG_WALK
+        + "import { renderDebug } from './view-debug.js';\n"
+        + "import { state } from './core.js';\n"
+        + f"globalThis.__api = {lit(api)};\n"
+        + f"state.matrix.showRawIds = {'true' if show_raw else 'false'};\n"
+        + "const root = document.createElement('div');\n"
+        + "document.body.append(root);\n"
+        + "const ctl = new AbortController();\n"
+        + "await renderDebug(root, ctl.signal);\n"
+        + "const card = findSectionHeading(root, 'Recorded group members');\n"
+        + "console.log(JSON.stringify({\n"
+        + "  cardFound: Boolean(card),\n"
+        + "  visible: card ? visibleTextOf(card) : '',\n"
+        + "  visibleAll: visibleTextOf(root),\n"
+        + "  allText: fullTextOf(root),\n"
+        + "  hiddenRaw: card ? hiddenRawText(card) : '',\n"
+        + "  attrHits: visibleAttrHits(root),\n"
+        + "  visibleHits: rawTokens(card ? visibleTextOf(card) : ''),\n"
+        + "  pageVisibleHits: rawTokens(visibleTextOf(root)),\n"
+        + "}));\n"
+    )
+    return run_esm(program, shim=EVENT_DOM_SHIM + _DEBUG_FETCH)
+
+
+def test_i2_debug_members_hide_raw_evidence_id_while_raw_ids_off() -> None:
+    out = _render_debug_members(show_raw=False)
+    assert out["cardFound"], out
+    # No raw id in the card's visible text, nor anywhere on the page while Raw IDs is off.
+    assert out["visibleHits"] == [], out["visible"]
+    assert out["pageVisibleHits"] == [], out["visibleAll"]
+    assert out["attrHits"] == [], out["attrHits"]
+    # Plain placeholders carry the row instead of an opaque/evidence id.
+    assert "Reader evidence" in out["visible"], out["visible"]
+    assert "Unlabelled load" in out["visible"], out["visible"]
+    assert "evd-" not in out["visible"], out["visible"]
+    assert "pd_from_ha_" not in out["visible"], out["visible"]
+    # The raw ids stay in hidden raw-id spans (available when Raw IDs is on).
+    assert "evd-mev-1b7476221661472f-20261228T055536087300Z" in out["hiddenRaw"], out["hiddenRaw"]
+    assert out["hiddenRaw"], out["hiddenRaw"]
+
+
+def test_i2_debug_members_reveal_raw_evidence_id_when_raw_ids_on() -> None:
+    out = _render_debug_members(show_raw=True)
+    assert out["cardFound"], out
+    assert "evd-mev-1b7476221661472f-20261228T055536087300Z" in out["visible"], out["visible"]
+    assert "pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf" in out["visible"], out["visible"]
