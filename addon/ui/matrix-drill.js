@@ -117,15 +117,65 @@ function matrixIdentifiabilityCard(devices, snapshot) {
  * read from the matrix payload.
  * ---------------------------------------------------------------------- */
 
-function _confidenceComponents(confidence) {
+function _confidenceComponents(confidence, opts = {}) {
   const c = confidence || {};
+  // dev.37 (chloe F1): a cell computed under older versions can still carry
+  // stored association confidence.  Show the stored value, but mark it as
+  // older right beside Event Association instead of letting it read current.
+  const older = Boolean(opts && opts.skew && opts.skew.skewed);
   const rows = Object.keys(c)
     .filter((k) => typeof c[k] === 'number')
     .sort()
-    .map((k) => [label(k), percent(c[k], 0)]);
+    .map((k) => [label(k), (k === 'event_association' && older)
+      ? el('span', {}, [
+          percent(c[k], 0),
+          el('span', {
+            class: 'matrix-drill-older',
+            title: 'Stored association computed on older versions than the matrix header',
+          }, 'Older version'),
+        ])
+      : percent(c[k], 0)]);
   return rows.length
     ? kv(rows)
     : el('p', { class: 'stat-hint' }, 'No confidence components published.');
+}
+
+// The published per-cell detail (GET /matrix/cells/{row}/{reader}) carries
+// uncertainty_reasons and contradictions that the matrix list payload omits.
+// Render both verbatim; local flag reasons are only a fallback when the
+// published detail was not available.
+function _publishedReasons(detail) {
+  const list = detail && Array.isArray(detail.uncertainty_reasons) ? detail.uncertainty_reasons : [];
+  return list
+    .filter((r) => typeof r === 'string' && r.trim())
+    .map((r) => r.trim());
+}
+
+function _publishedContradictions(detail) {
+  const list = detail && Array.isArray(detail.contradictions) ? detail.contradictions : [];
+  const out = [];
+  list.forEach((entry) => {
+    if (!entry || typeof entry !== 'object') return;
+    const from = entry.from === null || entry.from === undefined ? '' : String(entry.from);
+    const to = entry.to === null || entry.to === undefined ? '' : String(entry.to);
+    if (!from && !to) return;
+    const at = entry.at === null || entry.at === undefined ? '' : String(entry.at);
+    const text = `${from || '—'} → ${to || '—'}${at ? ` at ${at}` : ''}`;
+    out.push({ text, from, to, at });
+  });
+  return out;
+}
+
+function _reasonList(published, localReasons, detail) {
+  const reasons = detail
+    ? [
+        ...published.reasons,
+        ...published.contradictions.map((c) => c.text),
+      ]
+    : localReasons;
+  return reasons.length
+    ? el('ul', { class: 'matrix-reasons' }, reasons.map((r) => el('li', {}, r)))
+    : el('p', { class: 'stat-hint' }, 'No uncertainty or contradiction reason published.');
 }
 
 const _rawIdsOn = () => Boolean(state && state.matrix && state.matrix.showRawIds);
@@ -406,6 +456,11 @@ function matrixCellDrill(cell, payload, context = null) {
     && String(c.row_kind || '') === 'device'
     && !hasEstimate
     && !_publishedDeviceEstimate(context.devices, context.snapshot, c.row_id);
+  const detail = context && typeof context === 'object' ? context.detail : null;
+  const published = {
+    reasons: _publishedReasons(detail),
+    contradictions: _publishedContradictions(detail),
+  };
   if (noDeviceEstimate) {
     let intervalNote = 'Per-reader cell bounds are evidence only and are not a device-level bound.';
     if (low !== null && low !== undefined && (high === null || high === undefined)) {
@@ -468,11 +523,9 @@ function matrixCellDrill(cell, payload, context = null) {
         'The grid cell number is a reader-level measurement (what this reader sees); a device-level estimate is published separately for the load when one exists.'),
       _evidenceRefs(prov.evidence_refs),
       el('div', { class: 'stat-label', style: 'margin-top:10px' }, 'Confidence components'),
-      _confidenceComponents(c.confidence),
+      _confidenceComponents(c.confidence, { skew }),
       el('div', { class: 'stat-label', style: 'margin-top:10px' }, 'Reasons for uncertainty / contradictions'),
-      reasons.length
-        ? el('ul', { class: 'matrix-reasons' }, reasons.map((r) => el('li', {}, r)))
-        : el('p', { class: 'stat-hint' }, 'No uncertainty or contradiction reason published.'),
+      _reasonList(published, reasons, detail),
     ]);
   }
   const maps = _drillLabels(payload);
@@ -531,11 +584,9 @@ function matrixCellDrill(cell, payload, context = null) {
       'The grid cell number is a reader-level measurement (what this reader sees); the device-level estimate for this load is shown on its device page. A cell interval is reader-level evidence, never a device bound.'),
     _evidenceRefs(prov.evidence_refs),
     el('div', { class: 'stat-label', style: 'margin-top:10px' }, 'Confidence components'),
-    _confidenceComponents(c.confidence),
+    _confidenceComponents(c.confidence, { skew }),
     el('div', { class: 'stat-label', style: 'margin-top:10px' }, 'Reasons for uncertainty / contradictions'),
-    reasons.length
-      ? el('ul', { class: 'matrix-reasons' }, reasons.map((r) => el('li', {}, r)))
-      : el('p', { class: 'stat-hint' }, 'No uncertainty or contradiction reason published.'),
+    _reasonList(published, reasons, detail),
   ]);
 }
 
