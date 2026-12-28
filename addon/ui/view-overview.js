@@ -6,7 +6,7 @@
    ========================================================================== */
 
 import { slots } from './slots.js';
-import { SOURCE_SWATCH, ago, badge, card, clock, duration, el, emptyState, get, kv, label, notice, num, percent, render, setConnection, setFooter, sourceTone, statCard, state, statusBadge, tierBadge, titleCase, toneFor, watts } from './core.js';
+import { SOURCE_SWATCH, ago, badge, card, clock, duration, el, emptyState, get, kv, label, notice, num, percent, render, residualStat, setConnection, setFooter, sourceTone, statCard, state, statusBadge, tierBadge, titleCase, toneFor, watts } from './core.js';
 import { cellView } from './matrix-model.js';
 import { buildLabelMaps, deviceEntries, deviceEstimate, displayLabel, labelCounts } from './labels.js';
 import { absentReason, effectiveLearningState, estimateCounts, haConnected, persistedLearning, persistedObservationSummary, renderStatusBanner, statusBanner } from './reasons.js';
@@ -618,7 +618,7 @@ function overviewHeader() {
         'Measured total, what the engine could attribute, and the residual it refuses to hide.'),
     ]),
     el('div', { class: 'head-actions' }, [
-      el('button', { class: 'btn', type: 'button', onclick: () => render() }, 'Refresh'),
+      el('button', { class: 'btn', type: 'button', onclick: () => render({ keepScroll: true }) }, 'Refresh'),
     ]),
   ]);
 }
@@ -754,42 +754,14 @@ function overviewStats(health, status, recon, snapshot = null) {
   // residual plainly so 6 W of unmodelled load is never read as "only 6 W is
   // unexplained" (dev.32 H2, Dana N1 / Marcus).  A legacy payload keeps its
   // own Unknown residual wording.
-  const residualShare = r.main !== null && r.main > 0 && r.residual !== null
-    ? Number(r.residual) / Number(r.main)
-    : null;
-  const shareText = residualShare !== null && Number(r.residual) !== 0
-    ? ` (${percent(residualShare, 1)} of mains)` : '';
-  const residualKnown = r.residual !== null && r.residual !== undefined
-    && Number.isFinite(Number(r.residual));
-  const publishedUnknown = !r.legacy && r.unknown !== null && r.unknown !== undefined;
-  let residualTile;
-  if (r.legacy) {
-    residualTile = statCard('Unknown residual', _unknownText(r.residual), {
-      unit: 'W',
-      hint: 'Never redistributed',
-      tone: 'warn',
-    });
-  } else if (publishedUnknown) {
-    const hint = residualKnown && Number(r.residual) !== 0
-      ? `Estimated unmodelled load — not the whole gap: Measured residual ${watts(r.residual)}${shareText} is not yet attributed to any device.`
-      : 'Estimated unmodelled load — never redistributed to a device.';
-    residualTile = statCard('Unknown loads', _unknownText(r.unknown), {
-      unit: 'W',
-      hint,
-      tone: 'warn',
-    });
-  } else if (residualKnown) {
-    residualTile = statCard('Measured residual', num(r.residual, 0), {
-      unit: 'W',
-      hint: `Not yet attributed to any device; no unknown-load model is configured, so it is not split into unknown loads${shareText}.`,
-      tone: 'warn',
-    });
-  } else {
-    residualTile = statCard('Measured residual', '—', {
-      hint: 'Not yet attributed to any device; no unknown-load model is configured.',
-      tone: 'warn',
-    });
-  }
+  // dev.33 I1: one shared rule (core.residualStat) for first paint and the
+  // 8 s poll, so the tile never disagrees with itself after a poll tick.
+  const tile = residualStat(recon);
+  const residualTile = statCard(tile.label, tile.value, {
+    unit: tile.unit,
+    hint: tile.hint,
+    tone: tile.tone,
+  });
   const qualityHint = qualityScore === null || qualityScore === undefined
     ? 'No snapshot score yet — reader freshness, not explained power; the channel audit is under Data quality'
     : (quality.timestamp
@@ -1395,8 +1367,12 @@ function overviewResidualDecomposition(payload, maps = null) {
     ]),
   ]);
   // The largest rows among the latest 25 paint in the card body: 3 on a phone
-  // (CSS hides the rest) and 8 on wider screens.
-  const largest = latest
+  // (CSS hides the rest as a guard) and 8 on wider screens.
+  const narrow = typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(max-width: 480px)').matches;
+  const topLimit = narrow ? 3 : 8;
+  const ranked = latest
     .map((c, i) => ({ c, i }))
     .sort((a, b) => {
       const av = Math.abs(Number(a.c && a.c.residual_w));
@@ -1404,18 +1380,23 @@ function overviewResidualDecomposition(payload, maps = null) {
       const an = Number.isFinite(av) ? av : -1;
       const bn = Number.isFinite(bv) ? bv : -1;
       return bn - an || a.i - b.i;
-    })
-    .slice(0, 8)
-    .map(({ c }) => c);
+    });
+  const largest = ranked.slice(0, topLimit).map(({ c }) => c);
+  // dev.33 I4: the disclosure holds only the rows NOT already painted above,
+  // so opening it never repeats the top rows.  The count line names how many
+  // rows sit above and how many the disclosure adds.
+  const topIndices = new Set(ranked.slice(0, topLimit).map(({ i }) => i));
+  const remaining = latest.filter((_, i) => !topIndices.has(i));
   const topTable = tableFor(largest, 'residual-decomposition-top');
-  const countLine = total > latest.length
-    ? `Show latest ${latest.length} of ${total} rows`
-    : `Show all ${latest.length} rows`;
-  const details = el('details', { class: 'decomp-more overview-decomp' }, [
-    el('summary', {}, countLine),
-    el('div', { class: 'decomp-more-body' }, [tableFor(latest)]),
-  ]);
-  const node = card('Residual decomposition', [topTable, details], {
+  const nodes = [topTable];
+  if (remaining.length) {
+    const countLine = `Show ${remaining.length} more of the latest ${latest.length} rows — top ${largest.length} shown above`;
+    nodes.push(el('details', { class: 'decomp-more overview-decomp' }, [
+      el('summary', {}, countLine),
+      el('div', { class: 'decomp-more-body' }, [tableFor(remaining)]),
+    ]));
+  }
+  const node = card('Residual decomposition', nodes, {
     foot: 'A signed measurement of what the engine could not attribute. Baseline, dynamic and noise are the residual’s own split — never redistributed to a device.',
   });
   return node;

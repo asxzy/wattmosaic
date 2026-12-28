@@ -498,7 +498,7 @@ def test_combined_overview_residual_story_and_hidden_versions(dev29: dict) -> No
     assert "Plug (2b1a" not in top
     # Residual decomposition rows are open and non-empty on Overview.
     assert "Residual decomposition" in out["off"]["visible"]
-    assert "Show latest 25 of 500 rows" in out["decompText"]
+    assert "Show 17 more of the latest 25 rows — top 8 shown above" in out["decompText"]
     # Combined raw-id fix: the Overview primary tabs carry no visible raw
     # version id by default; the Raw IDs switch still reveals them.
     assert out["rawVisibleOff"] == 0, [r for r in out["off"]["raw"] if not r["hidden"]]

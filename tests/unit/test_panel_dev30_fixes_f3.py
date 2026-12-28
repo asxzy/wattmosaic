@@ -310,15 +310,16 @@ def test_overview_residual_decomposition_shows_largest_rows_with_closed_full_tab
     out = _render_overview(_api(dev29))
     decomp = out["Residual decomposition"]
     assert decomp is not None
-    # dev.31 G1: the largest rows paint in the card body (8 at wide widths)
-    # and the full latest 25 sit in one CLOSED disclosure: 9 + 26 = 35 rows.
-    assert decomp["rows"] == 35, decomp["rows"]
+    # dev.31 G1 + dev.33 I4: the largest 8 rows paint in the card body and
+    # the remaining 17 of the latest 25 sit in one CLOSED disclosure (never
+    # repeating the top rows): 9 + 18 = 27 rows.
+    assert decomp["rows"] == 27, decomp["rows"]
     assert decomp["details"] and all(not d["open"] for d in decomp["details"]), decomp["details"]
     visible = decomp["visible"]
     assert "Refoss main panel L1" in visible
     assert "946 W" in visible
     assert "Basis: unknown — no residual model yet" in visible
-    assert "Show latest 25 of 500 rows" in visible
+    assert "Show 17 more of the latest 25 rows — top 8 shown above" in visible
     assert len(decomp["raw"]) >= 25
     assert all(r["hidden"] for r in decomp["raw"])
     assert "refoss_main_panel_l1" not in visible

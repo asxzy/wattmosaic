@@ -358,7 +358,10 @@ def _legacy_component(i: int) -> dict:
 
 
 def test_decomposition_labels_every_td_for_the_basis_shape() -> None:
-    out = _decomp([_basis_component(i) for i in range(4)])
+    # dev.33 I4: the disclosure only adds rows beyond the top rows, so a
+    # 4-row payload (all in the top table) has no disclosure; 12 rows keeps
+    # top 8 + a 4-row closed disclosure and still exercises every cell label.
+    out = _decomp([_basis_component(i) for i in range(12)])
     assert out["details"] == [{"open": False}], out["details"]
     top = next(t for t in out["tables"] if "residual-decomposition-top" in t["cls"].split())
     more = next(t for t in out["tables"] if "residual-decomposition-top" not in t["cls"].split())
@@ -374,7 +377,8 @@ def test_decomposition_labels_every_td_for_the_basis_shape() -> None:
 
 
 def test_decomposition_labels_every_td_for_the_legacy_shape() -> None:
-    out = _decomp([_legacy_component(i) for i in range(3)])
+    # 12 rows: top 8 + a 4-row disclosure, each with the legacy headings.
+    out = _decomp([_legacy_component(i) for i in range(12)])
     headings = ["Time", "Residual", "Baseline", "Dynamic", "Noise", "Estimator", "State", "Kind"]
     for table in out["tables"]:
         assert "overview-decomp-table" in table["cls"].split(), table["cls"]

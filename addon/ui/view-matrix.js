@@ -29,6 +29,11 @@ let _pendingDrillReturnSelector = null;
 // the hash-change re-render (which builds a fresh drill host) so close/Escape
 // can put focus back on the matching button.
 let _drillReturnSelector = null;
+// dev.33 I5: index-based selectors for each row/reader header in the grid just
+// built, so a deep-link drill (#/matrix/rows/<id>, #/matrix/readers/<id>) can
+// return focus to the matching header on Close/Escape without relying on raw
+// ids being visible (they are absent from the DOM while Raw IDs is off).
+let _drillSubjectSelectors = new Map();
 
 function _matrixIsUnavailable() {
   return emptyState(
@@ -275,6 +280,15 @@ function matrixGridCard(payload, onDrill, context, onRow) {
   const tree = rowTree(data.rows);
   const cells = Array.isArray(data.cells) ? data.cells : [];
   const leaves = leafReaders(columns).map((leaf) => ({ ...leaf, label: _headerLeafLabel(leaf) }));
+  _drillSubjectSelectors = new Map();
+  if (readerClick) {
+    leaves.forEach((leaf, colIndex) => {
+      if (leaf.readerId) {
+        _drillSubjectSelectors.set(`reader:${leaf.readerId}`,
+          `th.matrix-hdr-clickable[data-col-index="${colIndex}"]`);
+      }
+    });
+  }
   const totals = (data.reader_totals && typeof data.reader_totals === 'object') ? data.reader_totals : {};
   const stale = _staleReaders(data);
 
@@ -342,6 +356,10 @@ function matrixGridCard(payload, onDrill, context, onRow) {
     const rowClickable = Boolean(rowClick && node.kind !== 'room' && node.rowId);
     const rowHuman = node.kind === 'room' ? String(node.label || '') : rowLabelFor(node);
     const rowIndex = rowsRendered.length;
+    if (rowClickable) {
+      _drillSubjectSelectors.set(`row:${node.rowId}`,
+        `th.matrix-row-clickable[data-row-index="${rowIndex}"]`);
+    }
     const thProps = {
       class: `matrix-grid-identity matrix-row-${node.kind}${rowClickable ? ' matrix-row-clickable' : ''}`,
       scope: 'row',
@@ -358,10 +376,12 @@ function matrixGridCard(payload, onDrill, context, onRow) {
       thProps['aria-label'] = `Row: ${rowHuman}. Open row drill`;
       thProps.onclick = (e) => {
         if (e && e.target && typeof e.target.closest === 'function' && e.target.closest('button')) return;
-        rowClick(String(node.rowId), node, e);
+        // dev.33 I5: rowClick is (rowId, event); pass the DOM event, not the
+        // row node, so the drill can remember its invoking header.
+        rowClick(String(node.rowId), e);
       };
       thProps.onkeydown = (e) => {
-        if (e && (e.key === 'Enter' || e.key === ' ')) rowClick(String(node.rowId), node, e);
+        if (e && (e.key === 'Enter' || e.key === ' ')) rowClick(String(node.rowId), e);
       };
       thProps.tabindex = '0';
     }
@@ -590,7 +610,7 @@ async function renderMatrix(root, signal) {
         filterInput,
         rawBtn,
         debugBtn,
-        el('button', { class: 'btn', type: 'button', onclick: () => render() }, 'Refresh'),
+        el('button', { class: 'btn', type: 'button', onclick: () => render({ keepScroll: true }) }, 'Refresh'),
       ]),
     ])
   );
@@ -665,17 +685,37 @@ async function renderMatrix(root, signal) {
   // later Close or refresh does not reopen it.
   const pending = dbg.drill;
   dbg.drill = null;
+  if (pending) {
+    // A deep link is a fresh drill with no invoking node: drop any selector
+    // left from an earlier clicked drill, then resolve the matching header
+    // from the grid just built (cell -> its row/col button, row/reader ->
+    // their header; absent -> null so focus falls back to the Matrix heading).
+    _drillReturnSelector = null;
+    if (typeof document !== 'undefined') document._wmDrillReturnSelector = null;
+  }
   if (pending && pending.kind === 'reader' && pending.readerId) {
-    _mountDrill(drillHost, matrixReaderDrill(payload, pending.readerId));
+    _mountDrill(drillHost, matrixReaderDrill(payload, pending.readerId), null,
+      _drillSubjectSelectors.get(`reader:${pending.readerId}`) || null);
   } else if (pending && pending.kind === 'row' && pending.rowId) {
-    _mountDrill(drillHost, matrixRowDrill(payload, pending.rowId));
+    _mountDrill(drillHost, matrixRowDrill(payload, pending.rowId), null,
+      _drillSubjectSelectors.get(`row:${pending.rowId}`) || null);
   } else if (pending && pending.kind === 'cell' && pending.rowId && pending.readerId) {
     const hit = (Array.isArray(payload.cells) ? payload.cells : []).find(
       (cell) => cell && String(cell.row_id) === String(pending.rowId)
         && String(cell.reader_id) === String(pending.readerId),
     );
     if (hit) {
-      _mountDrill(drillHost, matrixDrillDrawer('cell', { cell: hit, payload, devices, snapshot }));
+      // A deep-linked cell returns focus to its cell button when the grid
+      // holds one; otherwise to the row header, else the Matrix heading.
+      const rowSel = _drillSubjectSelectors.get(`row:${pending.rowId}`) || '';
+      const rowMatch = /data-row-index="(\d+)"/.exec(rowSel);
+      const deepLeaves = leafReaders(payload.columns);
+      const colIndex = deepLeaves.findIndex((l) => l.readerId === String(pending.readerId));
+      const cellSel = rowMatch && colIndex >= 0
+        ? `.matrix-cell-btn[data-row-index="${rowMatch[1]}"][data-col-index="${colIndex}"]`
+        : null;
+      _mountDrill(drillHost, matrixDrillDrawer('cell', { cell: hit, payload, devices, snapshot }),
+        null, cellSel || rowSel || null);
     }
   }
 
@@ -765,14 +805,36 @@ function _pushDrillHash(kind, parts) {
   }
 }
 
+// dev.33 I5: a drill opened from a deep link has no invoking header node (and
+// no selector), and a selector can go stale when the row tree changed.  Never
+// leave focus on BODY: fall back to the Matrix heading.
+function _focusMatrixHeading() {
+  if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return false;
+  for (const sel of ['#view h1', '.page-head h1', 'h1']) {
+    let node = null;
+    try { node = document.querySelector(sel); } catch { node = null; }
+    if (node && typeof node.focus === 'function') {
+      try {
+        if (typeof node.setAttribute === 'function' && typeof node.getAttribute === 'function'
+            && !node.getAttribute('tabindex')) node.setAttribute('tabindex', '-1');
+        node.focus();
+        return true;
+      } catch { /* try the next heading selector */ }
+    }
+  }
+  return false;
+}
+
 // Return focus to the element that opened the drill.  The original node may
 // have been replaced by a re-render after the hash change; in that case find
-// the matching button by its dataset selector.  Best-effort and a no-op when
-// neither exists (deep-link refresh).
+// the matching button by its dataset selector.  A deep link has neither and
+// lands on the Matrix heading instead of BODY.
 function _restoreDrillFocus(host) {
   const selector = (host && host._wmReturnSelector) || _drillReturnSelector
     || (typeof document !== 'undefined' ? document._wmDrillReturnSelector : null);
-  if (selector) _pendingDrillReturnSelector = selector;
+  // Remember a pending return (even an empty selector for a deep link) so the
+  // post-render pass can restore focus after the grid is redrawn.
+  _pendingDrillReturnSelector = selector || '';
   let target = host && host._wmReturnFocus;
   if ((!target || (typeof target.isConnected === 'boolean' && !target.isConnected))
       && selector && typeof document !== 'undefined'
@@ -781,24 +843,32 @@ function _restoreDrillFocus(host) {
   }
   if (target && typeof target.focus === 'function') {
     try { target.focus(); } catch { /* best-effort focus restore */ }
+    return;
   }
+  if (!selector) _focusMatrixHeading();
 }
 
 // After the grid re-renders (a close changes the hash and the router redraws),
 // put focus back on the row/reader/cell button that opened the drill.
 function _focusPendingDrillReturn() {
   let selector = _pendingDrillReturnSelector;
-  if (!selector && typeof document !== 'undefined' && document._wmDrillReturnSelector) {
+  if ((selector === null || selector === undefined)
+      && typeof document !== 'undefined'
+      && document._wmDrillReturnSelector !== null
+      && document._wmDrillReturnSelector !== undefined) {
     selector = document._wmDrillReturnSelector;
     document._wmDrillReturnSelector = null;
   }
-  if (!selector) return;
+  if (selector === null || selector === undefined) return;
   _pendingDrillReturnSelector = null;
-  if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
-  try {
-    const el = document.querySelector(selector);
-    if (el && typeof el.focus === 'function') el.focus();
-  } catch { /* best-effort focus restore */ }
+  let el = null;
+  if (selector && typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+    try { el = document.querySelector(selector); } catch { el = null; }
+  }
+  if (el && typeof el.focus === 'function') {
+    try { el.focus(); return; } catch { /* fall through to the heading */ }
+  }
+  _focusMatrixHeading();
 }
 
 // Escape closes an open Matrix drill and returns to the plain #/matrix route.
@@ -827,16 +897,26 @@ function _wireEscape(host) {
 
 // Mount one drill card into the stable drill host: clear the previous drill,
 // append the new card, reveal the host and focus its Close button.
-function _mountDrill(host, node, event = null) {
+function _mountDrill(host, node, event = null, deepLinkSelector = null) {
   if (!host) return;
   _pendingDrillReturnSelector = null;
   if (event) {
     _drillReturnSelector = null;
     if (typeof document !== 'undefined') document._wmDrillReturnSelector = null;
+  } else if (deepLinkSelector) {
+    // dev.33 I5: a deep link has no invoking node, but when the row/reader is
+    // present in this grid remember its header selector so Escape/Close can
+    // return focus there; otherwise focus lands on the Matrix heading.
+    _drillReturnSelector = deepLinkSelector;
+    host._wmReturnSelector = deepLinkSelector;
   } else if (_drillReturnSelector) {
     // A deep-link re-render builds a fresh host; keep the trigger selector so
     // Close can still restore focus to the cell/header/row that opened it.
     host._wmReturnSelector = _drillReturnSelector;
+  } else if (event) {
+    // A clicked drill always records a return selector; an empty string means
+    // close should still run the pending-return pass (heading fallback).
+    host._wmReturnSelector = '';
   }
   clear(host);
   if (!node) {
@@ -857,25 +937,33 @@ function _mountDrill(host, node, event = null) {
     // selector lets close/Escape find the matching row/reader button again.
     const ds = trigger && trigger.dataset;
     const cls = trigger && trigger.classList;
+    // Some reduced DOMs have className but no classList; CSS.escape may be
+    // absent too.  Both are guarded so focus return still works everywhere.
+    const hasCls = (name) => (cls && typeof cls.contains === 'function')
+      ? cls.contains(name)
+      : String((trigger && trigger.className) || '').split(/\s+/).includes(name);
+    const escSel = (value) => (typeof CSS !== 'undefined' && CSS && typeof CSS.escape === 'function')
+      ? CSS.escape(String(value))
+      : String(value).replace(/["\\]/g, '\\$&');
     if (ds && ds.rowIndex !== undefined && ds.colIndex !== undefined
-        && cls && cls.contains('matrix-cell-btn')) {
-      host._wmReturnSelector = `.matrix-cell-btn[data-row-index="${CSS.escape(ds.rowIndex)}"]`
-        + `[data-col-index="${CSS.escape(ds.colIndex)}"]`;
+        && hasCls('matrix-cell-btn')) {
+      host._wmReturnSelector = `.matrix-cell-btn[data-row-index="${escSel(ds.rowIndex)}"]`
+        + `[data-col-index="${escSel(ds.colIndex)}"]`;
     } else if (ds && ds.rowId !== undefined && ds.readerId !== undefined) {
-      host._wmReturnSelector = `.matrix-cell-btn[data-row-id="${CSS.escape(ds.rowId)}"]`
-        + `[data-reader-id="${CSS.escape(ds.readerId)}"]`;
+      host._wmReturnSelector = `.matrix-cell-btn[data-row-id="${escSel(ds.rowId)}"]`
+        + `[data-reader-id="${escSel(ds.readerId)}"]`;
     } else if (ds && ds.colIndex !== undefined
-        && cls && cls.contains('matrix-hdr-clickable')) {
-      host._wmReturnSelector = `th.matrix-hdr-clickable[data-col-index="${CSS.escape(ds.colIndex)}"]`;
+        && hasCls('matrix-hdr-clickable')) {
+      host._wmReturnSelector = `th.matrix-hdr-clickable[data-col-index="${escSel(ds.colIndex)}"]`;
     } else if (ds && ds.readerId !== undefined
-        && cls && cls.contains('matrix-hdr-clickable')) {
-      host._wmReturnSelector = `th.matrix-hdr-clickable[data-reader="${CSS.escape(ds.readerId)}"]`;
+        && hasCls('matrix-hdr-clickable')) {
+      host._wmReturnSelector = `th.matrix-hdr-clickable[data-reader="${escSel(ds.readerId)}"]`;
     } else if (ds && ds.rowIndex !== undefined
-        && cls && cls.contains('matrix-row-clickable')) {
-      host._wmReturnSelector = `th.matrix-row-clickable[data-row-index="${CSS.escape(ds.rowIndex)}"]`;
+        && hasCls('matrix-row-clickable')) {
+      host._wmReturnSelector = `th.matrix-row-clickable[data-row-index="${escSel(ds.rowIndex)}"]`;
     } else if (ds && ds.device !== undefined
-        && cls && cls.contains('matrix-row-clickable')) {
-      host._wmReturnSelector = `th.matrix-row-clickable[data-device="${CSS.escape(ds.device)}"]`;
+        && hasCls('matrix-row-clickable')) {
+      host._wmReturnSelector = `th.matrix-row-clickable[data-device="${escSel(ds.device)}"]`;
     }
     if (host._wmReturnSelector) {
       _drillReturnSelector = host._wmReturnSelector;
@@ -962,8 +1050,9 @@ function _scheduleVersionPoll(signal) {
     }
     if (token !== _pollToken || signal.aborted) return;
     if (status && matrixObserveVersion(status)) {
-      // A new mapping version: refetch and repaint the whole view.
-      render();
+      // A new mapping version: refetch and repaint the whole view without
+      // yanking the reader back to the top (dev.33 I3).
+      render({ keepScroll: true });
       return;
     }
     window.setTimeout(tick, MATRIX_POLL_MS);

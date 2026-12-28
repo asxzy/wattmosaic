@@ -541,9 +541,11 @@ function matrixHeaderRowEls(columns, lead, onReaderClick, showRawIds = false) {
       if (clickable) {
         props.role = 'button';
         props['aria-label'] = `Reader column: ${humanLabel}`;
-        props.onclick = () => onReaderClick(String(cell.readerId));
+        // dev.33 I5: pass the event so the drill can remember which reader
+        // header invoked it and return focus there on Close/Escape.
+        props.onclick = (e) => onReaderClick(String(cell.readerId), e);
         props.onkeydown = (e) => {
-          if (e && (e.key === 'Enter' || e.key === ' ')) onReaderClick(String(cell.readerId));
+          if (e && (e.key === 'Enter' || e.key === ' ')) onReaderClick(String(cell.readerId), e);
         };
         props.tabindex = '0';
       }

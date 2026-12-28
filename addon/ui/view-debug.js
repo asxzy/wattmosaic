@@ -28,18 +28,56 @@ const _list = (value) => (Array.isArray(value) ? value : []);
 // Matrix Raw IDs switch drops the label again for an operator grepping logs.
 let _debugLabelCounts = null;
 const _debugRawIds = () => Boolean(state.matrix && state.matrix.debug && state.matrix.showRawIds);
+// dev.33 I2: a raw engine id that slipped past the label maps (an evidence id
+// stored as a reader member's subject_id, an unlabelled dev_auto_/plug_ id)
+// must never reach visible text while Raw IDs is off.  These are plain
+// placeholders; the raw token stays behind Raw IDs on.
+const _DEBUG_RAW_TOKEN = /refoss_|plug_?[0-9a-f]{6}|pd_from_ha_|dev_auto_|mdl-|mset-|topo-\d|map-\d|hae-|evd-|vec_\d/;
+function _debugPlainFallback(kind) {
+  const k = String(kind || '').toLowerCase();
+  if (k === 'reader' || k === 'reader_residual' || k === 'endpoint') return 'Reader evidence';
+  if (k === 'device') return 'Unlabelled load';
+  if (k === 'group') return 'Group';
+  return 'Evidence';
+}
 function _debugLabel(kind, id, model) {
   const raw = id === null || id === undefined || id === '' ? '—' : String(id);
   const labels = model && model.labels;
-  if (!labels || raw === '—' || _debugRawIds()) return raw;
+  if (raw === '—' || _debugRawIds()) return raw;
+  if (!labels) return _DEBUG_RAW_TOKEN.test(raw) ? _debugPlainFallback(kind) : raw;
   if (!_debugLabelCounts || _debugLabelCounts._maps !== labels) {
     _debugLabelCounts = { _maps: labels, counts: labels.counts || labelCounts(labels) };
   }
   const text = displayLabel(kind, raw, labels, { duplicates: _debugLabelCounts.counts });
-  return text || raw;
+  const resolved = text || raw;
+  if (_DEBUG_RAW_TOKEN.test(resolved)) return _debugPlainFallback(kind);
+  return resolved;
 }
 const _debugDevice = (id, model) => _debugLabel('device', id, model);
 const _debugReader = (id, model) => _debugLabel('reader', id, model);
+// A recorded group member's subject: device rows keep the device label; a
+// reader member's subject_id is an evidence id, not a device id, so it reads
+// as the plain reader label (or "Reader evidence") with the stored id kept
+// hidden in a .raw-id span until Raw IDs is on.
+function _debugMemberSubject(member, model) {
+  const m = _obj(member);
+  const kind = String(m.subject_kind || '').toLowerCase();
+  const id = m.subject_id;
+  const raw = id === null || id === undefined || id === '' ? '' : String(id);
+  let plain;
+  if (kind === 'reader') plain = _debugReader(id, model);
+  else if (kind === 'device' || kind === '') plain = _debugDevice(id, model);
+  else plain = _debugLabel(kind, id, model);
+  if (!raw) return plain;
+  const rawOn = _debugRawOn();
+  if (rawOn) return raw;
+  if (plain === raw) return plain;
+  return el('span', {}, [
+    plain,
+    ' ',
+    el('span', { class: 'raw-id raw-inline', hidden: true }, raw),
+  ]);
+}
 function _debugLabelList(ids, kind, model) {
   const items = _list(ids).map((id) => _debugLabel(kind, id, model));
   return items.length ? items.join(', ') : '—';
@@ -521,7 +559,7 @@ function debugSelectedEventCard(model) {
         const member = _obj(row);
         return el('tr', {}, [
           el('td', {}, label(member.subject_kind || 'unknown')),
-          el('td', {}, _debugDevice(member.subject_id, model)),
+          el('td', {}, _debugMemberSubject(member, model)),
           el('td', {}, _debugReader(member.reader_id, model)),
           el('td', { class: 'num' }, _watts(member.delta_w)),
           el('td', { class: 'num' }, _watts(member.sigma_w)),

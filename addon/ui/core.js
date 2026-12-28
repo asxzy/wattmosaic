@@ -1189,6 +1189,80 @@ async function pollTick() {
   }
 }
 
+// dev.33 I1: the one rule for the Overview residual tile, shared by
+// view-overview.js's overviewStats() (first paint) and updateOverviewLive()
+// (the 8 s poll).  Returns { label, value, unit, hint, tone }:
+//   * legacy (main_power_w / unknown_residual_w / accounted_fraction): keep
+//     the old "Unknown residual" tile with raw unknown_residual_w digits;
+//   * published unknown_w: the "Unknown loads" figure with the decimal rule
+//     (0 dec >=100 W, 1 dec >=10 W, 2 dec <10 W) and a hint naming the
+//     measured residual and its share of the mains;
+//   * null/absent unknown_w: not "—" while residual_w is finite — lead with
+//     the Measured residual value in W and the plain no-model hint;
+//   * both null: an em dash with NO unit and the plain hint.
+// A null unknown_w is never zero (HB §18) and never "not yet known" on the tile.
+function residualStat(recon) {
+  const r = recon || {};
+  const legacy = r.main_power_w !== undefined || r.unknown_residual_w !== undefined
+    || r.accounted_fraction !== undefined;
+  if (legacy) {
+    const value = num(r.unknown_residual_w, 0);
+    return {
+      label: 'Unknown residual',
+      value,
+      unit: 'W',
+      hint: 'Never redistributed',
+      tone: 'warn',
+    };
+  }
+  const absent = (v) => v === null || v === undefined || v === '';
+  const main = absent(r.main_w) ? null : Number(r.main_w);
+  const unknown = absent(r.unknown_w) || !Number.isFinite(Number(r.unknown_w)) ? null : Number(r.unknown_w);
+  const residual = absent(r.residual_w) ? null : Number(r.residual_w);
+  const residualKnown = residual !== null && Number.isFinite(residual);
+  const residualShare = main !== null && Number.isFinite(main) && main > 0 && residualKnown
+    ? residual / main
+    : null;
+  const share = residualShare !== null && residual !== 0
+    ? ` (${percent(residualShare, 1)} of mains)` : '';
+  const unknownText = (value) => {
+    if (value === null) return num(null, 0);
+    const n = Number(value);
+    if (!Number.isFinite(n)) return num(null, 0);
+    const abs = Math.abs(n);
+    const d = abs >= 100 ? 0 : abs >= 10 ? 1 : 2;
+    return num(n, d);
+  };
+  if (unknown !== null) {
+    const hint = residualKnown && residual !== 0
+      ? `Estimated unmodelled load — not the whole gap: Measured residual ${watts(residual)}${share} is not yet attributed to any device.`
+      : 'Estimated unmodelled load — never redistributed to a device.';
+    return {
+      label: 'Unknown loads',
+      value: unknownText(unknown),
+      unit: 'W',
+      hint,
+      tone: 'warn',
+    };
+  }
+  if (residualKnown) {
+    return {
+      label: 'Measured residual',
+      value: num(residual, 0),
+      unit: 'W',
+      hint: `Not yet attributed to any device; no unknown-load model is configured, so it is not split into unknown loads${share}.`,
+      tone: 'warn',
+    };
+  }
+  return {
+    label: 'Measured residual',
+    value: '—',
+    unit: null,
+    hint: 'Not yet attributed to any device; no unknown-load model is configured.',
+    tone: 'warn',
+  };
+}
+
 function updateOverviewLive(health, status, snapshot, devices) {
   // A live update must never re-run the whole view: only values change.
   const root = viewRoot();
@@ -1203,12 +1277,16 @@ function updateOverviewLive(health, status, snapshot, devices) {
   // engines) stay behind this one branch.
   let main = null;
   let accounted = null;
-  let unknownText = '—';
+  // dev.33 I1: the residual tile obeys the same rule as overviewStats (one
+  // shared helper) so the 8 s poll never blanks the tile to "—" when
+  // unknown_w is null.  Legacy shapes keep raw unknown_residual_w digits.
+  const tile = residualStat(recon);
+  let unknownText = tile.value;
   if (legacy) {
     main = recon.main_power_w === null || recon.main_power_w === undefined ? null : Number(recon.main_power_w);
     accounted = recon.accounted_fraction === undefined || recon.accounted_fraction === null
       ? null : recon.accounted_fraction;
-    unknownText = num(recon.unknown_residual_w, 0);
+    unknownText = tile.value;
   } else {
     main = recon.main_w === null || recon.main_w === undefined ? null : Number(recon.main_w);
     const identified = recon.identified_w === null || recon.identified_w === undefined ? null : Number(recon.identified_w);
@@ -1216,24 +1294,6 @@ function updateOverviewLive(health, status, snapshot, devices) {
     if (main !== null && Number.isFinite(main) && main > 0) {
       const parts = [identified, group].filter((v) => v !== null && Number.isFinite(v));
       if (parts.length) accounted = parts.reduce((a, v) => a + v, 0) / main;
-    }
-    // A null unknown_w is not zero: the engine has no unknown-load model yet.
-    // The stat stays an em dash with no unit (matching overviewStats); the
-    // measured residual is shown in the hero and reconciliation card.
-    if (recon.unknown_w !== null && recon.unknown_w !== undefined) {
-      // Digits follow overviewStats/_unknownText (watts): 0 decimals at 100 W
-      // and up, 1 at 10 W, 2 below 10 W — so a poll does not turn "6.06 W"
-      // into "6 W".
-      const n = Number(recon.unknown_w);
-      if (Number.isFinite(n)) {
-        const abs = Math.abs(n);
-        const d = abs >= 100 ? 0 : abs >= 10 ? 1 : 2;
-        unknownText = num(n, d);
-      } else {
-        unknownText = '—';
-      }
-    } else {
-      unknownText = '—';
     }
   }
 
@@ -1253,9 +1313,24 @@ function updateOverviewLive(health, status, snapshot, devices) {
     set(0, main === null ? '—' : num(main, 0));
     set(1, accounted === null || accounted === undefined ? '—' : percent(accounted, 0));
     set(2, unknownText);
-    if (!legacy && (recon.unknown_w === null || recon.unknown_w === undefined)) {
-      const unit = statValues[2] && statValues[2].querySelector ? statValues[2].querySelector('.unit') : null;
-      if (unit) unit.textContent = '';
+    // Keep the tile's label, unit text and hint in step with the value.
+    const unit = statValues[2] && typeof statValues[2].querySelector === 'function'
+      ? statValues[2].querySelector('.unit') : null;
+    if (unit) {
+      unit.textContent = tile.unit || '';
+      if (tile.unit) {
+        const attached = Array.from(statValues[2].children || []).includes(unit);
+        if (!attached) statValues[2].append(unit);
+      } else {
+        unit.remove();
+      }
+    }
+    const stat = stats[2];
+    if (stat && typeof stat.querySelector === 'function') {
+      const labelNode = stat.querySelector('.stat-label');
+      if (labelNode) labelNode.textContent = tile.label;
+      const hintNode = stat.querySelector('.stat-hint');
+      if (hintNode) hintNode.textContent = tile.hint;
     }
     set(3, label(health.status));
     // Quality on the overview is the snapshot's own system_quality score.
@@ -1338,6 +1413,7 @@ export {
   state,
   viewRoot,
   setConnection,
+  residualStat,
   setBanner,
   hideBanner,
   setFooter,
