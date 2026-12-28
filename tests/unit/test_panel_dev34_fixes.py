@@ -460,7 +460,7 @@ def _measure_topbar() -> dict:
             capture_output=True, text=True, timeout=120, env=env,
         )
         assert proc.returncode == 0, proc.stderr[-1000:]
-        line = [l for l in proc.stdout.splitlines() if l.startswith("__RESULT__")][-1]
+        line = [row for row in proc.stdout.splitlines() if row.startswith("__RESULT__")][-1]
         return json.loads(line[len("__RESULT__"):])
 
 
@@ -487,23 +487,23 @@ def test_j2_phone_topbar_open_advanced_height_budget() -> None:
     # Closed topbar stays at its 133 px two-row height (7 links + Advanced summary).
     assert closed["topbar"] == 133, closed
     assert closed["scrollW"] <= closed["innerW"], closed
-    closed_links = [l for l in closed["links"] if l["visible"]]
+    closed_links = [link for link in closed["links"] if link["visible"]]
     assert len(closed_links) == 7, closed_links  # 6 primary tabs + Advanced summary
-    for l in closed_links:
-        assert l["h"] >= 44, l
-        assert l["inside"], l
+    for link in closed_links:
+        assert link["h"] >= 44, link
+        assert link["inside"], link
     for route in ("diagnostics", "debug"):
         snap = out["routes"][route]
         assert snap["scrollW"] <= snap["innerW"], (route, snap)
-        links = [l for l in snap["links"] if l["visible"]]
-        names = [l["text"] for l in links]
+        links = [link for link in snap["links"] if link["visible"]]
+        names = [link["text"] for link in links]
         for expected in ("Overview", "Devices", "Topology", "Matrix", "Data quality",
                          "Help", "Advanced", "Diagnostics", "Debug"):
             assert any(t == expected or t.startswith(expected) for t in names), (route, names)
         assert len(links) == 9, (route, links)
-        for l in links:
-            assert l["inside"], (route, l)
-            assert l["h"] >= 44 and l["w"] >= 44, (route, l)
+        for link in links:
+            assert link["inside"], (route, link)
+            assert link["h"] >= 44 and link["w"] >= 44, (route, link)
         # Open-Advanced topbar must stay within the phone height budget (<= ~160 px).
         assert snap["topbar"] <= 160, (route, snap["topbar"])
 
@@ -703,7 +703,6 @@ const findSectionHeading = (root, headingText) => {
 def _debug_reader_member_api() -> dict:
     evd_one = "evd-mev-133844ac7cf17251-20261228T080520228354Z"
     evd_two = "evd-mev-2222222222222222-20261228T080521000000Z"
-    evd_three = "evd-mev-3333333333333333-20261228T080522000000Z"
     group_id = "grp-j4"
     detail = {
         "group_id": group_id,
@@ -938,5 +937,5 @@ def test_j5_device_detail_no_estimate_keeps_help_link_and_what_to_do() -> None:
     assert "What to do" in text, text
     assert J5_FOOTNOTE in text, text
     assert "latest estimate for this load" not in text.lower(), text
-    help_links = [l for l in out["links"] if l["href"] == "#/help"]
+    help_links = [link for link in out["links"] if link["href"] == "#/help"]
     assert help_links, out["links"]
