@@ -1338,6 +1338,21 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.34 — 2026-12-28 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.34 notes (panel polish J1-J5: Overview accounted rule, phone topbar, Diagnostics Refresh, Debug reader members, device-detail footnote)
+- Merge branch 'asxzy/dev34': dev.34 panel polish J1-J5 (Overview accounted rule, phone topbar, Diagnostics Refresh, Debug reader members, device-detail footnote)
+- test(panel): ruff-clean dev.34 panel tests
+- fix(panel): plain device-detail estimate footnote, keep Help link and explanation (J5)
+- fix(panel): Debug reader-kind member Subject names the reader via reader_id (J4)
+- fix(panel): Diagnostics head-actions Refresh keeps scroll and reloads data (J3)
+- fix(panel): fit open-Advanced 390 topbar in the same two nav rows (J2)
+- fix(panel): shared accounted-percent rule across Overview tile, poll and notice (J1)
+
 ## v0.3.0-dev.33 — 2026-12-28 (development channel)
 
 Automatic development build.
