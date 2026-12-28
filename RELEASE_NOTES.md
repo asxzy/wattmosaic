@@ -1,5 +1,60 @@
 # Release Notes
 
+## Unreleased — dev.31: panel-only trust pass (Overview residual/nav, Devices detail, Matrix/Topology/Debug, plain copy/Help/Quality/Diagnostics)
+
+Panel-only release (addon ingress UI, `addon/ui/*`); no engine, API, contract
+or schema change (contract stays 4.3.0, schema 35), and the live panel
+payload is unchanged from dev.30.
+
+- **G1 Overview.** With no unknown-load model the stat shows "Measured
+  residual 2,512 W" (a real number, never "Unknown residual — not yet
+  known") with one plain sentence, and "Where the watts went" has a Measured
+  residual row.  Residual decomposition shows its largest rows immediately
+  (3 on phones / 8 wider) with the full latest 25 rows behind a closed "Show
+  latest 25 of 500 rows" disclosure instead of a tiny empty scroll box.
+  Version rows show `v1386`/`v292` (raw ids hidden until Raw IDs is on);
+  "Show all" summary says what it does ("Show all N — collapse" when open);
+  the phone topbar is 91 px instead of 163 px (single-row nav, 44 px
+  targets); a plain nested-reader note explains why a sub-panel reader
+  inside a root meter is not added twice; the snapshot time is shown in UTC
+  with a freshness hint.
+- **G2 Devices/detail.** Device detail no longer requests `/models/{id}` for
+  model-less devices (no 404 console noise; the theater still loads its
+  learned model, 1 request); the measured Plug page says it is read from a
+  plug (no empty estimate history); phone-width device tables keep their
+  labels readable; look-alike device names show their Home Assistant entity
+  id and a plain note; measured devices sort first; the theater card says a
+  learned model exists (v5, 5 learned readings); raw-id device URLs resolve
+  (e.g. `plug_2b1a…` → the Plug device) and unknown ids give a clean "Device
+  not found"; footnote is plain words.
+- **G3 Matrix/Topology/Debug.** The "Which versions?" disclosure opens with
+  visible content (the Raw IDs off sentence, or the raw version lines when
+  on); a matrix cell with a published estimate (e.g. 227 W) opens to its
+  estimate/bounds/identifiability instead of "Not yet estimated — cell
+  evidence only"; evidence chips never render a bare `observation:` prefix;
+  the matrix drill is a `role="dialog"` with focus moved in on open and
+  returned to the cell on close (Escape still closes, deep links reopen);
+  raw engine ids are gone from hover `title`/`aria-label` on
+  Matrix/Topology/Debug while Raw IDs is off (plain names, `v1386`/`v292`);
+  Topology says "Same wire" / "Feeds" / "Topology edges" without "(v3)" or
+  "state structural", and the DEVICES tile no longer contradicts itself with
+  "0 devices unplaced" above the 18-of-38 explanation.
+- **G4 plain copy / Help / Quality / Diagnostics.** Banner and Diagnostics
+  say "Learning has 508 readings stored: 21 confirmed, 487 rejected, mostly
+  because another load changed at the same time" and "4 loads are still
+  learning — each needs 5 confirmed on/off changes…" (no "persisted
+  observations", "promotion gate", "subjects"); Diagnostics learned-models
+  table stacks readably on phones; Help gains "Estimate" plus plain entries
+  (Excessive noise, Same wire, Feeds, Paired leg, Shared reading, Nested
+  reader, Active model, Still learning, Confirmed reading, Measured residual)
+  and a search box; Quality's Excessive noise finding gives a concrete
+  remedy with Topology/Help links, unknown codes say "no automatic fix";
+  HA-down Diagnostics shows Paused; raw ids gone from Diagnostics titles.
+- **Tests** (`tests/unit/test_panel_dev31_fixes_g1.py`, `_g2.py`, `_g3.py`,
+  `_g4.py`, `tests/unit/test_panel_dev31_fixes_combined.py`, plus updated
+  panel expectations and the trimmed fixture
+  `tests/fixtures/v3_live_dev30_2026-12-27/`).
+
 ## Unreleased — dev.30: panel-only trust pass (Diagnostics honesty, learned model on device page, honest Overview residual story, raw ids off + Matrix accessibility)
 
 Panel-only release (addon ingress UI, `addon/ui/*`); no engine, API, contract
