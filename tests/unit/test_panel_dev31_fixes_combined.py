@@ -290,7 +290,9 @@ def test_app_css_keeps_g1_g2_g4_blocks_and_no_conflict_markers() -> None:
         "dev31-g4",
         ".models-table td::before",
         ".help-search",
-        "flex-wrap: nowrap",
+        # dev.32 H1: the phone nav wraps (the nowrap/overflow-x:auto single-row
+        # rule was retired so Help and Advanced are never off-screen).
+        "flex-wrap: wrap",
     ):
         assert needle in css, needle
     # No duplicated exact selector blocks from the additive merges.

@@ -259,7 +259,7 @@ async def test_panel_shell_requires_the_ingress_identity_header(trusted: TestCli
     [
         ("/ui/app.css", "text/css", "--accent:"),
         ("/ui/main.js", "text/javascript", "import {"),
-        ("/ui/core.js", "text/javascript", "function render()"),
+        ("/ui/core.js", "text/javascript", "async function render("),
         ("/ui/mark.svg", "image/svg+xml", "<svg"),
     ],
 )

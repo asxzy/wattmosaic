@@ -1264,16 +1264,21 @@ pre.code {
   .brand-sub { display: none; }
   .conn { padding: 4px 8px; font-size: 11.5px; }
   .device-grid { grid-template-columns: minmax(0, 1fr); }
-  /* Compact sticky header on a phone (~46 px + status banner) instead of two
-     wrapped nav rows: brand and connection chip on one line, the section
-     links in ONE horizontally scrollable row below.  Every link keeps its
-     44 px tap target and the page itself never scrolls sideways. */
+  /* dev.32 H1: on a phone every section is visible without sideways swiping.
+     Brand and connection chip stay on one compact line; the section links
+     wrap into two compact rows below instead of one clipped, scrollable row.
+     Each link keeps its 44 px tap target and the page itself never scrolls
+     sideways.  Tightened padding/font keeps the wrapped nav two rows tall
+     (sticky header <= ~140 px) while "Data quality" stays fully readable. */
   .topbar-inner { flex-wrap: wrap; gap: 0 8px; min-height: 0; padding: 0 12px; }
   .topbar-inner .brand { min-height: 44px; }
-  .nav { order: 3; width: 100%; flex-wrap: nowrap; overflow-x: auto; gap: 2px; padding-bottom: 2px; }
-  .nav a { padding: 7px 10px; min-height: 44px; }
-  .nav-advanced { flex-wrap: nowrap; flex: 0 0 auto; }
-  .nav-advanced > summary { padding: 7px 8px; min-height: 44px; }
+  .nav {
+    order: 3; width: 100%; flex-wrap: wrap; overflow-x: visible;
+    gap: 0 2px; padding: 0; align-content: center;
+  }
+  .nav a { padding: 5px 8px; min-height: 44px; font-size: 13px; }
+  .nav-advanced { flex-wrap: wrap; flex: 0 0 auto; }
+  .nav-advanced > summary { padding: 5px 7px; min-height: 44px; font-size: 12px; }
   .topbar-actions { margin-left: auto; position: absolute; right: 12px; top: 4px; }
   .topbar-inner { position: relative; }
   .brand-text { padding-right: 116px; }
@@ -1340,6 +1345,13 @@ pre.code {
 .help-term dt { font-weight: 600; font-size: 14px; color: var(--text); }
 .help-term dd { margin: 2px 0 0; }
 .help-term dd p { margin: 0; }
+/* dev.32 H1: the glossary entry a topical Help link points at. */
+.help-term.help-term-target {
+  margin-left: -10px; margin-right: -10px; padding: 8px 10px;
+  border-left: 3px solid var(--accent); border-radius: 6px;
+  background: var(--accent-soft);
+}
+.help-term.help-term-target dt { color: var(--text); }
 .help-tech-details { margin-top: 4px; }
 .help-tech-details summary {
   cursor: pointer; font-size: 12px; color: var(--text-mute);
