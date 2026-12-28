@@ -1221,7 +1221,17 @@ function updateOverviewLive(health, status, snapshot, devices) {
     // The stat stays an em dash with no unit (matching overviewStats); the
     // measured residual is shown in the hero and reconciliation card.
     if (recon.unknown_w !== null && recon.unknown_w !== undefined) {
-      unknownText = num(recon.unknown_w, 0);
+      // Digits follow overviewStats/_unknownText (watts): 0 decimals at 100 W
+      // and up, 1 at 10 W, 2 below 10 W — so a poll does not turn "6.06 W"
+      // into "6 W".
+      const n = Number(recon.unknown_w);
+      if (Number.isFinite(n)) {
+        const abs = Math.abs(n);
+        const d = abs >= 100 ? 0 : abs >= 10 ? 1 : 2;
+        unknownText = num(n, d);
+      } else {
+        unknownText = '—';
+      }
     } else {
       unknownText = '—';
     }

@@ -417,3 +417,49 @@ def test_app_css_stacks_overview_decomp_table_at_phone_without_horizontal_scroll
         phone,
     ), phone
     assert ".residual-decomposition-top" in phone and "nth-child(n+4)" in phone
+
+
+def test_update_overview_live_keeps_unknown_loads_two_decimals() -> None:
+    """The 8 s poll used to rewrite "6.06 W" to "6 W" (dev.32 H2 regression).
+
+    ``overviewStats`` formats unknown_w below 10 W with two decimals; the live
+    updater must use the same rule so the tile does not lose precision on the
+    first poll tick.
+    """
+    _require_node()
+    program = (
+        "import { state, updateOverviewLive } from './core.js';\n"
+        f"const snapshot = {lit({'reconciliation': LIVE_RECON, 'system_quality': {'overall_score': 0.96}})};\n"
+        "const health = { status: 'ok' };\n"
+        "const makeNode = (text, unit) => ({\n"
+        "  textContent: text, children: [], unit: unit || null,\n"
+        "  append(child) { this.children.push(child); },\n"
+        "  querySelector(sel) { return sel === '.unit' ? this.unit : null; },\n"
+        "});\n"
+        "const root = (() => {\n"
+        "  const total = makeNode('—');\n"
+        "  const units = [0, 1, 2, 3, 4].map(() => makeNode(''));\n"
+        "  const values = [0, 1, 2, 3, 4].map((i) => makeNode('—', units[i]));\n"
+        "  const stats = [0, 1, 2, 3, 4].map(() => ({}));\n"
+        "  return { total, values,\n"
+        "    querySelector(sel) { return sel === '.hero-total .watts' ? total : null; },\n"
+        "    querySelectorAll(sel) { return sel === '.stat .stat-value' ? values : sel === '.stat' ? stats : []; } };\n"
+        "})();\n"
+        "const original = document.getElementById;\n"
+        "document.getElementById = (id) => (id === 'view' ? root : original(id));\n"
+        "state.view = 'overview';\n"
+        "updateOverviewLive(health, null, snapshot, []);\n"
+        "const unknown = root.values[2].textContent;\n"
+        "// >= 10 W keeps one decimal, >= 100 W rounds to whole watts.\n"
+        "const at10 = { reconciliation: { ...snapshot.reconciliation, unknown_w: 12.34 } };\n"
+        "updateOverviewLive(health, null, at10, []);\n"
+        "const ten = root.values[2].textContent;\n"
+        "const at100 = { reconciliation: { ...snapshot.reconciliation, unknown_w: 123.6 } };\n"
+        "updateOverviewLive(health, null, at100, []);\n"
+        "const hundred = root.values[2].textContent;\n"
+        "console.log(JSON.stringify({ unknown, ten, hundred }));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM)
+    assert out["unknown"] == "6.06", out
+    assert out["ten"] == "12.3", out
+    assert out["hundred"] == "124", out
