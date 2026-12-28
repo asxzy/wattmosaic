@@ -371,17 +371,22 @@ def solve_joint_detailed(
         active[row] = True
     active_rows = tuple(int(i) for i in np.flatnonzero(active))
 
-    # A scope is constrained only when at least one *solved* row carries its
-    # ΔU column with a non-zero coefficient.  A row excluded for a missing
+    # A scope is constrained only when its *own* reader row is active in the
+    # solve and carries the scope's ΔU column.  A parent/child scope column
+    # also enters its ancestors' rows; a scope whose own row had no measured
+    # step must not be constrained merely because an ancestor or descendant
+    # step shares rows with it (dev.36 item 162).  A row excluded for a missing
     # observation or missing sigma cannot constrain the scope even though U
     # has a column for it; its ΔU is then unknown, not 0 (HB §18).
+    own_row_by_scope: dict[str, int] = {}
+    for row, meta in enumerate(operator.rows):
+        own_row_by_scope.setdefault(str(meta.reader_id), row)
     constrained_unknown_scopes = frozenset(
         scope
         for s, scope in enumerate(scopes)
-        if any(
-            active[row] and abs(U[row, s]) > _U_NONZERO_TOL
-            for row in range(m)
-        )
+        if (own := own_row_by_scope.get(str(scope))) is not None
+        and active[own]
+        and abs(U[own, s]) > _U_NONZERO_TOL
     )
 
     warnings: list[str] = []
