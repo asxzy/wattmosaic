@@ -127,8 +127,17 @@ class MatrixUpdater:
             self._promote_new_edges(new_edges, result)
 
         event_group_id = _resolve(result, "event_group_id")
+        targets = (
+            self._event_member_keys(result, operator)
+            if event_group_id is not None
+            else None
+        )
         written = self.store.apply_cells(
-            changed, at=at, reason="apply", event_group_id=event_group_id
+            changed,
+            at=at,
+            reason="apply",
+            event_group_id=event_group_id,
+            event_targets=targets,
         )
         # A mapping lifecycle change (confirmed -> retired/rejected, or a
         # relocation) removes the projection entry for an existing cell, so
@@ -222,6 +231,95 @@ class MatrixUpdater:
             if reader is not None:
                 affected.add(("group", str(_resolve(group, "group_id")), reader))
         return affected
+
+    #: Candidate sources that say the event actually concerns the subject.
+    #: Prior-mapping / topology-visible / unknown-scope only describe what is
+    #: visible on the affected readers, never membership of the event
+    #: (dev.36 item 169; mirrors inference's event-evidence gate).
+    _EVENT_EVIDENCE_SOURCES = frozenset(
+        {
+            "ha_state",
+            "ha_attribute",
+            "learned_profile",
+            "plug",
+            "unknown_profile",
+            "delayed_response",
+            "device_group",
+        }
+    )
+
+    @classmethod
+    def _event_member_keys(
+        cls, result: JointInferenceResult, operator: ObservationOperator
+    ) -> set[CellKey]:
+        """Cells whose subject/device is a member of this event on its reader.
+
+        A cell is credited with the event only when the result actually
+        attributes the event to that subject on that reader: an estimate's
+        contributing ``source_reader_ids``, a candidate with genuine event
+        evidence (not mere mapping/topology visibility), or a group estimate's
+        own cell plus its member cells on the group's readers.  A reader-only
+        or unknown-member result names no device cell at all.
+        """
+        targets: set[CellKey] = set()
+        entries_by_subject: dict[tuple[str, str], set[str]] = {}
+        for (row_index, subject_index), _entry in operator.entries.items():
+            if row_index >= len(operator.rows) or subject_index >= len(operator.subjects):
+                continue
+            kind, subject_id = operator.subjects[subject_index]
+            entries_by_subject.setdefault((str(kind), str(subject_id)), set()).add(
+                operator.rows[row_index].reader_id
+            )
+
+        def row_kind(kind: Any) -> str:
+            return "component" if str(kind) == "component" else "device"
+
+        for estimate in _resolve(result, "device_estimates") or ():
+            kind = _value(_resolve(estimate, "subject_kind", "kind") or "device")
+            subject_id = str(_resolve(estimate, "subject_id"))
+            readers = [
+                str(reader)
+                for reader in (_resolve(estimate, "source_reader_ids") or ())
+            ]
+            entry_readers = entries_by_subject.get((kind, subject_id))
+            for reader in readers:
+                if entry_readers is None or reader in entry_readers:
+                    targets.add((row_kind(kind), subject_id, reader))
+
+        for candidate in _resolve(result, "candidates") or ():
+            if bool(_resolve(candidate, "filtered")):
+                continue
+            kind = _value(_resolve(candidate, "subject_kind") or "device")
+            if kind not in ("device", "component"):
+                continue
+            sources = {
+                _value(source) for source in (_resolve(candidate, "sources") or ())
+            }
+            if not sources.intersection(cls._EVENT_EVIDENCE_SOURCES):
+                continue
+            subject_id = str(_resolve(candidate, "subject_id"))
+            for reader in entries_by_subject.get((kind, subject_id), set()):
+                targets.add((row_kind(kind), subject_id, reader))
+
+        for group in _resolve(result, "group_estimates") or ():
+            group_id = str(_resolve(group, "group_id"))
+            group_reader = cls._group_reader(group, operator)
+            group_readers = {
+                str(reader) for reader in (_resolve(group, "source_reader_ids") or ())
+            }
+            members = [str(member) for member in (_resolve(group, "member_ids") or ())]
+            if not group_readers:
+                for member in members:
+                    group_readers.update(
+                        entries_by_subject.get(("device", member), set())
+                    )
+            if group_reader is not None:
+                targets.add(("group", group_id, group_reader))
+            for member in members:
+                member_readers = entries_by_subject.get(("device", member), set())
+                for reader in member_readers.intersection(group_readers):
+                    targets.add(("device", member, reader))
+        return targets
 
     @staticmethod
     def _group_reader(group: Any, operator: ObservationOperator) -> str | None:

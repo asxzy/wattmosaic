@@ -173,26 +173,72 @@ def _at(result_or_snapshot: Any, operator: ObservationOperator) -> datetime:
 # --------------------------------------------------------------------------- #
 
 
+def _row_members_subject_on_reader(row: Any, subject_id: str, reader_id: str) -> bool:
+    """True when ``row`` names ``subject_id`` as a member on ``reader_id``.
+
+    History rows from I4 (``HistoryRow`` / ``EvidenceRepository`` rows) can
+    carry a per-subject ``members`` mapping with each member's reader.  When
+    the row has that detail, the reader must match the member's reader; only
+    legacy rows without it fall back to the row-level ``reader_ids`` set.
+    """
+    members = _resolve(row, "members")
+    if members:
+        matched = False
+        for member in members:
+            member_subject = _resolve(member, "subject_id")
+            if str(member_subject) != str(subject_id):
+                continue
+            member_reader = _resolve(member, "reader_id")
+            if member_reader is not None and str(member_reader) != str(reader_id):
+                continue
+            matched = True
+        if not matched:
+            return False
+    elif isinstance(row, MappingABC):
+        if subject_id not in (row.get("subject_ids") or ()):
+            return False
+    else:
+        subject_ids = _resolve(row, "subject_ids")
+        if subject_ids is not None and subject_id not in [str(s) for s in subject_ids]:
+            return False
+    if reader_id == "*":
+        return True
+    reader_ids = _resolve(row, "reader_ids")
+    if reader_ids:
+        return str(reader_id) in {str(r) for r in reader_ids}
+    return True
+
+
 def _history_entries(history: Any, subject_id: str, reader_id: str) -> list[Any]:
-    """Find history rows relevant to a (subject, reader) pair."""
+    """Find history rows relevant to a (subject, reader) cell.
+
+    A row counts only when it names this subject as a member on this reader;
+    the old implementation returned every event touching the subject across
+    any reader, which leaked one reader's counts onto every cell of the
+    subject (item 169).
+    """
     if history is None:
         return []
     getter = getattr(history, "events_touching", None)
+    rows: list[Any] = []
     if callable(getter):
         try:
-            return list(getter((subject_id,), datetime.min))  # type: ignore[arg-type]
+            rows = list(getter((subject_id,), datetime.min))  # type: ignore[arg-type]
         except TypeError:
-            return []
-    if isinstance(history, MappingABC):
-        rows = history.get("rows", history.get("events", ()))
-        return [
-            row
-            for row in rows
-            if isinstance(row, MappingABC)
-            and subject_id in (row.get("subject_ids") or ())
-            and reader_id in (row.get("reader_ids") or ())
-        ]
-    return []
+            rows = []
+    elif isinstance(history, MappingABC):
+        rows = list(history.get("rows", history.get("events", ())))
+    else:
+        return []
+    out: list[Any] = []
+    for row in rows:
+        subject_ids = _resolve(row, "subject_ids")
+        if subject_ids is not None and subject_id not in [str(s) for s in subject_ids]:
+            continue
+        if reader_id != "*" and not _row_members_subject_on_reader(row, subject_id, reader_id):
+            continue
+        out.append(row)
+    return out
 
 
 def _history_counts(entries: Sequence[Any]) -> tuple[int, int]:

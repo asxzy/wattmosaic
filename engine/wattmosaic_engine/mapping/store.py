@@ -23,6 +23,7 @@ deduplicated by ``event_group_id`` — 100 samples of one event are one event.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -79,6 +80,11 @@ class _CellState:
     sample_count: int = 0
     first_at: datetime | None = None
     last_at: datetime | None = None
+    #: When the cell's subject was last a member of a matched event group.
+    #: Kept separate from ``last_at`` (which also moves on event-free
+    #: observations/reconciliations) so a cell never publishes an event match
+    #: time for an event it was not part of (item 169).
+    last_matched_at: datetime | None = None
 
     def decorated(self, at: datetime) -> MappingCell:
         """Return the public cell with event/confidence/timestamp blocks refreshed."""
@@ -89,7 +95,7 @@ class _CellState:
             provisional_match_count=0,
             avg_response_delay_ms=None,
             response_signature=None,
-            last_matched_at=self.last_at,
+            last_matched_at=self.last_matched_at,
             independent_event_count=independent,
             matched_event_ids=self.event_ids,
         )
@@ -212,20 +218,42 @@ class MatrixStore:
         at: datetime | None = None,
         reason: str = "",
         event_group_id: str | None = None,
+        event_targets: Collection[CellKey] | None = None,
     ) -> tuple[CellKey, ...]:
-        """Upsert a batch of recomputed cells, appending one history row each."""
+        """Upsert a batch of recomputed cells, appending one history row each.
+
+        ``event_group_id`` is credited only to cells the event actually
+        involves: when ``event_targets`` is supplied, only those keys receive
+        the event id / count / ``last_matched_at``; every other recomputed cell
+        keeps its own prior event association untouched (item 169).  ``None``
+        preserves the legacy behaviour for direct callers that do not compute
+        per-cell membership.
+        """
         stamp = at or self._clock()
         written: list[CellKey] = []
         persistable: list[MappingCell] = []
+        targets = None if event_targets is None else set(event_targets)
         for cell in cells:
             key = self.key(cell)
             previous = self._cells.get(key)
-            event_ids = list(previous.event_ids) if previous is not None else []
-            if event_group_id is not None and event_group_id not in event_ids:
-                event_ids.append(event_group_id)
-            sample_count = (previous.sample_count if previous is not None else 0) + (
-                1 if event_group_id is not None else 0
-            )
+            if previous is not None:
+                event_ids = list(previous.event_ids)
+                sample_count = previous.sample_count
+                last_matched_at = previous.last_matched_at
+            else:
+                # A first insertion carries any per-cell history counts the
+                # pure projection computed; later observations keep the
+                # store's own tracked counts (item 169).
+                base_events = cell.event_association
+                event_ids = list(getattr(base_events, "matched_event_ids", ()) or ())
+                sample_count = int(base_events.matched_event_count or 0)
+                last_matched_at = base_events.last_matched_at
+            member = targets is None or key in targets
+            if event_group_id is not None and member:
+                if event_group_id not in event_ids:
+                    event_ids.append(event_group_id)
+                sample_count += 1
+                last_matched_at = stamp
             first_at = previous.first_at if previous is not None else None
             if first_at is None:
                 first_at = stamp
@@ -235,6 +263,7 @@ class MatrixStore:
                 sample_count=sample_count,
                 first_at=first_at,
                 last_at=stamp,
+                last_matched_at=last_matched_at,
             )
             decorated = state.decorated(stamp)
             self._cells[key] = state
@@ -284,6 +313,11 @@ class MatrixStore:
                     )
                 }
             )
+        last_matched_at = (
+            previous.last_matched_at if previous is not None else None
+        )
+        if event_group_id is not None:
+            last_matched_at = stamp
         state = _CellState(
             base=base,
             event_ids=tuple(event_ids),
@@ -291,6 +325,7 @@ class MatrixStore:
             + max(0, int(n)),
             first_at=(previous.first_at if previous is not None else stamp),
             last_at=stamp,
+            last_matched_at=last_matched_at,
         )
         decorated = state.decorated(stamp)
         self._cells[key] = state
@@ -345,6 +380,7 @@ class MatrixStore:
             sample_count=previous.sample_count,
             first_at=previous.first_at or stamp,
             last_at=stamp,
+            last_matched_at=previous.last_matched_at,
         )
         decorated = state.decorated(stamp)
         self._cells[key] = state
