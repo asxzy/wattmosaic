@@ -327,7 +327,7 @@ def test_clean_single_candidate_light_on_is_numeric_with_confidence() -> None:
     assert toilet.point_w == pytest.approx(9.8995, abs=1e-6)
     assert toilet.status == EstimateStatus.ESTIMATED
     assert toilet.identifiability == IdentifiabilityStatus.IDENTIFIABLE
-    assert toilet.method.value == "joint_delta"
+    assert toilet.method == "joint_delta"
     assert toilet.unavailable_reason is None
     assert toilet.source_reader_ids == [CT1]
     assert toilet.confidence.identifiability == pytest.approx(1.0, abs=1e-6)
