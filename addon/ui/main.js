@@ -23,20 +23,32 @@ import { matrixContext } from './matrix-model.js';
  * ---------------------------------------------------------------------- */
 
 function wire() {
+  // dev.32 H1: the router owns the scroll position on every navigation
+  // (including back/forward).  The browser's automatic scroll restoration
+  // would otherwise put a history entry back at its old scroll offset after
+  // applyRoute() has reset it to the top.
+  try {
+    if (typeof history !== 'undefined' && 'scrollRestoration' in history) {
+      history.scrollRestoration = 'manual';
+    }
+  } catch {
+    // History API unavailable in a reduced DOM.
+  }
   window.addEventListener('hashchange', () => {
     applyRoute();
     if (state.view === 'overview') startPolling();
     else stopPolling();
   });
 
+  // A data refresh is not a navigation: keep the current scroll position.
   document.getElementById('refresh')?.addEventListener('click', () => {
-    render();
+    render({ keepScroll: true });
     notify('Refreshed', 'Pulled the latest values from the engine.', 'ok');
   });
 
   document.getElementById('banner-retry')?.addEventListener('click', () => {
     hideBanner();
-    render();
+    render({ keepScroll: true });
   });
 
   document.addEventListener('visibilitychange', () => {

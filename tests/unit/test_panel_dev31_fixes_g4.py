@@ -671,7 +671,8 @@ def test_quality_excessive_noise_has_plain_label_concrete_remedy_and_links() -> 
     assert "plain-language guide" not in lower, text
     hrefs = [link["href"] for link in out["links"]]
     assert "#/topology" in hrefs, out["links"]
-    assert "#/help" in hrefs, out["links"]
+    # dev.32 H1: the excessive-noise Help link targets its glossary entry.
+    assert "#/help?topic=excessive_noise" in hrefs, out["links"]
     assert "excessive_noise" not in out["allText"], out["allText"]
 
 
