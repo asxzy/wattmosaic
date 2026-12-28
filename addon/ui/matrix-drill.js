@@ -342,8 +342,20 @@ function matrixCellDrill(cell, payload, context = null) {
   // engine has published no device estimate for this load yet (dev.17: Soffit
   // East read "Identifiable" beside 0.00 W – 0.00 W), the drill must not grade
   // the row as a device or print cell bounds as device bounds.
+  // dev.31: a cell that itself publishes a numeric estimate with a usable
+  // identifiability grade IS a real estimate (e.g. the 227 W laundry cell):
+  // never demote it to "Not yet estimated — cell evidence only".
+  const estimate = power.estimated_power_w;
+  const numericEstimate = estimate !== null && estimate !== undefined && estimate !== ''
+    && Number.isFinite(Number(estimate));
+  const ident = String(c.identifiability || '').toLowerCase();
+  const measureStatus = String(power.measurement_status || '').toLowerCase();
+  const hasEstimate = numericEstimate
+    && ident !== 'non_identifiable' && ident !== 'group_identifiable' && ident !== 'insufficient_evidence'
+    && (measureStatus === 'estimated' || measureStatus === 'measured');
   const noDeviceEstimate = Boolean(context) && typeof context === 'object'
     && String(c.row_kind || '') === 'device'
+    && !hasEstimate
     && !_publishedDeviceEstimate(context.devices, context.snapshot, c.row_id);
   if (noDeviceEstimate) {
     let intervalNote = 'Per-reader cell bounds are evidence only and are not a device-level bound.';
