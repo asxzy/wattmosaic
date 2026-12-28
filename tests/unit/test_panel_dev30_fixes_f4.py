@@ -497,7 +497,9 @@ def test_topology_devices_tile_explains_two_universes(dev15: dict) -> None:
         + "console.log(JSON.stringify({ text: out.textContent }));\n"
     )
     text = run_esm(program, shim=EVENT_DOM_SHIM)["text"]
-    assert "0 devices / 15 measurement circuits unplaced" in text, text
+    assert "20 / 38 placed on circuits" in text, text
+    assert "15 measurement circuits unplaced" in text, text
+    assert "0 devices" not in text, text
     assert "0 unplaced devices" not in text, text
     assert "18 of the 38 Home Assistant devices are not placed on a circuit in this topology yet" in text, text
     # The tile now says the two counts are different universes.
