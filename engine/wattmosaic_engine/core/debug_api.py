@@ -16,10 +16,13 @@ sample list is a normal, honest answer rather than an error.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
-from ..contracts import EventGroupStatus, EventInferenceRecord
+from ..contracts import EventGroup, EventGroupStatus, EventInferenceRecord, HAEvent
+from ..ingestion.normalize import is_behavioural_state_change
+from ..realtime.grouping import NO_BEHAVIOURAL_CHANGE_REASON
 
 
 def _plain(value: Any) -> Any:
@@ -31,6 +34,41 @@ def _iso(value: datetime | None) -> str | None:
     return None if value is None else value.isoformat()
 
 
+def _reinterpret_legacy_churn(
+    group: EventGroup,
+    lookup: Callable[[str], HAEvent | None] | None,
+) -> EventGroup:
+    """Present a legacy stored CONFIRMED churn-only group honestly at read time.
+
+    A stored group is re-presented as UNRESOLVED with
+    ``no_behavioural_state_change`` added to its grouping reasons only when
+    every referenced HA event can be resolved and none is a genuine
+    behavioural state change (dev.36).  Reader-only groups (no HA sub-event)
+    and groups with any behavioural state change stay CONFIRMED.  A missing HA
+    row means churn cannot be proven, so the stored status stands.  This is an
+    in-memory view only: the stored rows are never rewritten.
+    """
+    if group.status != EventGroupStatus.CONFIRMED or lookup is None:
+        return group
+    ha_ids = [sub.ref.id for sub in group.sub_events if sub.ref.kind == "ha_event"]
+    if not ha_ids:
+        return group
+    for event_id in ha_ids:
+        event = lookup(event_id)
+        if event is None:
+            return group
+        if is_behavioural_state_change(event.entity_id, event.from_state, event.to_state):
+            return group
+    reasons = set(group.grouping_reasons)
+    reasons.add(NO_BEHAVIOURAL_CHANGE_REASON)
+    return group.model_copy(
+        update={
+            "status": EventGroupStatus.UNRESOLVED,
+            "grouping_reasons": sorted(reasons),
+        }
+    )
+
+
 class DebugApiMixin:
     """Event-trace and raw-sample reads for the Debug panel view."""
 
@@ -40,12 +78,18 @@ class DebugApiMixin:
         """Latest revision of every event group, newest first.
 
         Only the newest stored revision of a group is returned (revisions are
-        immutable history; the live state is the latest one), and ``status``
-        filters on that latest revision's status rather than on a superseded
-        revision.  Both filters are applied by SQL over one row per group
+        immutable history; the live state is the latest one), and ``since``
+        filters on the opening time over one row per group
         (:meth:`EvidenceRepository.latest_groups`), so the 200-group bound
-        counts groups -- not rows -- and a ``status`` filter still reaches
-        older groups behind newer revisions of other groups.
+        counts groups -- not rows.
+
+        A legacy stored CONFIRMED churn-only group is re-presented as
+        UNRESOLVED with ``no_behavioural_state_change`` (in memory only, see
+        :func:`_reinterpret_legacy_churn`).  ``status`` therefore filters on
+        the presented status, not only the stored one: a status filter may
+        scan past the 200 newest groups so an older matching group is still
+        returned, while either status a CONFIRMED row can be presented as
+        (CONFIRMED or UNRESOLVED) scans the stored CONFIRMED rows too.
         """
         repos = getattr(self.db, "repos", None)
         evidence = getattr(repos, "evidence", None) if repos is not None else None
@@ -67,22 +111,68 @@ class DebugApiMixin:
             wanted = status.strip().lower()
 
         reader = getattr(evidence, "latest_groups", None)
+        # The stored status alone is not the presented status: a legacy
+        # CONFIRMED churn-only group reads as UNRESOLVED (read-time
+        # reinterpretation).  Without a status filter the newest 200 groups are
+        # enough; a CONFIRMED/UNRESOLVED filter must account for the possible
+        # re-presentation before applying the 200-group bound so it still
+        # reaches older groups.
+        stored_wanted = _plain(wanted) if wanted is not None else None
         if callable(reader):
-            groups = reader(since=since, status=wanted, limit=200)
+            if stored_wanted == "confirmed":
+                # Only a stored CONFIRMED row can present as CONFIRMED.
+                groups = reader(
+                    since=since, status=EventGroupStatus.CONFIRMED, limit=None
+                )
+            elif stored_wanted == "unresolved":
+                # A stored UNRESOLVED row presents as itself; a legacy stored
+                # CONFIRMED churn-only row presents as UNRESOLVED.  Merge both
+                # reads newest-first before filtering and bounding.
+                unresolved = reader(
+                    since=since, status=EventGroupStatus.UNRESOLVED, limit=None
+                )
+                confirmed = reader(
+                    since=since, status=EventGroupStatus.CONFIRMED, limit=None
+                )
+                groups = sorted(
+                    [*unresolved, *confirmed],
+                    key=lambda group: (group.opened_at, group.group_id),
+                    reverse=True,
+                )
+            else:
+                # No status filter, or a status no stored CONFIRMED row can
+                # masquerade as: SQL filtering is exact and can stay bounded.
+                groups = reader(since=since, status=wanted, limit=200)
         else:  # pragma: no cover - a facade without the per-group read
             groups = evidence.groups(since=since, limit=1000)
+        lookup = self._ha_event_lookup()
         out: list[dict[str, Any]] = []
         seen: set[str] = set()
         for group in groups:
             if group.group_id in seen:
                 continue
             seen.add(group.group_id)
-            if wanted is not None and _plain(group.status) != _plain(wanted):
+            group = _reinterpret_legacy_churn(group, lookup)
+            if wanted is not None and _plain(group.status) != stored_wanted:
                 continue
             out.append(group.model_dump(mode="json"))
             if len(out) >= 200:
                 break
         return out
+
+    def _ha_event_lookup(self) -> Callable[[str], HAEvent | None] | None:
+        """A cached HA-event resolver for one read (``None`` without a store)."""
+        getter = getattr(self, "ha_event_record", None)
+        if not callable(getter):
+            return None
+        cache: dict[str, HAEvent | None] = {}
+
+        def lookup(event_id: str) -> HAEvent | None:
+            if event_id not in cache:
+                cache[event_id] = getter(event_id)
+            return cache[event_id]
+
+        return lookup
 
     def v3_event(self, group_id: str) -> dict[str, Any] | None:
         """One event group's full trace chain, or ``None`` when unknown.
@@ -103,7 +193,14 @@ class DebugApiMixin:
         if latest is None:
             return None
 
-        revisions = evidence.group_revisions(group_id)
+        lookup = self._ha_event_lookup()
+        latest = _reinterpret_legacy_churn(latest, lookup)
+        revisions = [
+            _reinterpret_legacy_churn(revision, lookup)
+            if revision.revision == latest.revision
+            else revision
+            for revision in evidence.group_revisions(group_id)
+        ]
         records: list[EventInferenceRecord] = evidence.records_for_group(group_id)
         members = evidence.members_for_group(group_id, latest.revision)
 
@@ -149,11 +246,10 @@ class DebugApiMixin:
                 evidence_rows.append(row.model_dump(mode="json"))
 
         ha_rows: list[dict[str, Any]] = []
-        getter = getattr(self, "ha_event_record", None)
         for event_id in ha_event_ids:
-            if not callable(getter):
+            if lookup is None:
                 break
-            row = getter(event_id)
+            row = lookup(event_id)
             if row is not None:
                 ha_rows.append(row.model_dump(mode="json"))
 
