@@ -312,8 +312,8 @@ def test_combined_status_banner_agrees_on_overview_diagnostics_and_debug(dev29: 
     )
     assert shared in overview["visible"], overview["visible"][:1500]
     assert shared in diagnostics["visible"], diagnostics["visible"][:1500]
-    assert "508 persisted observations: 21 confirmed, 487 rejected, mostly because another load changed at the same time" in overview["visible"]
-    assert "508 persisted observations: 21 confirmed, 487 rejected, mostly because another load changed at the same time" in diagnostics["visible"]
+    assert "508 readings stored: 21 confirmed, 487 rejected, mostly because another load changed at the same time" in overview["visible"]
+    assert "508 readings stored: 21 confirmed, 487 rejected, mostly because another load changed at the same time" in diagnostics["visible"]
     assert "not_independent" not in overview["visible"]
     assert "not_independent" not in diagnostics["visible"]
     # Overview shows the persisted sentence exactly once (inside the merged
@@ -339,7 +339,7 @@ def test_combined_diagnostics_readiness_plain_names_and_all_awaiting_subjects(de
     out = run_esm(program, shim=EVENT_DOM_SHIM)
     visible = out["visible"]
     assert "1 model active:" in visible, visible[:2000]
-    assert "4 subjects are awaiting the promotion gate" in visible
+    assert "4 loads are still learning — each needs 5 confirmed on/off changes (separate from other loads changing at the same time) before it gets a model:" in visible
     assert "Master Ensuite Bathroom Vanity Lights 3/5" in visible
     assert "Basement Dock Mop Drying 2/5" in visible
     assert "Master Ensuite Bathroom Strip Lights 1/5" in visible

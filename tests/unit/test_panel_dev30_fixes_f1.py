@@ -293,7 +293,7 @@ def test_diagnostics_banner_uses_shared_snapshot_count_and_plain_rejection_words
     banner = out["banner"] or ""
     assert "1 of 38 devices estimated so far" in banner, banner
     assert "0 of 38" not in banner, banner
-    assert "508 persisted observations" in banner, banner
+    assert "508 readings stored" in banner, banner
     assert "mostly because another load changed at the same time" in banner, banner
     assert "not_independent" not in banner, banner
     assert all(method == "GET" for method, _ in out["requests"]), out["requests"]
@@ -305,7 +305,7 @@ def test_diagnostics_banner_omits_count_when_snapshot_is_absent() -> None:
     banner = out["banner"] or ""
     assert "0 of 38" not in banner, banner
     assert "of 38" not in banner, banner
-    assert "508 persisted observations" in banner, banner
+    assert "508 readings stored" in banner, banner
 
 
 def test_status_banner_with_persisted_truth_omits_count_without_snapshot() -> None:
@@ -321,7 +321,7 @@ def test_status_banner_with_persisted_truth_omits_count_without_snapshot() -> No
     )
     out = run_esm(program, shim=EVENT_DOM_SHIM)
     assert "of 38" not in out["absent"]["detail"], out["absent"]
-    assert "508 persisted observations" in out["absent"]["detail"], out["absent"]
+    assert "508 readings stored" in out["absent"]["detail"], out["absent"]
     assert out["present"]["detail"].startswith("1 of 38 devices estimated so far."), out["present"]
 
 
@@ -372,7 +372,7 @@ def test_promotion_readiness_leads_with_active_model_and_lists_all_awaiting() ->
     engine = out["engine"] or ""
     assert "No model version yet" not in engine, engine
     assert "1 model active: Basement Theater Pot Lights (v5)." in engine, engine
-    assert "4 subjects are awaiting the promotion gate" in engine, engine
+    assert "4 loads are still learning — each needs 5 confirmed on/off changes (separate from other loads changing at the same time) before it gets a model:" in engine, engine
     for name, score in (
         ("Master Ensuite Bathroom Vanity Lights", "3/5"),
         ("Basement Dock Mop drying", "2/5"),
@@ -406,11 +406,11 @@ def test_models_table_uses_plain_device_name_link_and_hides_raw_id() -> None:
     link = links[0]
     assert link["text"].startswith("Basement Theater Pot Lights"), link
     assert link["href"] == f"#/device/{THEATER}", link
-    assert link["title"] == THEATER, link
+    assert link["title"] == "Basement Theater Pot Lights", link
     assert links[0]["text"] == "Basement Theater Pot Lights", link
     raws = [s for s in out["rawSpans"] if THEATER in s["text"]]
     assert raws, out["rawSpans"]
-    assert all(s["hidden"] and s["title"] == THEATER for s in raws), raws
+    assert all(s["hidden"] and s["title"] == "" for s in raws), raws
 
 
 # --------------------------------------------------------------------------- #
@@ -525,7 +525,7 @@ def test_overview_first_run_does_not_repeat_banner_sentence_or_count() -> None:
     assert out["bannerCount"] == 1, out["banners"]
     assert out["banners"][0]["merged"] == "true", out["banners"]
     assert text.count("Learning has") == 1, text
-    assert text.count("508 persisted observations") == 1, text
+    assert text.count("508 readings stored") == 1, text
     assert text.count("devices measured yet") == 0, text
     assert "Accounted for says 0%" in out["banners"][0]["text"], out["banners"][0]
     assert "Snapshot quality 95%" in out["banners"][0]["text"], out["banners"][0]

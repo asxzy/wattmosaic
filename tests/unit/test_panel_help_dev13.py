@@ -144,7 +144,7 @@ def test_help_view_explains_jargon_with_plain_words_and_working_links() -> None:
     assert "Help" in out["headings"], out["headings"]
     # Plain explanations keep the technical term as a secondary label.
     assert "identifiability" in lower and "told apart" in lower, text[:1500]
-    assert "Estimate (v3)" in text or "estimate (v3)" in lower
+    assert "Estimate" in text and "Older technical notes call this the v3 estimate format." in text
     assert "bounds" in lower and ("lowest" in lower or "range" in lower)
     assert "matrix cell" in lower and ("one load" in lower and "one reader" in lower), text[:1500]
     assert "phase could not be determined" in lower and ("electrical leg" in lower or "phase" in lower), text[:1500]

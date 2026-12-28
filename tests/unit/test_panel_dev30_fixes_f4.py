@@ -451,7 +451,7 @@ def test_quality_remedies_are_truthful_and_link_to_topology() -> None:
     assert "powered" in sensor["next"].lower() or "connected" in sensor["next"].lower(), sensor
     assert any(link["href"] == "#/topology" for link in sensor["links"]), sensor
     # A raw unknown code never leaks a raw code; the fallback stays plain Help.
-    assert "help" in out["fbText"].lower(), out["fbText"]
+    assert "no automatic fix" in out["fbText"].lower(), out["fbText"]
     assert "some_new_code" not in out["fbText"], out["fbText"]
 
 

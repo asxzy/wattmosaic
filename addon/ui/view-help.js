@@ -29,6 +29,152 @@ function _glossaryTerm(term, plain, tech = null) {
   ]);
 }
 
+// One glossary entry: term, plain text, optional closed technical detail.
+function _terms() {
+  return {
+    identifiability: [
+      'Identifiability',
+      'Whether the engine can tell this load’s power apart from the other loads sharing the same circuit. When it cannot be told apart, only the group total has an honest number.',
+      'The engine publishes this as identifiability: identifiable, group_identifiable, non_identifiable or insufficient_evidence.',
+    ],
+    estimate: [
+      'Estimate',
+      'The engine’s latest published power estimate for a load: status, bounds, identifiability and confidence. Older technical notes call this the v3 estimate format.',
+      'Version 3 estimate format: status, bounds, identifiability and confidence components.',
+    ],
+    bounds: [
+      'Bounds',
+      'The lowest and highest watts the engine can honestly give for a load. A wide range means the value is less certain; “upper bound unknown” means no ceiling has been learned yet.',
+      'Published by the engine as a lower and upper bound around the estimate.',
+    ],
+    matrixCell: [
+      'Matrix cell',
+      'One pairing of one load with one reader. A filled cell says that reader observes that load; an empty cell means no observation has been matched yet.',
+      'The Matrix tab lays rows (loads) against columns (readers) to make these pairings visible.',
+    ],
+    phase: [
+      'Phase could not be determined',
+      'A reader’s data quality report says the engine cannot tell which electrical leg (phase) that circuit is on yet. This is a warning about the reading, not a wrong value.',
+      'Published in Data quality as the phase_unknown issue code.',
+    ],
+    notYet: [
+      'Not yet an estimate',
+      'There is no honest per-device watt for this load yet: either it shares a circuit with other loads or there is not enough evidence so far. No number is shown instead of a guess.',
+      'The engine publishes the reason in unavailable_reason and identifiability.',
+    ],
+    ct: [
+      'CT (current transformer) or reader',
+      'A clamp or smart plug that measures the power on one electrical point. A circuit CT measures a whole circuit; a panel-feed CT measures the main supply; a smart plug measures the one device plugged into it.',
+      'Published as an endpoint with kind ct or smart_plug and a scope of panel_feed, circuit or single_subject.',
+    ],
+    provisional: [
+      'Provisional',
+      'A link between two parts of the topology that the engine believes from the evidence but has not frozen. It is used for inference and can still change as new readings arrive; a structural link is the frozen kind.',
+      'Published as lifecycle provisional (or candidate) on a topology edge; structural edges are the pinned, settled ones.',
+    ],
+    stale: [
+      'Stale reader',
+      'A reader whose most recent reading is older than expected, so the engine will not treat it as current evidence. Data quality flags it; Topology lists the reader and whether it is reporting.',
+      'Published as the stale_sample issue code with the reading age.',
+    ],
+    sharedLighting: [
+      'Shared lighting CT',
+      'One CT that measures several lighting circuits together, so it sees their combined power rather than one light. The engine can only split it when the individual lights reveal themselves; until then the group keeps only a shared total.',
+      'Published as a shared CT mapping with several loads on one reader; the loads are group_identifiable or non_identifiable until separated.',
+    ],
+    group: [
+      'Group',
+      'Several loads that share one reader and cannot be told apart yet. Only the group total has an honest number; each member is left without a per-device watt rather than given a guess.',
+      'Published with a group_id and an identifiability of group_identifiable or non_identifiable.',
+    ],
+    measured: [
+      'Measured and estimated',
+      'Measured means a reader directly reads that device’s own power (a smart plug, or a CT on its own circuit). Estimated means the engine separated it from a shared reader using models and events. The two are labelled differently everywhere.',
+      'Published as status direct_measured versus model_estimated or inferred.',
+    ],
+    residual: [
+      'Measured residual (Unknown residual)',
+      'Measured residual — power measured at the mains that is not yet attributed to any device; with no unknown-load model it is not split into unknown loads. It is reported as its own total, never spread across devices, and can include unmapped or not-yet-learned loads.',
+      'Published as unknown_w (with residual_w at the main reader) in the reconciliation payload.',
+    ],
+    mapping: [
+      'Mapping and placement',
+      'Placement says which circuit or panel a reader or device belongs to in the topology. Mapping says which device a matrix cell pairs with which reader. They are separate facts and have separate versions.',
+      'Published as topology placements (topology version) and measurement-matrix cells (mapping version).',
+    ],
+    confirm: [
+      'Confirm placement',
+      'A user action that freezes one placement so discovery does not move it. The panel currently shows placements and links them to their circuits, but offers no place or confirm control on Devices; review them in Topology.',
+      'Published as a pinned edge on the topology; candidate and provisional edges move until pinned.',
+    ],
+    rejectedSameTime: [
+      'Rejected: another load changed at the same time',
+      'A confirmed event was thrown away for learning because something else switched on or off in the same moment, so the engine could not tell which load caused the change. This is normal in a busy home and is not an error.',
+      'Published in rejection reasons as not_independent.',
+    ],
+    rejectedModel: [
+      'Rejected: did not match the learned model',
+      'A change was expected to fit a device’s learned power model, but the measured watts did not match it closely enough, so the observation was not used for training.',
+      'Published in rejection reasons as model_inconsistent.',
+    ],
+    topologyVersion: [
+      'Topology version',
+      'The identity of the current set of panels, circuits and placements. When a placement changes, a new topology version is published; power models are versioned separately.',
+      'Published as topo-N (version) and version_id; independent of the mapping version.',
+    ],
+    sameWire: [
+      'Same wire',
+      'Two CTs clamped on the same wire (the same conductor), so they see the same current. The engine treats them as one measurement point, not two independent witnesses.',
+      'Published as a same_conductor topology edge between readers or endpoints.',
+    ],
+    feeds: [
+      'Feeds',
+      'Feeds (also shown as Contains): a parent circuit that supplies a child circuit. The parent meter measures everything on the child too, so the child’s power sits inside the parent’s reading and is never added twice.',
+      'Published as a feeder (feeds / contains) edge between topology nodes; nested readers are checked against it.',
+    ],
+    pairedLeg: [
+      'Paired leg',
+      'Two readers clamped on the two legs of a split-phase pair (for example the two live legs of a 240 V circuit). Together they describe one circuit.',
+      'Published as a paired_leg topology edge pairing two CT endpoints.',
+    ],
+    sharedReading: [
+      'Shared reading',
+      'More than one load on one reader. The reader sees their combined power; the engine splits it only when events identify which load changed, otherwise the group keeps a shared total.',
+      'Published as a reader with several mapped loads; each load is group_identifiable or non_identifiable until separated.',
+    ],
+    nestedReader: [
+      'Nested reader',
+      'A sub-panel feed meter measured inside a root meter: the sub-panel CT is a child of the main CT, so its power is already part of the root reading and is never double counted.',
+      'Published as a nested reader relationship in the topology tree; see Feeds.',
+    ],
+    activeModel: [
+      'Active model',
+      'Model means a learned power pattern for one load. An active model is the pattern the engine currently uses to estimate that load’s power from on/off changes, not a guess.',
+      'Published in diagnostics.models.devices with status active, version and sample_count.',
+    ],
+    stillLearning: [
+      'Still learning',
+      'A load is still learning until it has enough confirmed on/off changes — 5 by default — that happened separately from other loads changing at the same time. After that it gets a model (it is promoted).',
+      'Published in status.learning.promotion_readiness.subjects with independent_events versus required_events.',
+    ],
+    confirmedReading: [
+      'Confirmed reading',
+      'A reading that matched a load cleanly and counts toward its model. Readings rejected because another load changed at the same time, or because the change did not match the learned model, do not count.',
+      'Published in status.learning.persisted as confirmed versus rejected observations.',
+    ],
+    excessiveNoise: [
+      'Excessive noise',
+      'A reader’s readings jump around more than expected, often because of a loose CT clamp or electrical noise. The engine still reads its power but confidence is lower; check the reader’s clamp and connection in Topology.',
+      'Published in Data quality as the excessive_noise issue code, with noise_mad_w above the channel threshold.',
+    ],
+  };
+}
+
+function _glossaryList() {
+  const terms = _terms();
+  return Object.values(terms);
+}
+
 function _step(text, href, linkText) {
   return el('li', {}, [
     el('span', {}, text),
@@ -48,99 +194,36 @@ function renderHelpBody() {
   const intro = el('p', { class: 'stat-hint', style: 'max-width:74ch' },
     'WattMosaic is read-only: it measures and learns from the readers you already have, and never switches a device. The engine publishes every number; the panel explains it without inventing a value.');
 
+  const allTerms = _glossaryList();
+  const list = el('dl', { class: 'help-glossary' });
+  const empty = el('p', { class: 'stat-hint help-search-empty', hidden: true },
+    'No Help entry matches that search. Try a shorter word, or clear the search to see every entry.');
+  const fill = (query) => {
+    const q = String(query || '').trim().toLowerCase();
+    while (list.firstChild) list.removeChild(list.firstChild);
+    const shown = allTerms.filter(([term, plain, tech]) => {
+      if (!q) return true;
+      return `${term} ${plain} ${tech || ''}`.toLowerCase().includes(q);
+    });
+    for (const [term, plain, tech] of shown) list.append(_glossaryTerm(term, plain, tech));
+    empty.hidden = shown.length > 0;
+  };
+  fill('');
+  const searchInput = el('input', {
+    type: 'search',
+    class: 'help-search',
+    id: 'help-search',
+    placeholder: 'Search Help…',
+    'aria-label': 'Search Help',
+    autocomplete: 'off',
+    oninput: (event) => fill(event && event.target ? event.target.value : ''),
+  });
   const glossary = card('What the words mean', [
-    el('dl', { class: 'help-glossary' }, [
-      _glossaryTerm(
-        'Identifiability',
-        'Whether the engine can tell this load’s power apart from the other loads sharing the same circuit. When it cannot be told apart, only the group total has an honest number.',
-        'The engine publishes this as identifiability: identifiable, group_identifiable, non_identifiable or insufficient_evidence.'
-      ),
-      _glossaryTerm(
-        'Estimate (v3)',
-        'The engine’s current estimate for one device or circuit, with the evidence behind it. The panel shows it as published.',
-        'Version 3 estimate format: status, bounds, identifiability and confidence components.'
-      ),
-      _glossaryTerm(
-        'Bounds',
-        'The lowest and highest watts the engine can honestly give for a load. A wide range means the value is less certain; “upper bound unknown” means no ceiling has been learned yet.',
-        'Published by the engine as a lower and upper bound around the estimate.'
-      ),
-      _glossaryTerm(
-        'Matrix cell',
-        'One pairing of one load with one reader. A filled cell says that reader observes that load; an empty cell means no observation has been matched yet.',
-        'The Matrix tab lays rows (loads) against columns (readers) to make these pairings visible.'
-      ),
-      _glossaryTerm(
-        'Phase could not be determined',
-        'A reader’s data quality report says the engine cannot tell which electrical leg (phase) that circuit is on yet. This is a warning about the reading, not a wrong value.',
-        'Published in Data quality as the phase_unknown issue code.'
-      ),
-      _glossaryTerm(
-        'Not yet an estimate',
-        'There is no honest per-device watt for this load yet: either it shares a circuit with other loads or there is not enough evidence so far. No number is shown instead of a guess.',
-        'The engine publishes the reason in unavailable_reason and identifiability.'
-      ),
-      _glossaryTerm(
-        'CT (current transformer) or reader',
-        'A clamp or smart plug that measures the power on one electrical point. A circuit CT measures a whole circuit; a panel-feed CT measures the main supply; a smart plug measures the one device plugged into it.',
-        'Published as an endpoint with kind ct or smart_plug and a scope of panel_feed, circuit or single_subject.'
-      ),
-      _glossaryTerm(
-        'Provisional',
-        'A link between two parts of the topology that the engine believes from the evidence but has not frozen. It is used for inference and can still change as new readings arrive; a structural link is the frozen kind.',
-        'Published as lifecycle provisional (or candidate) on a topology edge; structural edges are the pinned, settled ones.'
-      ),
-      _glossaryTerm(
-        'Stale reader',
-        'A reader whose most recent reading is older than expected, so the engine will not treat it as current evidence. Data quality flags it; Topology lists the reader and whether it is reporting.',
-        'Published as the stale_sample issue code with the reading age.'
-      ),
-      _glossaryTerm(
-        'Shared lighting CT',
-        'One CT that measures several lighting circuits together, so it sees their combined power rather than one light. The engine can only split it when the individual lights reveal themselves; until then the group keeps only a shared total.',
-        'Published as a shared CT mapping with several loads on one reader; the loads are group_identifiable or non_identifiable until separated.'
-      ),
-      _glossaryTerm(
-        'Group',
-        'Several loads that share one reader and cannot be told apart yet. Only the group total has an honest number; each member is left without a per-device watt rather than given a guess.',
-        'Published with a group_id and an identifiability of group_identifiable or non_identifiable.'
-      ),
-      _glossaryTerm(
-        'Measured and estimated',
-        'Measured means a reader directly reads that device’s own power (a smart plug, or a CT on its own circuit). Estimated means the engine separated it from a shared reader using models and events. The two are labelled differently everywhere.',
-        'Published as status direct_measured versus model_estimated or inferred.'
-      ),
-      _glossaryTerm(
-        'Unknown residual',
-        'The part of the main reading that is not yet attributed to any known device. It is reported as its own total, never spread across devices, and can include unmapped or not-yet-learned loads.',
-        'Published as unknown_w (with residual_w at the main reader) in the reconciliation payload.'
-      ),
-      _glossaryTerm(
-        'Mapping and placement',
-        'Placement says which circuit or panel a reader or device belongs to in the topology. Mapping says which device a matrix cell pairs with which reader. They are separate facts and have separate versions.',
-        'Published as topology placements (topology version) and measurement-matrix cells (mapping version).'
-      ),
-      _glossaryTerm(
-        'Confirm placement',
-        'A user action that freezes one placement so discovery does not move it. The panel currently shows placements and links them to their circuits, but offers no place or confirm control on Devices; review them in Topology.',
-        'Published as a pinned edge on the topology; candidate and provisional edges move until pinned.'
-      ),
-      _glossaryTerm(
-        'Rejected: another load changed at the same time',
-        'A confirmed event was thrown away for learning because something else switched on or off in the same moment, so the engine could not tell which load caused the change. This is normal in a busy home and is not an error.',
-        'Published in rejection reasons as not_independent.'
-      ),
-      _glossaryTerm(
-        'Rejected: did not match the learned model',
-        'A change was expected to fit a device’s learned power model, but the measured watts did not match it closely enough, so the observation was not used for training.',
-        'Published in rejection reasons as model_inconsistent.'
-      ),
-      _glossaryTerm(
-        'Topology version',
-        'The identity of the current set of panels, circuits and placements. When a placement changes, a new topology version is published; power models are versioned separately.',
-        'Published as topo-N (version) and version_id; independent of the mapping version.'
-      ),
+    el('div', { class: 'help-search-row' }, [
+      searchInput,
     ]),
+    list,
+    empty,
   ], {
     foot: 'Terms are shown as the engine publishes them, with a plain explanation first. Open “Engine detail” to see the raw field names and values.',
   });
