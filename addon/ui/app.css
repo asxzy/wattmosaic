@@ -1459,3 +1459,11 @@ pre.code {
   .models-table .model-device-link { min-height: 44px; padding: 6px 0; }
   .models-table .raw-id { margin-top: 0; }
 }
+/* dev31-g4: Help search box is a real control: 44 px touch target. */
+.help-search-row { margin: 0 0 10px; }
+.help-search {
+  width: 100%; min-height: 44px; box-sizing: border-box;
+  font: inherit; font-size: 13.5px; color: var(--text);
+  background: var(--bg-elev); border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm); padding: 8px 10px;
+}

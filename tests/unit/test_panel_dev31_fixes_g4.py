@@ -482,6 +482,7 @@ def test_dev31_g4_css_stacks_models_table_on_a_phone_and_keeps_44px_link() -> No
     assert "attr(data-label)" in block
     assert "min-width: 0" in block or "min-width:0" in block, "the 560px table min-width must be overridden"
     assert "min-height: 44px" in block or "min-height:44px" in block
+    assert ".help-search" in block and "min-height: 44px" in block
     # Desktop keeps the normal table layout: the stacking rules live only in
     # the max-width: 480px media query.
     media = block[block.index("@media (max-width: 480px)"):]
