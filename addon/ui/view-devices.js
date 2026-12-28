@@ -303,10 +303,14 @@ function _estimateAbsentReason(d) {
   const ident = String(facts.identifiability || '').toLowerCase();
   const status = String(facts.cell_status || '').toLowerCase();
   const mapping = String(facts.mapping_status || '').toLowerCase();
+  if (String(facts.unavailable_reason || '') === 'negative_transition_published_as_unknown') {
+    return absentReason('card', { unavailable_reason: facts.unavailable_reason });
+  }
   if (mapping === 'conflicted') return 'mapping is conflicted';
   if (ident === 'insufficient_evidence' || ident === 'non_identifiable' || ident === 'group_identifiable') {
     return absentReason('card', {
       identifiability: facts.identifiability,
+      unavailable_reason: facts.unavailable_reason,
       group_id: facts.group_id,
       confidence_tier: facts.confidence_tier,
       model_validity: facts.model_validity,
@@ -708,6 +712,7 @@ async function renderDevice(root, signal) {
   if (!hasEstimate && !topology) {
     const reason = _estimateAbsentReason({
       identifiability: cellFacts.identifiability || model.identifiability,
+      unavailable_reason: model.unavailable_reason,
       group_id: cellFacts.group_id,
       cell_count: cellFacts.cell_count,
       cell_status: cellFacts.status,
@@ -855,6 +860,7 @@ function deviceHero(device, result) {
   const estimate = (device && device.estimate) || {};
   const reason = hasPower ? null : absentReason('card', {
     identifiability: (result && result.identifiability) || estimate.identifiability,
+    unavailable_reason: (result && result.unavailable_reason) || estimate.unavailable_reason,
     group_id: (result && result.group_id) || estimate.group_id,
     confidence_tier: (result && result.confidence_tier) || estimate.confidence_tier,
     model_validity: (result && result.model_validity) || estimate.model_validity,
@@ -1034,6 +1040,7 @@ const _V3_METHOD_LABELS = {
 
 const _V3_REASON_LABELS = {
   shared_ct_mapping_unconfirmed: 'Shared CT mapping unconfirmed — this load shares a circuit with other loads and its mapping is not confirmed yet.',
+  negative_transition_published_as_unknown: 'Switched off — this change shows how much power dropped, not the load’s current power. The next reading or steady estimate replaces this.',
   insufficient_evidence: 'Not enough evidence yet — the engine has not seen readings that separate this load.',
   no_model_for_device: 'No learned model for this device yet.',
 };
@@ -1921,6 +1928,7 @@ function v3DeviceModel(device, cells, records, models, endpoints) {
     status,
     has_estimate: hasEstimate,
     identifiability: ident,
+    unavailable_reason: _str(estimate.unavailable_reason),
     point_w: hasNumber ? point : null,
     bounds: { lower_w: _absent(low) ? null : low, upper_w: _absent(high) ? null : high, basis: bounds.basis ?? null },
     group_id: _str(estimate.group_id) || _str(facts.group_id)

@@ -260,6 +260,18 @@ non-separable set is reported as a **group** (`group_identifiable`), and its
 identified sum gets its own group sensor. Model priors are never used as bounds
 and never turn an unidentifiable subject into a number.
 
+A clean **OFF** transition is the exception that proves the sign rule. Event
+inference solves a signed *change* (`ΔP < 0`), which stays in the event record,
+history and learning evidence, but a negative delta only says the load dropped;
+it does not identify the power it still draws afterwards. The published
+estimate is therefore `UNKNOWN` with `point_w = None`,
+`identifiability = insufficient_evidence`, the non-negativity bound
+(`lower_w = 0`, no upper bound), an empty confidence vector and
+`unavailable_reason = negative_transition_published_as_unknown` — never a
+negative watt value and never a fabricated `0 W`/OFF level. A generator whose
+model predicts negative power keeps its signed value. The next positive
+transition or steady reading replaces the unknown with an estimated level.
+
 ### Confidence — *how well supported*
 
 A seven-component vector (measurement quality, event association, model fit,
@@ -424,6 +436,13 @@ about the history.
 Either it has no confirmed single-subject endpoint, or its evidence is
 confounded / non-identifiable. Check `estimate_status`, `identifiability` and the
 bounds in `/api/v1/devices/{id}`.
+
+**Why did a device's power become `unknown` right after it switched off?**
+Switching off is a negative change (`ΔP < 0`); it shows how much power dropped,
+not the level the load draws afterwards. The signed change stays in the record
+and learning evidence, while the published estimate is `UNKNOWN` with
+`unavailable_reason = negative_transition_published_as_unknown` until the next
+reading or steady estimate. It is not published as a negative value or as 0 W.
 
 **Why did my HA history get gaps where it used to show 0 W?**
 Unknown now publishes as `unknown` rather than a fabricated 0 W (DEC-25). HA
