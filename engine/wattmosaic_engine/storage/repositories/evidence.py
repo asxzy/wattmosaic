@@ -376,21 +376,26 @@ class EvidenceRepository(Repository):
     def update_group_lifecycle(self, group: EventGroup) -> None:
         """Record a lifecycle transition of an already-stored revision.
 
-        Only the lifecycle columns (``status``, ``closed_at``) move: a revision's
-        sub-events, reader deltas, grouping reasons and versions are immutable
-        and a *content* change is always a new revision (``put_group_revision``).
-        Without this, a group written at DETECTED/MATCHING stayed so on disk
-        forever, ``closed_at`` was never set, and I4's history query
+        The lifecycle columns (``status``, ``closed_at``, ``grouping_reasons``)
+        move together: the close reason (e.g. ``no_behavioural_state_change``
+        on an UNRESOLVED churn close) is decided when the lifecycle settles,
+        not when the revision is first written.  A revision's sub-events,
+        reader deltas and versions are immutable and a *content* change is
+        always a new revision (``put_group_revision``).  Without this, a group
+        written at DETECTED/MATCHING stayed so on disk forever, ``closed_at``
+        was never set, the close reason was lost, and I4's history query
         (CONFIRMED/REVISED with ``closed_at``) could never see it.
         """
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 self._conn.execute(
-                    "UPDATE event_groups SET status=?, closed_at=? WHERE group_id=? AND revision=?",
+                    "UPDATE event_groups SET status=?, closed_at=?, grouping_reasons_json=? "
+                    "WHERE group_id=? AND revision=?",
                     (
                         enum_value(group.status),
                         iso(group.closed_at) if group.closed_at is not None else None,
+                        json.dumps(list(group.grouping_reasons)),
                         str(group.group_id),
                         int(group.revision),
                     ),
