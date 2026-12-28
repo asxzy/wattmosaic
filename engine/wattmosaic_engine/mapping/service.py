@@ -251,7 +251,7 @@ def decode_cell(row: Any) -> MappingCell:
     # One model-level validation of the assembled payload is faster than
     # constructing six nested models individually and validates the same
     # contract rules (including the bounds-bracket and observability gates).
-    return MappingCell.model_validate(
+    cell = MappingCell.model_validate(
         {
             "row_kind": str(get("row_kind", RowKind.DEVICE.value)),
             "row_id": str(get("row_id", "")),
@@ -269,6 +269,25 @@ def decode_cell(row: Any) -> MappingCell:
             "derived": bool(get("derived", False)),
         }
     )
+    # The store persists the v3 subclass fields (``independent_event_count``,
+    # ``matched_event_ids``) in ``event_association_json``; the strict base
+    # contract drops them.  Re-attach them so the payload and the cell detail
+    # carry the same per-cell event association (item 169).
+    if any(
+        key in events for key in ("independent_event_count", "matched_event_ids")
+    ):
+        from .store import CellEventsV3
+
+        v3_events = CellEventsV3(
+            **cell.event_association.model_dump(),
+            **{
+                key: events[key]
+                for key in ("independent_event_count", "matched_event_ids")
+                if key in events
+            },
+        )
+        cell = cell.model_copy(update={"event_association": v3_events})
+    return cell
 
 
 class SqliteCellSource:
