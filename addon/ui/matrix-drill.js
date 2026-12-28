@@ -142,18 +142,35 @@ function _evidenceRefs(refs) {
   });
   if (!list.length) return el('p', { class: 'stat-hint' }, 'No evidence references published.');
   const rawOn = _rawIdsOn();
-  return el('div', { class: 'matrix-evidence-refs' }, list.map((r) => {
+  // dev.31: never render a chip whose only visible content is a bare
+  // "kind:" prefix.  With Raw IDs off and no plain label the chip is dropped;
+  // with Raw IDs on the kind + raw id is the audit chip; a plain label shows
+  // in both modes.  Rule holds for every kind (observation, ha_event, record…).
+  const chips = [];
+  list.forEach((r) => {
     const kind = String((r && r.kind) || 'evidence');
     const id = r && r.id !== null && r.id !== undefined ? String(r.id).trim() : '';
     const lbl = r && r.label !== null && r.label !== undefined ? String(r.label).trim() : '';
-    return el('span', { class: 'chip', title: id ? `${kind}: ${id}` : `${kind}: ${lbl || kind}` }, [
-      `${kind}: `,
-      lbl ? el('span', { class: 'matrix-drill-label' }, lbl) : null,
-      !lbl
-        ? el('span', { class: 'matrix-drill-raw matrix-drill-evidence-id', hidden: !rawOn }, id)
-        : null,
-    ]);
-  }));
+    if (!lbl && !rawOn) return;
+    const plain = lbl || (id ? `${label(kind)} ${id}` : label(kind));
+    const title = rawOn ? (id ? `${kind}: ${id}` : `${kind}: ${lbl || kind}`) : plain;
+    chips.push(el('span', {
+      class: `chip matrix-evidence-chip${rawOn ? ' raw-ids-on' : ''}`,
+      dataset: { kind },
+      title,
+    }, [
+      el('span', { class: 'matrix-drill-kind' }, rawOn ? `${kind}: ` : `${label(kind)}: `),
+      rawOn
+        ? (lbl
+          ? el('span', { class: 'matrix-drill-label' }, lbl)
+          : el('span', { class: 'matrix-drill-evidence-id' }, id))
+        : el('span', { class: 'matrix-drill-label' }, lbl),
+    ]));
+  });
+  if (!chips.length) {
+    return el('p', { class: 'stat-hint' }, 'No evidence references published.');
+  }
+  return el('div', { class: 'matrix-evidence-refs' }, chips);
 }
 
 // A raw engine id value: visible only with Raw IDs on, always in title and in

@@ -135,10 +135,12 @@ def test_cell_drill_hides_versions_timestamps_group_and_has_no_empty_evidence_ch
     assert "topo-" not in off and "map-" not in off and "mset-" not in off and "mdl-" not in off, off
     assert "2026-12-25T" not in off, off
     assert "grp_living_lights" not in off, off
-    # The empty-id ha_event ref is dropped entirely (only the observation chip remains).
-    assert out["chips"] == 1, out["chips"]
+    # The empty-id ha_event ref is dropped entirely.  dev.31 G3: a chip with no
+    # plain label and Raw IDs off is dropped too (never a bare "observation:"),
+    # so no evidence chip remains off; Raw IDs on restores the id chip.
+    assert out["chips"] == 0, out["chips"]
     assert "ha_event" not in out["offAll"], out["offAll"][:400]
-    assert "observation" in off, off
+    assert "observation:" not in out["offAll"], out["offAll"][:400]
     # The human row/reader names and the Last matched row stay visible.
     assert "Soffit East" in off and "Refoss main panel L2" in off, off
     assert "Last matched" in off, off

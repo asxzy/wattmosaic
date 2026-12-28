@@ -299,7 +299,7 @@ def test_evidence_chip_never_renders_bare_kind_prefix(kind: str) -> None:
         assert not chip["visible"].strip().startswith(f"{kind}: "), (kind, chip)
     for chip in out["on"]:
         assert chip["visible"].strip() != f"{kind}:", (kind, chip)
-        if "raw_ref_123" not in chip["visible"]:
+        if "Kitchen plug" not in chip["visible"]:
             assert "raw_ref_123" in chip["raw"], (kind, chip)
     # label present → shown in both modes
     assert any("Kitchen plug" in c["visible"] for c in out["off"]), out["off"]
