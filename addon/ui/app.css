@@ -1428,3 +1428,43 @@ pre.code {
   .topo-stats .stat-hint { font-size: 11px; }
   #topology-edges .card-foot, #topology-hierarchy .card-foot { padding: 7px 14px; font-size: 11.5px; line-height: 1.35; }
 }
+
+/* ==========================================================================
+   dev.31 G2 (view-devices.js) — dev31-g2: phone device-detail tables.  At <=480 px the
+   labelled tables (model versions, mapping cells, inference records, recent
+   history) stack each row as key/value lines via td::before[data-label]
+   instead of scrolling sideways; 1440 px keeps the normal table.  Rows that
+   link to targets stay >=44 px.
+   ========================================================================== */
+.device-card .dc-entity {
+  font-size: 11.5px; color: var(--text-mute); font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+.device-card .dc-learned { color: var(--text-dim); }
+.device-not-found-title { overflow-wrap: anywhere; }
+.device-not-found-raw .raw-id { display: inline; overflow-wrap: anywhere; }
+.measured-history-note { margin: 0; }
+@media (max-width: 480px) {
+  .table-wrap:has(table.data.device-stack) { overflow-x: visible; }
+  table.data.device-stack { min-width: 0; width: 100%; display: block; }
+  table.data.device-stack thead { display: none; }
+  table.data.device-stack tbody { display: block; min-width: 0; }
+  table.data.device-stack tr {
+    display: block; min-width: 0; padding: 8px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  table.data.device-stack tbody tr:last-child { border-bottom: none; }
+  table.data.device-stack td {
+    display: grid; grid-template-columns: minmax(86px, 38%) minmax(0, 1fr);
+    gap: 8px; align-items: start; min-width: 0;
+    padding: 4px 14px; border-bottom: none; text-align: left;
+    overflow-wrap: anywhere;
+  }
+  table.data.device-stack td::before {
+    content: attr(data-label);
+    color: var(--text-mute); font-size: 11px; font-weight: 600;
+    letter-spacing: .04em; text-transform: uppercase; line-height: 1.5;
+  }
+  table.data.device-stack td.num { text-align: left; }
+  table.data.device-stack td > * { min-width: 0; overflow-wrap: anywhere; }
+}

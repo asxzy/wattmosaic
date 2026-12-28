@@ -295,10 +295,12 @@ def test_device_detail_unknown_state_explains_terms_and_gives_next_step() -> Non
     assert "lowest" in lower or "highest" in lower or "range" in lower, text[:2000]
     assert "matrix cell" in lower, "the absent-cell sentence must explain what a matrix cell is"
     assert "one load" in lower and "one reader" in lower, text[:2000]
-    # The jargon heading "Estimate (v3)" is replaced; v3 stays a secondary hint.
+    # The jargon heading "Estimate (v3)" is replaced; dev.31 G2 drops "v3" /
+    # "estimate format" from the detail footnote too (Help keeps the jargon).
     assert "Estimate (v3)" not in out["headings"], out["headings"]
     assert any("v3" in str(h).lower() for h in out["headings"]) is False, out["headings"]
-    assert "v3" in lower
+    assert "estimate format" not in lower
+    assert "latest estimate for this load" in lower, text[:1200]
     # A working in-panel Help link sits on the detail page.
     help_links = [link for link in out["links"] if link["href"] == "#/help"]
     assert help_links, out["links"]
