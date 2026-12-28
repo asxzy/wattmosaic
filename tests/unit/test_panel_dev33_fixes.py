@@ -517,3 +517,94 @@ def test_i3_refresh_button_passes_keep_scroll_to_render() -> None:
     # The Refresh restored the pre-click scroll offset (1600) after repainting.
     assert out["calls"] == [[0, 1600]], out
     assert out["y"] == 1600, out
+
+
+# --------------------------------------------------------------------------- #
+# I4 — the residual decomposition disclosure never repeats the top rows
+# --------------------------------------------------------------------------- #
+
+_DECOMP_WALK = r"""
+const walk = (n, out = []) => {
+  if (!(n instanceof Node)) return out;
+  out.push(n);
+  for (const c of n.children || []) if (c instanceof Node) walk(c, out);
+  return out;
+};
+const hasClass = (n, cls) => String((n && n.className) || '').split(/\s+/).includes(cls);
+const rowsOf = (table) => {
+  const tb = walk(table).find((n) => n.tagName === 'tbody');
+  if (!tb) return [];
+  return (tb.children || []).filter((r) => r.tagName === 'tr').map((r) => {
+    const tds = (r.children || []).filter((c) => c.tagName === 'td');
+    return tds.map((c) => c.textContent);
+  });
+};
+const readDecomp = (node) => {
+  const tables = walk(node).filter((n) => n.tagName === 'table');
+  const top = tables.find((t) => hasClass(t, 'residual-decomposition-top'));
+  const more = tables.find((t) => !hasClass(t, 'residual-decomposition-top'));
+  const details = walk(node).find((n) => n.tagName === 'details');
+  const summary = details ? (walk(details).find((n) => n.tagName === 'summary') || {}).textContent : null;
+  return {
+    top: top ? rowsOf(top) : [],
+    more: more ? rowsOf(more) : [],
+    details: Boolean(details),
+    open: details ? Boolean(details.open || (details.attrs && details.attrs.open !== undefined)) : null,
+    summary,
+    labels: walk(top || node).filter((n) => n.tagName === 'td').slice(0, 3)
+      .map((n) => (n.attrs && n.attrs['data-label']) || ''),
+  };
+};
+"""
+
+
+def _decomp_rows(components: list[dict]) -> dict:
+    _require_node()
+    program = (
+        _DECOMP_WALK
+        + "import { overviewResidualDecomposition } from './view-overview.js';\n"
+        + f"const payload = {lit({'count': len(components), 'components': components})};\n"
+        + "const node = overviewResidualDecomposition(payload, null);\n"
+        + "console.log(JSON.stringify(readDecomp(node)));\n"
+    )
+    return run_esm(program, shim=EVENT_DOM_SHIM)
+
+
+def _basis_rows(n: int) -> list[dict]:
+    return [
+        {
+            "reader_id": f"refoss_reader_{i:02d}",
+            "at": f"2026-12-28T02:44:{i:02d}+00:00",
+            "residual_w": float((i * 37) % 211 + 1),
+            "baseline_w": 100.0,
+            "dynamic_w": 5.0,
+            "noise_sigma_w": 1.0,
+            "basis": "unknown",
+        }
+        for i in range(n)
+    ]
+
+
+def test_i4_disclosure_excludes_rows_already_shown_above() -> None:
+    comps = _basis_rows(25)
+    out = _decomp_rows(comps)
+    assert len(out["top"]) == 8, out["top"]
+    assert out["details"] is True and out["open"] is False, out
+    assert len(out["more"]) == 17, out["more"]
+    # Every top row is among the latest 25, and the disclosure holds only the rest.
+    top_keys = {(r[0], r[1], r[2]) for r in out["top"]}
+    more_keys = {(r[0], r[1], r[2]) for r in out["more"]}
+    assert not (top_keys & more_keys), top_keys & more_keys
+    # Together they are the latest 25 rows, no duplicates.
+    assert len(top_keys | more_keys) == 25
+    # The summary names the counts truthfully (17 rows in the disclosure, 8 above).
+    assert out["summary"] == "Show 17 more of the latest 25 rows — top 8 shown above", out["summary"]
+    # Top table is sorted by absolute residual descending.
+    residuals = [float(r[2].replace(",", "").replace(" W", "")) for r in out["top"]]
+    assert residuals == sorted(residuals, reverse=True), residuals
+
+
+def test_i4_disclosure_absent_when_every_latest_row_is_shown_above() -> None:
+    out = _decomp_rows(_basis_rows(5))
+    assert len(out["top"]) == 5, out["top"]
+    assert out["details"] is False and out["more"] == [], out

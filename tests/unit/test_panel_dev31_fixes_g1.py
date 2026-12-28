@@ -268,10 +268,11 @@ def test_overview_residual_decomposition_defaults_and_closed_full_table(dev30: d
     assert len(decomp["topFirstRows"]) == 3
     assert decomp["detailsCount"] == 1, decomp
     assert decomp["closed"] is True, decomp
-    assert decomp["summary"] == "Show latest 25 of 500 rows", decomp["summary"]
-    assert decomp["bodyRows"] == 25, decomp
-    assert "Refoss main panel L1" in decomp["bodyText"], decomp["bodyText"][:500]
-    assert "1,703 W" in decomp["bodyText"], decomp["bodyText"][:500]
+    # dev.33 I4: the disclosure adds the 17 rows not already shown above.
+    assert decomp["summary"] == "Show 17 more of the latest 25 rows — top 8 shown above", decomp["summary"]
+    assert decomp["bodyRows"] == 17, decomp
+    assert "Refoss main panel L1" not in decomp["bodyText"], decomp["bodyText"][:500]
+    assert "1,703 W" not in decomp["bodyText"], decomp["bodyText"][:500]
     assert decomp["rawCount"] >= 25, decomp
     assert decomp["rawHidden"] is True, decomp
 

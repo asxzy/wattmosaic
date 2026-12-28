@@ -1367,8 +1367,12 @@ function overviewResidualDecomposition(payload, maps = null) {
     ]),
   ]);
   // The largest rows among the latest 25 paint in the card body: 3 on a phone
-  // (CSS hides the rest) and 8 on wider screens.
-  const largest = latest
+  // (CSS hides the rest as a guard) and 8 on wider screens.
+  const narrow = typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(max-width: 480px)').matches;
+  const topLimit = narrow ? 3 : 8;
+  const ranked = latest
     .map((c, i) => ({ c, i }))
     .sort((a, b) => {
       const av = Math.abs(Number(a.c && a.c.residual_w));
@@ -1376,18 +1380,23 @@ function overviewResidualDecomposition(payload, maps = null) {
       const an = Number.isFinite(av) ? av : -1;
       const bn = Number.isFinite(bv) ? bv : -1;
       return bn - an || a.i - b.i;
-    })
-    .slice(0, 8)
-    .map(({ c }) => c);
+    });
+  const largest = ranked.slice(0, topLimit).map(({ c }) => c);
+  // dev.33 I4: the disclosure holds only the rows NOT already painted above,
+  // so opening it never repeats the top rows.  The count line names how many
+  // rows sit above and how many the disclosure adds.
+  const topIndices = new Set(ranked.slice(0, topLimit).map(({ i }) => i));
+  const remaining = latest.filter((_, i) => !topIndices.has(i));
   const topTable = tableFor(largest, 'residual-decomposition-top');
-  const countLine = total > latest.length
-    ? `Show latest ${latest.length} of ${total} rows`
-    : `Show all ${latest.length} rows`;
-  const details = el('details', { class: 'decomp-more overview-decomp' }, [
-    el('summary', {}, countLine),
-    el('div', { class: 'decomp-more-body' }, [tableFor(latest)]),
-  ]);
-  const node = card('Residual decomposition', [topTable, details], {
+  const nodes = [topTable];
+  if (remaining.length) {
+    const countLine = `Show ${remaining.length} more of the latest ${latest.length} rows — top ${largest.length} shown above`;
+    nodes.push(el('details', { class: 'decomp-more overview-decomp' }, [
+      el('summary', {}, countLine),
+      el('div', { class: 'decomp-more-body' }, [tableFor(remaining)]),
+    ]));
+  }
+  const node = card('Residual decomposition', nodes, {
     foot: 'A signed measurement of what the engine could not attribute. Baseline, dynamic and noise are the residual’s own split — never redistributed to a device.',
   });
   return node;

@@ -472,11 +472,11 @@ def test_h2_decomposition_labels_and_stacked_phone_css_survive_h1_nav_css() -> N
         "reader_id": f"refoss_reader_{i}", "at": f"2026-12-28T02:44:{i:02d}+00:00",
         "residual_w": 11641.071 + i, "baseline_w": 11641.071, "dynamic_w": 0.0,
         "noise_sigma_w": 1.0, "topology_version_id": "topo-1446", "basis": "unknown",
-    } for i in range(4)]
+    } for i in range(12)]
     program = (
         _WALK
         + "import { overviewResidualDecomposition } from './view-overview.js';\n"
-        + f"const payload = {lit({'count': 4, 'components': components})};\n"
+        + f"const payload = {lit({'count': 12, 'components': components})};\n"
         + "const node = overviewResidualDecomposition(payload, null);\n"
         + "const tables = walk(node).filter((n) => n.tagName === 'table');\n"
         + "console.log(JSON.stringify({ tables: tables.map((t) => ({\n"

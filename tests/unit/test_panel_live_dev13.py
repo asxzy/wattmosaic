@@ -764,12 +764,13 @@ def test_overview13_residual_rows_and_decomposition_use_disambiguated_human_name
     # no reader cell leads with a raw token.
     assert out["decompRawCount"] >= 25
     dro = out["decompReaders"]
-    # dev.31 G1: the card body carries the largest 8 rows and the closed
-    # disclosure carries the full latest 25 (8 top + 1 header + 25 = 34 rows,
-    # the first header having been sliced off above).
-    assert len(dro) == 34, len(dro)
+    # dev.31 G1 + dev.33 I4: the card body carries the largest 8 rows and the
+    # closed disclosure carries the remaining 17 of the latest 25, never
+    # repeating the top rows (8 top + 17 disclosure + 1 header = 26 rows, the
+    # first header having been sliced off above).
+    assert len(dro) == 26, len(dro)
     full = dro[9:]
-    assert len(full) == 25, len(full)
+    assert len(full) == 17, len(full)
     plug_cell = next((c for c in full if c["raw"] == "plug_2b1a8126a74b6d8e4baab1d4ac93c8bf"), None)
     assert plug_cell is not None, full[:3]
     assert plug_cell["primary"].startswith("Plug (2b1a"), plug_cell
