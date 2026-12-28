@@ -621,3 +621,239 @@ globalThis.document.hidden = false;
     # render() with keepScroll recorded the 900 offset and restored it after the poll-free repaint.
     assert out["calls"] == [[0, 900]], out
     assert out["y"] == 900, out
+
+
+# --------------------------------------------------------------------------- #
+# J4 — Debug reader-kind member rows name the reader, never a raw id while
+#      Raw IDs is off
+# --------------------------------------------------------------------------- #
+
+_DEBUG_FETCH = r"""
+globalThis.__api = {};
+globalThis.fetch = async (url, init) => {
+  const method = (init && init.method) || 'GET';
+  const path = String(url).replace(/^.*\/api\/v1/, '');
+  const key = path.split('?')[0];
+  if (method === 'GET' && key in globalThis.__api && globalThis.__api[key] !== null) {
+    return { ok: true, status: 200, text: async () => JSON.stringify(globalThis.__api[key]) };
+  }
+  return { ok: false, status: 404, text: async () => '{"error":"not_found"}' };
+};
+"""
+
+_MEMBERS_WALK = r"""
+const walk = (n, out = []) => {
+  if (!(n instanceof Node)) return out;
+  out.push(n);
+  for (const c of n.children || []) if (c instanceof Node) walk(c, out);
+  return out;
+};
+const hasClass = (n, cls) => String((n && n.className) || '').split(/\s+/).includes(cls);
+const isHidden = (n) => {
+  for (let p = n; p instanceof Node; p = p._parent) {
+    if (p.hidden === true || (p.attrs && p.attrs.hidden !== undefined)) return true;
+  }
+  return false;
+};
+const fullTextOf = (n) => String(n.textContent || '');
+const visibleTextOf = (root) => {
+  const parts = [];
+  const rec = (n) => {
+    if (!(n instanceof Node)) return;
+    if (isHidden(n)) return;
+    if (n._text) parts.push(String(n._text));
+    for (const c of n.children || []) {
+      if (c instanceof Node) rec(c); else parts.push(String(c));
+    }
+  };
+  rec(root);
+  return parts.join(' ').replace(/\s+/g, ' ').trim();
+};
+const rawTokens = (s) => (String(s || '').match(/refoss_|plug_?[0-9a-f]{6,}|pd_from_ha_|dev_auto_|mdl-|mset-|topo-\d|map-\d|hae-|evd-|vec_\d/g) || []);
+const hiddenRawText = (root) => walk(root)
+  .filter((n) => hasClass(n, 'raw-id') && isHidden(n))
+  .map((n) => fullTextOf(n)).join('|');
+const visibleAttrHits = (root) => {
+  const hits = [];
+  for (const n of walk(root)) {
+    if (isHidden(n)) continue;
+    for (const k of ['title', 'aria-label']) {
+      const v = n.attrs ? n.attrs[k] : undefined;
+      if (v && rawTokens(v).length) hits.push([k, v]);
+    }
+    for (const [k, v] of Object.entries(n.dataset || {})) {
+      if (rawTokens(v).length) hits.push(['data-' + k, v]);
+    }
+  }
+  return hits;
+};
+const findSectionHeading = (root, headingText) => {
+  for (const n of walk(root)) {
+    if (String(n.tagName || '').toLowerCase() === 'h3' && fullTextOf(n).trim() === headingText) {
+      let p = n._parent;
+      while (p && !hasClass(p, 'card')) p = p._parent;
+      return p || null;
+    }
+  }
+  return null;
+};
+"""
+
+
+def _debug_reader_member_api() -> dict:
+    evd_one = "evd-mev-133844ac7cf17251-20261228T080520228354Z"
+    evd_two = "evd-mev-2222222222222222-20261228T080521000000Z"
+    evd_three = "evd-mev-3333333333333333-20261228T080522000000Z"
+    group_id = "grp-j4"
+    detail = {
+        "group_id": group_id,
+        "group_revision": 1,
+        "status": "confirmed",
+        "versions": {"topology_version_id": "topo-1",
+                     "mapping_version_id": "map-1", "model_set_id": "mset-1"},
+        "latest_group": {
+            "group_id": group_id, "revision": 1, "status": "confirmed",
+            "opened_at": "2026-01-01T12:00:00+00:00",
+            "closed_at": "2026-01-01T12:00:30+00:00",
+            "grouping_reasons": ["temporal_overlap"],
+            "sub_events": [], "reader_deltas": [],
+        },
+        "revisions": [],
+        "records": [],
+        "event_evidence": [],
+        "ha_events": [],
+        "members": [
+            {
+                "subject_kind": "reader",
+                "subject_id": evd_one,
+                "reader_id": "refoss_main_panel_l1",
+                "delta_w": 150.0,
+                "sigma_w": 5.0,
+                "member_id": "m-reader-l1",
+            },
+            {
+                "subject_kind": "reader_residual",
+                "subject_id": evd_two,
+                "reader_id": "refoss_sub_panel_main_floor_bidet",
+                "delta_w": -3.0,
+                "sigma_w": 0.5,
+                "member_id": "m-reader-residual",
+            },
+            {
+                "subject_kind": "device",
+                "subject_id": "pd_from_ha_95991fc7989093c54989dd47fa48f549",
+                "reader_id": "refoss_main_panel_l1",
+                "delta_w": 45.0,
+                "sigma_w": 1.5,
+                "member_id": "m-device",
+            },
+        ],
+    }
+    return {
+        "/events": [{"group_id": group_id, "revision": 1, "status": "confirmed",
+                     "opened_at": "2026-01-01T12:00:00+00:00",
+                     "closed_at": "2026-01-01T12:00:30+00:00",
+                     "sub_events": [], "reader_deltas": []}],
+        f"/events/{group_id}": detail,
+        "/runtime-metrics": {},
+        "/health": {"status": "ok", "engine_version": "0.3.0-dev.33"},
+        "/samples": {"samples": [], "count": 0},
+        "/matrix": _load("matrix"),
+        "/endpoints": _load("endpoints"),
+        "/snapshot": _load("snapshot"),
+    }
+
+
+def _render_debug_reader_members(show_raw: bool = False) -> dict:
+    _require_node()
+    api = _debug_reader_member_api()
+    program = (
+        _MEMBERS_WALK
+        + "import { renderDebug } from './view-debug.js';\n"
+        + "import { state } from './core.js';\n"
+        + f"globalThis.__api = {lit(api)};\n"
+        + f"state.matrix.showRawIds = {'true' if show_raw else 'false'};\n"
+        + "const root = document.createElement('div');\n"
+        + "document.body.append(root);\n"
+        + "await renderDebug(root, new AbortController().signal);\n"
+        + "const card = findSectionHeading(root, 'Recorded group members');\n"
+        + "const rows = card ? walk(card).filter((n) => String(n.tagName || '').toLowerCase() === 'tr') : [];\n"
+        + "const rowTexts = rows.map((tr) => visibleTextOf(tr));\n"
+        + "console.log(JSON.stringify({\n"
+        + "  cardFound: Boolean(card),\n"
+        + "  visible: card ? visibleTextOf(card) : '',\n"
+        + "  rowTexts,\n"
+        + "  hiddenRaw: card ? hiddenRawText(card) : '',\n"
+        + "  attrHits: visibleAttrHits(root),\n"
+        + "  visibleHits: rawTokens(card ? visibleTextOf(card) : ''),\n"
+        + "}));\n"
+    )
+    return run_esm(program, shim=EVENT_DOM_SHIM + _DEBUG_FETCH)
+
+
+def test_j4_debug_reader_members_show_plain_reader_names_with_raw_off() -> None:
+    out = _render_debug_reader_members(show_raw=False)
+    assert out["cardFound"], out
+    visible = out["visible"]
+    # Each reader-kind row now names its reader in the Subject column instead
+    # of repeating the generic "Reader evidence" placeholder.
+    assert "Reader evidence" not in visible, visible
+    assert "Refoss main panel L1" in visible, visible
+    assert "main floor bidet" in visible, visible
+    assert "CyberTruck Beast" in visible, visible
+    # No raw engine id leaks into visible text or visible attributes.
+    assert "evd-" not in visible, visible
+    assert out["visibleHits"] == [], (out["visibleHits"], visible)
+    assert out["attrHits"] == [], out["attrHits"]
+    # The stored subject ids remain in hidden .raw-id spans for Raw IDs on.
+    assert "evd-mev-133844ac7cf17251-20261228T080520228354Z" in out["hiddenRaw"], out["hiddenRaw"]
+    assert "evd-mev-2222222222222222-20261228T080521000000Z" in out["hiddenRaw"], out["hiddenRaw"]
+
+
+def test_j4_debug_reader_members_show_raw_subject_ids_with_raw_on() -> None:
+    out = _render_debug_reader_members(show_raw=True)
+    assert out["cardFound"], out
+    visible = out["visible"]
+    assert "evd-mev-133844ac7cf17251-20261228T080520228354Z" in visible, visible
+    assert "evd-mev-2222222222222222-20261228T080521000000Z" in visible, visible
+    assert "pd_from_ha_95991fc7989093c54989dd47fa48f549" in visible, visible
+
+
+def test_j4_debug_reader_member_without_reader_name_keeps_plain_fallback() -> None:
+    """An unmapped reader_id still never shows a raw id while Raw IDs is off."""
+    _require_node()
+    api = _debug_reader_member_api()
+    detail = dict(api["/events/grp-j4"])
+    detail["members"] = [
+        {
+            "subject_kind": "reader",
+            "subject_id": "evd-mev-9999999999999999-20261228T080523000000Z",
+            "reader_id": "refoss_unlabelled_ct",
+            "delta_w": 1.0,
+            "sigma_w": 0.1,
+            "member_id": "m-unlabelled",
+        },
+    ]
+    api["/events/grp-j4"] = detail
+    program = (
+        _MEMBERS_WALK
+        + "import { renderDebug } from './view-debug.js';\n"
+        + "import { state } from './core.js';\n"
+        + f"globalThis.__api = {lit(api)};\n"
+        + "state.matrix.showRawIds = false;\n"
+        + "const root = document.createElement('div');\n"
+        + "document.body.append(root);\n"
+        + "await renderDebug(root, new AbortController().signal);\n"
+        + "const card = findSectionHeading(root, 'Recorded group members');\n"
+        + "console.log(JSON.stringify({\n"
+        + "  cardFound: Boolean(card),\n"
+        + "  visible: card ? visibleTextOf(card) : '',\n"
+        + "  hiddenRaw: card ? hiddenRawText(card) : '',\n"
+        + "  visibleHits: rawTokens(card ? visibleTextOf(card) : ''),\n"
+        + "}));\n"
+    )
+    out = run_esm(program, shim=EVENT_DOM_SHIM + _DEBUG_FETCH)
+    assert out["cardFound"], out
+    assert out["visibleHits"] == [], (out["visibleHits"], out["visible"])
+    assert "Reader evidence" in out["visible"], out["visible"]
+    assert "evd-mev-9999999999999999-20261228T080523000000Z" in out["hiddenRaw"], out["hiddenRaw"]
