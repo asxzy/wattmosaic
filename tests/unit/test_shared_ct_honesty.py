@@ -263,14 +263,16 @@ def test_candidate_mapped_light_with_ha_change_is_unknown_with_honest_reason() -
         ha_events={event.event_id: event},
         ha_subjects={event.event_id: (("device", "lamp-0"),)},
     )
+    # dev.35 owner rule: a clean single-light toggle with its measured CT step
+    # resolves like a confirmed direct mapping, while every other candidate
+    # member on the shared CT keeps the honest item-30 UNKNOWN reason.
     estimate = _est(result, "lamp-0")
     assert estimate is not None
-    assert estimate.point_w is None
-    assert estimate.status == EstimateStatus.UNKNOWN
-    assert estimate.unavailable_reason == "shared_ct_mapping_unconfirmed"
-    # No candidate-mapped member fabricates individual watts.
+    assert estimate.point_w == pytest.approx(45.0, abs=1e-6)
+    assert estimate.status == EstimateStatus.ESTIMATED
+    assert estimate.unavailable_reason is None
     for e in result.device_estimates:
-        if e.subject_id.startswith("lamp-"):
+        if e.subject_id.startswith("lamp-") and e.subject_id != "lamp-0":
             assert e.point_w is None
             assert e.unavailable_reason == "shared_ct_mapping_unconfirmed"
 
@@ -307,11 +309,17 @@ def test_unknown_split_without_confirmed_mapping_stays_null_not_zero_or_negative
         ha_events={event.event_id: event},
         ha_subjects={event.event_id: (("device", "lamp-0"),)},
     )
-    assert all(e.point_w is None for e in result.device_estimates)
-    assert all(
-        e.unavailable_reason == "shared_ct_mapping_unconfirmed"
-        for e in result.device_estimates
-    )
+    # dev.35: lamp-0 is the unique clean toggle and resolves to the CT step.
+    lamp0 = _est(result, "lamp-0")
+    assert lamp0 is not None
+    assert lamp0.point_w == pytest.approx(45.0, abs=1e-6)
+    assert lamp0.status == EstimateStatus.ESTIMATED
+    # The remaining candidate lamps stay honest UNKNOWN, never 0/negative.
+    for e in result.device_estimates:
+        if e.subject_id == "lamp-0":
+            continue
+        assert e.point_w is None
+        assert e.unavailable_reason == "shared_ct_mapping_unconfirmed"
     assert all(
         u.delta_w is None and u.point_w is None for u in result.unknown_estimates
     )
@@ -321,7 +329,7 @@ def test_unknown_split_without_confirmed_mapping_stays_null_not_zero_or_negative
         unknowns=result.unknown_estimates,
     )
     assert reconciliation.unknown_w is None
-    assert reconciliation.identified_w is None
+    assert reconciliation.identified_w == pytest.approx(45.0, abs=1e-6)
 
 
 def test_confirming_the_mapping_resolves_watts_for_that_light() -> None:
@@ -360,10 +368,13 @@ def test_candidate_and_confirmed_members_mixed_stay_honest() -> None:
         ha_events={event.event_id: event},
         ha_subjects={event.event_id: (("device", "lamp-0"),)},
     )
+    # dev.35: the clean single-light toggle resolves; the confirmed member is
+    # never assigned fabricated negative/zero watts.
     candidate = _est(result, "lamp-0")
-    assert candidate is not None and candidate.point_w is None
-    assert candidate.unavailable_reason == "shared_ct_mapping_unconfirmed"
-    # The confirmed member is never assigned fabricated negative/zero watts.
+    assert candidate is not None
+    assert candidate.point_w == pytest.approx(45.0, abs=1e-6)
+    assert candidate.status == EstimateStatus.ESTIMATED
+    assert candidate.unavailable_reason is None
     vanity = _est(result, "vanity")
     if vanity is not None:
         assert vanity.point_w is None or vanity.point_w >= 0.0
@@ -384,9 +395,12 @@ def test_unresolved_group_with_numeric_delta_keeps_candidate_unresolved() -> Non
         ha_events={event.event_id: event},
         ha_subjects={event.event_id: (("device", "lamp-0"),)},
     )
+    # dev.35: the clean single-light solve resolves the watts, while the group
+    # status stays UNRESOLVED (the learning gate still rejects it).
     estimate = _est(result, "lamp-0")
     assert estimate is not None
-    assert estimate.point_w is None
+    assert estimate.point_w == pytest.approx(45.0, abs=1e-6)
+    assert estimate.status == EstimateStatus.ESTIMATED
     assert result.status == EventGroupStatus.UNRESOLVED
 
 

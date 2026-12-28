@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from types import MappingProxyType
 from typing import Any
@@ -234,6 +235,275 @@ def _unconfirmed_mapping_subjects(operator: ObservationOperator) -> set[str]:
         if value in _UNCONFIRMED_MAPPING_LIFECYCLES:
             unconfirmed.add(subjects[column][1])
     return unconfirmed
+
+
+#: Behavioural HA domains whose state change can be a load switching event.
+#: Telemetry and bookkeeping domains (``sensor``, ``update``, ``automation``)
+#: are not genuine load behaviour (dev.35).
+_CLEAN_BEHAVIOURAL_DOMAINS = frozenset(
+    {
+        "light",
+        "switch",
+        "fan",
+        "climate",
+        "cover",
+        "lock",
+        "media_player",
+        "vacuum",
+        "humidifier",
+        "water_heater",
+        "input_boolean",
+        "binary_sensor",
+    }
+)
+#: WattMosaic's own output entities are never an observed load change.
+_CLEAN_OWN_ENTITY_PREFIXES = (
+    "sensor.wattmosaic_",
+    "binary_sensor.wattmosaic_",
+    "sensor.dev_auto_",
+    "binary_sensor.dev_auto_",
+    "sensor.pd_from_ha_",
+    "binary_sensor.pd_from_ha_",
+)
+_CLEAN_POSITIVE_STATES = frozenset(
+    {
+        "on",
+        "open",
+        "opened",
+        "opening",
+        "up",
+        "start",
+        "started",
+        "starting",
+        "enable",
+        "enabled",
+        "activate",
+        "active",
+        "playing",
+        "cleaning",
+    }
+)
+_CLEAN_NEGATIVE_STATES = frozenset(
+    {
+        "off",
+        "close",
+        "closed",
+        "closing",
+        "down",
+        "stop",
+        "stopped",
+        "stopping",
+        "disable",
+        "disabled",
+        "deactivate",
+        "inactive",
+        "idle",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _CleanCandidate:
+    """The strictly gated single-light candidate solved on a measured CT step."""
+
+    subject_kind: str
+    subject_id: str
+    candidate: Any
+    reader_id: str
+    delta_w: float
+    sigma_w: float
+    operator: ObservationOperator
+
+
+def _ha_state_is_present(value: Any) -> bool:
+    if value is None:
+        return True
+    text = str(value).strip().lower()
+    return text not in {"", "none", "unavailable", "unknown"}
+
+
+def _is_own_ha_entity(entity_id: str) -> bool:
+    name = entity_id.strip().lower()
+    return name.startswith("wattmosaic.") or any(
+        name.startswith(prefix) for prefix in _CLEAN_OWN_ENTITY_PREFIXES
+    )
+
+
+def _clean_transition_direction(event: HAEvent) -> int | None:
+    """Signed direction of a genuine behavioural HA transition (+1/-1/None)."""
+    from_state = getattr(event, "from_state", None)
+    to_state = getattr(event, "to_state", None)
+    if not _ha_state_is_present(from_state) or not _ha_state_is_present(to_state):
+        return None
+    if str(from_state).strip().lower() == str(to_state).strip().lower():
+        return None
+    target = str(to_state).strip().lower()
+    if target in _CLEAN_POSITIVE_STATES:
+        return 1
+    if target in _CLEAN_NEGATIVE_STATES:
+        return -1
+    return None
+
+
+def _is_behavioural_ha_change(event: HAEvent | None) -> bool:
+    """True for an HA state sub-event that really switches a behavioural load."""
+    if event is None:
+        return False
+    entity_id = str(getattr(event, "entity_id", "") or "").strip().lower()
+    if not entity_id or "." not in entity_id or _is_own_ha_entity(entity_id):
+        return False
+    domain = entity_id.split(".", 1)[0]
+    if domain not in _CLEAN_BEHAVIOURAL_DOMAINS:
+        return False
+    return _clean_transition_direction(event) is not None
+
+
+def _clean_direct_mapping_entry(
+    operator: ObservationOperator, subject_id: str
+) -> tuple[int, int, Any] | None:
+    """The subject's DIRECT (most specific) entry when its edge is unconfirmed.
+
+    The operator's ancestor entries carry ``edge_ids`` (the topology path); the
+    mapped reader's own entry has an empty path.  An unconfirmed mapping edge
+    carries its lifecycle on that entry and is UNKNOWN observability (item 30).
+    """
+    column = _op_column(operator, subject_id)
+    if column is None:
+        return None
+    for (row, col), entry in operator.entries.items():
+        if col != column or row >= len(operator.rows):
+            continue
+        edge_ids = getattr(entry, "edge_ids", ()) or ()
+        if edge_ids:
+            continue
+        lifecycle = getattr(entry, "edge_lifecycle", None)
+        value = str(getattr(lifecycle, "value", lifecycle))
+        if value not in _UNCONFIRMED_MAPPING_LIFECYCLES:
+            continue
+        return row, col, entry
+    return None
+
+
+def _clean_restricted_operator(
+    operator: ObservationOperator,
+    *,
+    row: int,
+    column: int,
+    entry: Any,
+) -> ObservationOperator:
+    """A one-row one-subject operator preserving the original entry metadata."""
+    return ObservationOperator(
+        H=np.asarray([[1.0]], dtype=float),
+        rows=(operator.rows[row],),
+        subjects=(operator.subjects[column],),
+        entries=MappingProxyType({(0, 0): entry}),
+        unknown_scopes=(),
+        soft_alternatives=(),
+        topology_version_id=operator.topology_version_id,
+        mapping_version_id=operator.mapping_version_id,
+        at=operator.at,
+    )
+
+
+def _clean_single_light_candidate(
+    group: EventGroup,
+    operator: ObservationOperator,
+    scored: Sequence[Any],
+    unconfirmed_subjects: Collection[str],
+    *,
+    ha_events: Mapping[str, HAEvent] | None,
+    ha_subjects: Mapping[str, Sequence[tuple[str, str]]] | None,
+) -> _CleanCandidate | None:
+    """The dev.35 clean path, or ``None`` when the group is not strictly clean.
+
+    Clean means exactly one genuine behavioural HA state change in the whole
+    group (linked, known transition sign, not an own entity), naming exactly
+    one device subject whose DIRECT mapping edge is unconfirmed and which has a
+    measured, sign-consistent, non-zero delta on that mapped reader.  Anything
+    ambiguous (multi-light scene, concurrent behavioural change, plug step,
+    unlinked event, sign clash, zero/zero-width/missing delta) keeps item 30's
+    honest UNKNOWN.
+    """
+    if ha_events is None or ha_subjects is None:
+        return None
+    behavioural: list[tuple[Any, HAEvent]] = []
+    for sub, event in _ordered_sub_events(group, ha_events):
+        kind = _name(sub.kind)
+        if kind == "plug_step":
+            # A concurrent plug step is independent behavioural evidence.
+            return None
+        if kind != "ha_state":
+            continue
+        if event is None:
+            # An HA state sub-event without its immutable event cannot be
+            # verified as non-behavioural; stay conservative.
+            return None
+        if _is_behavioural_ha_change(event):
+            behavioural.append((sub, event))
+    if len(behavioural) != 1:
+        return None
+    sub, event = behavioural[0]
+    if not bool(getattr(event, "linked", False)):
+        return None
+    direction = _clean_transition_direction(event)
+    if direction is None:
+        return None
+    subjects = _sub_event_subjects(sub, ha_subjects)
+    if len(subjects) != 1:
+        return None
+    subject_kind, subject_id = subjects[0]
+    if str(subject_kind) not in ("device", "component"):
+        return None
+    if subject_id not in unconfirmed_subjects:
+        return None
+    candidate = next(
+        (
+            c
+            for c in scored
+            if c.subject_id == subject_id
+            and _name(c.subject_kind) in ("device", "component")
+            and any(
+                _name(source) == CandidateSource.HA_STATE.value
+                for source in c.sources
+            )
+        ),
+        None,
+    )
+    if candidate is None:
+        return None
+    direct = _clean_direct_mapping_entry(operator, subject_id)
+    if direct is None:
+        return None
+    row, column, entry = direct
+    reader_id = operator.rows[row].reader_id
+    rd = next(
+        (item for item in group.reader_deltas if item.reader_id == reader_id),
+        None,
+    )
+    if rd is None or rd.delta_w is None or rd.completeness == "missing":
+        return None
+    delta = _finite(rd.delta_w)
+    sigma = _finite(rd.sigma_w)
+    if delta is None or abs(delta) <= _NONZERO_TOL:
+        return None
+    if sigma is None or sigma <= 0.0:
+        return None
+    if direction > 0 and delta <= 0.0:
+        return None
+    if direction < 0 and delta >= 0.0:
+        return None
+    restricted = _clean_restricted_operator(
+        operator, row=row, column=column, entry=entry
+    )
+    return _CleanCandidate(
+        subject_kind=str(subject_kind),
+        subject_id=subject_id,
+        candidate=candidate,
+        reader_id=reader_id,
+        delta_w=delta,
+        sigma_w=sigma,
+        operator=restricted,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -816,13 +1086,89 @@ def infer_group(
         )
     else:
         devices, group_estimates = [], []
+
+    # -- dev.35 clean single-light candidate path (HB §18, item 30) --------- #
+    # A single genuine behavioural HA change with a clean, sign-consistent
+    # measured step on its own candidate-mapped reader is admitted exactly
+    # like a confirmed direct mapping.  Every ambiguous shape stays on the
+    # item-30 honest UNKNOWN path below.
+    clean = _clean_single_light_candidate(
+        group,
+        operator,
+        scored,
+        unconfirmed_subjects,
+        ha_events=ha_events,
+        ha_subjects=ha_subjects,
+    )
+    clean_devices: list[DeviceEstimate] = []
+    clean_solution: Any | None = None
+    clean_points: dict[str, float | None] = {}
+    if clean is not None:
+        clean_solve = solve_joint_detailed(
+            clean.operator,
+            {clean.reader_id: clean.delta_w},
+            {clean.reader_id: clean.sigma_w},
+            [clean.candidate],
+            {},
+            {},
+            mode="delta",
+        )
+        clean_solution = clean_solve.solution
+        clean_ids = list(clean_solve.subject_ids)
+        clean_x, clean_cov = _align_solution(clean.operator, clean_ids, clean_solution)
+        clean_aligned = _partial_solution(clean_solution, clean_x, clean_cov)
+        clean_report = _single_subject_report(
+            clean.operator, clean.subject_id, clean_aligned
+        )
+        clean_column = _op_column(clean.operator, clean.subject_id)
+        if clean_column is not None and clean_column < clean_x.size:
+            clean_points[clean.subject_id] = _finite(clean_x[clean_column])
+        clean_direct = _group_direct_readings(
+            group, clean.operator, declared_single_subject
+        )
+        clean_ages = _sample_ages(samples_by_reader, at)
+        clean_devices, _clean_groups = assemble_status_estimates(
+            EstimateInputs(
+                report=clean_report,
+                operator=clean.operator,
+                versions=versions,
+                at=at,
+                points=clean_points,
+                models={},
+                method=InferenceMethod.JOINT_DELTA,
+                direct=clean_direct,
+                model_levels=_model_levels(models, clean_report.subject_ids, at),
+                model_versions={},
+                reader_quality=_subject_reader_quality(
+                    clean_report.subject_ids,
+                    clean.operator,
+                    clean_direct,
+                    reader_quality,
+                ),
+                ages_s=_subject_ages(
+                    clean_report.subject_ids,
+                    clean.operator,
+                    clean_direct,
+                    clean_ages,
+                ),
+                events=[
+                    sub.ref for sub in group.sub_events if _name(sub.kind) == "ha_state"
+                ],
+            )
+        )
+        clean_sid = clean.subject_id
+        devices = [e for e in devices if e.subject_id != clean_sid]
+        devices.extend(clean_devices)
+
     # Every subject whose mapping is unconfirmed has a visible mapping but no
     # attributable watts: an honest UNKNOWN estimate with an explicit reason,
     # never a number, no matter what the group delta or solver says (item 30).
+    # The clean single-light subject already has its solved estimate.
+    clean_subject = clean.subject_id if clean is not None else None
     devices.extend(
         _unconfirmed_mapping_estimates(
             operator,
-            unconfirmed_subjects,
+            unconfirmed_subjects - ({clean_subject} if clean_subject is not None else set()),
             versions=versions,
             at=at,
         )
@@ -830,14 +1176,38 @@ def infer_group(
 
     # -- I6: match lifecycle; result.matches is the new snapshot ------------- #
     match_delta: dict[str, MatchState] = {}
-    total = sum(abs(value) for value in points.values() if value is not None)
+    match_points = dict(points)
+    match_points.update(clean_points)
+    match_identifiable = {
+        sid
+        for sid, status in report.subjects.items()
+        if status is IdentifiabilityStatus.IDENTIFIABLE
+    }
+    match_identifiable.update(
+        e.subject_id
+        for e in clean_devices
+        if e.identifiability is IdentifiabilityStatus.IDENTIFIABLE
+    )
+    total = sum(abs(value) for value in match_points.values() if value is not None)
     for candidate in scored:
         sid = candidate.subject_id
-        point = points.get(sid)
+        point = match_points.get(sid)
         share = (abs(point) / total) if total > 0.0 and point is not None else None
-        identifiable = report.subjects.get(sid) is IdentifiabilityStatus.IDENTIFIABLE
+        identifiable = sid in match_identifiable
         match_delta[candidate.candidate_id] = classify_match(
             share=share, identifiable=identifiable
+        )
+
+    if clean is not None and clean_solution is not None:
+        residual_by_reader = _residual_map(operator, group, solution, published=False)
+        clean_residual = _residual_map(
+            clean.operator, group, clean_solution, published=True
+        )
+        if clean.reader_id in clean_residual:
+            residual_by_reader[clean.reader_id] = clean_residual[clean.reader_id]
+    else:
+        residual_by_reader = _residual_map(
+            operator, group, solution, published=has_confirmed_solve
         )
 
     return JointInferenceResult(
@@ -859,9 +1229,7 @@ def infer_group(
         ),
         candidates=scored,
         matches=_result_matches(matches, match_delta),
-        residual_w_by_reader=_residual_map(
-            operator, group, solution, published=has_confirmed_solve
-        ),
+        residual_w_by_reader=residual_by_reader,
         versions=versions,
         computed_at=at,
     )

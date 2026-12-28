@@ -387,7 +387,7 @@ def test_linked_toggled_device_on_shared_ct_gets_honest_estimate() -> None:
         )
 
 
-def test_linked_toggled_unconfirmed_mapping_stays_unknown_with_reason() -> None:
+def test_linked_toggled_unconfirmed_mapping_resolves_clean_single_light() -> None:
     edges = [
         _edge(
             STRIP,
@@ -405,11 +405,13 @@ def test_linked_toggled_unconfirmed_mapping_stays_unknown_with_reason() -> None:
         ha_subjects={event.event_id: (("device", STRIP),)},
         ha_events={event.event_id: event},
     )
+    # dev.35: one clean light toggle on its candidate-mapped CT resolves.
     strip = _estimate(result, STRIP)
     assert strip is not None
-    assert strip.point_w is None
-    assert strip.status == EstimateStatus.UNKNOWN
-    assert strip.unavailable_reason == "shared_ct_mapping_unconfirmed"
+    assert strip.point_w == pytest.approx(45.0, abs=1e-6)
+    assert strip.status == EstimateStatus.ESTIMATED
+    assert strip.source_reader_ids == [LIGHTS_CT2]
+    assert strip.unavailable_reason is None
 
 
 # --------------------------------------------------------------------------- #

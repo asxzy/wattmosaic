@@ -42,6 +42,7 @@ from wattmosaic_engine.contracts import (
     EventGroupStatus,
     EvidenceRef,
     HAEvent,
+    IdentifiabilityStatus,
     MappingEdge,
     MatchState,
     Observability,
@@ -333,17 +334,22 @@ def test_untouched_modeled_theater_gets_no_watts_on_unconfirmed_toilet_event(
     match = result.matches.get(theater_candidate.candidate_id)
     assert match not in {MatchState.PROPOSED, MatchState.PROVISIONAL, MatchState.CONFIRMED}
 
-    # The candidate-mapped toilet keeps the honest item-30 UNKNOWN reason.
+    # dev.35: the clean single-light candidate toggle resolves its CT step.
     toilet = _estimate(result, TOILET)
     assert toilet is not None
-    assert toilet.point_w is None
-    assert toilet.status == EstimateStatus.UNKNOWN
-    assert toilet.unavailable_reason == "shared_ct_mapping_unconfirmed"
+    assert toilet.point_w == pytest.approx(delta_w, abs=1e-6)
+    assert toilet.status == EstimateStatus.ESTIMATED
+    assert toilet.identifiability == IdentifiabilityStatus.IDENTIFIABLE
+    assert toilet.source_reader_ids == [CT1]
+    assert toilet.unavailable_reason is None
 
     # No filler / residual is invented for the gated-out untouched subject.
+    # (The clean toilet estimate keeps the signed CT step: ON positive, OFF
+    # negative — HB §2.3.)
     assert all(
-        not isinstance(e.point_w, (int, float)) or e.point_w > 0.0
+        not isinstance(e.point_w, (int, float))
         for e in result.device_estimates
+        if e.subject_id != TOILET
     )
 
 
@@ -397,8 +403,9 @@ def test_untouched_no_model_device_still_gets_no_watts_dev18_regression() -> Non
     )
     toilet = _estimate(result, TOILET)
     assert toilet is not None
-    assert toilet.point_w is None
-    assert toilet.unavailable_reason == "shared_ct_mapping_unconfirmed"
+    assert toilet.point_w == pytest.approx(9.8995, abs=1e-6)
+    assert toilet.status == EstimateStatus.ESTIMATED
+    assert toilet.unavailable_reason is None
 
 
 # --------------------------------------------------------------------------- #
