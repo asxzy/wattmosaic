@@ -83,6 +83,31 @@ MAINTENANCE_INTERVAL_S = 60.0
 NEGATIVE_TRANSITION_REASON = "negative_transition_published_as_unknown"
 
 
+def _filter_new_removals(
+    changes: Sequence[Any], active_refs: set[str] | None, confirmed_ids: set[str]
+) -> tuple[Any, ...]:
+    """Drop reader-removal proposals that are already confirmed or off-graph.
+
+    Item 188: a removed reader stays in ``_reader_last_seen`` with an old stamp,
+    so the detector kept re-emitting it every cycle.  A removal is only new when
+    its event is not already confirmed and the reader is still referenced by
+    the active topology/mapping (``active_refs=None`` means the graph is
+    unavailable and only the confirmation check applies).
+    """
+    out: list[Any] = []
+    for change in changes:
+        if str(getattr(change.kind, "value", change.kind)) != "reader_removal":
+            out.append(change)
+            continue
+        event_id = f"evt-inferred-reader_removal-{change.subject}"
+        if event_id in confirmed_ids or f"{event_id}:confirmed" in confirmed_ids:
+            continue
+        if active_refs is not None and change.subject not in active_refs:
+            continue
+        out.append(change)
+    return tuple(out)
+
+
 def filter_excluded_from_window(window: Any, excluded: Mapping[str, str]) -> tuple[Any, dict[str, str]]:
     """Drop excluded readers from a coerced window, returning (window, excluded).
 
@@ -5434,6 +5459,45 @@ class RuntimeMixin:
         except Exception:  # noqa: BLE001 - ledger append must not kill the worker
             log.debug("confirmed configuration event write skipped", exc_info=True)
 
+    def _active_reader_refs(self) -> set[str] | None:
+        """Readers still referenced by the active topology/mapping, or ``None``.
+
+        Item 188: a reader that has already left both active views has been
+        removed; it must not be re-proposed by the silence detector even if its
+        confirmation record is missing.  ``None`` when no version service or
+        view is readable, so only the confirmation check applies.
+        """
+        versions = self.version_service
+        if versions is None:
+            return None
+        try:
+            triple = versions.current()
+            topo = versions.topology_view(triple.topology_version_id)
+            mapping = versions.mapping_view(triple.mapping_version_id)
+        except Exception:  # noqa: BLE001 - missing view degrades to ledger-only
+            return None
+        refs: set[str] = set()
+        for edge in getattr(topo, "edges", lambda: ())():
+            refs.add(str(getattr(edge, "source_endpoint_id", "")))
+            refs.add(str(getattr(edge, "target_endpoint_id", "")))
+        for edge in getattr(mapping, "edges", lambda: ())():
+            refs.add(str(getattr(edge, "endpoint_id", "")))
+        refs.discard("")
+        return refs
+
+    def _confirmed_event_ids(self) -> set[str]:
+        """Ids of configuration events already CONFIRMED in the persisted ledger."""
+        try:
+            rows = self.db.repos.topology_v3.events("confirmed")
+        except Exception:  # noqa: BLE001 - ledger read is best effort
+            return set()
+        out: set[str] = set()
+        for row in rows:
+            event_id = row.get("event_id") if isinstance(row, Mapping) else None
+            if event_id:
+                out.add(str(event_id))
+        return out
+
     def _self_heal_cycle(self) -> tuple[Any, ...]:
         """Detector → SUSPECTED event → workflow → promote → reconcile.
 
@@ -5458,14 +5522,24 @@ class RuntimeMixin:
                     now=self._clock(),
                 )
             )
+            removals = detect_reader_removals(
+                reader_last_seen=self._reader_last_seen,
+                now=self._clock(),
+                missing_after_s=max(self.config.stale_after_s * 5.0, 600.0),
+            )
+            # Item 188: one confirmation per reader, and only while the reader is
+            # still referenced by the active topology/mapping.  A removed reader
+            # stays in ``_reader_last_seen`` with its old stamp, so without this
+            # every cycle re-proposed every reader that had ever gone silent.
             changes.extend(
-                detect_reader_removals(
-                    reader_last_seen=self._reader_last_seen,
-                    now=self._clock(),
-                    missing_after_s=max(self.config.stale_after_s * 5.0, 600.0),
+                _filter_new_removals(
+                    removals,
+                    active_refs=self._active_reader_refs(),
+                    confirmed_ids=self._confirmed_event_ids(),
                 )
             )
             out: list[Any] = []
+            confirmed_removals: list[tuple[Any, Any]] = []
             for change in changes:
                 # A repeated detector cycle re-registers the same SUSPECTED event
                 # (append-only D1 must not see a duplicate id) and adds one more
@@ -5487,6 +5561,7 @@ class RuntimeMixin:
                 # promotion hook re-schedules detectors on every version bump.
                 if str(getattr(record.status, "value", record.status)) != "suspected":
                     continue
+                is_removal = str(getattr(change.kind, "value", change.kind)) == "reader_removal"
                 count = (record.corroborations + 1)
                 confirmed = workflow.observe_confirming_event(
                     record.event_id,
@@ -5494,10 +5569,24 @@ class RuntimeMixin:
                     # threshold count several independent observations (HB §14).
                     source=f"detector:{change.kind}:observation-{count}",
                     candidate_mapping_edges=self._relocation_candidate_mapping(change),
+                    # Removals coalesce: the burst promotes ONE version pair below.
+                    promote=not is_removal,
                 )
                 if str(getattr(confirmed.status, "value", confirmed.status)) == "confirmed":
-                    self._publish_confirmed_configuration(confirmed, change)
+                    if is_removal:
+                        confirmed_removals.append((confirmed, change))
+                    else:
+                        self._publish_confirmed_configuration(confirmed, change)
                 out.append(confirmed)
+            if confirmed_removals:
+                # Item 188: a burst of N silent readers publishes at most ONE
+                # topology + ONE mapping version bump per cycle.
+                if hasattr(workflow, "promote_confirmed_batch"):
+                    workflow.promote_confirmed_batch(
+                        [record for record, _ in confirmed_removals]
+                    )
+                for record, change in confirmed_removals:
+                    self._publish_confirmed_configuration(record, change)
             return tuple(out)
         except Exception:  # noqa: BLE001 - a detector cycle must not kill the worker
             log.exception("self-healing detector cycle failed")
