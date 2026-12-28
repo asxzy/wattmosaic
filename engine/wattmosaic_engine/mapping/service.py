@@ -709,7 +709,11 @@ class MatrixService:
         # current view.  A partial snapshot (e.g. topology only) leaves the
         # other fields to the service/cell provenance below.
         snap_versions = getattr(snapshot, "versions", None) if snapshot is not None else None
-        if snap_versions is not None:
+        # The service's own triple (the active versions) wins when present; the
+        # snapshot only fills fields the service did not supply (e.g. a test
+        # service built without explicit versions).  A snapshot published
+        # before the latest promotion must not pull the header backwards.
+        if snap_versions is not None and self._versions is None:
             def _sv(name: str) -> str | None:
                 if isinstance(snap_versions, MappingABC):
                     value = snap_versions.get(name)
@@ -767,7 +771,12 @@ class MatrixService:
             all_cells = self.source.page({}, page=1, page_size=MatrixFilters.MAX_PAGE_SIZE)
 
         mapping, versions = self._version_info(all_cells, snapshot)
-        if mapping != (self._mapping_version_id or "map-1"):
+        # The active mapping version stays authoritative: a snapshot triple is
+        # authoritative when present, but older stored cells must not pull the
+        # header back to their provenance (HB §14, AT-15).
+        if (snapshot is None or getattr(snapshot, "versions", None) is None) and mapping != (
+            self._mapping_version_id or "map-1"
+        ):
             self._mapping_version_id = mapping
 
         stale: list[str] = []
