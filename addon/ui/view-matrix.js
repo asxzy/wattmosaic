@@ -22,12 +22,50 @@ import { shortId } from './labels.js';
 
 // The compact default hides the debug trace, raw ids, source ledger and
 // identifiability cards.  They move behind the "Diagnostic" toggle (DEC-29).
+// The selector for the button that opened the drill, remembered across the
+// hash-change re-render so closing can put focus back on the matching button.
+let _pendingDrillReturnSelector = null;
+// The selector for the button that opened the current drill, remembered across
+// the hash-change re-render (which builds a fresh drill host) so close/Escape
+// can put focus back on the matching button.
+let _drillReturnSelector = null;
+
 function _matrixIsUnavailable() {
   return emptyState(
     'Matrix API unavailable',
     'The engine has not published a v3 matrix yet. This view needs GET /api/v1/matrix; it will not show the legacy /mapping payload.'
   );
 }
+
+// dev.31: human version label for titles/tooltips ("Topology v1386",
+// "Mapping v292").  A raw id like topo-1386 / map-292 is reduced to its
+// numeric version; an opaque id is shown as-is only when Raw IDs is on.
+function _plainVersion(raw, kind) {
+  const text = raw === null || raw === undefined ? '' : String(raw).trim();
+  if (!text || text === '—') return `${kind} —`;
+  const m = /^(?:topo|map|mdl|mset)-v?(\d+)$/i.exec(text);
+  if (m) return `${kind} v${m[1]}`;
+  if (/^v?\d+$/.test(text)) return `${kind} v${text.replace(/^v/i, '')}`;
+  return `${kind} ${text}`;
+}
+const _plainVersionPair = (topo, map, topoKind = 'Topology', mapKind = 'Mapping') =>
+  `${_plainVersion(topo, topoKind)} / ${_plainVersion(map, mapKind)}`;
+// A comma-separated list of raw version ids, each reduced to "Topology vN".
+const _plainVersionList = (list, kind) => {
+  const items = (Array.isArray(list) ? list : [list]).filter((v) => v !== null && v !== undefined && String(v) !== '');
+  if (!items.length) return `${kind} —`;
+  const nums = items.map((raw) => {
+    const text = String(raw).trim();
+    const m = /^(?:topo|map|mdl|mset)-v?(\d+)$/i.exec(text);
+    if (m) return m[1];
+    if (/^v?\d+$/.test(text)) return text.replace(/^v/i, '');
+    return null;
+  });
+  if (nums.every((n) => n !== null)) {
+    return `${kind} ${nums.map((n) => `v${n}`).join(', ')}`;
+  }
+  return `${kind} ${items.join(', ')}`;
+};
 
 // Fetch the v3 matrix payload.  A 404 (or any error) returns null so the caller
 // renders the explicit unavailable state — never the legacy /mapping shape.
@@ -45,8 +83,11 @@ async function fetchMatrix(signal) {
 function _v3Cell(cell, onDrill, payload, rowLabel, readerLabel) {
   const view = cellView(cell);
   const skew = cellProvenanceSkew(cell, payload);
+  const showRawIds = Boolean(state.matrix.showRawIds);
   const skewText = skew.skewed
-    ? `Computed on topology ${skew.cellTopo || '—'} / mapping ${skew.cellMap || '—'}, older than the matrix header (${skew.topo || '—'} / ${skew.map || '—'})`
+    ? (showRawIds
+      ? `Computed on topology ${skew.cellTopo || '—'} / mapping ${skew.cellMap || '—'}, older than the matrix header (${skew.topo || '—'} / ${skew.map || '—'})`
+      : `Computed on ${_plainVersionPair(skew.cellTopo, skew.cellMap)}, older than the matrix header (${_plainVersionPair(skew.topo, skew.map)})`)
     : null;
   const btn = el('button', {
     class: `matrix-cell-btn matrix-cat-${view.category}`,
@@ -385,12 +426,22 @@ function matrixGridCard(payload, onDrill, context, onRow) {
   // Say so once, with both sides and the counts, instead of silently showing
   // old provenance beside new headers.
   const skew = provenanceSkewSummary(data);
+  // Titles/tooltips use plain version labels ("Topology v1386 / Mapping v292")
+  // while Raw IDs is off; the raw ids live in hidden spans and reveal with the
+  // Raw IDs switch.
+  const rawTitles = Boolean(state.matrix.showRawIds);
   const skewTitle = skew
-    ? [
-        `Matrix header: topology ${skew.topo || '—'}, mapping ${skew.map || '—'}.`,
-        `Cells used topology ${skew.cellTopos.join(', ') || '—'} and mapping ${skew.cellMaps.join(', ') || '—'}.`,
-        'The engine serves cells computed under older versions; select a cell for its exact provenance.',
-      ].join(' ')
+    ? (rawTitles
+      ? [
+          `Matrix header: topology ${skew.topo || '—'}, mapping ${skew.map || '—'}.`,
+          `Cells used topology ${skew.cellTopos.join(', ') || '—'} and mapping ${skew.cellMaps.join(', ') || '—'}.`,
+          'The engine serves cells computed under older versions; select a cell for its exact provenance.',
+        ].join(' ')
+      : [
+          `Matrix header: ${_plainVersion(skew.topo, 'Topology')}, ${_plainVersion(skew.map, 'Mapping')}.`,
+          `Cells used ${_plainVersionList(skew.cellTopos, 'Topology')} and ${_plainVersionList(skew.cellMaps, 'Mapping')}.`,
+          'The engine serves cells computed under older versions; select a cell for its exact provenance.',
+        ].join(' '))
     : '';
   const skewBadge = skew
     ? el('span', { class: 'badge', dataset: { tone: 'warn' }, title: skewTitle }, [
@@ -409,9 +460,11 @@ function matrixGridCard(payload, onDrill, context, onRow) {
     ? el('details', { class: 'matrix-skew-details', title: skewTitle }, [
         el('summary', {}, 'Which versions?'),
         // Raw version ids stay in the DOM/title and show when Raw IDs is on.
-        el('p', {},
+        el('p', {}, [
           el('span', { class: 'matrix-drill-raw', hidden: !showRawIds }, `${cellVersions} ${headerVersions}`),
-          showRawIds ? null : 'Version ids are hidden while Raw IDs is off; turn Raw IDs on to audit them.'),
+          showRawIds ? null : el('span', { class: 'matrix-skew-fallback' },
+            'Version ids are hidden while Raw IDs is off; turn Raw IDs on to audit them.'),
+        ]),
       ])
     : null;
   return card('Mapping matrix', [
@@ -536,7 +589,13 @@ async function renderMatrix(root, signal) {
 
   // A stable host for every drill-down (cell, reader, row).  The drawer is
   // mounted here and Close hides the host again; it is never discarded.
-  const drillHost = el('section', { id: 'matrix-drill-host', hidden: true });
+  const drillHost = el('section', {
+    id: 'matrix-drill-host',
+    hidden: true,
+    role: 'dialog',
+    'aria-modal': 'true',
+    'aria-label': 'Matrix detail',
+  });
 
   const ctx = _gridContext(devices, snapshot);
   const structured = _parseFilters(dbg.filter);
@@ -623,10 +682,28 @@ async function renderMatrix(root, signal) {
   }
 
   matrixApplyFilter();
+  // Only put focus back on the invoking button once the drawer is closed; a
+  // re-render caused by opening the drill must leave focus inside the dialog.
+  if (drillHost.hidden) _focusPendingDrillReturn();
 
   // Cheap poll: only /status.mapping_version_id.  A refetch happens solely when
   // the version changes; an unchanged version never re-requests /matrix.
   _scheduleVersionPoll(signal);
+}
+
+// Find the first heading inside a drill card (the drawer's accessible name).
+function _findHeading(node) {
+  if (!node || typeof node !== 'object') return null;
+  const tag = String(node.tagName || '').toLowerCase();
+  if (tag === 'h2' || tag === 'h3') return node;
+  // Real DOM children are an HTMLCollection, not an Array, so iterate the
+  // live collection instead of an Array.isArray guard.
+  const children = node.children ? Array.from(node.children) : [];
+  for (const child of children) {
+    const hit = _findHeading(child);
+    if (hit) return hit;
+  }
+  return null;
 }
 
 // Find a descendant button whose visible text is exactly ``text``.
@@ -634,7 +711,7 @@ function _findButton(node, text) {
   if (!node || typeof node !== 'object') return null;
   const tag = String(node.tagName || '').toLowerCase();
   if (tag === 'button' && String(node.textContent || '').trim() === text) return node;
-  const children = Array.isArray(node.children) ? node.children : [];
+  const children = node.children ? Array.from(node.children) : [];
   for (const child of children) {
     const hit = _findButton(child, text);
     if (hit) return hit;
@@ -667,6 +744,42 @@ function _pushDrillHash(kind, parts) {
   }
 }
 
+// Return focus to the element that opened the drill.  The original node may
+// have been replaced by a re-render after the hash change; in that case find
+// the matching button by its dataset selector.  Best-effort and a no-op when
+// neither exists (deep-link refresh).
+function _restoreDrillFocus(host) {
+  const selector = (host && host._wmReturnSelector) || _drillReturnSelector
+    || (typeof document !== 'undefined' ? document._wmDrillReturnSelector : null);
+  if (selector) _pendingDrillReturnSelector = selector;
+  let target = host && host._wmReturnFocus;
+  if ((!target || (typeof target.isConnected === 'boolean' && !target.isConnected))
+      && selector && typeof document !== 'undefined'
+      && typeof document.querySelector === 'function') {
+    try { target = document.querySelector(selector); } catch { target = null; }
+  }
+  if (target && typeof target.focus === 'function') {
+    try { target.focus(); } catch { /* best-effort focus restore */ }
+  }
+}
+
+// After the grid re-renders (a close changes the hash and the router redraws),
+// put focus back on the row/reader/cell button that opened the drill.
+function _focusPendingDrillReturn() {
+  let selector = _pendingDrillReturnSelector;
+  if (!selector && typeof document !== 'undefined' && document._wmDrillReturnSelector) {
+    selector = document._wmDrillReturnSelector;
+    document._wmDrillReturnSelector = null;
+  }
+  if (!selector) return;
+  _pendingDrillReturnSelector = null;
+  if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
+  try {
+    const el = document.querySelector(selector);
+    if (el && typeof el.focus === 'function') el.focus();
+  } catch { /* best-effort focus restore */ }
+}
+
 // Escape closes an open Matrix drill and returns to the plain #/matrix route.
 // Bound once per document; the handler checks the live host so a re-render
 // never stacks listeners.
@@ -681,10 +794,7 @@ function _wireEscape(host) {
       const live = document.getElementById('matrix-drill-host');
       if (!live || live.hidden) return;
       live.hidden = true;
-      const active = live._wmReturnFocus;
-      if (active && typeof active.focus === 'function') {
-        try { active.focus(); } catch { /* best-effort focus restore */ }
-      }
+      _restoreDrillFocus(live);
       try {
         if (/^#\/matrix\/(cells|rows|readers)\//.test(String(location.hash || ''))) location.hash = '#/matrix';
       } catch { /* read-only location */ }
@@ -698,6 +808,11 @@ function _wireEscape(host) {
 // append the new card, reveal the host and focus its Close button.
 function _mountDrill(host, node, event = null) {
   if (!host) return;
+  _pendingDrillReturnSelector = null;
+  if (event) {
+    _drillReturnSelector = null;
+    if (typeof document !== 'undefined') document._wmDrillReturnSelector = null;
+  }
   clear(host);
   if (!node) {
     host.hidden = true;
@@ -713,6 +828,22 @@ function _mountDrill(host, node, event = null) {
       ? target.closest('.matrix-cell-btn, th.matrix-row-clickable, th.matrix-hdr-clickable') : null;
     if (!trigger && target && typeof target.focus === 'function') trigger = target;
     if (trigger) host._wmReturnFocus = trigger;
+    // The drill hash change re-renders the grid, replacing the clicked node; a
+    // selector lets close/Escape find the matching row/reader button again.
+    if (trigger && trigger.dataset && trigger.dataset.rowId !== undefined
+        && trigger.dataset.readerId !== undefined) {
+      host._wmReturnSelector = `.matrix-cell-btn[data-row-id="${CSS.escape(trigger.dataset.rowId)}"]`
+        + `[data-reader-id="${CSS.escape(trigger.dataset.readerId)}"]`;
+    } else if (trigger && trigger.dataset && trigger.dataset.readerId !== undefined
+        && trigger.classList && trigger.classList.contains('matrix-hdr-clickable')) {
+      host._wmReturnSelector = `th.matrix-hdr-clickable[data-reader="${CSS.escape(trigger.dataset.readerId)}"]`;
+    } else if (trigger && trigger.dataset && trigger.dataset.device !== undefined
+        && trigger.classList && trigger.classList.contains('matrix-row-clickable')) {
+      host._wmReturnSelector = `th.matrix-row-clickable[data-device="${CSS.escape(trigger.dataset.device)}"]`;
+    }
+    if (host._wmReturnSelector) {
+      _drillReturnSelector = host._wmReturnSelector;
+    }
   } catch {
     // Focus restoration is best-effort.
   }
@@ -733,8 +864,19 @@ function _mountDrill(host, node, event = null) {
     // Scrolling is best-effort: an environment without layout still shows it.
   }
   try {
+    // dev.31 a11y: move focus into the dialog on open — the heading first,
+    // then the Close button as a fallback, so activeElement is never BODY.
+    const heading = _findHeading(node);
     const close = _findButton(node, 'Close');
-    if (close && typeof close.focus === 'function') close.focus();
+    const target = (heading && typeof heading.focus === 'function') ? heading
+      : (close && typeof close.focus === 'function') ? close : null;
+    if (target) {
+      if (target === heading && typeof heading.setAttribute === 'function'
+          && !heading.getAttribute('tabindex')) {
+        heading.setAttribute('tabindex', '-1');
+      }
+      target.focus();
+    }
   } catch {
     // Focusing is best-effort: a host without focus support still shows the drill.
   }

@@ -593,12 +593,31 @@ def test_matrix_cell_drill_override_never_claims_device_identifiable() -> None:
         cell = {**base_cell, "power": {**base_cell["power"], "bounds": bounds}}
         return _run_cell_drill(cell, payload, {"devices": [], "snapshot": None})["drawer"]
 
-    low_only = run({"lower_w": 0.0, "upper_w": None})
-    high_only = run({"lower_w": None, "upper_w": 1.5})
-    none = run({})
+    # dev.31 G3: this cell carries a published numeric estimate
+    # (measurement_status measured, estimated_power_w 0.0, identifiable), so it
+    # is a real 0 W estimate now, not the cell-evidence-only branch.  The
+    # override still applies to a cell with no numeric estimate.
+    no_estimate = {**base_cell,
+                   "power": {"measurement_status": "unknown", "estimated_power_w": None,
+                             "bounds": {"lower_w": None, "upper_w": None}},
+                   "identifiability": "insufficient_evidence"}
+
+    def run_no_estimate(bounds: dict) -> str:
+        cell = {**no_estimate, "power": {**no_estimate["power"], "bounds": bounds}}
+        return _run_cell_drill(cell, payload, {"devices": [], "snapshot": None})["drawer"]
+
+    for text in (run({"lower_w": 0.0, "upper_w": None}),
+                 run({"lower_w": None, "upper_w": 1.5}),
+                 run({})):
+        assert "Not yet estimated — cell evidence only" not in text, text[:600]
+        assert "Estimate0.00 W" in text or "Estimate" in text, text[:600]
+    low_only = run_no_estimate({"lower_w": 0.0, "upper_w": None})
+    high_only = run_no_estimate({"lower_w": None, "upper_w": 1.5})
+    none = run_no_estimate({})
     for text in (low_only, high_only, none):
         assert "Not yet estimated — cell evidence only" in text, text[:600]
-        assert "Identifiable" not in text, text
+        assert "Identifiable" not in text, text[:600]
+        assert "Per-reader matrix cells only" in text, text[:600]
     assert "Per-reader cell bounds are evidence only: 0.00 W – upper bound unknown." in low_only, low_only
     assert "Per-reader cell bounds are evidence only: lower bound unknown – 1.50 W." in high_only, high_only
     assert "Per-reader cell bounds are evidence only and are not a device-level bound." in none, none
@@ -624,8 +643,11 @@ def test_matrix_stale_cell_shows_plain_visible_text_and_keeps_raw_ids_in_title(
     assert out["skewText"], out
     assert out["skewText"][0]["text"] == "Older version", out["skewText"][0]
     assert "topo-" not in out["skewText"][0]["text"], out["skewText"][0]
+    # dev.31 G3: with Raw IDs off the tooltip uses plain version labels
+    # (Topology v173 / Mapping v29), never raw topo-/map- ids.
     title = out["skewText"][0]["title"] or ""
-    assert "topo-" in title and "map-" in title, title
+    assert "topo-" not in title and "map-" not in title, title
+    assert "Topology v" in title and "Mapping v" in title, title
     assert out["placeholder"] == "Filter the matrix…", out["placeholder"]
 
 

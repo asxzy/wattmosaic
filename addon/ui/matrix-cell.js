@@ -250,6 +250,14 @@ function matrixPivotCard(mapping, ctx) {
     if (path && path.circuit) return String(path.circuit);
     return _labelFromMaps('reader', reader, context, false) || String(reader);
   };
+  // dev.31: tooltips never expose a raw engine id while Raw IDs is off.  The
+  // rendered label is always a human name; the raw id stays in dataset / the
+  // quiet hidden span and becomes a title again only when Raw IDs is on.
+  const readerTitle = (reader) => (showRaw ? String(reader) : readerLabel(reader));
+  const deviceTitle = (device) => {
+    const plain = matrixDeviceLabel(device, context, false);
+    return showRaw ? `${plain} · ${device}` : plain;
+  };
   // The header is a STACK: one row for the panel/group level, one for the
   // circuit/reader level, instead of a single flat line of opaque ids.  Each
   // column keeps its reader id in dataset so cells still line up by index.
@@ -267,7 +275,7 @@ function matrixPivotCard(mapping, ctx) {
   const circuitRow = el('tr', { class: 'matrix-hdr-circuit' },
     readers.map((reader) => el('th', {
       class: 'matrix-pivot-reader', dataset: { reader: String(reader) },
-      title: String(reader),
+      title: readerTitle(reader),
     }, readerLabel(reader)))
   );
   const header = [panelRow, circuitRow];
@@ -275,7 +283,7 @@ function matrixPivotCard(mapping, ctx) {
   const bodyRows = devices.map((device) => el('tr', {}, [
     el('th', {
       class: 'matrix-pivot-device', scope: 'row', dataset: { device: String(device) },
-      title: String(device),
+      title: deviceTitle(device),
     }, matrixDeviceLabel(device, context, showRaw)),
     ...readers.map((reader) => {
       const c = byPair.get(`${device}|${reader}`);
@@ -284,7 +292,7 @@ function matrixPivotCard(mapping, ctx) {
         return el('td', {
           class: 'matrix-pivot-cell matrix-pivot-empty',
           dataset: { device: String(device), reader: String(reader), filterText },
-          title: `No mapping for ${matrixDeviceLabel(device, context, showRaw)} / ${readerLabel(reader)}`,
+          title: `No mapping for ${deviceTitle(device)} / ${readerLabel(reader)}`,
         }, '—');
       }
       return el('td', {
