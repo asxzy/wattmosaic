@@ -192,6 +192,13 @@ Reads:
 | --- | --- | --- |
 | `inference_records_for_device(device_id, since=None, limit=5000)` (`database.py:671`) | `(timestamp, revision)` **ascending** | `limit` keeps the newest rows (query is `DESC LIMIT`, then re-sorted ascending) |
 | `latest_inference_record(device_id)` (`database.py:697`) | `revision DESC, timestamp DESC` | `None` for an unknown device |
+| `device_records_from_v3(device_id, limit=200)` (`repositories/evidence.py:660`) | `created_at` **ascending** (newest `limit` selected, then reversed) | the HTTP read surface; scans `event_inference_records` and matches `result_json.device_estimates[].subject_id` == `device_id` |
+
+Since the 3.0 cutover the published `GET /devices/{id}/records` route reads the
+v3 `event_inference_records` chain through `device_records_from_v3`, not the
+legacy `inference_records` table (which is empty and no longer consulted by
+that route). The legacy `inference_records_for_device`/`latest_inference_record`
+helpers remain for the archived audit pass only.
 
 `_records` (`audit.py:1565`) also skips a replay: when the freshly built
 `record_id` equals the stored one, the row is not rewritten
@@ -391,7 +398,7 @@ database. See `docs/limitations_v2.md` §7.
 
 | Route | Facade method | Doc |
 | --- | --- | --- |
-| `GET /api/v1/devices/{device_id}/records?limit=` | `inference_records` (`main.py:2104`) | `docs/api.md` §3.19 |
+| `GET /api/v1/devices/{device_id}/records?limit=` | `inference_records` (`core/diagnostics_api.py:347`, reads `event_inference_records` via `device_records_from_v3`) | `docs/api.md` §3.19 |
 | `GET /api/v1/circuits` | `circuits` (`main.py:2056`) | `docs/api.md` §3.17 |
 | `GET /api/v1/relations?kind=` | `relations` (`main.py:2071`) | `docs/api.md` §3.18 |
 | `GET /api/v1/residuals?hours=&limit=` | `residual_components` (`main.py:2116`) | `docs/api.md` §3.20 |

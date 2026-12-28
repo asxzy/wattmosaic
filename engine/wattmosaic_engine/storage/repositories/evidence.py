@@ -41,6 +41,18 @@ from ..repositories import Repository, as_utc, enum_value, iso
 from .inference import repair_point_bounds
 
 
+def _device_estimates_of(result_json: Any) -> list[Any]:
+    """Raw ``device_estimates`` entries without materialising the full result."""
+    try:
+        payload = json.loads(result_json)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(payload, dict):
+        return []
+    estimates = payload.get("device_estimates")
+    return estimates if isinstance(estimates, list) else []
+
+
 class EvidenceRepository(Repository):
     # -- event evidence --------------------------------------------------- #
     def put_evidence(
@@ -632,6 +644,173 @@ class EvidenceRepository(Repository):
         with self._lock:
             rows = self._conn.execute(query, params).fetchall()
         return [self.record_from_row(row) for row in rows]
+
+    #: SQLite JSON1 predicate matching one ``device_estimates`` element with a
+    #: text ``subject_id`` equal to the bound parameter.  Gated on ``json_valid``
+    #: first because ``json_type(malformed)`` raises, and ``json_type(...)= 'text'``
+    #: so a numeric subject id (``5``) never matches the string ``"5"``.
+    _DEVICE_RECORD_WHERE = (
+        "CASE WHEN json_valid(result_json) AND json_type(result_json)='object' "
+        "AND json_type(result_json,'$.device_estimates')='array' "
+        "THEN EXISTS (SELECT 1 FROM json_each(result_json,'$.device_estimates') de "
+        "WHERE de.type='object' AND json_type(de.value,'$.subject_id')='text' "
+        "AND json_extract(de.value,'$.subject_id')=?) ELSE 0 END"
+    )
+
+    def device_records_from_v3(
+        self, device_id: str, *, limit: int = 200
+    ) -> list[dict[str, Any]]:
+        """The v3 interpretation chain for one device, oldest first.
+
+        A device's chain is every ``event_inference_records`` row whose
+        ``result_json.device_estimates`` holds an entry with
+        ``subject_id == device_id`` (component entries with the same subject id
+        match too; a numeric JSON ``subject_id`` never matches a string id).
+        The newest ``limit`` matching rows are selected -- in SQLite through the
+        JSON1 predicate when the bundled library has it, otherwise by bounded
+        streaming over the created-time index -- and returned oldest first.
+
+        Each entry flattens the record fields, the matched estimate fields and
+        cheap legacy aliases (``device_id``, ``timestamp``, ``revision``,
+        ``power_w``, ``previous_power_w``, ``confidence_json``).  The record
+        ``status`` (from ``result_json``) stays distinct from the estimate
+        ``estimate_status``; a malformed or partial row is skipped or rendered
+        with nulls, never raised (HB §18: absent is ``None``, never 0).
+        """
+        subject = str(device_id or "")
+        if not subject:
+            return []
+        try:
+            wanted = max(1, min(int(limit), 5000))
+        except (TypeError, ValueError):
+            wanted = 200
+        order = (
+            " ORDER BY r.created_at DESC, r.event_group_id DESC, "
+            "r.interpretation_revision DESC, r.record_id DESC LIMIT ?"
+        )
+        rows = self._select_device_records(subject, wanted, order)
+        entries: list[dict[str, Any]] = []
+        for row in rows:
+            entry = self._device_record_entry(row, subject)
+            if entry is not None:
+                entries.append(entry)
+        entries.reverse()
+        previous_power: float | None = None
+        for entry in entries:
+            entry["previous_power_w"] = previous_power
+            point = entry.get("point_w")
+            previous_power = point if isinstance(point, (int, float)) else None
+        return entries
+
+    def _select_device_records(
+        self, subject: str, limit: int, order: str
+    ) -> list[sqlite3.Row]:
+        """Newest ``limit`` matching rows; JSON1 pushdown when available."""
+        query = (
+            "SELECT r.* FROM event_inference_records r INDEXED BY idx_event_records_created "
+            "WHERE (" + self._DEVICE_RECORD_WHERE + ")"
+            + order
+        )
+        read_sql = (
+            "SELECT r.* FROM event_inference_records r INDEXED BY idx_event_records_created "
+            "ORDER BY r.created_at DESC, r.event_group_id DESC, "
+            "r.interpretation_revision DESC, r.record_id DESC"
+        )
+        try:
+            with self._reader() as conn:
+                if self._sqlite_has_json(conn):
+                    return conn.execute(query, (subject, limit)).fetchall()
+                # No JSON1: bounded streaming over the created-time index so a
+                # 73k-row table stops after ``limit`` matches.
+                matched: list[sqlite3.Row] = []
+                cursor = conn.execute(read_sql)
+                for row in cursor:
+                    if any(
+                        isinstance(est, dict) and est.get("subject_id") == subject
+                        for est in _device_estimates_of(row["result_json"])
+                    ):
+                        matched.append(row)
+                        if len(matched) >= limit:
+                            break
+                    if len(matched) >= limit:
+                        break
+                cursor.close()
+                return matched
+        except sqlite3.OperationalError:
+            with self._lock:
+                return self._conn.execute(query, (subject, limit)).fetchall()
+
+    @staticmethod
+    def _sqlite_has_json(conn: sqlite3.Connection) -> bool:
+        try:
+            conn.execute("SELECT json_valid('{}')").fetchone()
+            return True
+        except sqlite3.OperationalError:
+            return False
+
+    @staticmethod
+    def _device_record_entry(
+        row: sqlite3.Row, subject: str
+    ) -> dict[str, Any] | None:
+        try:
+            payload = json.loads(row["result_json"])
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(payload, dict):
+            return None
+        estimates = payload.get("device_estimates")
+        if not isinstance(estimates, list):
+            return None
+        matched = [
+            est
+            for est in estimates
+            if isinstance(est, dict) and est.get("subject_id") == subject
+        ]
+        if not matched:
+            return None
+        estimate = matched[0]
+        record_status = payload.get("status")
+        estimate_status = estimate.get("status")
+        created_at = row["created_at"]
+        confidence = estimate.get("confidence")
+        point = estimate.get("point_w")
+        bounds = estimate.get("bounds")
+        try:
+            confidence_json = json.dumps(confidence)
+        except (TypeError, ValueError):
+            confidence_json = "null"
+        return {
+            "record_id": row["record_id"],
+            "event_group_id": row["event_group_id"],
+            "interpretation_revision": row["interpretation_revision"],
+            "previous_record_id": row["previous_record_id"],
+            "reason": row["reason"],
+            "created_at": created_at,
+            "status": record_status,
+            "record_status": record_status,
+            "result_status": record_status,
+            # Estimate fields on the entry (point_w None stays None, never 0).
+            "point_w": point if isinstance(point, (int, float)) else None,
+            "estimate_status": estimate_status,
+            "identifiability": estimate.get("identifiability"),
+            "method": estimate.get("method"),
+            "bounds": bounds if isinstance(bounds, dict) else None,
+            "confidence": confidence if isinstance(confidence, dict) else {},
+            "unavailable_reason": estimate.get("unavailable_reason"),
+            "versions": estimate.get("versions") or payload.get("versions"),
+            "updated_at": estimate.get("updated_at"),
+            "estimate": estimate,
+            "device_estimates": matched,
+            "event_group_revision": payload.get("event_group_revision"),
+            "result_id": payload.get("result_id"),
+            # Cheap legacy aliases.
+            "device_id": subject,
+            "timestamp": created_at,
+            "revision": row["interpretation_revision"],
+            "power_w": point if isinstance(point, (int, float)) else None,
+            "previous_power_w": None,
+            "confidence_json": confidence_json,
+        }
 
     # -- identifiability history ------------------------------------------ #
     def history_rows_for_identifiability(

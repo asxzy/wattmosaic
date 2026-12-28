@@ -989,54 +989,87 @@ proposal". Everything the pass emits is a proposal until confirmed
 
 ### 3.19 `GET /devices/{device_id}/records?limit=`
 
-The append-only `InferenceRecord` revision chain for one device, **oldest
-revision first** (`main.py:2100`). **Bare JSON array.**
+The v3 append-only interpretation chain for one device, read from
+`event_inference_records` (`api/routes/devices.py:60`,
+`core/diagnostics_api.py:347`, `storage/repositories/evidence.py:660`).
+**Bare JSON array**, oldest first by `created_at`.
+
+A device's chain is every `event_inference_records` row whose
+`result_json.device_estimates` holds an entry with `subject_id == device_id`
+(component-subject entries with the same `subject_id` match too). A numeric
+JSON `subject_id` never matches a string device id. The SQLite JSON1 predicate
+is pushed into the query when the bundled library has it, otherwise a bounded
+scan over the created-time index stops at `limit` matches; either way only the
+newest `limit` matching rows are decoded and the output is reversed to oldest
+first.
 
 Query parameter: `limit` (numeric, default `200`, range `1`–`5000`). The bound
-keeps the *newest* rows, then the payload is re-sorted ascending so a caller can
-replay the chain in the order it happened (`database.py:671`, `api/server.py:570`).
+keeps the *newest* rows, then the payload is returned in the order it happened
+(`api/routes/devices.py:63`, `api/server.py:354`). The read runs in a worker
+thread (`asyncio.to_thread`), never on the event loop.
 
 ```json
 [
   {
-    "record_id": "rec_3f9c…",
-    "device_id": "dev_fridge",
-    "timestamp": "2026-11-13T12:00:00+00:00",
-    "algorithm_version": "disagg@2.0",
-    "contract_version": "4.3.0",
-    "topology_version": 1,
-    "revision": 1,
-    "previous_record_id": null,
-    "previous_power_w": null,
-    "power_w": 91.487,
-    "source": "direct_measured",
-    "measurement_basis": "ct_measured",
-    "confidence": {
-      "power": 0.7,
-      "ct_association": null,
-      "topology": null,
-      "circuit_classification": null,
-      "residual": null,
-      "method": "audit:disagg@2.0"
+    "record_id": "rec-a1b2c3…",
+    "event_group_id": "grp-7d1e…",
+    "interpretation_revision": 2,
+    "previous_record_id": "rec-0001…",
+    "reason": "late_data",
+    "created_at": "2026-12-28T10:05:00Z",
+    "status": "revised",
+    "record_status": "revised",
+    "result_status": "revised",
+    "point_w": 42.5,
+    "estimate_status": "estimated",
+    "identifiability": "identifiable",
+    "method": "joint_delta",
+    "bounds": {"lower_w": 0.0, "upper_w": 100.0, "basis": "non_negativity"},
+    "confidence": {"measurement_quality": 0.9},
+    "unavailable_reason": null,
+    "versions": {
+      "topology_version_id": "topo-1",
+      "mapping_version_id": "map-1",
+      "model_set_id": "mset-1"
     },
-    "previous_confidence": null,
-    "confidence_delta": {},
-    "reason": "direct_measurement",
-    "explanation": ["source=direct_measured", "tier=tier_0_unknown"],
-    "evidence_refs": ["record:rec_3f9c…"],
-    "evidence": {"window_s": 30.0, "isolations": [], "association_ids": [], "circuit_ids": [], "audit": "disagg@2.0"}
+    "updated_at": "2026-12-28T10:05:01Z",
+    "estimate": {"subject_kind": "device", "subject_id": "dev_fridge", "point_w": 42.5, "status": "estimated"},
+    "device_estimates": [
+      {"subject_kind": "device", "subject_id": "dev_fridge", "point_w": 42.5, "status": "estimated"}
+    ],
+    "event_group_revision": 1,
+    "result_id": "res-…",
+    "device_id": "dev_fridge",
+    "timestamp": "2026-12-28T10:05:00Z",
+    "revision": 2,
+    "power_w": 42.5,
+    "previous_power_w": 40.0,
+    "confidence_json": "{\"measurement_quality\": 0.9}"
   }
 ]
 ```
 
-- **Unknown `device_id` → `200` + `[]`**, not `404` (`main.py:2104`). A device
-  with no record is not a missing resource; it is a device with no history.
-- A non-numeric `limit` → `400 bad_request` (`api/server.py:525`), and an
-  out-of-range value → `400` with the bound in `detail`.
-- Revisions are append-only: `revision` strictly increases, `previous_record_id`
-  cites the row it supersedes, and `record_id` is a deterministic hash of
-  `(device, algorithm_version, timestamp, revision)`
-  (`docs/inference_audit.md` §2.1).
+- Each entry exposes the record fields (`record_id`, `event_group_id`,
+  `interpretation_revision`, `previous_record_id`, `reason`, `created_at`), the
+  record status (`status`/`record_status`/`result_status`, from
+  `result_json.status`) kept distinct from the estimate status
+  (`estimate_status`, from the matched estimate's `status`), the matched
+  estimate fields (`point_w`, `identifiability`, `method`, `bounds`,
+  `confidence`, `unavailable_reason`, `versions`, `updated_at`) and cheap
+  legacy aliases (`device_id`, `timestamp`, `revision`, `power_w`,
+  `previous_power_w`, `confidence_json`).
+- **Absent is `null`.** A non-identifiable or unknown estimate carries
+  `point_w: null` (never `0`), justified `bounds` and its `unavailable_reason`.
+- **Unknown `device_id` → `200` + `[]`**, not `404`. A direct-measured plug
+  with no v3 interpretation records also answers `200` + `[]`; a device with no
+  record is not a missing resource, it is a device with no history.
+- A malformed `result_json` row is skipped rather than raised.
+- A non-numeric `limit` → `400 bad_request`, and an out-of-range value →
+  `400` with the bound in `detail` (`api/server.py:354`).
+- Revisions are append-only: `interpretation_revision` (`revision` alias)
+  strictly increases within an event group, `previous_record_id` cites the row
+  it supersedes, and `record_id` is a stable hash of the group, revision,
+  result id and reason (`inference/records.py:249`).
 
 ### 3.20 `GET /residuals?hours=&limit=`
 
@@ -1136,9 +1169,13 @@ The five routes above (`/circuits`, `/relations`, `/devices/{id}/records`,
 `/residuals`, `/isolation`) share three properties:
 
 1. **Read-only.** None triggers analysis or a write (`api/server.py:718`), so a
-   UI refresh cannot become an unbounded operation on the event loop.
+   UI refresh cannot become an unbounded operation on the event loop. The
+   records route reads the v3 `event_inference_records` chain (§3.19); its
+   SQLite read runs in a worker thread (`asyncio.to_thread`), so a dense
+   history never blocks the loop.
 2. **`503` without a facade.** `NullFacade` has no audit methods, so each route
    answers `503` rather than an empty `200` (`test_audit_api_e2e.py:328`).
+   `StubFacade` returns an empty list for `/devices/{id}/records`.
 3. **Contract header preserved.** Every response, including these, carries
    `X-WattMosaic-Contract-Version` (`test_audit_api_e2e.py:282`).
 

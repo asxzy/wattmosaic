@@ -2203,10 +2203,55 @@ function v3HistoryCard(model, maps = null) {
     }
     return el('span', { title: _rawTitle(text, raw) }, [text, _rawIdSpan(raw)]);
   };
+  // v3 interpretation chain entries carry record status, estimate status,
+  // point_w (null stays "—"), revision, created_at and event group.  A minimal
+  // legacy-shaped row (record_id + reason/status + created_at only) still
+  // renders every heading with em dashes for the absent columns.
+  const recordId = (r) => _str(r && (r.record_id || r.id));
+  const recordStatus = (r) => _str(r && (r.record_status || r.result_status
+    || (r && typeof r.status === 'string' && !r.estimate_status ? r.status : null)
+    || (r && r.status)));
+  const estimate = (r) => (r && r.estimate && typeof r.estimate === 'object'
+    ? r.estimate
+    : (r && typeof r === 'object' ? r : null));
+  const recordEstimateStatus = (r) => {
+    const est = estimate(r);
+    if (!est) return null;
+    return _str(r && r.estimate_status) || _str(est.status) || null;
+  };
+  const recordPoint = (r) => {
+    if (r && r.point_w !== undefined) return r.point_w;
+    const est = estimate(r);
+    if (est && est.point_w !== undefined) return est.point_w;
+    return null;
+  };
+  const recordRevision = (r) => (_absent(r && (r.interpretation_revision ?? r.revision))
+    ? null
+    : String(r.interpretation_revision ?? r.revision));
+  const recordGroup = (r) => _str(r && (r.event_group_id || r.group_id));
+  const recordCell = (r) => {
+    const rid = recordId(r);
+    if (!rid) return '—';
+    return el('span', { title: _rawTitle(shortId(rid) || rid, rid) }, [shortId(rid) || rid, _rawIdSpan(rid)]);
+  };
+  const groupCell = (r) => {
+    const gid = recordGroup(r);
+    if (!gid) return '—';
+    const plain = shortId(gid) || gid;
+    return el('a', { href: `#/debug?group=${encodeURIComponent(gid)}`, title: _rawTitle(plain, gid) }, [
+      plain,
+      _rawIdSpan(gid),
+    ]);
+  };
   const recordRows = (m.records || []).slice(0, 12).map((r) => [
-    _str(r && (r.record_id || r.id)) || '—',
-    label(_str((r && r.reason) || (r && r.status)) || 'unknown'),
+    recordCell(r),
+    label(_str((r && r.reason) || recordStatus(r)) || 'unknown'),
+    recordStatus(r) ? statusBadge(recordStatus(r)) : '—',
+    recordEstimateStatus(r) ? statusBadge(recordEstimateStatus(r)) : '—',
+    recordPoint(r) === null || recordPoint(r) === undefined ? '—' : watts(recordPoint(r)),
+    recordRevision(r) === null ? '—' : `Rev ${recordRevision(r)}`,
     r && r.created_at ? ago(r.created_at) : '—',
+    groupCell(r),
   ]);
   const cellRows = (m.observed_by || []).map((r) => [readerCell(r.reader_id), r.status || '—', r.observability || '—']);
   const activeModel = m.model_active || null;
@@ -2271,7 +2316,11 @@ function v3HistoryCard(model, maps = null) {
     : el('p', { class: 'stat-hint' }, empty);
   return card('Mapping & model history', [
     el('div', { class: 'stat-label' }, 'Inference records'),
-    table(['Record', 'Reason', 'When'], recordRows, 'No event inference records published.'),
+    table(
+      ['Record', 'Reason', 'Record status', 'Estimate status', 'Power', 'Revision', 'When', 'Event group'],
+      recordRows,
+      'No event inference records published.'
+    ),
     el('div', { class: 'stat-label', style: 'margin-top:14px' }, 'Mapping cells'),
     table(['Reader', 'Status', 'How observed'], cellRows, 'No mapping cells published.'),
     el('div', { class: 'stat-label', style: 'margin-top:14px' }, 'Model versions'),
