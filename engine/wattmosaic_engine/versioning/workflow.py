@@ -246,6 +246,7 @@ class ConfigurationWorkflow:
         source: str | None = None,
         candidate_topology_edges: Sequence[Any] | None = None,
         candidate_mapping_edges: Sequence[Any] | None = None,
+        promote: bool = True,
     ) -> ConfigurationRecord:
         """Add one independent corroboration; promote at the threshold.
 
@@ -264,6 +265,13 @@ class ConfigurationWorkflow:
         token = source or f"event-{record.corroborations}"
         record.independent_sources.add(token)
         if len(record.independent_sources) < self.confirmed_events:
+            return record
+        if not promote:
+            # Burst coalescing (item 188): the change is established, but its
+            # version promotion rides on the one version pair promoted for the
+            # batch this cycle instead of appending its own.
+            record.status = "confirmed"
+            record.resolved_at = self.clock()
             return record
         if record.candidate_topology_version_id is None:
             edges = candidate_topology_edges
@@ -316,6 +324,51 @@ class ConfigurationWorkflow:
         record.resolved_at = self.clock()
         self._emit_promotion(record, reason)
         return record
+
+    def promote_confirmed_batch(
+        self, records: Sequence[ConfigurationRecord]
+    ) -> ConfigurationRecord | None:
+        """Promote ONE topology+mapping version pair for a confirmed burst.
+
+        Item 188: records confirmed with ``promote=False`` (a burst of silent
+        readers) must not append one version pair per reader.  This proposes and
+        promotes a single pair on the current edges and emits the promotion for
+        every record in the burst.
+        """
+        confirmed = tuple(record for record in records if record.status == "confirmed")
+        if not confirmed:
+            return None
+        primary = confirmed[0]
+        model_before = self.versions.current().model_set_id
+        reason = f"HB14: {primary.kind} corroborated by {len(primary.independent_sources)} events"
+        topo_id = self.versions.propose_topology(
+            list(self._current_topology_edges()), primary.event_id
+        )
+        try:
+            self.versions.promote_topology(topo_id, reason)
+        except VersionConflictError:
+            topo_id = self.versions.propose_topology(
+                self._current_topology_edges(), primary.event_id
+            )
+            self.versions.promote_topology(topo_id, reason)
+        map_id = self.versions.propose_mapping(
+            list(self._current_mapping_edges()), primary.event_id
+        )
+        try:
+            self.versions.promote_mapping(map_id, reason)
+        except VersionConflictError:
+            map_id = self.versions.propose_mapping(
+                self._current_mapping_edges(), primary.event_id
+            )
+            self.versions.promote_mapping(map_id, reason)
+        assert self.versions.current().model_set_id == model_before, (
+            "the self-healing workflow must never change the power-model version"
+        )
+        for record in confirmed:
+            record.candidate_topology_version_id = topo_id
+            record.candidate_mapping_version_id = map_id
+            self._emit_promotion(record, reason)
+        return primary
 
     def _emit_promotion(self, record: ConfigurationRecord, reason: str) -> None:
         """HB §14 step 9/3: enqueue reconciliation and write an audit entry.
