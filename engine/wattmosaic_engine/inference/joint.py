@@ -275,6 +275,66 @@ def _unknown_columns(
     return scopes, np.column_stack(columns)
 
 
+def _collapse_unknown_columns(
+    scopes: Sequence[str],
+    U_full: np.ndarray,
+    operator: ObservationOperator,
+) -> tuple[np.ndarray, list[int], list[str]]:
+    """Collapse ΔU columns with identical row support into effective columns.
+
+    A missing CONTAINS child gets a synthetic unknown scope with the same row
+    support as its parent reader's own scope (DEC-12).  Penalising identical
+    columns as separate ridge variables splits a measured step across them
+    (live grp-d59d: three columns at 1/3 each, leaving ~70 % unexplained).
+    They are mathematically indistinguishable, so the solve carries one column
+    per distinct support, using the real-reader scope as the canonical one.
+    ``alias_to_col`` maps every operator scope index to its effective column;
+    the solved value is scattered back to all aliases so ``solution.u`` stays
+    aligned with ``operator.unknown_scopes``.
+    """
+    if not scopes or U_full.shape[1] == 0:
+        return np.zeros((len(operator.rows), 0), dtype=float), [], []
+    row_readers = {str(meta.reader_id) for meta in operator.rows}
+    keys = [tuple(np.flatnonzero(column).tolist()) for column in U_full.T]
+    canonical_by_key: dict[tuple[int, ...], int] = {}
+    for index, (scope, key) in enumerate(zip(scopes, keys, strict=True)):
+        current = canonical_by_key.get(key)
+        if current is None:
+            canonical_by_key[key] = index
+            continue
+        current_scope = str(scopes[current])
+        if scope in row_readers and (
+            current_scope not in row_readers
+            or (current_scope in row_readers and str(scope) < current_scope)
+        ):
+            canonical_by_key[key] = index
+    key_to_col: dict[tuple[int, ...], int] = {}
+    columns: list[np.ndarray] = []
+    canonical_scopes: list[str] = []
+    alias_to_col: list[int] = []
+    for key in keys:
+        if key not in key_to_col:
+            canonical = canonical_by_key[key]
+            key_to_col[key] = len(columns)
+            columns.append(U_full[:, canonical])
+            canonical_scopes.append(str(scopes[canonical]))
+        alias_to_col.append(key_to_col[key])
+    return np.column_stack(columns), alias_to_col, canonical_scopes
+
+
+def _scatter_unknown(
+    u_unique: np.ndarray, alias_to_col: Sequence[int], n_scopes: int
+) -> np.ndarray:
+    """Map effective ΔU values back to every operator scope (aliases equal)."""
+    if n_scopes == 0:
+        return np.zeros(0, dtype=float)
+    values = np.asarray(u_unique, dtype=float)
+    out = np.empty(n_scopes, dtype=float)
+    for index, column in enumerate(alias_to_col):
+        out[index] = values[column] if column < values.size else np.nan
+    return out
+
+
 def _unknown_prior_for(
     unknown_priors: Mapping[str, UnknownPrior] | Sequence[UnknownPrior] | None,
     scope: str,
@@ -353,7 +413,10 @@ def solve_joint_detailed(
 
     subject_ids = [operator.subjects[j][1] for j in columns]
     A_subjects = H[:, columns] if columns else np.zeros((m, 0), dtype=float)
-    scopes, U = _unknown_columns(operator)
+    scopes, U_full = _unknown_columns(operator)
+    U, alias_to_col, canonical_scopes = _collapse_unknown_columns(
+        scopes, U_full, operator
+    )
     n_unknown = U.shape[1]
     n_total = A_subjects.shape[1] + n_unknown
 
@@ -386,7 +449,7 @@ def solve_joint_detailed(
         for s, scope in enumerate(scopes)
         if (own := own_row_by_scope.get(str(scope))) is not None
         and active[own]
-        and abs(U[own, s]) > _U_NONZERO_TOL
+        and abs(U_full[own, s]) > _U_NONZERO_TOL
     )
 
     warnings: list[str] = []
@@ -475,7 +538,7 @@ def solve_joint_detailed(
 
     unknown_prior_precision = np.zeros(n_unknown, dtype=float)
     lambda_u_by_scope: dict[str, float] = {}
-    for s, scope in enumerate(scopes):
+    for s, scope in enumerate(canonical_scopes):
         unknown_prior = _unknown_prior_for(unknown_priors, scope)
         if unknown_prior is None:
             lambda_u = DEFAULT_LAMBDA_U
@@ -500,6 +563,11 @@ def solve_joint_detailed(
         row_weight_scale.append(1.0)
         robust_flags.append(False)
         unknown_prior_precision[s] = lambda_u / sigma_u**2
+    # Aliases share the canonical column's penalty but keep a diagnostic entry.
+    for s, scope in enumerate(scopes):
+        lambda_u_by_scope.setdefault(
+            scope, lambda_u_by_scope[canonical_scopes[alias_to_col[s]]]
+        )
 
     # Bounds: signed per transition; unknown columns unrestricted in delta mode
     # and non-negative consumption in absolute mode.
@@ -531,7 +599,8 @@ def solve_joint_detailed(
     if n_total == 0 or not design_rows:
         empty = np.zeros(0, dtype=float) if n_total == 0 else np.clip(np.zeros(n_total), lower, upper)
         x = empty[: A_subjects.shape[1]]
-        u = empty[A_subjects.shape[1] :]
+        u_unique = empty[A_subjects.shape[1] :]
+        u = _scatter_unknown(u_unique, alias_to_col, len(scopes))
         residual = np.full(m, np.nan, dtype=float)
         solution = JointSolution(
             x=np.asarray(x, dtype=float),
@@ -600,11 +669,12 @@ def solve_joint_detailed(
 
     x_full = np.asarray(result.x, dtype=float)
     x = x_full[: A_subjects.shape[1]]
-    u = x_full[A_subjects.shape[1] :]
+    u_unique = x_full[A_subjects.shape[1] :]
+    u = _scatter_unknown(u_unique, alias_to_col, len(scopes))
 
     residual = np.full(m, np.nan, dtype=float)
     for row in active_rows:
-        residual[row] = float(y_all[row] - (A_subjects[row] @ x) - (U[row] @ u))
+        residual[row] = float(y_all[row] - (A_subjects[row] @ x) - (U[row] @ u_unique))
 
     # λ_t term: a candidate's temporal fit, when I2 supplies one, is a constant
     # w.r.t. x, so it shapes the reported objective without moving the solution.
