@@ -720,14 +720,18 @@ class SnapshotMixin:
     ) -> list[dict[str, Any]]:
         """Build the panel hierarchy from placements (E6 §1, ADR-0046).
 
-        Every placed child appears under its single parent; a ``both_legs``
-        child appears under both parents with a chip; unplaced readers are
-        listed separately under an "Unplaced measurements" group.  Devices the
-        active mapping places on a reader are appended under that reader (after
-        its sub-circuit children) wherever it sits in the tree.  A ``user_root``
-        placement is drawn at the top level; a ``user`` placement carries a chip
-        and is marked structural.  This method uses no engine state, so it can
-        be exercised unbound with simple stubs.
+        Every confidently placed child appears under its single parent
+        (:func:`placement_nests`: structural, high/medium band at or above
+        ``SCORE_MEDIUM``, or ``both_legs``); a low / ``low_confidence``
+        placement (item 222) stays at the top level so the panel agrees with
+        the engine's root readers.  A ``both_legs`` child appears under both
+        parents with a chip; unplaced readers are listed separately under an
+        "Unplaced measurements" group.  Devices the active mapping places on a
+        reader are appended under that reader (after its sub-circuit children)
+        wherever it sits in the tree.  A ``user_root`` placement is drawn at
+        the top level; a ``user`` placement carries a chip and is marked
+        structural.  This method uses no engine state, so it can be exercised
+        unbound with simple stubs.
         """
         labels = {str(e.endpoint_id): str(e.display_name or e.endpoint_id) for e in graph.endpoints}
         # Several monitors name their feed legs "l1"/"l2": a shared name alone
@@ -743,6 +747,8 @@ class SnapshotMixin:
         devices = devices_by_reader or {}
         structural = set(structural_links)
         by_child = getattr(report, "by_child", {}) or {}
+        from ..electrical.topology_placement import placement_nests
+
         children: dict[str, list[str]] = {}
         roots: list[str] = []
         unplaced: list[str] = []
@@ -750,19 +756,27 @@ class SnapshotMixin:
             placement = by_child.get(reader)
             reason = getattr(placement, "reason", None) if placement is not None else None
             both = tuple(getattr(placement, "both_legs", ()) or ()) if placement is not None else ()
-            if both and getattr(placement, "parent", None) is None:
+            parent = getattr(placement, "parent", None) if placement is not None else None
+            nested = placement_nests(placement)
+            if both and parent is None:
+                if not nested:
+                    # item 222: a low-confidence placement never nests a reader.
+                    roots.append(reader)
+                    if reason != "user_root":
+                        unplaced.append(reader)
+                    continue
                 # A 240 V child whose leg is not identifiable lives under both
                 # candidate parents, drawn twice with a chip (E6 §1 step 6).
-                for parent in both:
-                    if str(parent) in labels:
-                        children.setdefault(str(parent), []).append(reader)
+                for parent_id in both:
+                    if str(parent_id) in labels:
+                        children.setdefault(str(parent_id), []).append(reader)
                 continue
-            if placement is None or getattr(placement, "parent", None) is None:
+            if not nested:
                 roots.append(reader)
                 if reason != "user_root":
                     unplaced.append(reader)
                 continue
-            children.setdefault(str(placement.parent), []).append(reader)
+            children.setdefault(str(parent), []).append(reader)
 
         def _devices(reader: str, depth: int) -> list[dict[str, Any]]:
             return [

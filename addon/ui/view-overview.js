@@ -955,23 +955,40 @@ function reconciliationBreakdown(recon, snapshot = null) {
   return el('div', {}, [meter, legend]);
 }
 
-// Item 219: readers the active placement tree draws under another reader
-// (``parent`` non-null or non-empty ``both_legs``).  The engine's shared root
-// definition drops these from mains, so the Overview must drop them from the
-// Included meters list and the nested-reader note too.  With no placement
-// data this stays empty and the old matrix-column fallback is unchanged.
+// Item 222: mirrors engine `placement_nests`.  A placement only nests its
+// reader when it is confident: structural, high band, medium band with
+// score >= 0.05, or both_legs.  A low / low_confidence placement (e.g. a stale
+// candidate edge scoring 0.0) must never hide a root reader from mains.
+const SCORE_MEDIUM = 0.05;
+
+function _placementNests(placement) {
+  if (!placement || typeof placement !== 'object') return false;
+  const both = Array.isArray(placement.both_legs) ? placement.both_legs : [];
+  if (both.length) return true;
+  const parent = placement.parent;
+  if (parent === null || parent === undefined || String(parent) === '') return false;
+  if (placement.reason === 'structural') return true;
+  const band = String(placement.band || '');
+  if (band === 'low' || placement.reason === 'low_confidence') return false;
+  if (band === 'medium') {
+    const score = Number(placement.score);
+    return Number.isFinite(score) && score >= SCORE_MEDIUM;
+  }
+  // High band, or a legacy/partial placement without a band: trust the link.
+  return true;
+}
+
+// Item 219/222: readers the active placement tree confidently draws under
+// another reader.  The engine's shared root definition drops these from mains,
+// so the Overview must drop them from the Included meters list and the
+// nested-reader note too.  With no placement data this stays empty and the
+// old matrix-column fallback is unchanged.
 function _placedChildReaders(tree) {
   const out = new Set();
   const placements = tree && typeof tree === 'object' ? tree.placements : null;
   if (!placements || typeof placements !== 'object') return out;
   for (const id of Object.keys(placements)) {
-    const placement = placements[id];
-    if (!placement || typeof placement !== 'object') continue;
-    const parent = placement.parent;
-    const both = Array.isArray(placement.both_legs) ? placement.both_legs : [];
-    if ((parent !== null && parent !== undefined && String(parent) !== '') || both.length) {
-      out.add(String(id));
-    }
+    if (_placementNests(placements[id])) out.add(String(id));
   }
   return out;
 }

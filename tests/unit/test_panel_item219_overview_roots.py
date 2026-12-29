@@ -167,6 +167,53 @@ def test_placed_child_reader_is_excluded_from_included_meters_and_named_nested()
     ) in text, text
 
 
+def test_low_confidence_placement_keeps_the_reader_in_included_meters() -> None:
+    """Item 222: a low band placement must not nest or name a root as nested."""
+    _require_node()
+    tree = _tree(
+        {
+            "refoss_main_panel_l1": {"parent": None, "band": "unplaced", "both_legs": []},
+            "refoss_main_panel_l2": {
+                "parent": "refoss_main_panel_kitchen_plug_ct2",
+                "band": "low",
+                "score": 0.0,
+                "reason": "low_confidence",
+                "both_legs": [],
+            },
+            "refoss_sub_panel_l1": {"parent": None, "band": "unplaced", "both_legs": []},
+        }
+    )
+    text = _card_text(_synthetic_matrix(), tree)
+    included = text.split("Included meters", 1)[1].split("Identified", 1)[0]
+    assert "Refoss main panel L1 7,052 W" in included, included
+    assert "Refoss main panel L2 6,557 W" in included, included
+    assert "Nested readers" not in text, text
+
+
+def test_high_band_placement_still_nests_the_reader() -> None:
+    """Item 222: confident high-band placement keeps item 219 nesting behaviour."""
+    _require_node()
+    tree = _tree(
+        {
+            "refoss_main_panel_l1": {"parent": None, "band": "unplaced", "both_legs": []},
+            "refoss_main_panel_l2": {"parent": None, "band": "unplaced", "both_legs": []},
+            "refoss_sub_panel_l1": {
+                "parent": "refoss_main_panel_l2",
+                "band": "high",
+                "score": 0.5,
+                "reason": "structural",
+                "both_legs": [],
+            },
+        }
+    )
+    text = _card_text(_synthetic_matrix(), tree)
+    included = text.split("Included meters", 1)[1].split("Identified", 1)[0]
+    assert "Refoss main panel L1 7,052 W" in included, included
+    assert "Refoss main panel L2 6,557 W" in included, included
+    assert "Refoss sub panel L1" not in included, included
+    assert "Nested readers (e.g. Refoss sub panel L1, 269 W)" in text, text
+
+
 def test_no_placements_keeps_the_old_included_meters_behaviour() -> None:
     _require_node()
     matrix = _synthetic_matrix()

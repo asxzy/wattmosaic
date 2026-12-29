@@ -266,6 +266,25 @@ def test_placement_parent_that_is_not_a_structural_root_is_never_added() -> None
     assert root_readers_with_placements(topology, report) == (ROOT_A, ROOT_B)
 
 
+def test_low_confidence_placement_does_not_nest_a_root() -> None:
+    """Item 222: a low/low_confidence placement must never drop a root."""
+    topology = _lived_topology(include_separate=True)
+    report = _report(NESTED, ROOT_B)
+    report.by_child[NESTED] = Placement(
+        child=NESTED,
+        parent=ROOT_B,
+        band="low",
+        score=0.0,
+        reason="low_confidence",
+    )
+    assert root_readers_with_placements(topology, report) == (
+        NESTED,
+        ROOT_A,
+        ROOT_B,
+        SEPARATE,
+    )
+
+
 def test_disabled_root_is_excluded() -> None:
     topology = _lived_topology(include_separate=True)
     report = _report(NESTED, ROOT_B)

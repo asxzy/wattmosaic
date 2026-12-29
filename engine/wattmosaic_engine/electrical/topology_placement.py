@@ -45,6 +45,7 @@ __all__ = [
     "PlacementReport",
     "apply_user_placements",
     "exclude_readers",
+    "placement_nests",
     "placed_child_readers",
     "compute_placements",
     "root_readers_with_placements",
@@ -315,9 +316,13 @@ def compute_placements(
         edge = candidates[best]
         score = scored[best]
         structural = _value(edge.lifecycle) == TopologyEdgeState.STRUCTURAL
-        if structural or score >= SCORE_HIGH:
+        # Bands use the 4-decimal score the API shows (``as_dict`` rounds), so
+        # a plateau score of 0.049996 (e.g. a long PROVISIONAL chain with no
+        # conflict) is medium, matching its published score of 0.05.
+        band_score = round(score, 4)
+        if structural or band_score >= SCORE_HIGH:
             band = BAND_HIGH
-        elif score >= SCORE_MEDIUM:
+        elif band_score >= SCORE_MEDIUM:
             band = BAND_MEDIUM
         else:
             band = BAND_LOW
@@ -519,23 +524,67 @@ def exclude_readers(report: PlacementReport, readers: frozenset[str] | set[str])
     return result
 
 
-def placed_child_readers(report: PlacementReport | None) -> frozenset[str]:
-    """Readers the placement tree draws under another reader (item 219).
+def placement_nests(placement: Placement | Any | None) -> bool:
+    """Whether a placement is confident enough to nest its reader (item 222).
 
-    A reader with a non-null ``parent`` or a non-empty ``both_legs`` tuple is a
-    child in the active placement hierarchy, even when the structural topology
-    (PROVISIONAL edges are soft) still sees it as a root.  Such a reader
-    observes a branch of its parent, so it must never be added to the
-    whole-home mains total a second time.  Pure; ``None`` -> no children.
+    One shared confidence rule for the engine (``placed_child_readers``, the
+    placement tree) and mirrored in the panel's Overview card:
+
+    * a ``both_legs`` placement is always a confident two-parent placement;
+    * a ``structural`` placement (an edge in the authoritative hierarchy) is
+      confident;
+    * band ``high`` is confident, and band ``medium`` is confident when the
+      score reaches :data:`SCORE_MEDIUM`;
+    * a ``low`` / ``low_confidence`` placement (in particular the score 0.0
+      produced by a stale ``candidate`` lifecycle edge) is **not** confident
+      and must never nest a structural root reader out of mains.
+
+    ``None`` or a placement without a parent / ``both_legs`` does not nest.
+    """
+    if placement is None:
+        return False
+    both = tuple(getattr(placement, "both_legs", ()) or ())
+    if both:
+        return True
+    if getattr(placement, "parent", None) is None:
+        return False
+    reason = getattr(placement, "reason", None)
+    if reason == "structural":
+        return True
+    band = getattr(placement, "band", None)
+    if band == BAND_LOW or reason == "low_confidence":
+        return False
+    if band == BAND_MEDIUM:
+        try:
+            # The API publishes the score rounded to 4 decimals; compare the
+            # same value so a displayed 0.05 is consistently medium.
+            score = round(float(getattr(placement, "score", 0.0) or 0.0), 4)
+        except (TypeError, ValueError):
+            return False
+        return score >= SCORE_MEDIUM
+    # High band, or a legacy/partial placement without a band (hand-built
+    # reports predating bands): trust the parent link.
+    return True
+
+
+def placed_child_readers(report: PlacementReport | None) -> frozenset[str]:
+    """Readers the placement tree confidently draws under another reader.
+
+    A reader with a confident placement (:func:`placement_nests`: a
+    non-empty ``both_legs`` tuple, a structural parent, or a high/medium band
+    at or above :data:`SCORE_MEDIUM`) is a child in the active placement
+    hierarchy, even when the structural topology (PROVISIONAL edges are soft)
+    still sees it as a root.  Such a reader observes a branch of its parent,
+    so it must never be added to the whole-home mains total a second time.
+    A ``low`` / ``low_confidence`` placement (item 222: e.g. a stale
+    ``candidate`` edge scoring 0.0) does not nest, so it can never drop a
+    structural root from ``main_w``.  Pure; ``None`` -> no children.
     """
     if report is None:
         return frozenset()
     out: set[str] = set()
     for child, placement in (getattr(report, "by_child", None) or {}).items():
-        if (
-            getattr(placement, "parent", None) is not None
-            or tuple(getattr(placement, "both_legs", ()) or ())
-        ):
+        if placement_nests(placement):
             out.add(str(child))
     return frozenset(out)
 
@@ -550,8 +599,9 @@ def root_readers_with_placements(
 
     Start from :func:`topology_root_readers` (the structural roots plus
     verified PAIRED_LEG partners, minus SAME_CONDUCTOR aliases) and drop any
-    reader the active placement tree places as a child of another reader
-    (:func:`placed_child_readers`) or any disabled sensor.  The rule is
+    reader the active placement tree confidently places as a child of another
+    reader (:func:`placed_child_readers`, confidence via
+    :func:`placement_nests`) or any disabled sensor.  The rule is
     deliberately one-way: an unplaced or ``user_root`` reader that is not a
     structural root is never added just because the placement report names it.
     With no placement report the result is the structural roots unchanged.
