@@ -38,7 +38,6 @@ from ..contracts import (
 from ..devices.disabled import DisabledSensors, reconcile_disabled_endpoints
 from ..electrical.operator import build_observation_operator
 from ..electrical.topology_change import ENDPOINT_SUBJECT_PREFIX
-from ..electrical.topology_graph import topology_root_readers
 from ..inference.matching import MatchStore
 from ..inference.orchestrator import infer_group, infer_steady
 from ..inference.records import EventRecordStore, RecordWriter
@@ -1461,9 +1460,22 @@ class RuntimeMixin:
     def _root_readers(self, versions: Any) -> tuple[str, ...]:
         """The active topology's root reader(s) for ``versions`` (HB §12.1).
 
-        ``()`` when there is no version service or the topology has no root;
-        the snapshot then publishes ``main_w``/``residual_w`` as ``None``.
+        One shared definition with the panel placement tree (item 219): start
+        from the structural roots (:func:`topology_root_readers`) and drop a
+        reader the active placement hierarchy draws as a child of another
+        reader (``parent`` or ``both_legs``) or a disabled sensor.  The
+        placement overlay matches ``SnapshotMixin.panel_tree`` exactly, so
+        Overview, Matrix and the snapshot reconciliation agree on which meters
+        make up the whole-home mains.  ``()`` when there is no version service
+        or the topology has no root; the snapshot then publishes
+        ``main_w``/``residual_w`` as ``None``.
         """
+        from ..electrical.topology_placement import (
+            apply_user_placements,
+            exclude_readers,
+            root_readers_with_placements,
+        )
+
         service = self.version_service
         topology_version_id = getattr(versions, "topology_version_id", None)
         if service is None or topology_version_id is None:
@@ -1472,7 +1484,31 @@ class RuntimeMixin:
             view = service.topology_view(topology_version_id)
         except Exception:  # noqa: BLE001 - unknown version: no roots
             return ()
-        return topology_root_readers(view)
+        disabled = frozenset(
+            getattr(getattr(self, "disabled_sensors", None), "endpoint_ids", frozenset())
+        )
+        ledger = getattr(self, "topology_inference", None)
+        report = getattr(ledger, "placements", None) if ledger is not None else None
+        if report is not None:
+            try:
+                from ..contracts import TopologyEdgeV3
+                from .topology_api import _contains_rows, _edge_row
+
+                db = getattr(self, "db", None)
+                if db is not None:
+                    report = apply_user_placements(
+                        report,
+                        [
+                            TopologyEdgeV3(**_edge_row(row))
+                            for row in _contains_rows(db)
+                        ],
+                    )
+            except Exception:  # noqa: BLE001 - degraded read, keep the ledger report
+                log.debug("user placement overlay unavailable for root readers", exc_info=True)
+            report = exclude_readers(report, disabled)
+        return root_readers_with_placements(
+            view, report, disabled=disabled
+        )
 
     def _reader_residual_points(
         self, result: JointInferenceResult, held: Mapping[str, Any], at: datetime
