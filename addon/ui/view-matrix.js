@@ -554,9 +554,10 @@ function matrixGridCard(payload, onDrill, context, onRow) {
         ]),
       ])
     : null;
+  const filterBase = `${loadRows} load row${loadRows === 1 ? '' : 's'} · ${leaves.length} reader${leaves.length === 1 ? '' : 's'} · ${cells.length} cell${cells.length === 1 ? '' : 's'}`;
   return card('Mapping matrix', [
-    el('div', { class: 'matrix-filter-count', id: 'matrix-filter-count' },
-      `${loadRows} load row${loadRows === 1 ? '' : 's'} · ${leaves.length} reader${leaves.length === 1 ? '' : 's'} · ${cells.length} cell${cells.length === 1 ? '' : 's'}`),
+    el('div', { class: 'matrix-filter-count', id: 'matrix-filter-count', dataset: { base: filterBase } },
+      filterBase),
     skewBadge ? el('div', { class: 'matrix-provenance-skew' }, [skewBadge, skewDetails]) : null,
     // Dev.18 finding 4: whichever "stale" meaning shows (an older-version cell
     // or a reader with no recent sample), explain it in one plain line with the

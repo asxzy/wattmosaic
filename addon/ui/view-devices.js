@@ -884,7 +884,11 @@ async function renderDevice(root, signal) {
   // blocker (e.g. shared_ct_mapping_unconfirmed, an identified OFF, or a
   // scene step).  Read it from the records already fetched; never invent one.
   let concreteRecordReason = false;
-  if (!model.unavailable_reason || model.unavailable_reason === 'not_yet_estimated') {
+  // Dev.45: the /devices row can carry a stale negative_transition reason
+  // while the newest stored record is an identified OFF (or a scene step).
+  // Read the record in that case too so the hero never contradicts the table.
+  if (!model.unavailable_reason || model.unavailable_reason === 'not_yet_estimated'
+    || model.unavailable_reason === 'negative_transition_published_as_unknown') {
     const recordRowsForReason = _newestFirst(
       Array.isArray(v3data.records) ? v3data.records : [],
       (r) => _timeValue(r && (r.created_at ?? r.timestamp ?? r.updated_at)),

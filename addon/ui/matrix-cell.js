@@ -86,9 +86,13 @@ function matrixApplyFilter() {
       const shown = gridRows.filter((row) => !row.hidden
         && row.dataset && (row.dataset.rowKind === 'device' || row.dataset.rowKind === 'group'
           || row.dataset.rowKind === 'component' || row.dataset.rowKind === 'unknown_profile')).length;
+      // Keep the reader/cell counts from the unfiltered summary beside the
+      // match count so a filter never hides them (dev.45).
+      const base = String((counter.dataset && counter.dataset.base) || '');
+      const tail = base.includes(' · ') ? ` · ${base.split(' · ').slice(1).join(' · ')}` : '';
       counter.textContent = query
-        ? `${shown} of ${loadRows.length} rows match “${state.matrix.filter}”`
-        : `${loadRows.length} loads shown`;
+        ? `${shown} of ${loadRows.length} rows match “${state.matrix.filter}”${tail}`
+        : `${loadRows.length} loads shown${tail}`;
     }
     return;
   }
@@ -135,7 +139,11 @@ function matrixApplyFilter() {
   const counter = document.getElementById('matrix-filter-count');
   if (counter) {
     const shown = bodyRows.filter((r) => !r.hidden).length;
-    counter.textContent = query ? `${shown} of ${bodyRows.length} devices` : '';
+    const base = String((counter.dataset && counter.dataset.base) || '');
+    const tail = base.includes(' · ') ? ` · ${base.split(' · ').slice(1).join(' · ')}` : '';
+    counter.textContent = query
+      ? `${shown} of ${bodyRows.length} devices${tail}`
+      : base;
   }
 }
 
@@ -281,6 +289,7 @@ function matrixPivotCard(mapping, ctx) {
     }, readerLabel(reader)))
   );
   const header = [panelRow, circuitRow];
+  const pivotBase = `${devices.length} load row${devices.length === 1 ? '' : 's'} · ${readers.length} reader${readers.length === 1 ? '' : 's'} · ${cells.length} cell${cells.length === 1 ? '' : 's'}`;
 
   const bodyRows = devices.map((device, row) => el('tr', {}, [
     el('th', {
@@ -327,7 +336,7 @@ function matrixPivotCard(mapping, ctx) {
   ]));
 
   return card('Mapping matrix — device × reader', [
-    el('div', { class: 'matrix-filter-count', id: 'matrix-filter-count' }),
+    el('div', { class: 'matrix-filter-count', id: 'matrix-filter-count', dataset: { base: pivotBase } }, pivotBase),
     el('div', { class: 'table-wrap matrix-pivot-wrap' }, [
       el('table', { class: 'data matrix-pivot' }, [
         el('thead', {}, header),

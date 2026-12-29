@@ -474,7 +474,9 @@ def test_debug_pure_helpers_cover_capture_and_selection() -> None:
         "threeDays": "On, keeping 3 days",
         "noDays": "On",
     }
-    assert result["chosen"] == ["g2", "g1", None, None]
+    # dev.45: a selection not in the newest-200 list is returned verbatim so
+    # the view fetches its detail instead of silently showing the newest group.
+    assert result["chosen"] == ["g2", "missing", None, None]
     assert result["focusFromEvidence"] == {
         "readerId": "ct_a",
         "since": T_WIN_START,

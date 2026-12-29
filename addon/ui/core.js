@@ -279,6 +279,7 @@ const rawCaptureText = (capture) => {
 const STRINGS = {
   ok: 'OK',
   degraded: 'Degraded',
+  reconnecting: 'Reconnecting',
   error: 'Error',
   unknown: 'Unknown',
   good: 'Good',
