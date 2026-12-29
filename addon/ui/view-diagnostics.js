@@ -172,6 +172,39 @@ function promotionReadinessSentence(learning, options = null) {
 // core.js: the Debug trace view shows the same setting, and one helper keeps
 // the two surfaces from describing it differently.
 
+// The Engine / Home Assistant header state across the three payloads.  Each
+// source was sampled at a different instant: a healthy live /health does not
+// erase a support bundle that already reported the engine degraded or Home
+// Assistant reconnecting (dev.45), and a stale bundle claiming ok never hides
+// a live degraded /health (dev.15).  Degraded and disconnected always win;
+// only when every known source agrees healthy is the header ok/connected.
+function diagnosticsHeaderState(report, health, status) {
+  const rep = report && typeof report === 'object' ? report : {};
+  const h = health && typeof health === 'object' ? health : {};
+  const st = status && typeof status === 'object' ? status : {};
+  const bundle = rep.engine_health && typeof rep.engine_health === 'object'
+    ? rep.engine_health : {};
+  const norm = (value) => String(value || '').trim().toLowerCase();
+  const statuses = [bundle.status, h.status, st.status]
+    .map(norm)
+    .filter(Boolean);
+  const degraded = statuses.find((value) => value !== 'ok');
+  const known = [];
+  if (typeof h.ha_connected === 'boolean') known.push(h.ha_connected);
+  const healthState = norm((h.details && h.details.ha_state) || h.ha_state);
+  if (healthState) {
+    known.push(['connected', 'running', 'ok'].includes(healthState));
+  }
+  const ha = rep.home_assistant && typeof rep.home_assistant === 'object'
+    ? rep.home_assistant : null;
+  if (ha && typeof ha.connected === 'boolean') known.push(ha.connected);
+  if (typeof st.ha_connected === 'boolean') known.push(st.ha_connected);
+  return {
+    status: degraded || 'ok',
+    ha_connected: known.length ? known.every(Boolean) : true,
+  };
+}
+
 async function renderDiagnostics(root, signal) {
   // Additive B4-UIb evidence payload: a /status without an audit bundle still
   // gets the full diagnostics view.  Contract 3.0 removed the legacy
@@ -215,9 +248,10 @@ async function renderDiagnostics(root, signal) {
   const bundleHealth = report.engine_health || {};
   const liveHealth = health || {};
   const liveStatus = status || {};
+  const headerState = diagnosticsHeaderState(report, health, status);
   const engineHealth = {
     ...bundleHealth,
-    ...(liveHealth.status ? { status: liveHealth.status } : {}),
+    ...(headerState.status ? { status: headerState.status } : {}),
     ...(liveHealth.engine_version ? { engine_version: liveHealth.engine_version } : {}),
     ...(liveHealth.contract_version ? { contract_version: liveHealth.contract_version } : {}),
     ...(liveHealth.uptime_seconds !== undefined ? { uptime_seconds: liveHealth.uptime_seconds } : {}),
@@ -286,12 +320,17 @@ async function renderDiagnostics(root, signal) {
   const runtime = report.runtime || {};
   // The diagnostics support bundle is generated on demand and can carry a
   // cached ``home_assistant.connected:true`` while /health already reports the
-  // live disconnection (dev.13 App).  ``haConnected`` gives live health/status
-  // precedence over the cached bundle so the badge never contradicts the banner.
-  const haConnectedNow = liveConnected === null ? Boolean(cachedHa.connected) : liveConnected;
-  const haStateNow = liveConnected === false
-    ? (String((status && status.ha_connected === false ? cachedHa.state : null) || 'disconnected'))
-    : cachedHa.state;
+  // live disconnection (dev.13 App), or the reverse (dev.45: the bundle says
+  // reconnecting while an older /health still says connected).  The merged
+  // state names either disagreement so the badge never claims Connected beside
+  // a Reconnecting report.
+  const haConnectedNow = headerState.ha_connected;
+  const reportHaConnected = typeof cachedHa.connected === 'boolean'
+    ? cachedHa.connected : null;
+  const haStateNow = haConnectedNow
+    ? (cachedHa.state || (liveConnected ? 'connected' : undefined))
+    : (reportHaConnected === false && cachedHa.state && cachedHa.state !== 'connected'
+      ? cachedHa.state : 'disconnected');
 
   root.append(
     el('div', { class: 'grid cols-2', style: 'margin-bottom:16px' }, [
@@ -694,6 +733,7 @@ async function copyDiagnostics(report) {
 
 export {
   renderDiagnostics,
+  diagnosticsHeaderState,
   RESET_CONFIRM_WORD,
   resetDatabaseCard,
   openResetDatabaseDialog,

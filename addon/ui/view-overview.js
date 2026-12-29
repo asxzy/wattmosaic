@@ -1042,6 +1042,56 @@ function _rootMeters(matrix, tree = null) {
   return out;
 }
 
+// Snapshot-shaped reader measurements on the matrix column tree: same roots,
+// values from the snapshot's own ``reader_measurements`` (the same instant as
+// its reconciliation mains).  Used only when the snapshot and the matrix
+// were computed at different instants, so a fresh matrix reader total is
+// never printed as the breakdown of an older mains figure.  Returns [] when
+// the snapshot carries no measurement for any listed root.
+function _snapshotRootMeters(matrix, tree, snapshot) {
+  const snap = snapshot && typeof snapshot === 'object' ? snapshot : null;
+  const measurements = snap && Array.isArray(snap.reader_measurements)
+    ? snap.reader_measurements
+    : [];
+  if (!measurements.length) return [];
+  const byId = new Map();
+  for (const row of measurements) {
+    if (!row || typeof row !== 'object' || !row.reader_id) continue;
+    const value = row.active_power_w === null || row.active_power_w === undefined
+      ? null : Number(row.active_power_w);
+    if (value === null || !Number.isFinite(value)) continue;
+    byId.set(String(row.reader_id), value);
+  }
+  if (!byId.size) return [];
+  const roots = _rootMeters(matrix, tree);
+  const out = [];
+  for (const root of roots) {
+    if (!byId.has(root.reader_id)) continue;
+    out.push({ ...root, measured_w: byId.get(root.reader_id) });
+  }
+  return out.length ? out : [];
+}
+
+const _instantMs = (value) => {
+  if (!value) return null;
+  const ms = Date.parse(String(value));
+  return Number.isFinite(ms) ? ms : null;
+};
+
+// Whether the matrix projection and the snapshot were generated far enough
+// apart that the matrix reader totals cannot honestly be called a breakdown
+// of the snapshot mains.  Missing stamps never count as a mismatch (older
+// payloads keep the plain Included meters list).
+function _matrixInstantDiffers(matrix, snapshot) {
+  const m = matrix && typeof matrix === 'object' ? matrix : null;
+  const s = snapshot && typeof snapshot === 'object' ? snapshot : null;
+  if (!m || !s) return false;
+  const matrixMs = _instantMs(m.generated_at || m.computed_at);
+  const snapMs = _instantMs(s.observed_at || s.computed_at || s.timestamp);
+  if (matrixMs === null || snapMs === null) return false;
+  return Math.abs(matrixMs - snapMs) > 5000;
+}
+
 // The largest nested non-zero reader under a listed root meter, if any.
 // Root meters are the direct reader children of an L1 panel in the matrix
 // column tree, minus readers the active placement tree nests under another
@@ -1139,6 +1189,30 @@ function reconciliationCard(recon, snapshot = null, matrix = null, tree = null) 
   const includedMeters = roots.length
     ? roots.map((m) => `${m.label} ${watts(m.measured_w)}`).join(' · ')
     : null;
+  // Dev.45: the snapshot mains and the matrix reader totals are computed at
+  // different instants on a live install.  When the matrix view is newer,
+  // print the snapshot's own reader measurements as the breakdown and label
+  // the matrix rows as the separate matrix view at its own stamp (with the
+  // matrix physical total), never mixing the two under one figure.
+  const mixedInstants = roots.length > 0 && _matrixInstantDiffers(matrix, snapshot);
+  const snapshotRoots = mixedInstants ? _snapshotRootMeters(matrix, tree, snapshot) : [];
+  const snapshotMeters = snapshotRoots.length
+    ? snapshotRoots.map((m) => `${m.label} ${watts(m.measured_w)}`).join(' · ')
+    : null;
+  const matrixStamp = mixedInstants && matrix && matrix.generated_at
+    ? clock(matrix.generated_at) : null;
+  const matrixTotal = matrix && matrix.physical_total
+    && matrix.physical_total.total_w !== null && matrix.physical_total.total_w !== undefined
+    && Number.isFinite(Number(matrix.physical_total.total_w))
+    ? Number(matrix.physical_total.total_w) : null;
+  const matrixRows = [];
+  if (mixedInstants) {
+    if (matrixStamp) matrixRows.push(['Matrix view at', matrixStamp]);
+    if (includedMeters) {
+      matrixRows.push([snapshotMeters ? 'Matrix readers' : 'Included meters (matrix view)', includedMeters]);
+    }
+    if (matrixTotal !== null) matrixRows.push(['Matrix total', watts(matrixTotal)]);
+  }
   const rows = r.legacy
     ? [
         ['Measured mains (all root CTs)', watts(r.main)],
@@ -1152,7 +1226,10 @@ function reconciliationCard(recon, snapshot = null, matrix = null, tree = null) 
       ]
     : [
         ['Measured mains (all root CTs)', main === null ? '—' : watts(main)],
-        ...(includedMeters ? [['Included meters', includedMeters]] : []),
+        ...(snapshotMeters
+          ? [['Included meters', snapshotMeters]]
+          : (!mixedInstants && includedMeters ? [['Included meters', includedMeters]] : [])),
+        ...matrixRows,
         ['Identified', r.identified === null ? '—' : watts(r.identified)],
         ['Group', r.group === null ? '—' : watts(r.group)],
         ['Unknown loads', r.unknown === null ? UNKNOWN_NOT_KNOWN : watts(r.unknown)],

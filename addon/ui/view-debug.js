@@ -269,11 +269,12 @@ function debugSampleFocus(detail) {
   return { readerId: null, since: null, until: null };
 }
 
-// The group to trace: the operator's selection while it is still in the list,
-// otherwise the newest group.  Pure so the choice is testable without a DOM.
+// The group to trace: the operator's selection (even when it is older than the
+// newest-200 list — the caller fetches its detail explicitly) otherwise the
+// newest group.  Pure so the choice is testable without a DOM.
 function debugChosenGroup(events, selected) {
   const ids = _list(events).map((row) => _obj(row).group_id).filter(Boolean);
-  if (selected && ids.includes(selected)) return selected;
+  if (selected && ids.length) return String(selected);
   return ids[0] || null;
 }
 
@@ -816,7 +817,10 @@ function _deviceEstimatesTable(estimates, model = null) {
       const readers = _list(est.source_reader_ids);
       const refs = _list(est.evidence_refs);
       const estReason = String(est.unavailable_reason || '');
-      const reason = estReason === 'negative_estimate'
+      const isScene = est.is_scene_estimate === true || estReason === 'multi_light_scene';
+      const reason = isScene
+        ? 'Several lights or devices changed together in one scene — the measured step cannot be assigned to this one load alone.'
+        : estReason === 'negative_estimate'
         ? 'Negative stored reading — shown as unknown'
         : (estReason === 'off_transition_identified'
           ? (est.decrease_w !== null && est.decrease_w !== undefined
@@ -1153,6 +1157,7 @@ async function renderDebug(root, signal) {
   const linked = typeof state.debugGroup === 'string' && state.debugGroup
     ? state.debugGroup
     : null;
+  const inList = !linked || events.some((row) => String(_obj(row).group_id || '') === linked);
   let chosen = debugChosenGroup(events, linked || debugSelection);
   debugSelection = chosen;
 
@@ -1193,6 +1198,13 @@ async function renderDebug(root, signal) {
   root.append(debugPageHead());
   const banner = renderStatusBanner(statusBanner(health, null, snapshot, null, null));
   if (banner) root.append(banner);
+  if (!inList) {
+    root.append(model.hasDetail
+      ? notice('Group outside the latest 200 events',
+          'This group is not in the latest 200 events; showing its detail.')
+      : notice('Group not found',
+          `Group ${linked} is not in the latest 200 events and its detail could not be loaded.`));
+  }
   root.append(debugChainCard(model));
   root.append(debugEventGroupsCard(model));
   if (model.hasDetail) {
