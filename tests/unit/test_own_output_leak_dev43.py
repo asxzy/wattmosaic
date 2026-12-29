@@ -19,16 +19,16 @@ plus two reader steps.  Two gaps let them in:
 from __future__ import annotations
 
 import ast
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from wattmosaic_engine.contracts import HAEvent
+from wattmosaic_engine.inference import orchestrator
 from wattmosaic_engine.ingestion.normalize import (
     is_own_entity,
     is_own_output_entity_id,
 )
-from wattmosaic_engine.inference import orchestrator
 
 T0 = datetime(2026, 12, 29, 15, 3, 0, tzinfo=UTC)
 
@@ -169,26 +169,19 @@ def test_orchestrator_behavioural_gate_ignores_numbered_running_duplicate() -> N
 
 
 class _RegistryWebSocket:
-    """Minimal scripted Home Assistant websocket for HASource tests.
+    """Scripted Home Assistant websocket for HASource tests.
 
-    ``responses`` maps an incoming command type to a result (or a callable
-    returning one / raising).  It records every frame the engine sends.
+    ``handlers`` maps a read-only command type to a value, a callable, or an
+    awaitable result (for a delayed answer).  Every frame the engine sends is
+    recorded in ``sent`` and counted per type in ``command_counts``.
     """
 
-    def __init__(
-        self,
-        *,
-        states: list[dict] | None = None,
-        entities: list[dict] | None = None,
-        handlers: dict | None = None,
-    ) -> None:
+    def __init__(self, *, states: list[dict] | None = None, handlers: dict | None = None) -> None:
         import asyncio
         import json
 
-        self._asyncio = asyncio
         self._json = json
         self.states = list(states or [])
-        self.entities = list(entities or [])
         self.handlers = dict(handlers or {})
         self.sent: list[dict] = []
         self.incoming: asyncio.Queue[dict] = asyncio.Queue()
@@ -196,42 +189,67 @@ class _RegistryWebSocket:
         self.closed = False
 
     async def send(self, message: str) -> None:
+        import asyncio
+        import inspect
+
         frame = self._json.loads(message)
         self.sent.append(frame)
         msg_type = frame.get("type")
+        req_id = frame.get("id")
         if msg_type in ("auth", "subscribe_events"):
             return
-        if msg_type == "get_states":
-            self.incoming.put_nowait({"id": frame["id"], "type": "result", "success": True, "result": self.states})
-            return
         self.command_counts[msg_type] = self.command_counts.get(msg_type, 0) + 1
+        if msg_type == "get_states":
+            self.incoming.put_nowait(
+                {"id": req_id, "type": "result", "success": True, "result": self.states}
+            )
+            return
         handler = self.handlers.get(msg_type)
+        if handler is None:
+            self.incoming.put_nowait(
+                {"id": req_id, "type": "result", "success": True, "result": []}
+            )
+            return
         try:
-            if handler is not None:
-                result = handler() if callable(handler) else handler
-            elif msg_type == "config/entity_registry/list":
-                result = list(self.entities)
-            else:
-                result = []
+            result = handler() if callable(handler) else handler
+            if inspect.isawaitable(result):
+                # Delayed answer: resolve when the awaitable completes so the
+                # reader loop stays free to resolve other requests meanwhile.
+                asyncio.create_task(self._deliver(req_id, result))
+                return
         except Exception as exc:  # noqa: BLE001 - scripted failure
             self.incoming.put_nowait(
-                {"id": frame["id"], "type": "result", "success": False, "error": {"message": str(exc)}}
+                {
+                    "id": req_id,
+                    "type": "result",
+                    "success": False,
+                    "error": {"message": str(exc)},
+                }
             )
             return
-        if isinstance(result, self._asyncio.Future):
-            # Hold the answer until the test resolves it.
+        self.incoming.put_nowait(
+            {"id": req_id, "type": "result", "success": True, "result": result}
+        )
+
+    async def _deliver(self, req_id: int, awaitable: object) -> None:
+        try:
+            result = await awaitable  # type: ignore[misc]
+        except Exception as exc:  # noqa: BLE001 - scripted failure
             self.incoming.put_nowait(
-                {"id": frame["id"], "type": "result", "success": True, "held": result}
+                {
+                    "id": req_id,
+                    "type": "result",
+                    "success": False,
+                    "error": {"message": str(exc)},
+                }
             )
             return
-        self.incoming.put_nowait({"id": frame["id"], "type": "result", "success": True, "result": result})
+        self.incoming.put_nowait(
+            {"id": req_id, "type": "result", "success": True, "result": result}
+        )
 
     async def recv(self) -> str:
-        frame = await self.incoming.get()
-        held = frame.pop("held", None)
-        if held is not None:
-            frame["result"] = await held
-        return self._json.dumps(frame)
+        return self._json.dumps(await self.incoming.get())
 
     async def close(self) -> None:
         self.closed = True
@@ -265,3 +283,281 @@ def _event_data(entity_id: str, new_state: dict, old_state: dict | None = None) 
         "old_state": old_state or _state(entity_id, "off"),
         "new_state": new_state,
     }
+
+
+# --------------------------------------------------------------------------- #
+# HASource mid-run registry staleness
+# --------------------------------------------------------------------------- #
+
+
+def _make_source(ws: _RegistryWebSocket):
+    import asyncio
+
+    from wattmosaic_engine.ingestion.ha_source import ConnectionState, HASource
+
+    events: list[HAEvent] = []
+    readings: list[object] = []
+    source = HASource(
+        "http://ha.local:8123",
+        "token",
+        clock=lambda: T0,
+        request_timeout_s=0.5,
+    )
+    source._on_ha_event = events.append  # type: ignore[assignment]
+    source._on_reading = readings.append  # type: ignore[assignment]
+    source._ws = ws  # type: ignore[assignment]
+    source._state = ConnectionState.CONNECTED
+    reader = asyncio.create_task(source._reader_loop(ws))  # type: ignore[arg-type]
+    source._reader_task = reader
+    return source, events, readings, reader
+
+
+async def _shutdown_source(source, reader) -> None:
+    await source.stop()
+    if not reader.done():
+        reader.cancel()
+    import contextlib
+
+    with contextlib.suppress(BaseException):
+        await reader
+
+
+async def _wait_until(predicate, timeout: float = 2.0) -> None:
+    import asyncio
+    import time
+
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() > deadline:
+            raise AssertionError("condition not reached in time")
+        await asyncio.sleep(0.01)
+
+
+async def test_midrun_own_slug_power_entity_is_skipped_after_refresh() -> None:
+    """An own entity created after ``_prime`` must not leak its first event.
+
+    The registry initial prime knows nothing about ``sensor.new_load_power``;
+    the first event arrives, triggers one background refresh whose answer adds
+    the entity with ``platform: wattmosaic``.  The deferred event is then
+    skipped, and the reader loop keeps resolving other requests meanwhile.
+    """
+    import asyncio
+
+    release_refresh = asyncio.Event()
+    refresh_calls = {"n": 0}
+
+    async def _delayed_entities():
+        refresh_calls["n"] += 1
+        await release_refresh.wait()
+        return [
+            {
+                "entity_id": "sensor.new_load_power",
+                "platform": "wattmosaic",
+                "device_id": None,
+                "name": "New load power",
+                "original_name": None,
+                "entity_category": None,
+                "disabled_by": None,
+            }
+        ]
+
+    ws = _RegistryWebSocket(
+        states=[],
+        handlers={"config/entity_registry/list": lambda: []},
+    )
+    source, events, readings, reader = _make_source(ws)
+    try:
+        await source._prime()
+        ws.handlers["config/entity_registry/list"] = _delayed_entities
+        # The unknown entity's event arrives.  The refresh is now in flight and
+        # blocked on release_refresh.
+        ws.push_event(
+            _event_data(
+                "sensor.new_load_power",
+                _state("sensor.new_load_power", "100", unit_of_measurement="W"),
+            )
+        )
+        await _wait_until(lambda: refresh_calls["n"] == 1)
+
+        # While the refresh awaits, the reader loop still resolves pending
+        # requests: an inline _request from the reader loop would deadlock.
+        pending = asyncio.create_task(source._request("get_states"))
+        states = await asyncio.wait_for(pending, timeout=1.0)
+        assert states == []
+
+        release_refresh.set()
+        await _wait_until(lambda: source.stats["own_entities_skipped"] == 1)
+        assert events == []
+        assert readings == []
+        await _wait_until(lambda: source._registry_refresh_task is None or source._registry_refresh_task.done())
+    finally:
+        release_refresh.set()
+        await _shutdown_source(source, reader)
+
+
+async def test_midrun_real_entity_is_processed_normally() -> None:
+    ws = _RegistryWebSocket(states=[])
+
+    async def _entities():
+        return [
+            {
+                "entity_id": "light.new_lamp",
+                "platform": "matter",
+                "device_id": None,
+                "name": "New lamp",
+                "original_name": None,
+                "entity_category": None,
+                "disabled_by": None,
+            }
+        ]
+
+    ws.handlers["config/entity_registry/list"] = lambda: []
+    source, events, readings, reader = _make_source(ws)
+    try:
+        await source._prime()
+        ws.handlers["config/entity_registry/list"] = _entities
+        ws.push_event(
+            _event_data(
+                "light.new_lamp",
+                _state("light.new_lamp", "on"),
+                _state("light.new_lamp", "off"),
+            )
+        )
+        await _wait_until(lambda: len(events) == 1)
+        assert events[0].entity_id == "light.new_lamp"
+        assert events[0].to_state == "on"
+        assert source.stats["own_entities_skipped"] == 0
+    finally:
+        await _shutdown_source(source, reader)
+
+
+async def test_known_non_own_entity_does_not_refresh_per_event() -> None:
+    ws = _RegistryWebSocket(states=[])
+    ws.handlers["config/entity_registry/list"] = lambda: [
+        {
+            "entity_id": "light.hall",
+            "platform": "hue",
+            "device_id": None,
+            "name": "Hall",
+            "original_name": None,
+            "entity_category": None,
+            "disabled_by": None,
+        }
+    ]
+    source, events, readings, reader = _make_source(ws)
+    try:
+        await source._prime()
+        assert ws.command_counts.get("config/entity_registry/list", 0) == 1
+        for index in range(5):
+            ws.push_event(
+                _event_data(
+                    "light.hall",
+                    _state("light.hall", "on" if index % 2 == 0 else "off"),
+                    _state("light.hall", "off" if index % 2 == 0 else "on"),
+                )
+            )
+        await _wait_until(lambda: len(events) == 5)
+        assert ws.command_counts.get("config/entity_registry/list", 0) == 1
+        assert source.stats["own_entities_skipped"] == 0
+    finally:
+        await _shutdown_source(source, reader)
+
+
+async def test_refresh_failure_is_swallowed_and_processing_continues() -> None:
+    import asyncio
+
+    calls = {"n": 0}
+
+    async def _failing_entities():
+        calls["n"] += 1
+        if calls["n"] <= 1:
+            # Prime never calls this handler more than once; every later call
+            # hangs past the short request timeout, exercising the timeout too.
+            await asyncio.sleep(5)
+            return []
+        return []
+
+    ws = _RegistryWebSocket(states=[])
+    # Prime needs a working registry; swap the handler only after prime.
+    ws.handlers["config/entity_registry/list"] = lambda: []
+    source, events, readings, reader = _make_source(ws)
+    try:
+        source.request_timeout_s = 0.05
+        await source._prime()
+        ws.handlers["config/entity_registry/list"] = _failing_entities
+        ws.push_event(
+            _event_data(
+                "switch.new_thing",
+                _state("switch.new_thing", "on"),
+                _state("switch.new_thing", "off"),
+            )
+        )
+        # Refresh times out, is swallowed, and the deferred event is still
+        # processed (it is not lost, and not re-deferred forever).
+        await _wait_until(lambda: len(events) == 1, timeout=3.0)
+        assert events[0].entity_id == "switch.new_thing"
+        assert calls["n"] == 1
+        assert source._registry_refresh_task is None or source._registry_refresh_task.done()
+
+        # The next unknown entity retries the refresh.
+        ws.push_event(
+            _event_data(
+                "switch.another_thing",
+                _state("switch.another_thing", "on"),
+                _state("switch.another_thing", "off"),
+            )
+        )
+        await _wait_until(lambda: len(events) == 2, timeout=3.0)
+        assert calls["n"] == 2
+    finally:
+        await _shutdown_source(source, reader)
+
+
+async def test_refresh_task_is_cancelled_cleanly_on_stop() -> None:
+    import asyncio
+
+    release = asyncio.Event()
+
+    async def _hung_entities():
+        await release.wait()
+        return []
+
+    ws = _RegistryWebSocket(states=[])
+    ws.handlers["config/entity_registry/list"] = lambda: []
+    source, events, readings, reader = _make_source(ws)
+    try:
+        await source._prime()
+        ws.handlers["config/entity_registry/list"] = _hung_entities
+        ws.push_event(
+            _event_data(
+                "switch.hung",
+                _state("switch.hung", "on"),
+                _state("switch.hung", "off"),
+            )
+        )
+        await _wait_until(lambda: source._registry_refresh_task is not None)
+        task = source._registry_refresh_task
+        await source.stop()
+        assert task is not None and task.done()
+        assert source._registry_refresh_task is None
+        assert source._deferred_unknown_events == []
+    finally:
+        release.set()
+        if not reader.done():
+            reader.cancel()
+
+
+async def test_initial_prime_unknown_entity_does_not_trigger_refresh() -> None:
+    """The ``get_states`` prime path must not block on a registry refresh."""
+    ws = _RegistryWebSocket(states=[])
+    ws.handlers["config/entity_registry/list"] = lambda: []
+    source, events, readings, reader = _make_source(ws)
+    try:
+        await source._prime()
+        ws.command_counts["config/entity_registry/list"] = 0
+        await source._handle_state(_state("sensor.unknown_slug_power", "5"), initial=True)
+        assert source._registry_refresh_task is None
+        assert ws.command_counts["config/entity_registry/list"] == 0
+        assert source.stats.get("own_entities_skipped", 0) == 0
+    finally:
+        await _shutdown_source(source, reader)
