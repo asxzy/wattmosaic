@@ -162,9 +162,11 @@ def placement_tree_stats(
 
     * ``panels`` -- distinct non-null ``panel_id`` of the readers in the tree.
     * ``circuits`` / ``channels`` -- distinct reader ids drawn in the tree.  A
-      ``both_legs`` child is drawn under both parents; it is one measurement.
-      Hardware-disabled endpoints still have a reader node and stay counted,
-      as the legacy builder counted every endpoint in ``graph.endpoints``.
+      ``both_legs`` child is drawn once under one primary leg (dev.41 F2) and
+      is one measurement; the distinct-set count stays defensive against any
+      legacy payload that still repeats a reader.  Hardware-disabled endpoints
+      still have a reader node and stay counted, as the legacy builder counted
+      every endpoint in ``graph.endpoints``.
     * ``devices`` -- distinct device ids anywhere in the tree (including the
       "Unplaced devices" group; never dropped, never double counted).
     * ``unplaced_devices`` -- distinct devices under ``group:Unplaced devices``.

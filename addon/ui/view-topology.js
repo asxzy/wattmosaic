@@ -995,8 +995,8 @@ const toEntry = (node) => ({
  * The engine owns topology.  These helpers only answer "may the user move
  * this circuit there?" from the tree the engine sent; they never derive a
  * parent or mutate the tree.  Devices are leaves and never move or accept a
- * drop.  ``both_legs`` readers appear more than once, so reader ids are
- * deduplicated everywhere.
+ * drop.  Since dev.41 F2 a ``both_legs`` reader is drawn once under its
+ * primary leg, but reader ids are still deduplicated everywhere defensively.
  * ---------------------------------------------------------------------- */
 
 // Every reader_id below ``readerId``, across all occurrences.  Device nodes
@@ -1020,7 +1020,8 @@ function descendantReaders(nodes, readerId) {
 }
 
 // The reader's current parent, if the tree places it under a circuit.  A
-// circuit may occur more than once (both_legs), so collect every parent.
+// legacy payload may still repeat a circuit (old both_legs shape), so collect
+// every parent.
 function parentReaders(nodes, readerId) {
   const parents = new Set();
   const walk = (list, parent) => {

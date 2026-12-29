@@ -11,7 +11,8 @@ The helper is pure and counts what is drawn:
 
 * ``panels`` -- distinct non-null ``panel_id`` of the readers in the tree.
 * ``circuits`` / ``channels`` -- distinct reader ids drawn in the tree (a
-  ``both_legs`` child is drawn twice; it is still one measurement).  Hardware
+  ``both_legs`` child is drawn once since dev.41 F2; the distinct-set count
+  also defends against a legacy payload that repeated it).  Hardware
   disabled endpoints still have a reader node and stay in the count, just as
   the legacy builder counted every endpoint in ``graph.endpoints``.
 * ``devices`` -- distinct device ids anywhere in the tree (including the
@@ -110,7 +111,10 @@ def test_counts_describe_the_drawn_tree_not_the_legacy_projection() -> None:
     assert stats["max_depth"] == 3
 
 
-def test_a_both_legs_child_drawn_twice_is_one_measurement() -> None:
+def test_a_legacy_both_legs_child_repeated_in_a_payload_is_counted_once() -> None:
+    # Dev.41 F2: the engine now draws a both_legs child once under its primary
+    # leg.  The stats helper still dedupes reader ids, so a legacy payload that
+    # drew it under both parents is counted as one measurement.
     roots = [
         _circuit("meter_l1", 1, [dict(_circuit("dryer", 2), id="reader:dryer@meter_l1")]),
         _circuit("meter_l2", 1, [dict(_circuit("dryer", 2), id="reader:dryer@meter_l2")]),
@@ -119,7 +123,7 @@ def test_a_both_legs_child_drawn_twice_is_one_measurement() -> None:
 
     stats = placement_tree_stats(roots, endpoints=endpoints)
 
-    assert stats["circuits"] == 3, "the dryer is drawn twice but counted once"
+    assert stats["circuits"] == 3, "the duplicated dryer reader is one measurement"
     assert stats["channels"] == 3
     assert stats["feed_circuits"] == 2
     assert stats["max_depth"] == 2

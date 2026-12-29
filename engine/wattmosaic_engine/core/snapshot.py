@@ -1109,8 +1109,12 @@ class SnapshotMixin:
         (:func:`placement_nests`: structural, high/medium band at or above
         ``SCORE_MEDIUM``, or ``both_legs``); a low / ``low_confidence``
         placement (item 222) stays at the top level so the panel agrees with
-        the engine's root readers.  A ``both_legs`` child appears under both
-        parents with a chip; unplaced readers are listed separately under an
+        the engine's root readers.  A ``both_legs`` child (a 240 V load whose
+        leg is not identifiable) is still drawn once, under one deterministic
+        primary candidate leg — the candidate not itself nested under another
+        candidate when there is one, else the lexicographically first — and
+        carries a chip naming every candidate leg; it is never drawn twice
+        (dev.41 F2).  Unplaced readers are listed separately under an
         "Unplaced measurements" group.  Devices the active mapping places on a
         reader are appended under that reader (after its sub-circuit children)
         wherever it sits in the tree.  A ``user_root`` placement is drawn at
@@ -1150,11 +1154,38 @@ class SnapshotMixin:
                     if reason != "user_root":
                         unplaced.append(reader)
                     continue
-                # A 240 V child whose leg is not identifiable lives under both
-                # candidate parents, drawn twice with a chip (E6 §1 step 6).
-                for parent_id in both:
-                    if str(parent_id) in labels:
-                        children.setdefault(str(parent_id), []).append(reader)
+                # A 240 V child whose leg is not identifiable is drawn ONCE
+                # under one deterministic candidate leg, never under both
+                # (dev.41 F2); the chip names every candidate.  Prefer a
+                # candidate that is not itself nested under another candidate
+                # (live shape: L2 and its high-band child sub L1 -> L2), else
+                # the sorted first valid candidate.
+                candidates = sorted({str(p) for p in both if str(p) in labels and str(p) != reader})
+                if not candidates:
+                    roots.append(reader)
+                    unplaced.append(reader)
+                    continue
+                primary = candidates[0]
+                for candidate in candidates:
+                    current = candidate
+                    seen_anc: set[str] = set()
+                    while current not in seen_anc:
+                        seen_anc.add(current)
+                        anc_placement = by_child.get(current)
+                        anc_parent = (
+                            getattr(anc_placement, "parent", None)
+                            if anc_placement is not None
+                            else None
+                        )
+                        if anc_parent is None or not placement_nests(anc_placement):
+                            break
+                        current = str(anc_parent)
+                        if current in candidates:
+                            break
+                    if current not in candidates:
+                        primary = candidate
+                        break
+                children.setdefault(primary, []).append(reader)
                 continue
             if not nested:
                 roots.append(reader)
@@ -1169,12 +1200,41 @@ class SnapshotMixin:
                 for subject in devices.get(reader, ())
             ]
 
+        def _leg_label(reader: str) -> str:
+            # Human display form for a candidate leg id, matching the panel's
+            # own ``_labelFromId`` so no raw endpoint id leaks into the chip.
+            words = [w for w in reader.replace("-", "_").split("_") if w]
+            if not words:
+                return reader
+            parts: list[str] = []
+            for index, word in enumerate(words):
+                if index == 0:
+                    parts.append(word[:1].upper() + word[1:])
+                elif any(ch.isdigit() for ch in word) or len(word) <= 2:
+                    parts.append(word.upper())
+                else:
+                    parts.append(word)
+            return " ".join(parts)
+
+        def _both_legs_chip(placement: Any) -> str:
+            legs = sorted({_leg_label(str(p)) for p in (getattr(placement, "both_legs", ()) or ())})
+            if not legs:
+                return "240 V, leg not identifiable"
+            if len(legs) == 1:
+                return f"240 V, leg not identifiable — {legs[0]}"
+            return (
+                "240 V, leg not identifiable — either "
+                + ", ".join(legs[:-1])
+                + " or "
+                + legs[-1]
+            )
+
         def _chips(placement: Any) -> list[dict[str, str]]:
             chips: list[dict[str, str]] = []
             if placement is None:
                 return chips
             if getattr(placement, "both_legs", ()):
-                chips.append({"text": "240 V, leg not identifiable", "tone": "warn"})
+                chips.append({"text": _both_legs_chip(placement), "tone": "warn"})
             if getattr(placement, "band", None) == "low":
                 chips.append({"text": "low confidence", "tone": "warn"})
             if getattr(placement, "reason", None) == "user":
@@ -1208,15 +1268,14 @@ class SnapshotMixin:
             placement = by_child.get(reader)
             reason = getattr(placement, "reason", None) if placement is not None else None
             parent = getattr(placement, "parent", None) if placement is not None else None
-            both = bool(getattr(placement, "both_legs", ())) if placement is not None else False
             is_structural = reason == "user" or bool(parent and (str(parent), reader) in structural)
-            # Never recurse into a reader already on this branch (defensive: two
-            # leg parents could otherwise form a loop through each other).
+            # Never recurse into a reader already on this branch (defensive:
+            # a placement chain could otherwise loop).
             kids = [c for c in sorted(children.get(reader, ())) if c not in path]
             return {
-                # A leg-ambiguous child is drawn under each parent; the parent
-                # in the id keeps the two rows' keys distinct.
-                "id": f"reader:{reader}@{under}" if both else f"reader:{reader}",
+                # A leg-ambiguous child is drawn once under its primary parent,
+                # so the plain reader id is a unique node key.
+                "id": f"reader:{reader}",
                 "kind": "circuit",
                 "label": labels.get(reader, reader),
                 "subtitle": _subtitle(reader),

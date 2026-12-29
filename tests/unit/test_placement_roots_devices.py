@@ -143,10 +143,12 @@ def _named_graph(names: dict[str, str]) -> Any:
     )
 
 
-def test_leg_ambiguous_child_is_drawn_under_both_parents_not_as_top_level_groups() -> None:
+def test_leg_ambiguous_child_is_drawn_once_under_sorted_parent_not_a_group() -> None:
     """Regression: each both_legs child used to spawn one top-level group per
     parent, named after the parent (a run of identical "l1"/"l2" groups with
-    duplicate ids) instead of sitting under the parents themselves."""
+    duplicate ids). Dev.41 F2: it is now drawn once under one deterministic
+    primary candidate (sorted first when neither leg nests the other) with a
+    chip naming both candidate legs, instead of twice with @parent ids."""
     graph = _named_graph({"meter_a_l1": "l1", "meter_a_l2": "l2", "dryer": "dryer"})
     report = _report({
         "meter_a_l1": Placement(child="meter_a_l1"),
@@ -157,13 +159,21 @@ def test_leg_ambiguous_child_is_drawn_under_both_parents_not_as_top_level_groups
 
     roots = _placement_roots(None, graph, report, [], {})
 
-    assert [n["kind"] for n in roots] == ["circuit", "circuit"], "no stray groups"
-    for parent in ("meter_a_l1", "meter_a_l2"):
-        kids = _circuit(roots, parent)["children"]
-        assert [k["reader_id"] for k in kids] == ["dryer"]
-        assert any(c["text"] == "240 V, leg not identifiable" for c in kids[0]["chips"])
+    assert [n["kind"] for n in roots][0] == "circuit"
+    kids = _circuit(roots, "meter_a_l1")["children"]
+    assert [k["reader_id"] for k in kids] == ["dryer"]
+    assert kids[0]["id"] == "reader:dryer"
+    assert [c["text"] for c in kids[0]["chips"]] == [
+        "240 V, leg not identifiable — either Meter A L1 or Meter A L2"
+    ]
+    assert all(
+        k["reader_id"] != "dryer"
+        for node in roots
+        if node.get("reader_id") == "meter_a_l2"
+        for k in node["children"]
+    )
     ids = [n["id"] for n in _walk(roots)]
-    assert len(ids) == len(set(ids)), "both copies need distinct keys"
+    assert len(ids) == len(set(ids)), "one node per row, no @parent duplicates"
 
 
 def test_a_root_with_children_is_not_repeated_under_unplaced() -> None:
