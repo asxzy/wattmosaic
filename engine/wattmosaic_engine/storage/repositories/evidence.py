@@ -929,6 +929,11 @@ class EvidenceRepository(Repository):
         if any(key in estimate for key in transition_keys):
             for key in transition_keys:
                 entry_out[key] = estimate.get(key)
+        # Dev.41: additive flat scene flag on a negative_estimate row only, so
+        # the panel can label a multi-light scene step as a scene rather than a
+        # stored negative reading.  Positive/identified-OFF rows stay unchanged.
+        if estimate.get("unavailable_reason") == "negative_estimate":
+            entry_out["is_scene_estimate"] = bool(scene)
         return entry_out
 
     # -- identifiability history ------------------------------------------ #

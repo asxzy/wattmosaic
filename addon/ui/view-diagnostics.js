@@ -243,7 +243,7 @@ async function renderDiagnostics(root, signal) {
     : Boolean(engineHealth.learning_active));
   const learningPersisted = liveLearning && typeof liveLearning.persisted === 'object'
     ? liveLearning.persisted : null;
-  const persistedSummary = persistedObservationSummary(learningPersisted);
+  const persistedSummary = persistedObservationSummary(learningPersisted, learningSamples);
   const persistedUnavailable = Boolean(learningPersisted && learningPersisted.available === false);
   const models = report.models || {};
   const readinessSentence = promotionReadinessSentence(liveLearning, {

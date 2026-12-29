@@ -297,6 +297,11 @@ def reinterpret_estimate_dict(
                 ),
             }
         )
+    else:
+        # Dev.41: additive read-layer flag so the panel can tell a
+        # multi-light scene's negative step from a single stored negative
+        # reading without changing the pinned ``negative_estimate`` reason.
+        out["is_scene_estimate"] = bool(scene)
     return out
 
 

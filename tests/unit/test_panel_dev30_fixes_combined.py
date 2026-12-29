@@ -312,8 +312,8 @@ def test_combined_status_banner_agrees_on_overview_diagnostics_and_debug(dev29: 
     )
     assert shared in overview["visible"], overview["visible"][:1500]
     assert shared in diagnostics["visible"], diagnostics["visible"][:1500]
-    assert "508 readings stored: 21 confirmed, 487 rejected, mostly because another load changed at the same time" in overview["visible"]
-    assert "508 readings stored: 21 confirmed, 487 rejected, mostly because another load changed at the same time" in diagnostics["visible"]
+    assert "508 readings stored all-time (21 confirmed, 487 rejected, mostly because another load changed at the same time)" in overview["visible"]
+    assert "508 readings stored all-time (21 confirmed, 487 rejected, mostly because another load changed at the same time)" in diagnostics["visible"]
     assert "not_independent" not in overview["visible"]
     assert "not_independent" not in diagnostics["visible"]
     # Overview shows the persisted sentence exactly once (inside the merged

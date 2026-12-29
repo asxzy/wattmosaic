@@ -185,8 +185,26 @@ function rejectionTail(total, rejected, dominant) {
   return `, mostly because ${plain}`;
 }
 
+// The current-run sample count (reset on restart) from the learning status block.
+// Returns null when no payload carries the counter, so a missing diagnostics
+// bundle never fabricates "0 new this run".
+function _currentRunSamples(...blocks) {
+  for (const block of blocks) {
+    const l = _obj(block);
+    if (!l) continue;
+    const raw = l.samples_seen;
+    if (raw !== undefined && raw !== null && raw !== '' && _isNum(Number(raw)) && Number(raw) >= 0) {
+      return Number(raw);
+    }
+  }
+  return null;
+}
+
 // One plain sentence for persisted observations, or null when none exist.
-function persistedObservationSummary(p) {
+// ``samplesSeen`` (optional) is the current-run counter from diagnostics; when
+// present the sentence distinguishes the all-time stored total from what this
+// run has seen so far.  Without it only the stored total is stated.
+function persistedObservationSummary(p, samplesSeen = null) {
   const total = persistedObservationCount(p);
   if (!total) return null;
   const confirmed = _persistedCount(p, 'confirmed');
@@ -200,8 +218,13 @@ function persistedObservationSummary(p) {
     ? p.dominant_rejection_reason
     : null;
   const tail = rejectionTail(total, rejected, dominant);
-  const body = parts.length ? `: ${parts.join(', ')}${tail}` : '';
-  return `Learning has ${total} reading${total === 1 ? '' : 's'} stored${body}.`;
+  const body = parts.length ? ` (${parts.join(', ')}${tail})` : '';
+  const current = samplesSeen !== null && samplesSeen !== undefined && _isNum(Number(samplesSeen))
+    && Number(samplesSeen) >= 0 ? Number(samplesSeen) : null;
+  const runTail = current !== null
+    ? `; ${current} new this run so far.`
+    : '.';
+  return `Learning has ${total} reading${total === 1 ? '' : 's'} stored all-time${body}${runTail}`;
 }
 
 // haConnected(health, status, diagnostics) lives in core.js so the Overview
@@ -371,7 +394,7 @@ function statusBanner(health, status, snapshot, quality, diagnostics) {
     const loads = firstCounts.loads;
     const estimated = firstCounts.estimated || 0;
     const persisted = persistedLearning(h, st);
-    const persistedSummary = persistedObservationSummary(persisted);
+    const persistedSummary = persistedObservationSummary(persisted, _currentRunSamples(learning, nestedLearning, diag && diag.learning));
     const persistedUnavailable = Boolean(_obj(persisted) && persisted.available === false);
     const observedNote = persistedSummary
       || (persistedUnavailable
@@ -526,6 +549,9 @@ function absentReason(kind, context) {
   if (String(ctx.unavailable_reason || '') === 'multi_light_scene') {
     return 'not yet an estimate (several loads changed together in one scene)';
   }
+  if (String(ctx.unavailable_reason || '') === 'shared_ct_mapping_unconfirmed') {
+    return 'not yet an estimate (shared circuit mapping is not confirmed yet)';
+  }
   if (ident === 'non_identifiable') {
     const group = ctx.group_id ? 'group' : 'shared circuit';
     return `not yet an estimate (positions unidentifiable — ${group})`;
@@ -624,6 +650,18 @@ function absentNextStep(context) {
       linkText: 'Help',
     };
   }
+  // Dev.41 item 1: an unconfirmed shared-circuit mapping is a mapping
+  // blocker, not a learning one.  Name the real blocker before the generic
+  // identifiability branches so a load with a learned model is never told
+  // to "wait for learning".
+  if (String(ctx.unavailable_reason || '') === 'shared_ct_mapping_unconfirmed'
+    || (mapping === 'provisional' && (ident === 'insufficient_evidence' || ident === 'non_identifiable' || ident === 'group_identifiable'))) {
+    return {
+      text: 'What to do: this load shares a circuit with other loads and its mapping is not confirmed yet — this panel has no control to place or confirm it. Open Topology to see the circuit; wait for a clean single-load toggle or confirm the mapping.',
+      href: '#/topology',
+      linkText: 'Topology',
+    };
+  }
   if (ident === 'non_identifiable' || ident === 'group_identifiable' || ctx.group_id) {
     return {
       text: 'What to do: this load shares a circuit with other loads, and this panel has no control to place or confirm it. Open Topology to see the circuits the engine has found.',
@@ -660,6 +698,16 @@ function absentNextStep(context) {
     };
   }
   if (hasCells === false) {
+    const mapped = ctx.mapped === true || ctx.on_circuit === true;
+    if (mapped) {
+      // Dev.41 item 4: the load is assigned to a circuit but has no matrix
+      // cell yet — do not say no reader has been matched.
+      return {
+        text: 'What to do: this load is assigned to its circuit but has no matrix cell (estimate) yet — open Topology to see its circuit and reader.',
+        href: '#/topology',
+        linkText: 'Topology',
+      };
+    }
     return {
       text: 'What to do: no reader has been matched to this load yet, and this panel has no control to place it. Open Topology to see how readers are placed on circuits.',
       href: '#/topology',
@@ -688,6 +736,7 @@ export {
   persistedLearning,
   persistedObservationCount,
   persistedObservationSummary,
+  _currentRunSamples,
   rejectionReasonLabel,
   REJECTION_REASON_LABELS,
   absentReason,
