@@ -23,7 +23,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from wattmosaic_engine.config.settings import EngineConfig
 from wattmosaic_engine.contracts import (
     EndpointKind,
     EndpointScope,
@@ -41,7 +40,6 @@ from wattmosaic_engine.contracts import (
 from wattmosaic_engine.contracts.power_models import FixedSpec, LevelStat
 from wattmosaic_engine.devices.service import DeviceService
 from wattmosaic_engine.main import EngineCore
-from wattmosaic_engine.storage.database import Database
 
 from tests.support.hb17_seed import start_hb17_harness
 
@@ -116,6 +114,7 @@ def _harness(*, plug_value: float = 0.0) -> tuple[Any, list[dict[str, Any]]]:
 def test_steady_report_declared_direct_subject_has_no_null_space_share() -> None:
     from wattmosaic_engine.electrical.operator import build_observation_operator
     from wattmosaic_engine.inference.orchestrator import _steady_report
+
     from tests.support.fakes import FakeMapping, FakeTopology
 
     class _Est:
@@ -141,6 +140,7 @@ def test_steady_measured_zero_reports_identifiability_confidence_one() -> None:
     from wattmosaic_engine.inference.orchestrator import infer_steady
     from wattmosaic_engine.residual.reader_residual import UnknownPriorModel
     from wattmosaic_engine.runtime.interfaces import HeldReading
+
     from tests.support.fakes import (
         FakeMapping,
         FakeModelSet,

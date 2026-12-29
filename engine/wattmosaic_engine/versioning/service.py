@@ -1387,10 +1387,12 @@ class VersionService:
             )
         )
         version_id = self.propose_mapping(new_edges, event.event_id)
-        self.promote_mapping(version_id, f"{kind}: {subject} -> {moved_to}")
         # A new mapping edge starts PROVISIONAL; corroboration confirms it.  For
-        # a declared user relocation the edge becomes CONFIRMED in the version.
+        # a declared user relocation the edge becomes CONFIRMED before the
+        # version activates, so promotion listeners (grouping cache, matrix
+        # refresh) observe the confirmed edge rather than a provisional one.
         self._confirm_mapping_edge(subject, moved_to)
+        self.promote_mapping(version_id, f"{kind}: {subject} -> {moved_to}")
         return event
 
     def _confirm_mapping_edge(self, subject: str, endpoint: str) -> None:

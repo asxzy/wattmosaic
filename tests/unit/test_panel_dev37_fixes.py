@@ -678,3 +678,198 @@ def test_dev30_measured_cells_keep_their_categories() -> None:
         if (c.get("power") or {}).get("measurement_status") == "unknown":
             cat = next(x[2] for x in out if x[0] == c["row_id"] and x[1] == c["reader_id"])
             assert cat not in ("directly_measured", "confirmed_inferred"), (c["row_id"], cat)
+
+
+# --------------------------------------------------------------------------- #
+# 6. Item 189: a live measured 0.0 W plug agrees across every panel surface.
+# --------------------------------------------------------------------------- #
+
+
+def _measured_zero_plug() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """The fixed engine shape for a fresh 0.0 W single-subject plug reading."""
+    confidence = {
+        "measurement_quality": 1.0,
+        "event_association": None,
+        "model_fit": None,
+        "topology_consistency": None,
+        "identifiability": 1.0,
+        "sample_coverage": None,
+        "freshness": 0.991543,
+    }
+    estimate = {
+        "subject_kind": "device",
+        "subject_id": PLUG,
+        "display_name": "Plug",
+        "point_w": 0.0,
+        "bounds": {"lower_w": 0.0, "upper_w": 0.0, "basis": "posterior"},
+        "status": "measured",
+        "identifiability": "identifiable",
+        "group_id": None,
+        "level": None,
+        "method": "direct_reading",
+        "allocation_rule": None,
+        "confidence": confidence,
+        "source_reader_ids": [PLUG_READER],
+        "evidence_refs": [{"kind": "observation", "id": PLUG_READER}],
+        "versions": dict(ACTIVE),
+        "model_version_id": None,
+        "updated_at": "2026-12-28T19:30:00Z",
+        "provisional": False,
+        "unavailable_reason": None,
+    }
+    cell = _measured_plug_cell()
+    cell["power"] = {
+        "measurement_status": "measured",
+        "estimated_power_w": 0.0,
+        "bounds": {"lower_w": 0.0, "upper_w": 0.0, "basis": "posterior"},
+        "standby_power_w": None,
+        "operating_state": None,
+        "expected_profile_ref": None,
+        "uncertainty_w": 0.0,
+    }
+    cell["confidence"] = confidence
+    payload = _payload([cell], rows=[(PLUG, "Plug")], readers=[(PLUG_READER, "Plug")])
+    payload["topology_version_id"] = ACTIVE["topology_version_id"]
+    payload["physical_total"] = {
+        "measured_w": 0.0, "identified_w": 0.0, "group_w": None,
+        "unknown_w": None, "residual_w": 0.0,
+    }
+    payload["reader_totals"] = {
+        PLUG_READER: {"measured_w": 0.0, "known_contrib_w": 0.0,
+                      "residual_w": 0.0, "unknown_w": None},
+    }
+    snapshot = {
+        "snapshot_id": "snap-item189",
+        "observed_at": "2026-12-28T19:30:00Z",
+        "computed_at": "2026-12-28T19:30:00Z",
+        "versions": dict(ACTIVE),
+        "reader_measurements": [],
+        "device_estimates": [estimate],
+        "group_estimates": [],
+        "residual_estimates": [],
+        "reconciliation": {
+            "main_w": 500.0, "identified_w": 0.0, "group_w": 0.0,
+            "unknown_w": None, "residual_w": 500.0,
+        },
+        "system_quality": {"overall_score": 0.98},
+        "stale_sources": [],
+        "unresolved_events": [],
+    }
+    detail = _detail(cell, uncertainty_reasons=[], contradictions=[])
+    return estimate, cell, payload, snapshot, detail
+
+
+def test_item189_measured_zero_plug_panel_surfaces_agree() -> None:
+    """dev.37 item 189: the live fixed 0.0 W plug is Measured + 100% everywhere.
+
+    Before the engine fix the same payload had confidence identifiability 0.0,
+    a neutralised matrix cell (unknown / null / insufficient_evidence) and an
+    older topology provenance.  With the fixed engine shape the device page,
+    cell drill and Overview must all report the same measured zero, and the
+    dev.17/dev.18 fallback explanation must not appear for a 100% score.
+    """
+    _require_node()
+    estimate, cell, payload, snapshot, detail = _measured_zero_plug()
+    api = {
+        "/devices": [estimate],
+        "/matrix": payload,
+        "/snapshot": snapshot,
+        "/residuals": None,
+        "/health": {
+            "status": "ok", "ha_connected": True,
+            "details": {
+                "topology": {"configured": True, "devices": 1},
+                "learning_status": {"samples_seen": 1},
+            },
+        },
+        "/status": {"status": "ok", "ha_connected": True},
+        "/endpoints": [],
+        f"/matrix/rows/{PLUG}": [cell],
+        f"/devices/{PLUG}/records": [],
+        f"/matrix/cells/{PLUG}/{PLUG_READER}": detail,
+    }
+    program = (
+        _WALK
+        + _FETCH.replace("API", lit(api))
+        + "import { state } from './core.js';\n"
+        + "import { renderOverview, v3ViewModel, overviewDevices } from './view-overview.js';\n"
+        + "import { renderDevice, deviceSourceCard } from './view-devices.js';\n"
+        + "import { matrixCellDrill } from './matrix-drill.js';\n"
+        + "import { cellView } from './matrix-model.js';\n"
+        + f"const device = {lit(estimate)};\n"
+        + f"const cell = {lit(cell)};\n"
+        + f"const payload = {lit(payload)};\n"
+        + f"const snapshot = {lit(snapshot)};\n"
+        + f"const detail = {lit(detail)};\n"
+        + "const view = cellView(cell);\n"
+        + "const drill = matrixCellDrill(cell, payload, { devices: [device], snapshot, detail, payload, cell });\n"
+        + "const source = deviceSourceCard({ ...device, source: 'direct_measured', v3: true }, { status: 'measured' });\n"
+        + "const ovRoot = document.createElement('div');\n"
+        + "document.body.append(ovRoot);\n"
+        + "await renderOverview(ovRoot, new AbortController().signal);\n"
+        + "const model = v3ViewModel(payload);\n"
+        + "const top = overviewDevices([device], snapshot, payload);\n"
+        + "const devRoot = document.createElement('div');\n"
+        + "document.body.append(devRoot);\n"
+        + f"state.deviceId = {lit(PLUG)};\n"
+        + "await renderDevice(devRoot, new AbortController().signal);\n"
+        + "console.log(JSON.stringify({\n"
+        + "  view,\n"
+        + "  drillText: drill.textContent,\n"
+        + "  drillVisible: visibleText(drill),\n"
+        + "  sourceText: source.textContent,\n"
+        + "  devText: devRoot.textContent,\n"
+        + "  overviewText: ovRoot.textContent,\n"
+        + "  topText: top.textContent,\n"
+        + "  ha: model.ha_attributes,\n"
+        + "  rendered: model.rendered_numbers,\n"
+        + "}));\n"
+    )
+    out = run_esm(program, shim=_SHIM)
+
+    # Matrix cell: measured 0.00 W, identifiable, Directly measured ●.
+    view = out["view"]
+    assert view["category"] == "directly_measured", view
+    assert view["glyph"] == "●", view
+    assert view["value"] == "0.00 W", view
+    assert view["text"] == "Directly measured", view
+
+    # Cell drill: no neutralised fallback, Measured + Identifiable + 0.00 W.
+    drill = out["drillText"]
+    compact_drill = "".join(drill.split())
+    assert "Not yet estimated — cell evidence only" not in drill, drill[:1200]
+    assert "MeasurementstatusMeasured" in compact_drill, drill[:1200]
+    assert "IdentifiabilityIdentifiable" in compact_drill, drill[:1200]
+    assert "0.00 W" in drill, drill[:1200]
+    assert "Identifiability100%" in compact_drill, drill[:1600]
+    assert "Not yet estimated" not in out["drillVisible"], out["drillVisible"][:1200]
+
+    # Device detail: measured 0.00 W, Identifiable, 100% identifiability score,
+    # and none of the old 0% explanatory fallback.
+    dev = out["devText"]
+    assert "0.00 W" in dev and "Measured" in dev and "Identifiable" in dev, dev[:1600]
+    assert "Identifiabilityscore100%" in "".join(dev.split()), dev[:3000]
+    assert "separate from the categorical identifiability grade" not in dev.lower(), dev[:3000]
+    assert "0%" not in out["sourceText"].replace("100%", ""), out["sourceText"]
+
+    # Overview: the rendered plug row and HA attributes agree with /devices
+    # and the matrix cell.
+    rendered = out["rendered"]
+    assert len(rendered) == 1, rendered
+    plug = rendered[0]
+    assert plug["value"] == "0.00 W", plug
+    assert plug["watts"] == 0.0, plug
+    assert plug["identifiability"] == "identifiable", plug
+    assert plug["status_text"] == "Directly measured", plug
+    assert plug["versions_present"] is True, plug
+    ha = out["ha"][PLUG]
+    assert ha["status"] == "measured" and ha["identifiability"] == "identifiable", ha
+    assert ha["point_w"] == 0.0 and ha["lower_w"] == 0.0 and ha["upper_w"] == 0.0, ha
+    assert ha["topology_version_id"] == ACTIVE["topology_version_id"], ha
+    assert ha["mapping_version_id"] == ACTIVE["mapping_version_id"], ha
+    assert ha["model_version_id"] == ACTIVE["model_set_id"], ha
+    top = out["topText"]
+    assert "Direct measured" in top or "Directly measured" in top, top
+    assert "0.00 W" in top, top
+    assert "0.00 W" in out["overviewText"], out["overviewText"][:1200]
+    assert "Not yet estimated" not in top, top
