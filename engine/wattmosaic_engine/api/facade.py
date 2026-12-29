@@ -153,6 +153,9 @@ class NullFacade:
     def v3_device_records(self, device_id: str, *, limit: int = 200) -> Any:
         return self._unavailable()
 
+    def device_recent_events(self, device_id: str, *, limit: int = 20) -> Any:
+        return self._unavailable()
+
     def residual_components(self, *, hours: float = 24.0, limit: int = 500) -> Any:
         return self._unavailable()
 
@@ -295,6 +298,9 @@ class StubFacade(NullFacade):
         return []
 
     def v3_device_records(self, device_id: str, *, limit: int = 200) -> list[dict[str, Any]]:
+        return []
+
+    def device_recent_events(self, device_id: str, *, limit: int = 20) -> list[dict[str, Any]]:
         return []
 
     def residual_components(self, *, hours: float = 24.0, limit: int = 500) -> dict[str, Any]:

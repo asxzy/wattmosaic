@@ -322,6 +322,9 @@ function _estimateAbsentReason(d) {
   const status = String(facts.cell_status || '').toLowerCase();
   const mapping = String(facts.mapping_status || '').toLowerCase();
   const unavailable = String(facts.unavailable_reason || '');
+  if (unavailable === 'unplaced_no_mapping_edge') {
+    return absentReason('card', { unavailable_reason: facts.unavailable_reason });
+  }
   if (unavailable === 'negative_transition_published_as_unknown'
     || unavailable === 'negative_estimate') {
     return absentReason('card', { unavailable_reason: facts.unavailable_reason });
@@ -390,8 +393,12 @@ function deviceCard(device, options = null) {
   const id = d.id;
   const name = d.name || id;
   const point = d.point_w;
+  const knownUnplaced = d.known_unplaced === true
+    || String(d.unavailable_reason || '') === 'unplaced_no_mapping_edge';
   const reason = hasPower ? null
-    : (offTree ? 'Not placed on the active topology yet' : _estimateAbsentReason(d));
+    : (knownUnplaced
+      ? 'Not placed on the active topology yet — linked to Home Assistant, but no circuit mapping edge'
+      : (offTree ? 'Not placed on the active topology yet' : _estimateAbsentReason(d)));
   // A card shows the human name only.  Duplicate display names (three
   // "Plug" plugs, two "Soffit South" rows) are already disambiguated by
   // deviceEntries() with a short-id suffix; the raw device id stays in the
@@ -587,17 +594,20 @@ async function renderDevice(root, signal) {
   // (/devices/{id}/records, /matrix/rows/{id}, /models/{id}) so an unknown
   // hash never produces 404 console errors or failed requests.
   const listItems = Array.isArray(list) ? list : [];
-  const listedInDevices = listItems.some((item) => item && typeof item === 'object'
-    && String(item.subject_id ?? item.device_id ?? '') === String(deviceId));
+  const listedItem = listItems.find((item) => item && typeof item === 'object'
+    && String(item.subject_id ?? item.device_id ?? '') === String(deviceId)) || null;
+  const listedInDevices = Boolean(listedItem);
   const matrixRowKnown = Boolean(_matrixDeviceRow(matrix, deviceId));
   const knownDevice = Boolean(deviceId) && (listedInDevices || matrixRowKnown);
   const canLoadDetail = knownDevice && !rawDeviceAlias;
+  const knownUnplaced = Boolean(listedItem
+    && String(listedItem.unavailable_reason || '') === 'unplaced_no_mapping_edge');
 
   // Fetch the legacy/lookup shape, the v3 records/matrix row in parallel.
   // Both are fetched only for a known load.  A matrix-row-only load answers
   // 404 on /devices/{id}; it is resolved from the matrix row instead, so the
   // base lookup is only called when the id is listed in /devices.
-  const [base, v3data, tree] = await Promise.all([
+  const [base, v3data, tree, recentEvents] = await Promise.all([
     canLoadDetail
       ? fetchDevice(deviceId, signal, { diagnostics, status, list }).catch((err) => {
           if (err && err.name === 'AbortError') throw err;
@@ -616,6 +626,11 @@ async function renderDevice(root, signal) {
     canLoadDetail
       ? get('/topology/tree', signal).catch(() => null)
       : Promise.resolve(null),
+    // Item 221: recent HA events for a known-unplaced linked load.  Only
+    // requested on that path so other pages keep their exact requests.
+    knownUnplaced
+      ? get(`/devices/${encodeURIComponent(deviceId)}/recent-events`, signal).catch(() => [])
+      : Promise.resolve([]),
   ]);
   if (signal.aborted) return;
   const placed = placedDeviceIds(tree);
@@ -728,6 +743,7 @@ async function renderDevice(root, signal) {
     };
   }
   const model = v3DeviceModel(device, cells, v3data.records, models, endpoints);
+  if (knownUnplaced) model.unavailable_reason = 'unplaced_no_mapping_edge';
   model.models_error = base.modelsError || null;
   model.model_error = base.modelsError || null;
   model.model_payload = modelState.payload;
@@ -762,9 +778,11 @@ async function renderDevice(root, signal) {
     ])
   );
 
-  const placementSentence = offTree
-    ? `This load is not placed on the active topology yet, but it is still known to the engine — no power estimate can be published for it until it is placed on a circuit.`
-    : `The load is in the active topology, but the engine has not published a power estimate for it yet.`;
+  const placementSentence = knownUnplaced
+    ? `This load is linked to Home Assistant but not placed on the active topology yet — no power estimate can be published for it until it is placed on a circuit.`
+    : (offTree
+      ? `This load is not placed on the active topology yet, but it is still known to the engine — no power estimate can be published for it until it is placed on a circuit.`
+      : `The load is in the active topology, but the engine has not published a power estimate for it yet.`);
 
   if (placed && placed.size && !offTree) {
     root.append(el('p', { class: 'stat-hint device-placement' }, 'Placement: this load is in the active topology.'));
@@ -828,6 +846,7 @@ async function renderDevice(root, signal) {
         ' — identifiability means whether this load’s power can be told apart from other loads on the same circuit; bounds are the lowest and highest watts the engine can honestly give.',
       ]),
     ]));
+    if (knownUnplaced) root.append(deviceRecentTogglesCard(recentEvents));
     const cardMaps = { devices: maps.devices, readers: maps.readers };
     mainColNoEstimate(root, device, model, cardMaps, modelState);
     return;
@@ -883,6 +902,30 @@ async function renderDevice(root, signal) {
   if (topology) sideCol.append(deviceTopologyCard(topology));
 
   root.append(el('div', { class: 'detail-layout' }, [mainCol, sideCol]));
+}
+
+// Item 221: recent HA toggles of a known-unplaced linked load.  Visible (never
+// hidden in a collapsed block) so the owner can see the load is active while
+// still honest that no watts are estimated.
+function deviceRecentTogglesCard(events) {
+  const rows = (Array.isArray(events) ? events : []).filter((e) => e && typeof e === 'object');
+  const body = rows.length
+    ? el('div', { class: 'table-wrap' }, [
+        el('table', { class: 'data recent-toggles' }, [
+          el('thead', {}, [el('tr', {}, [
+            el('th', {}, 'When'),
+            el('th', {}, 'Entity'),
+            el('th', {}, 'Change'),
+          ])]),
+          el('tbody', {}, rows.map((e) => el('tr', {}, [
+            el('td', {}, String(e.observed_at || '—')),
+            el('td', {}, String(e.entity_id || '—')),
+            el('td', {}, `${String(e.from_state ?? '—')} → ${String(e.to_state ?? '—')}`),
+          ]))),
+        ]),
+      ])
+    : el('p', { class: 'stat-hint' }, 'No toggle events recorded yet.');
+  return card('Recent toggles', [body], { foot: 'Home Assistant state changes for the entities linked to this load.' });
 }
 
 // The extra cards shown for a topology load with no estimate yet: the v3

@@ -433,6 +433,8 @@ function placedDeviceIds(tree) {
   const walk = (nodes) => {
     (Array.isArray(nodes) ? nodes : []).forEach((node) => {
       if (!node || typeof node !== 'object') return;
+      if (String(node.kind || '') === 'group'
+        && String(node.id || '') === 'group:Unplaced devices:1') return;
       if (String(node.kind || '') === 'device') {
         const id = node.device_id || node.row_id || null;
         if (id) out.add(String(id));
@@ -453,7 +455,8 @@ function placedDeviceIds(tree) {
 // A neutralised entry for a device row that is not placed on the active
 // topology: never confirmed / measured / estimated, with an explicit off_tree
 // marker so cards and the device page can say so plainly.
-function _offTreeEntry(entry, id, name, kind) {
+function _offTreeEntry(entry, id, name, kind, reason = null) {
+  const unavailable = reason || (entry && entry.unavailable_reason) || null;
   const base = deviceEstimate({
     subject_id: String(id),
     label: String(name || id),
@@ -462,6 +465,7 @@ function _offTreeEntry(entry, id, name, kind) {
     point_w: null,
     bounds: null,
     source_reader_ids: [],
+    unavailable_reason: unavailable,
   });
   return {
     ...base,
@@ -481,6 +485,8 @@ function _offTreeEntry(entry, id, name, kind) {
     updated_at: null,
     timestamp: null,
     off_tree: true,
+    unavailable_reason: unavailable,
+    known_unplaced: unavailable === 'unplaced_no_mapping_edge',
     kind: kind || 'device',
   };
 }
@@ -540,7 +546,7 @@ function deviceEntries(devices, matrix, endpoints, placed = null) {
     const facts = deviceCellFacts(cells);
     const label = nameFor(id, row.label || id);
     if (offTree(id)) {
-      entries.push(_offTreeEntry(null, id, label, String(row.kind || 'device')));
+      entries.push(_offTreeEntry(estimate || null, id, label, String(row.kind || 'device')));
       seen.add(id);
       continue;
     }

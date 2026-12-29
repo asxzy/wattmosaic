@@ -759,6 +759,36 @@ class EvidenceRepository(Repository):
         except sqlite3.OperationalError:
             return False
 
+    def ha_events_for_entities(
+        self, entity_ids: Sequence[str], *, limit: int = 20
+    ) -> list[dict[str, Any]]:
+        """Recent ``ha_events_v3`` rows for a set of entities (item 221).
+
+        Newest first, bounded by ``limit``.  A missing table or an empty id
+        set answers ``[]`` rather than raising: a device page must render even
+        on an older database without the S16 event table.
+        """
+        wanted = sorted({str(entity) for entity in entity_ids if entity})
+        if not wanted:
+            return []
+        try:
+            bounded = max(1, min(int(limit), 5000))
+        except (TypeError, ValueError):
+            bounded = 20
+        placeholders = ",".join("?" for _ in wanted)
+        try:
+            with self._reader() as conn:
+                rows = conn.execute(
+                    "SELECT event_id, entity_id, observed_at, from_state, to_state, "
+                    "context_id, linked FROM ha_events_v3 "
+                    f"WHERE entity_id IN ({placeholders}) "
+                    "ORDER BY observed_at DESC, event_id DESC LIMIT ?",
+                    [*wanted, bounded],
+                ).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        return [dict(row) for row in rows]
+
     def _ha_event_states(
         self, rows: Sequence[sqlite3.Row]
     ) -> dict[str, tuple[Any, Any]]:
