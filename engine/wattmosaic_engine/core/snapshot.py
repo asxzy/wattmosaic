@@ -61,6 +61,24 @@ def _is_toggle(event: Mapping[str, Any]) -> bool:
     return before in ("on", "off") and after in ("on", "off") and before != after
 
 
+def _is_replaceable_placeholder(estimate: DeviceEstimate) -> bool:
+    """True for an honest placeholder row a stored numeric estimate may replace.
+
+    A placeholder has ``point_w is None``, ``status == UNKNOWN`` and one of the
+    known placeholder/blocker reasons (e.g. ``shared_ct_mapping_unconfirmed``,
+    ``not_yet_estimated``, ``negative_transition_published_as_unknown``).  An
+    UNKNOWN row with no placeholder reason (or a stale/missing-reader blocker)
+    is a real absent reading (AT-17, HB §18) and must never be replaced by an
+    older stored numeric record.
+    """
+    return (
+        estimate.point_w is None
+        and estimate.status == EstimateStatus.UNKNOWN
+        and estimate.unavailable_reason
+        in SnapshotMixin.PLACEHOLDER_REASONS
+    )
+
+
 # --------------------------------------------------------------------------- #
 # D4: snapshot assembly (HB §12.1) and copy-on-write publication.
 # --------------------------------------------------------------------------- #
@@ -380,7 +398,7 @@ class SnapshotAssembler:
                 existing = devices.get(estimate.subject_id)
                 if estimate.subject_id in incoming_ids:
                     continue
-                if existing is None or existing.point_w is None:
+                if existing is None or _is_replaceable_placeholder(existing):
                     devices[estimate.subject_id] = estimate
         groups = {g.group_id: g for g in (base.group_estimates if base else ())}
         for group in inputs.result.group_estimates:
@@ -643,6 +661,12 @@ class SnapshotMixin:
             # the existing open ``unavailable_reason`` field; no contract bump.
             "negative_transition_published_as_unknown",
         }
+    )
+    #: Placeholder reasons a stored confirmed numeric estimate may replace.
+    #: AT-17: an UNKNOWN row with no reason (or an unknown stale/missing
+    #: blocker) is an absent reading, never a replaceable placeholder.
+    PLACEHOLDER_REASONS = CONCRETE_RECORD_REASONS | frozenset(
+        {NOT_YET_ESTIMATED_REASON}
     )
 
     def _unplaced_devices(self) -> list[dict[str, Any]]:
@@ -982,14 +1006,10 @@ class SnapshotMixin:
         replaced: set[str] = set()
         for estimate in estimates:
             replacement = by_subject.get(estimate.subject_id)
-            if replacement is not None:
-                placeholder = estimate.point_w is None
-                if placeholder or estimate.status in (
-                    EstimateStatus.UNKNOWN,
-                ):
-                    out.append(replacement)
-                    replaced.add(estimate.subject_id)
-                    continue
+            if replacement is not None and _is_replaceable_placeholder(estimate):
+                out.append(replacement)
+                replaced.add(estimate.subject_id)
+                continue
             out.append(estimate)
         present = {estimate.subject_id for estimate in out}
         for subject_id, replacement in by_subject.items():
