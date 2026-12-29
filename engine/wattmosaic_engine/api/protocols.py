@@ -59,7 +59,9 @@ class MappingProvider(Protocol):
     The ``matrix_*`` methods serve the ``/matrix`` route and its HB §19.4
     drill-downs from the materialised view (M3).  They are optional on older
     facades: the transport falls back to a 503 when one is absent.  The legacy
-    ``/mapping`` route and its ``mapping_matrix`` method were removed at Z1.
+    ``GET /mapping`` serves only ``mapping_summary`` (active version, edge
+    counts by lifecycle/observability, recent versions); the legacy
+    ``mapping_matrix`` bulk projection was removed at Z1.
 
     ``declare_mapping_edge`` takes the raw JSON body of ``POST /mapping-edges``
     (the declaration builder validates it), appends a candidate mapping version
@@ -82,6 +84,8 @@ class MappingProvider(Protocol):
     def matrix_reader_detail(self, reader_id: str) -> Any: ...
 
     def matrix_row_detail(self, row_id: str) -> Any: ...
+
+    def mapping_summary(self) -> Any: ...
 
     def inference_records(self, device_id: str, *, limit: int = 200) -> Any: ...
 

@@ -886,3 +886,123 @@ def test_reader_detail_folds_published_snapshot_like_matrix(db_path: Path) -> No
         assert stale["residual_w"] is None
 
     asyncio.run(_with_server(facade, fn))
+
+
+# --------------------------------------------------------------------------- #
+# GET /mapping — read-only mapping summary (item 191).
+# --------------------------------------------------------------------------- #
+
+
+def _seed_mapping_summary(db: Database) -> None:
+    """Two stored mapping edges across three versions, newest active first."""
+    edges = [
+        ("me::a", "device", "dev_a", "Main", "direct", "confirmed"),
+        ("me::b", "component", "lc_b", "Circuit A", "expected", "provisional"),
+        ("me::c", "unknown_profile", "up_c", "Circuit C", "partial", "confirmed"),
+    ]
+    with db._lock:
+        for edge_id, kind, subject, endpoint, obs, lifecycle in edges:
+            db._conn.execute(
+                "INSERT INTO mapping_edges(mapping_edge_id, subject_kind, subject_id, "
+                "endpoint_id, observability, lifecycle, declared_by, evidence_json, "
+                "valid_from, valid_until) VALUES(?,?,?,?,?,?,?,?,?,NULL)",
+                (
+                    edge_id,
+                    kind,
+                    subject,
+                    endpoint,
+                    obs,
+                    lifecycle,
+                    "user",
+                    "{}",
+                    _ORIGIN.isoformat(),
+                ),
+            )
+        versions = [
+            ("map-1", 1, "superseded", ["me::a"], _ORIGIN.isoformat(), "d1"),
+            ("map-2", 2, "candidate", ["me::a", "me::b"], _ORIGIN.isoformat(), "d2"),
+            ("map-3", 3, "active", ["me::a", "me::b", "me::c"], _ORIGIN.isoformat(), "d3"),
+        ]
+        for version_id, number, status, ids, created_at, digest in versions:
+            db._conn.execute(
+                "INSERT OR REPLACE INTO mapping_versions(version_id, number, parent_version_id, "
+                "mapping_edge_ids_json, status, change_event_id, created_at, digest) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (
+                    version_id,
+                    number,
+                    None,
+                    json.dumps(ids),
+                    status,
+                    None,
+                    created_at,
+                    digest,
+                ),
+            )
+
+
+def test_mapping_summary_route_shape_and_auth(db_path: Path) -> None:
+    """GET /mapping — active version, edge counts and bounded version history."""
+    db = Database(db_path)
+    _seed_mapping_summary(db)
+    _seed(db, [_make_cell("dev_a", "Main", power_w=120.0, at=_ORIGIN)])
+    facade = MatrixFacade(db_path)
+
+    async def fn(session: aiohttp.ClientSession, base: str) -> tuple[int, Any]:
+        async with session.get(f"{base}/mapping") as resp:
+            anonymous = (resp.status, await resp.json())
+        async with session.get(f"{base}/mapping", headers=HEADERS) as resp:
+            assert resp.status == 200, await resp.text()
+            assert resp.headers["X-WattMosaic-Contract-Version"]
+            return anonymous, await resp.json()
+
+    anonymous, body = asyncio.run(_with_server(facade, fn))
+    assert anonymous[0] == 401
+    assert anonymous[1]["error"] == "unauthorized"
+
+    assert body["active_version_id"] == "map-3"
+    assert body["edge_count"] == 3
+    assert body["lifecycle_counts"]["confirmed"] == 2
+    assert body["lifecycle_counts"]["provisional"] == 1
+    assert body["lifecycle_counts"]["candidate"] == 0
+    assert body["observability_counts"]["direct"] == 1
+    assert body["observability_counts"]["expected"] == 1
+    assert body["observability_counts"]["partial"] == 1
+    assert [v["version_id"] for v in body["recent_versions"]] == [
+        "map-3",
+        "map-2",
+        "map-1",
+    ]
+    newest = body["recent_versions"][0]
+    assert newest["number"] == 3
+    assert newest["status"] == "active"
+    assert newest["edge_count"] == 3
+    assert newest["digest"] == "d3"
+    assert newest["created_at"] == _ORIGIN.isoformat()
+
+
+def test_mapping_summary_is_small_and_bounds_history(db_path: Path) -> None:
+    db = Database(db_path)
+    with db._lock:
+        for number in range(1, 8):
+            db._conn.execute(
+                "INSERT OR REPLACE INTO mapping_versions(version_id, number, parent_version_id, "
+                "mapping_edge_ids_json, status, change_event_id, created_at, digest) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (
+                    f"map-{number}",
+                    number,
+                    None,
+                    "[]",
+                    "active" if number == 7 else "superseded",
+                    None,
+                    _ORIGIN.isoformat(),
+                    f"d{number}",
+                ),
+            )
+    facade = MatrixFacade(db_path)
+    body = facade.mapping_summary()
+    assert body["active_version_id"] == "map-7"
+    assert body["edge_count"] == 0
+    assert [v["number"] for v in body["recent_versions"]] == [7, 6, 5, 4, 3]
+    assert len(json.dumps(body)) < 4096

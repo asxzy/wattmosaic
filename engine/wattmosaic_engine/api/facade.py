@@ -159,6 +159,9 @@ class NullFacade:
     def models(self, device_id: str) -> Any:
         return self._unavailable()
 
+    def mapping_summary(self) -> Any:
+        return self._unavailable()
+
     def command(self, command: ServiceCommand) -> Any:
         return self._unavailable()
 
@@ -299,6 +302,41 @@ class StubFacade(NullFacade):
 
     def models(self, device_id: str) -> dict[str, Any]:
         return {"device_id": device_id, "active": None, "versions": []}
+
+    def mapping_summary(self) -> dict[str, Any]:
+        """Deterministic summary over the stub's declared mapping edges."""
+        from ..contracts import EdgeLifecycleV3, Observability
+
+        lifecycle_counts = {str(state.value): 0 for state in EdgeLifecycleV3}
+        observability_counts = {str(state.value): 0 for state in Observability}
+        edges = list(self._declared_mapping_edges.values())
+        for edge in edges:
+            lifecycle = str(getattr(edge.lifecycle, "value", edge.lifecycle))
+            lifecycle_counts[lifecycle] = lifecycle_counts.get(lifecycle, 0) + 1
+            observability = str(getattr(edge.observability, "value", edge.observability))
+            observability_counts[observability] = (
+                observability_counts.get(observability, 0) + 1
+            )
+        active_id = f"map-{self._declared_mapping_sequence + 1}"
+        recent_versions: list[dict[str, Any]] = []
+        if edges:
+            recent_versions.append(
+                {
+                    "version_id": active_id,
+                    "number": self._declared_mapping_sequence + 1,
+                    "status": "active",
+                    "created_at": self._stub_now().isoformat(),
+                    "digest": "stub",
+                    "edge_count": len(edges),
+                }
+            )
+        return {
+            "active_version_id": active_id,
+            "edge_count": len(edges),
+            "lifecycle_counts": lifecycle_counts,
+            "observability_counts": observability_counts,
+            "recent_versions": recent_versions,
+        }
 
     def command(self, command: ServiceCommand) -> ServiceResult:
         self.commands.append(command)

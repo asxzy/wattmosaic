@@ -68,14 +68,17 @@ Error shape: `ErrorResponse` with HTTP 4xx/5xx.
 | POST | `/discover/placements` | preview/apply discovery of devices and placements |
 | GET | `/configuration-events` | typed configuration-change events |
 | GET | `/matrix`, `/matrix/cells/{row}/{reader}`, `/matrix/readers/{id}`, `/matrix/rows/{id}` | mapping matrix + drill-down |
+| GET | `/mapping` | read-only active mapping summary: active version, edge counts by lifecycle/observability, recent versions |
 | GET | `/residuals`, `/unknown-profiles` | per-reader residual points, unknown-load profiles |
 | GET | `/models/{subject_id}` | model versions + model events |
 | GET | `/provenance/{kind}/{id}` | resolved evidence (HB §18) |
 | GET | `/events`, `/runtime-metrics`, `/metrics` | event groups, loop metrics, Prometheus text |
 
-**Removed at contract 3.0:** `/mapping`, `PUT /topology`, `POST /topology/confirm`,
-`/topology/nesting`, `/confidence_tiers`, `/relations`. Clients must use the
-matrix and the v3 topology/endpoint routes above.
+**Removed at contract 3.0:** the legacy `/mapping` bulk projection (the path
+now serves only the small read-only summary above), `PUT /topology`,
+`POST /topology/confirm`, `/topology/nesting`, `/confidence_tiers`,
+`/relations`. Clients must use the matrix and the v3 topology/endpoint routes
+above.
 
 ### 2.3 Integration behaviour
 

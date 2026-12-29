@@ -1,10 +1,11 @@
 """Mapping-matrix facade: the v2 matrix read path, its drill-downs and the
 declarative mapping-edge write.
 
-Owned by M3 after X03 (matrix API).  The legacy ``mapping_matrix()`` bulk
-projection is kept for ``/mapping`` (which stays until Z1); the new
-``matrix_*`` methods serve ``/matrix`` and the HB §19.4 drill-downs from the
-materialised sparse view on a reader connection (``mapping/service.py``).
+Owned by M3 after X03 (matrix API).  The ``matrix_*`` methods serve ``/matrix``
+and the HB §19.4 drill-downs from the materialised sparse view on a reader
+connection (``mapping/service.py``).  ``mapping_summary()`` serves the small
+read-only ``GET /mapping`` summary (active version, edge counts, recent
+versions); the legacy bulk projection is gone.
 
 ``POST /mapping-edges`` is the declarative write.  It is append-only: the
 declaration is validated by the pure builder, the endpoint and subject must
@@ -349,6 +350,57 @@ class MappingApiMixin:
         # null column total always comes with its reason (HB §18, AT-17).
         stale = list(getattr(snapshot, "stale_sources", None) or [])
         return payload.model_copy(update={"stale_sources": stale}) if stale else payload
+
+    def mapping_summary(self) -> dict[str, Any]:
+        """Read-only summary of the active mapping (item 191).
+
+        Small by design: the active mapping version, the active edges' counts
+        by lifecycle and observability, and a bounded newest-first history of
+        recent mapping versions.  One mapping read and one versions read on the
+        repository; no matrix materialisation, no N+1.
+        """
+        from ..contracts import EdgeLifecycleV3, Observability
+
+        active_id = self._matrix_version_id()
+        edges = self._active_mapping_edges(active_id)
+        lifecycle_counts = {str(state.value): 0 for state in EdgeLifecycleV3}
+        observability_counts = {str(state.value): 0 for state in Observability}
+        for edge in edges:
+            lifecycle = str(getattr(edge.lifecycle, "value", edge.lifecycle))
+            lifecycle_counts[lifecycle] = lifecycle_counts.get(lifecycle, 0) + 1
+            observability = str(getattr(edge.observability, "value", edge.observability))
+            observability_counts[observability] = (
+                observability_counts.get(observability, 0) + 1
+            )
+        recent_versions: list[dict[str, Any]] = []
+        try:
+            rows = self.db.repos.mapping.mapping_versions()
+        except Exception:  # noqa: BLE001 - no mapping history yet
+            rows = []
+        for row in sorted(
+            rows, key=lambda item: int(item.get("number") or 0), reverse=True
+        )[:5]:
+            try:
+                ids = json.loads(row.get("mapping_edge_ids_json") or "[]")
+            except (TypeError, ValueError):
+                ids = []
+            recent_versions.append(
+                {
+                    "version_id": str(row.get("version_id") or ""),
+                    "number": int(row.get("number") or 0),
+                    "status": str(row.get("status") or ""),
+                    "created_at": row.get("created_at"),
+                    "digest": row.get("digest"),
+                    "edge_count": len(ids),
+                }
+            )
+        return {
+            "active_version_id": active_id,
+            "edge_count": len(edges),
+            "lifecycle_counts": lifecycle_counts,
+            "observability_counts": observability_counts,
+            "recent_versions": recent_versions,
+        }
 
     def matrix_cells_as_of(self, at: Any) -> Any:
         """Historical cells (HB §9.9), used by the ``at=`` query."""
