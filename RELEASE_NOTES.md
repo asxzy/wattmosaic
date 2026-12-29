@@ -1531,6 +1531,31 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.39 — 2026-12-29 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs: RELEASE_NOTES entry for dev.39 items 215, 219, 220
+- Merge asxzy/dev39-gatereconcile: keep scene provenance, group sums and unknown load under multi-light rules (item 220)
+- fix(inference): keep scene provenance, group sums and unknown load under multi-light rules (item 220)
+- Merge asxzy/dev39-unmapped: pin unmapped pot-light placement rules (item 215)
+- test(discovery): pin unmapped pot-light placement rules (item 215)
+- Merge asxzy/dev39-mainw: main_w excludes nested placed readers + Overview root meters (item 219)
+- fix(panel): derive Included meters from placement-aware root readers (item 219, dev.39)
+- fix(snapshot): exclude nested placed readers from main_w (item 219, dev.39)
+- docs: RELEASE_NOTES entry for dev.39 batch (items 212, 213, 214, 216)
+- Merge asxzy/dev39-topores: residual inferred-edge churn mirror/health gate (item 216)
+- Merge asxzy/dev39-obsdedupe: one learning observation per group+subject (item 214)
+- Merge asxzy/dev39-offid: identified single-light OFF transition (item 213)
+- Merge asxzy/dev39-multilight: multi-light scene no single-device attribution (item 212)
+- fix(topology): stop residual inferred-edge churn from mirror-blind confirmation
+- fix(learning): dedupe learning observations per event group and subject (item 214, dev.39)
+- fix(inference): multi-light group must not assign shared-CT step to one toggled light (item 212)
+- feat(panel): explain an identified OFF with its measured decrease (item 213)
+- feat(negative-records): present a measured clean OFF as identified transition, not just unknown (item 213)
+
 ## v0.3.0-dev.38 — 2026-12-29 (development channel)
 
 Automatic development build.
