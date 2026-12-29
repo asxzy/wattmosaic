@@ -424,3 +424,16 @@ def test_minimal_host_without_mapping_support_degrades_to_published_rows() -> No
 
     core = _Core()
     assert [d.subject_id for d in core.devices_v3()] == [MAPPED]
+
+
+def test_dev43_placeholder_keeps_not_yet_estimated_without_concrete_record(
+    tmp_path: Path,
+) -> None:
+    """Existing inventory fixtures have no stored records: generic reason stays."""
+    core, db = _core(tmp_path)
+    try:
+        rows = {d.subject_id: d for d in core.devices_v3()}
+        for subject in (PLACED_TOILET, PLACED_STRIP, PLACED_BLANK, COMPONENT):
+            assert rows[subject].unavailable_reason == "not_yet_estimated", subject
+    finally:
+        db.close()

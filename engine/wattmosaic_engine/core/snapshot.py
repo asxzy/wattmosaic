@@ -576,6 +576,19 @@ class SnapshotMixin:
     #: Additive string value of the existing optional ``unavailable_reason``
     #: field; no contract version bump.
     NOT_YET_ESTIMATED_REASON = "not_yet_estimated"
+    #: Concrete reasons a placeholder row may reuse verbatim from the subject's
+    #: newest stored interpretation record (dev.43, item 242/243).  Additive
+    #: values of the existing open ``unavailable_reason`` string; no field or
+    #: contract bump.  Any other stored reason (e.g. a positive row, ``None``,
+    #: or an internal runtime reason) leaves the generic placeholder string.
+    CONCRETE_RECORD_REASONS = frozenset(
+        {
+            "off_transition_identified",
+            "shared_ct_mapping_unconfirmed",
+            "negative_estimate",
+            "multi_light_scene",
+        }
+    )
 
     def _unplaced_devices(self) -> list[dict[str, Any]]:
         """Linked physical devices with no active mapping edge (item 221).
@@ -855,6 +868,46 @@ class SnapshotMixin:
         out.sort(key=lambda item: (item[1], item[0]))
         return out
 
+    def _concrete_record_reason(self, subject_id: str) -> str | None:
+        """Concrete ``unavailable_reason`` on a subject's newest stored record.
+
+        Dev.43: a placeholder row reuses the honest reason the newest stored
+        interpretation record already carries (e.g.
+        ``shared_ct_mapping_unconfirmed``, ``off_transition_identified``,
+        ``negative_estimate``, ``multi_light_scene``) instead of always saying
+        ``not_yet_estimated``.  Read-only through the evidence repository; a
+        missing repo, a missing method, a read error or an entry without a
+        recognised string degrades to ``None`` (the generic placeholder string
+        stays).  Never returns the generic string itself and never invents one.
+        """
+        reason = self._record_entry_reason(subject_id)
+        if reason in self.CONCRETE_RECORD_REASONS:
+            return reason
+        return None
+
+    def _record_entry_reason(self, subject_id: str) -> str | None:
+        db = getattr(self, "db", None)
+        repos = getattr(db, "repos", None)
+        evidence = getattr(repos, "evidence", None) if repos is not None else None
+        reader = getattr(evidence, "device_records_from_v3", None)
+        if not callable(reader):
+            return None
+        try:
+            entries = reader(str(subject_id), limit=1)
+        except Exception:  # noqa: BLE001 - optional evidence never fails a read
+            return None
+        if not isinstance(entries, Sequence) or isinstance(entries, (str, bytes)):
+            return None
+        if not entries:
+            return None
+        newest = entries[-1]
+        if not isinstance(newest, Mapping):
+            return None
+        reason = newest.get("unavailable_reason")
+        if not isinstance(reason, str) or reason == self.NOT_YET_ESTIMATED_REASON:
+            return None
+        return reason
+
     def _not_yet_estimated_estimates(
         self, exclude_ids: set[str] | None = None
     ) -> list[DeviceEstimate]:
@@ -862,6 +915,8 @@ class SnapshotMixin:
 
         These rows exist only in ``/devices`` (and ``/devices/{id}``); the
         published snapshot's ``device_estimates`` never carries placeholders.
+        Dev.43: the row's ``unavailable_reason`` is the subject's newest stored
+        concrete record reason when it has one, else ``not_yet_estimated``.
         """
         rows = [
             row for row in self._placed_subjects()
@@ -886,6 +941,10 @@ class SnapshotMixin:
         out: list[DeviceEstimate] = []
         for kind, subject_id, display_name in rows:
             try:
+                reason = (
+                    self._concrete_record_reason(subject_id)
+                    or self.NOT_YET_ESTIMATED_REASON
+                )
                 out.append(
                     DeviceEstimate(
                         subject_kind=kind,
@@ -901,7 +960,7 @@ class SnapshotMixin:
                         evidence_refs=[],
                         versions=versions,
                         updated_at=now,
-                        unavailable_reason=self.NOT_YET_ESTIMATED_REASON,
+                        unavailable_reason=reason,
                     )
                 )
             except Exception:  # noqa: BLE001 - honest absence, never a 500
