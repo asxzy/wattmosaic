@@ -17,6 +17,12 @@ release; no down-migration exists. The current contract is **4.3.0**; 4.1.0
 added optional companion-quantity entity ids to endpoint config revisions
 (ADR-0044) and 4.3.0 adds the optional `DeviceEstimate.display_name` (additive,
 default `None`) carrying the human label of the estimate's physical device.
+dev.41 makes `GET /devices` the full known-load inventory at the read layer by
+adding rows that use the existing `unavailable_reason` string values
+(`unplaced_no_mapping_edge`, and the new additive value `not_yet_estimated` for
+placed loads without a published estimate, with `point_w: null` and
+non-negativity bounds); no schema field is added, `/snapshot` is unchanged and
+the contract stays **4.3.0**.
 
 ## 1. Ownership map
 
@@ -57,7 +63,7 @@ Error shape: `ErrorResponse` with HTTP 4xx/5xx.
 | --- | --- | --- |
 | GET | `/health`, `/status` | health + engine/DB/learning summary |
 | GET | `/snapshot` | `InferenceSnapshot` — latest persisted estimates + groups + residual |
-| GET | `/devices`, `/devices/{id}` | `DeviceEstimate[]` / one `DeviceEstimate` (with optional `display_name`) |
+| GET | `/devices`, `/devices/{id}` | `DeviceEstimate[]` / one `DeviceEstimate` (with optional `display_name`); every `/devices` row, including known-unplaced and not-yet-estimated read-layer rows, resolves with `200` |
 | GET | `/devices/{id}/records` | the device's v3 interpretation chain from `event_inference_records`, oldest first (newest `limit`, default 200, max 5000) |
 | GET | `/groups`, `/groups/{id}` | `DeviceGroupEstimate` |
 | GET | `/events`, `/events/{group_id}` | event groups + record revisions |

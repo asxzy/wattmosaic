@@ -511,6 +511,9 @@ function absentReason(kind, context) {
   if (String(ctx.unavailable_reason || '') === 'unplaced_no_mapping_edge') {
     return 'not placed on a circuit yet (no active mapping edge)';
   }
+  if (String(ctx.unavailable_reason || '') === 'not_yet_estimated') {
+    return 'not yet estimated — this load is placed on the active topology, but the engine has not published a power estimate for it yet';
+  }
   if (String(ctx.unavailable_reason || '') === 'negative_transition_published_as_unknown') {
     return 'switched off (the change shows the power drop, not the current level)';
   }
@@ -584,6 +587,13 @@ function absentNextStep(context) {
       text: 'What to do: this load is linked but not placed on the active topology yet; open Topology to see the circuits and let a clean single-light toggle place it.',
       href: '#/topology',
       linkText: 'Topology',
+    };
+  }
+  if (String(ctx.unavailable_reason || '') === 'not_yet_estimated') {
+    return {
+      text: 'What to do: wait for learning — the engine knows this load and its circuit, and more readings let it publish a power estimate for it.',
+      href: '#/quality',
+      linkText: 'Check Data quality',
     };
   }
   if (String(ctx.unavailable_reason || '') === 'negative_transition_published_as_unknown') {
