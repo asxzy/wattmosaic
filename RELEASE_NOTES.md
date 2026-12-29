@@ -1,5 +1,47 @@
 # Release Notes
 
+## Unreleased — dev.38: single-light onset envelope, topology hysteresis, rebind-confirmed records, negative-record honesty, panel records (items 196, 197, 202, 203, 204, 206, 207)
+
+Fix batch from the dev.37 functional-correctness review and the live
+single-light toggle re-test. Contract stays 4.3.0. Stored rows stay
+immutable; negative-watt quirks are reinterpreted at read time.
+
+- **Step closeness uses the P3 onset envelope (item 196).** A reader step and
+  an HA toggle belong together when the step falls within the toggle's
+  measured onset envelope (half-open, one cadence), not a fixed window; the
+  narrow-envelope rule stays for 3+ rapid toggles. The single-light path
+  claims the right step for the right toggle.
+- **Inferred topology flips are debounced with hysteresis (item 197).**
+  Structural-unconfirm needs a 0.05 fit margin and every inferred transition
+  (including structural → provisional removals) debounces before a new
+  topology version, so the active topology no longer churns every 2–5 min
+  with no configuration change.
+- **Rebind-closed CONFIRMED groups reach inference (item 202).**
+  `_refresh_grouping_versions` now delivers CONFIRMED closes returned by
+  `grouping.rebind()` through `on_group_ready` (same path as `tick_groups`);
+  UNRESOLVED closes stay single-delivered via `on_ha_group`. Confirmed groups
+  get a `confirmed` / `window_closed` record and learning observations can
+  resume instead of stalling behind `provisional`/`initial` records.
+- **Stored negative device watts shown as honest unknown (item 204).**
+  Pre-dev.37 records that stored a negative consumer point (e.g. vanity
+  −72.104 W) are reinterpreted at read time in `/devices/{id}/records`,
+  `/events/{id}` and `/export`: point null, bounds 0..unknown
+  (`basis: non_negativity`), `insufficient_evidence`, `unavailable_reason:
+  negative_estimate`, method none; reader residuals and raw `result_json`
+  untouched; positive/zero estimates unchanged.
+- **One reader delta per group (item 206).** Every grouping build path
+  (`form_groups`, `_update_deltas`, `_append_delta`) collapses a reader to at
+  most one delta; identical step re-deliveries dedupe, two distinct
+  unresolved steps become one `delta_w: null` / `missing` entry with
+  `ambiguous_step`.
+- **Device page shows newest records + panel honesty minors (items 203, 207).**
+  Inference records and history render newest-first, capped at 12 with an
+  honest "Showing the latest 12 of N interpretation records" note; directly
+  measured plug copy matches its record table; Quality footer is
+  order-neutral; Diagnostics names the empty aligner buffer when channels are
+  audited; cell drill caps reason/contradiction lists at 5 with "… and N
+  more" and the published totals.
+
 ## Unreleased — dev.37: step-claim race, off-tree rows, direct-measured plug, API honesty minors (items 189–191, 193)
 
 Third batch from the dev.36 functional-correctness review and the live
