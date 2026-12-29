@@ -263,12 +263,14 @@ class DebugApiMixin:
             "versions": latest.versions.model_dump(mode="json"),
             "latest_group": latest.model_dump(mode="json"),
             "revisions": [group.model_dump(mode="json") for group in revisions],
-            # Item 204/213: a stored negative device point is shown honestly
-            # in the read-only trace, matching /devices/{id}/records: the
-            # level is unknown/non-negative, an identified measured OFF step
-            # keeps its transition fields and ``off_transition_identified``
-            # (unless a resolved HA ON direction makes it a sign conflict);
-            # the stored record and its signed residual stay untouched.
+            # Item 204/213/223: a stored negative device point is shown
+            # honestly in the read-only trace, matching /devices/{id}/records:
+            # the level is unknown/non-negative, an identified measured OFF
+            # step keeps its transition fields and ``off_transition_identified``
+            # only when the result is a single behavioural subject (a
+            # multi-light scene stays ``negative_estimate``, never identified
+            # OFF, and a resolved HA ON direction is a sign conflict); the
+            # stored record and its signed residual stay untouched.
             "records": [
                 reinterpret_record_dict(
                     record.model_dump(mode="json"), ha_states=ha_states

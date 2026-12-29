@@ -14,13 +14,14 @@ HB §18): it says the load *decreased*, not what it draws.
 Two honest read-time outcomes are distinguished without touching the stored
 row (item 204 + item 213):
 
-* **An identified OFF transition** (dev.39, item 213): a measured, signed
-  decrease -- ``status = estimated``, ``identifiability = identifiable``,
+* **An identified OFF transition** (dev.39, item 213; narrowed dev.40 item
+  223): a measured, signed decrease from a **single behavioural toggled
+  subject** -- ``status = estimated``, ``identifiability = identifiable``,
   ``method = joint_delta``, with an ``observation`` evidence ref that matches
   one of its ``source_reader_ids`` (a real measured reader step, not an
-  unverified guess) and no resolved HA event that contradicts the direction
-  (an ON transition) -- keeps the transition identified while the *level*
-  stays honestly unknown:
+  unverified guess), no resolved HA event that contradicts the direction
+  (an ON transition), and no multi-behavioural scene in the result/group --
+  keeps the transition identified while the *level* stays honestly unknown:
   ``point_w = None``, ``status = unknown``, ``method = none``,
   ``bounds = {lower_w: 0.0, upper_w: None, basis: "non_negativity"}``,
   ``identifiability = insufficient_evidence``, an empty level ``confidence``,
@@ -30,10 +31,14 @@ row (item 204 + item 213):
   (the signed stored delta), ``transition_method`` and
   ``transition_confidence`` (the stored confidence vector).
 * **Any other negative row** (pre-dev.37 unverifiable rows, non-joint-delta
-  or non-identifiable rows, rows without a measured observation ref, or a
-  sign conflict with the resolved HA direction) stays the item 204 unknown
-  with ``unavailable_reason = "negative_estimate"`` (distinct from the live
-  publish ``negative_transition_published_as_unknown`` reason).
+  or non-identifiable rows, rows without a measured observation ref, a sign
+  conflict with the resolved HA direction, or a row in a multi-behavioural
+  scene) stays the item 204 unknown with
+  ``unavailable_reason = "negative_estimate"`` (distinct from the live
+  publish ``negative_transition_published_as_unknown`` reason).  A
+  multi-light scene such as the live 7-light ``grp-0ebd1258be9d4513`` is not
+  one light's OFF transition: the measured step may belong to any of the
+  toggled lights, so no single member is identified OFF (item 223).
 
 Only a stored negative numeric ``point_w`` is reinterpreted: positive and zero
 points, negative bounds around a positive point, and every signed reader
@@ -158,9 +163,46 @@ def _refs_of_kind(estimate: Mapping[str, Any], kind: str) -> list[str]:
     return out
 
 
+def is_scene_estimates(
+    estimates: Any,
+    *,
+    toggled_subject_ids: Sequence[str] | None = None,
+) -> bool:
+    """Whether a result's device estimates describe a multi-behavioural scene.
+
+    Dev.40 item 223: only a measured decrease from a single behavioural
+    toggled subject may be an identified OFF.  A stored result is a scene when
+    two or more distinct device estimates carry an ``ha_event`` evidence ref,
+    or when one estimate cites two or more distinct ``ha_event`` ids (the live
+    7-light scene: seven HA OFF events cited by the strip row, beside six
+    unknown ``shared_ct_mapping_unconfirmed`` members).  An explicit
+    ``toggled_subject_ids`` context (the group's behavioural toggled subjects)
+    is honoured when supplied.
+    """
+    if toggled_subject_ids is not None and len(set(toggled_subject_ids)) >= 2:
+        return True
+    if not isinstance(estimates, list):
+        return False
+    event_ids: set[str] = set()
+    subjects: set[str] = set()
+    for estimate in estimates:
+        if not isinstance(estimate, Mapping):
+            continue
+        refs = _refs_of_kind(estimate, "ha_event")
+        if not refs:
+            continue
+        event_ids.update(refs)
+        subject = estimate.get("subject_id")
+        if subject is not None:
+            subjects.add(str(subject))
+    return len(subjects) >= 2 or len(event_ids) >= 2
+
+
 def _is_measured_decrease(
     estimate: Mapping[str, Any],
     ha_states: Mapping[str, Sequence[Any]] | None,
+    *,
+    scene: bool = False,
 ) -> bool:
     """Whether a stored negative point is a verifiable identified OFF step.
 
@@ -168,8 +210,12 @@ def _is_measured_decrease(
     (``estimated`` / ``identifiable`` / ``joint_delta``) backed by an
     ``observation`` evidence ref naming one of its ``source_reader_ids``.  A
     resolved HA event in ``ha_states`` that indicates an ON direction (with no
-    resolved OFF event) is a sign conflict and refuses identification.
+    resolved OFF event) is a sign conflict and refuses identification.  A row
+    in a multi-behavioural scene (``scene=True``, item 223) is never an
+    identified single-subject OFF: the step may belong to any toggled load.
     """
+    if scene:
+        return False
     if _plain(estimate.get("status")) != "estimated":
         return False
     if _plain(estimate.get("identifiability")) != "identifiable":
@@ -198,6 +244,7 @@ def reinterpret_estimate_dict(
     estimate: Any,
     *,
     ha_states: Mapping[str, Sequence[Any]] | None = None,
+    scene: bool = False,
 ) -> Any:
     """Return one device-estimate dict as an honest view when negative.
 
@@ -206,9 +253,12 @@ def reinterpret_estimate_dict(
     negative ``point_w`` yields a shallow copy with the unknown-level fields
     updated and every other field (subject, provenance, group, versions,
     timestamps) preserved.  When the stored row is a measured identified
-    decrease (item 213) the additive transition fields and
-    ``unavailable_reason = "off_transition_identified"`` are added; otherwise
-    the item 204 ``negative_estimate`` view is returned.
+    decrease from a single behavioural subject (item 213) the additive
+    transition fields and ``unavailable_reason = "off_transition_identified"``
+    are added; otherwise (including every row of a multi-behavioural scene,
+    ``scene=True``, item 223) the item 204 ``negative_estimate`` view is
+    returned.  Direct callers with no result context keep the single-subject
+    behaviour; callers that know the result/group pass ``scene``.
     """
     if not isinstance(estimate, dict):
         return estimate
@@ -230,7 +280,7 @@ def reinterpret_estimate_dict(
             "unavailable_reason": NEGATIVE_ESTIMATE_REASON,
         }
     )
-    if _is_measured_decrease(estimate, ha_states):
+    if _is_measured_decrease(estimate, ha_states, scene=scene):
         stored_confidence = estimate.get("confidence")
         out.update(
             {
@@ -254,12 +304,15 @@ def reinterpret_device_estimates(
     estimates: Any,
     *,
     ha_states: Mapping[str, Sequence[Any]] | None = None,
+    scene: bool | None = None,
 ) -> Any:
     """Reinterpret a list of device-estimate dicts; non-lists pass through."""
     if not isinstance(estimates, list):
         return estimates
+    if scene is None:
+        scene = is_scene_estimates(estimates)
     return [
-        reinterpret_estimate_dict(estimate, ha_states=ha_states)
+        reinterpret_estimate_dict(estimate, ha_states=ha_states, scene=scene)
         for estimate in estimates
     ]
 
@@ -268,13 +321,16 @@ def reinterpret_result_dict(
     result: Any,
     *,
     ha_states: Mapping[str, Sequence[Any]] | None = None,
+    scene: bool | None = None,
 ) -> Any:
     """Return a ``JointInferenceResult`` dict with its device estimates fixed.
 
     A result without a negative device point is returned unchanged (the same
     object), so reads of ordinary rows do no extra work and keep byte-stable
     dicts.  Signed reader residuals (``residual_w_by_reader``) and group
-    estimates are never touched.
+    estimates are never touched.  A multi-behavioural scene result (item 223,
+    detected here unless ``scene`` is supplied by a caller with group context)
+    keeps every negative row at ``negative_estimate``, never identified OFF.
     """
     if not isinstance(result, dict):
         return result
@@ -286,9 +342,11 @@ def reinterpret_result_dict(
         for estimate in estimates
     ):
         return result
+    if scene is None:
+        scene = is_scene_estimates(estimates)
     out = copy.copy(result)
     out["device_estimates"] = [
-        reinterpret_estimate_dict(estimate, ha_states=ha_states)
+        reinterpret_estimate_dict(estimate, ha_states=ha_states, scene=scene)
         for estimate in estimates
     ]
     return out
@@ -298,17 +356,20 @@ def reinterpret_record_dict(
     record: Any,
     *,
     ha_states: Mapping[str, Sequence[Any]] | None = None,
+    scene: bool | None = None,
 ) -> Any:
     """Return a serialized ``EventInferenceRecord`` dict with the view fixed.
 
     Only ``record["result"]["device_estimates"]`` is reinterpreted; the record
     lifecycle fields (``status``, ``reason``, revision, group) and the rest of
     the result (group estimates, signed residuals) stay exactly as stored.
+    ``scene=True`` (or a scene detected in the result/group context) keeps a
+    stored negative row at ``negative_estimate`` (item 223).
     """
     if not isinstance(record, dict):
         return record
     result = record.get("result")
-    fixed = reinterpret_result_dict(result, ha_states=ha_states)
+    fixed = reinterpret_result_dict(result, ha_states=ha_states, scene=scene)
     if fixed is result:
         return record
     out = dict(record)
@@ -320,6 +381,7 @@ __all__ = [
     "NEGATIVE_ESTIMATE_REASON",
     "OFF_TRANSITION_REASON",
     "NON_NEGATIVITY_BOUNDS",
+    "is_scene_estimates",
     "reinterpret_estimate_dict",
     "reinterpret_device_estimates",
     "reinterpret_result_dict",

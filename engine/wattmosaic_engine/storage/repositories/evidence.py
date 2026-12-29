@@ -37,7 +37,7 @@ from ...contracts import (
     SubEvent,
     VersionTriple,
 )
-from ...negative_records import reinterpret_estimate_dict
+from ...negative_records import is_scene_estimates, reinterpret_estimate_dict
 from ..payload import decode_payload, encode_if_worthwhile
 from ..repositories import Repository, as_utc, enum_value, iso
 from .inference import repair_point_bounds
@@ -824,14 +824,18 @@ class EvidenceRepository(Repository):
         ]
         if not matched:
             return None
-        # Item 204/213: a stored negative consumer point (pre-dev.37 rows or
-        # signed event deltas) is presented honestly at read time; the stored
-        # row is never rewritten (raw ``result_json`` stays signed for runtime
-        # and learning).  A measured identified decrease keeps the transition
-        # (slug + magnitude) while the level stays unknown/non-negative;
-        # Positive/zero/absent points pass through unchanged.
+        # Item 204/213/223: a stored negative consumer point (pre-dev.37 rows
+        # or signed event deltas) is presented honestly at read time; the
+        # stored row is never rewritten (raw ``result_json`` stays signed for
+        # runtime and learning).  A measured identified decrease from a single
+        # behavioural subject keeps the transition (slug + magnitude) while the
+        # level stays unknown/non-negative; a multi-behavioural scene result
+        # (item 223, e.g. the live 7-light scene) stays ``negative_estimate``
+        # with no transition fields.  Positive/zero/absent points pass through
+        # unchanged.
+        scene = is_scene_estimates(estimates)
         matched = [
-            reinterpret_estimate_dict(entry, ha_states=ha_states)
+            reinterpret_estimate_dict(entry, ha_states=ha_states, scene=scene)
             for entry in matched
         ]
         estimate = matched[0]
