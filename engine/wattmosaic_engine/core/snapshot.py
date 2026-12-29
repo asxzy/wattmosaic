@@ -373,12 +373,14 @@ class SnapshotAssembler:
                 carried = ()
             for estimate in carried:
                 # Never overwrite a newly computed or already-published
-                # estimate for the same subject; carry only subjects this
-                # publish would otherwise omit (the restart/first-publish case).
-                if (
-                    estimate.subject_id not in incoming_ids
-                    and estimate.subject_id not in devices
-                ):
+                # estimate with a point; carry subjects this publish would
+                # otherwise omit, and replace a placeholder row (dev.45: the
+                # snapshot carried ``shared_ct_mapping_unconfirmed`` where the
+                # stored record has a real confirmed point).
+                existing = devices.get(estimate.subject_id)
+                if estimate.subject_id in incoming_ids:
+                    continue
+                if existing is None or existing.point_w is None:
                     devices[estimate.subject_id] = estimate
         groups = {g.group_id: g for g in (base.group_estimates if base else ())}
         for group in inputs.result.group_estimates:
@@ -566,25 +568,14 @@ class SnapshotMixin:
         snapshot = self._v3_snapshot()
         if snapshot is None:
             raise NotFound("no v3 inference snapshot has been published")
-        present = {estimate.subject_id for estimate in snapshot.device_estimates}
-        extra: list[DeviceEstimate] = []
-        for estimate in self._confirmed_stored_estimates():
-            if estimate.subject_id in present:
-                continue
-            if estimate.display_name is None:
-                names = self._device_display_names()
-                label = names.get(estimate.subject_id)
-                if label:
-                    estimate = estimate.model_copy(update={"display_name": label})
-            extra.append(estimate)
-            present.add(estimate.subject_id)
-        if not extra:
+        confirmed = self._with_display_names(self._confirmed_stored_estimates())
+        base = list(snapshot.device_estimates)
+        merged = self._override_placeholder(base, confirmed)
+        if len(merged) == len(base) and all(
+            new is old for new, old in zip(merged, base, strict=False)
+        ):
             return snapshot
-        return snapshot.model_copy(
-            update={
-                "device_estimates": [*snapshot.device_estimates, *extra],
-            }
-        )
+        return snapshot.model_copy(update={"device_estimates": merged})
 
     def _device_display_names(self) -> dict[str, str]:
         """Human device names from ``physical_devices``, for read-time enrichment.
@@ -932,6 +923,80 @@ class SnapshotMixin:
         out.sort(key=lambda item: (item[1], item[0]))
         return out
 
+    def _reconcile_placeholder_reasons(
+        self, estimates: list[DeviceEstimate]
+    ) -> list[DeviceEstimate]:
+        """Align a placeholder snapshot row's reason with the newest record.
+
+        Dev.45: the runtime publishes a negative-transition placeholder with
+        ``negative_transition_published_as_unknown``, while the read layer of
+        the newest stored record can identify the transition
+        (``off_transition_identified``) or a scene negative
+        (``negative_estimate``).  ``/devices`` and ``/devices/{id}`` follow the
+        newest stored record when the snapshot row carries no point, so the
+        list, the detail and the flattened newest ``/devices/{id}/records``
+        entry agree.  The published snapshot itself is never mutated.
+        """
+        reasons = self._estimate_read_maps()[1]
+        if not reasons:
+            return estimates
+        out: list[DeviceEstimate] = []
+        for estimate in estimates:
+            if (
+                estimate.point_w is None
+                and estimate.status == EstimateStatus.UNKNOWN
+                and estimate.unavailable_reason in (
+                    "negative_transition_published_as_unknown",
+                    "shared_ct_mapping_unconfirmed",
+                    "negative_estimate",
+                    "off_transition_identified",
+                    "multi_light_scene",
+                )
+            ):
+                concrete = reasons.get(str(estimate.subject_id))
+                if concrete and concrete != estimate.unavailable_reason:
+                    estimate = estimate.model_copy(
+                        update={"unavailable_reason": concrete}
+                    )
+            out.append(estimate)
+        return out
+
+    def _override_placeholder(
+        self,
+        estimates: list[DeviceEstimate],
+        confirmed: Sequence[DeviceEstimate],
+    ) -> list[DeviceEstimate]:
+        """Replace placeholder rows with confirmed numeric stored estimates.
+
+        Dev.45: the latest snapshot may hold an honest placeholder (e.g.
+        ``shared_ct_mapping_unconfirmed``) for a subject whose stored record
+        has a real confirmed numeric point.  The confirmed estimate replaces it
+        in place (never beside it, and never hiding a published point).
+        """
+        if not confirmed:
+            return estimates
+        by_subject = {estimate.subject_id: estimate for estimate in confirmed}
+        if not by_subject:
+            return estimates
+        out: list[DeviceEstimate] = []
+        replaced: set[str] = set()
+        for estimate in estimates:
+            replacement = by_subject.get(estimate.subject_id)
+            if replacement is not None:
+                placeholder = estimate.point_w is None
+                if placeholder or estimate.status in (
+                    EstimateStatus.UNKNOWN,
+                ):
+                    out.append(replacement)
+                    replaced.add(estimate.subject_id)
+                    continue
+            out.append(estimate)
+        present = {estimate.subject_id for estimate in out}
+        for subject_id, replacement in by_subject.items():
+            if subject_id not in present and subject_id not in replaced:
+                out.append(replacement)
+        return out
+
     def _concrete_record_reason(self, subject_id: str) -> str | None:
         """Concrete ``unavailable_reason`` on a subject's newest stored record.
 
@@ -964,34 +1029,13 @@ class SnapshotMixin:
         is used so a zero-watt measured plug is not labelled "not yet
         estimated".  Missing repositories, errors, absent records and records
         without a numeric point still return ``None``.
+
+        Dev.45: the subject's newest entries are read through the evidence
+        repository (which walks the indexed subject chain past any number of
+        newer non-numeric rows) and cached per write generation, so a
+        ``/devices`` poll does not rescan every subject.
         """
-        db = getattr(self, "db", None)
-        repos = getattr(db, "repos", None)
-        evidence = getattr(repos, "evidence", None) if repos is not None else None
-        reader = getattr(evidence, "device_records_from_v3", None)
-        if not callable(reader):
-            return None
-        try:
-            entries = reader(str(subject_id), limit=20)
-        except Exception:  # noqa: BLE001 - optional evidence never fails a read
-            return None
-        if not isinstance(entries, Sequence) or isinstance(entries, (str, bytes)):
-            return None
-        if not entries:
-            return None
-        candidates: list[Mapping[str, Any]] = [
-            entry for entry in entries if isinstance(entry, Mapping)
-        ]
-        # Prefer a confirmed record with a numeric point; scan newest first.
-        for entry in reversed(candidates):
-            if not self._record_entry_is_confirmed_numeric(entry):
-                continue
-            estimate = self._estimate_from_stored_record(entry)
-            if estimate is not None:
-                return estimate
-            # The record is numeric but malformed; keep looking at older
-            # confirmed records rather than inventing a value.
-        return None
+        return self._confirmed_estimate_map().get(str(subject_id))
 
     @staticmethod
     def _record_entry_is_confirmed_numeric(entry: Mapping[str, Any]) -> bool:
@@ -1001,7 +1045,7 @@ class SnapshotMixin:
         point = entry.get("point_w")
         if isinstance(point, bool) or not isinstance(point, (int, float)):
             return False
-        if not math.isfinite(float(point)):
+        if not math.isfinite(float(point)) or float(point) < 0.0:
             return False
         estimate_status = str(entry.get("estimate_status") or "").lower()
         if estimate_status not in ("estimated", "measured"):
@@ -1011,6 +1055,8 @@ class SnapshotMixin:
             return False
         reason = entry.get("unavailable_reason")
         if isinstance(reason, str) and reason:
+            return False
+        if entry.get("provisional"):
             return False
         if estimate_status == "measured":
             method = str(entry.get("method") or "").lower()
@@ -1070,10 +1116,11 @@ class SnapshotMixin:
 
     def _confirmed_stored_estimates(self) -> list[DeviceEstimate]:
         """Confirmed numeric estimates for every placed subject (dev.44 E2)."""
+        confirmed = self._confirmed_estimate_map()
         out: list[DeviceEstimate] = []
         for _kind, subject_id, display_name in self._placed_subjects():
             try:
-                estimate = self._stored_confirmed_estimate(subject_id)
+                estimate = confirmed.get(str(subject_id))
             except Exception:  # noqa: BLE001 - optional evidence
                 estimate = None
             if estimate is None:
@@ -1083,28 +1130,102 @@ class SnapshotMixin:
             out.append(estimate)
         return out
 
-    def _record_entry_reason(self, subject_id: str) -> str | None:
+    def _estimate_read_maps(
+        self,
+    ) -> tuple[dict[str, DeviceEstimate], dict[str, str | None]]:
+        """Per-subject confirmed numeric estimates and newest record reasons.
+
+        Dev.45: one pass over the placed subjects builds both maps and caches
+        them for the database write/reset generation, like
+        ``latest_inference_results``.  The reader is the legacy
+        ``device_records_from_v3`` when a test monkeypatches/removes it (so the
+        dev.43/dev.44 failure-degradation pins stay exact), otherwise the
+        subject-index-backed repository read.
+        """
         db = getattr(self, "db", None)
         repos = getattr(db, "repos", None)
         evidence = getattr(repos, "evidence", None) if repos is not None else None
         reader = getattr(evidence, "device_records_from_v3", None)
         if not callable(reader):
+            return {}, {}
+        cache_generation = self._estimate_read_generation()
+        if cache_generation is not None and db is not None:
+            cached = getattr(db, "_estimate_read_cache", None)
+            if (
+                isinstance(cached, dict)
+                and getattr(db, "_estimate_read_generation", None) == cache_generation
+            ):
+                return cached.get("estimates", {}), cached.get("reasons", {})
+
+        estimates: dict[str, DeviceEstimate] = {}
+        reasons: dict[str, str | None] = {}
+        bulk = getattr(evidence, "subject_entries_newest_first", None)
+        # Honour a test/injected replacement of ``device_records_from_v3``:
+        # the class method is the default reader that may use the bulk helper.
+        original = getattr(type(evidence), "device_records_from_v3", None)
+        if getattr(reader, "__func__", None) is not original:
+            bulk = None
+        for _kind, subject_id, _display_name in self._placed_subjects():
+            subject = str(subject_id)
+            try:
+                entries = (
+                    bulk(subject, max_rows=2000)
+                    if callable(bulk)
+                    else reader(subject, limit=2000)
+                )
+            except Exception:  # noqa: BLE001 - optional evidence never fails a read
+                entries = None
+            if (
+                not isinstance(entries, Sequence)
+                or isinstance(entries, (str, bytes))
+                or not entries
+            ):
+                reasons[subject] = None
+                continue
+            newest = entries[-1]
+            if isinstance(newest, Mapping):
+                reason = newest.get("unavailable_reason")
+                reasons[subject] = (
+                    reason
+                    if isinstance(reason, str)
+                    and reason != self.NOT_YET_ESTIMATED_REASON
+                    else None
+                )
+            else:
+                reasons[subject] = None
+            # ``entries`` is oldest-first; scan newest-first for the newest
+            # confirmed numeric record.
+            for entry in reversed(entries):
+                if not isinstance(entry, Mapping):
+                    continue
+                if not self._record_entry_is_confirmed_numeric(entry):
+                    continue
+                estimate = self._estimate_from_stored_record(entry)
+                if estimate is not None:
+                    estimates[subject] = estimate
+                    break
+        if cache_generation is not None and db is not None:
+            db._estimate_read_cache = {"estimates": estimates, "reasons": reasons}
+            db._estimate_read_generation = cache_generation
+        return estimates, reasons
+
+    def _estimate_read_generation(self) -> tuple[int, int] | None:
+        db = getattr(self, "db", None)
+        if db is None:
             return None
         try:
-            entries = reader(str(subject_id), limit=1)
-        except Exception:  # noqa: BLE001 - optional evidence never fails a read
+            return (
+                int(getattr(db, "_write_generation", 0)),
+                int(getattr(db, "_reset_generation", 0)),
+            )
+        except Exception:  # noqa: BLE001
             return None
-        if not isinstance(entries, Sequence) or isinstance(entries, (str, bytes)):
-            return None
-        if not entries:
-            return None
-        newest = entries[-1]
-        if not isinstance(newest, Mapping):
-            return None
-        reason = newest.get("unavailable_reason")
-        if not isinstance(reason, str) or reason == self.NOT_YET_ESTIMATED_REASON:
-            return None
-        return reason
+
+    def _confirmed_estimate_map(self) -> dict[str, DeviceEstimate]:
+        return self._estimate_read_maps()[0]
+
+    def _record_entry_reason(self, subject_id: str) -> str | None:
+        return self._estimate_read_maps()[1].get(str(subject_id))
 
     def _not_yet_estimated_estimates(
         self, exclude_ids: set[str] | None = None
@@ -1189,18 +1310,18 @@ class SnapshotMixin:
         snapshot = self._v3_snapshot()
         if not snapshot:
             return []
-        estimates = self._with_display_names(snapshot.device_estimates)
+        estimates = self._reconcile_placeholder_reasons(
+            self._with_display_names(snapshot.device_estimates)
+        )
+        # Dev.44 E2 / dev.45: a confirmed numeric stored record for a placed
+        # subject is published evidence, not a placeholder.  It replaces an
+        # existing placeholder row (never sits beside it) and is surfaced even
+        # before the next snapshot publish re-derives it.
+        estimates = self._override_placeholder(
+            estimates, self._with_display_names(self._confirmed_stored_estimates())
+        )
         present = {estimate.subject_id for estimate in estimates}
         seen = {(estimate.subject_kind, estimate.subject_id) for estimate in estimates}
-        # Dev.44 E2: a confirmed numeric stored record for a placed subject is
-        # published evidence, not a placeholder.  Make sure it is surfaced on
-        # the read paths even before the next snapshot publish re-derives it.
-        for estimate in self._with_display_names(self._confirmed_stored_estimates()):
-            key = (estimate.subject_kind, estimate.subject_id)
-            if estimate.subject_id not in present and key not in seen:
-                estimates.append(estimate)
-                present.add(estimate.subject_id)
-                seen.add(key)
         for estimate in self._known_unplaced_estimates():
             key = (estimate.subject_kind, estimate.subject_id)
             if estimate.subject_id not in present and key not in seen:

@@ -514,11 +514,14 @@ DERIVED_RETENTION_TABLES: tuple[tuple[str, str, str], ...] = (
 )
 
 #: Join tables pruned implicitly when their parent row is deleted.  They have no
-#: independent age column: a member is as old as the group it belongs to, and
-#: ``event_group_members`` has a FOREIGN KEY to ``event_groups`` (so members are
-#: deleted *before* the parent group).  Counts are folded into the parent's total.
-DERIVED_MEMBER_TABLES: dict[str, tuple[str, str]] = {
-    "event_groups": ("event_group_members", "group_id"),
+#: independent age column: a member is as old as the group/record it belongs
+#: to, and ``event_group_members`` has a FOREIGN KEY to ``event_groups`` (so
+#: members are deleted *before* the parent group).  Counts are folded into the
+#: parent's total.  One parent may own several derived child tables (v036's
+#: ``event_inference_record_subjects`` follows ``event_inference_records``).
+DERIVED_MEMBER_TABLES: dict[str, tuple[tuple[str, str], ...]] = {
+    "event_groups": (("event_group_members", "group_id"),),
+    "event_inference_records": (("event_inference_record_subjects", "record_id"),),
 }
 
 #: Default horizons (days), matching the EngineConfig fields of the same name
@@ -836,12 +839,13 @@ def apply_derived_retention(
                 continue
 
             # A group's members share its fate; delete them first so the
-            # FOREIGN KEY from event_group_members -> event_groups holds.
-            member = DERIVED_MEMBER_TABLES.get(table)
-            delete_members = False
-            if member is not None:
-                member_table, _member_key = member
-                delete_members = bool(_table_columns(conn, member_table))
+            # FOREIGN KEY from event_group_members -> event_groups holds.  A
+            # record's subject index rows follow their parent record (v036).
+            members = [
+                (member_table, member_key)
+                for member_table, member_key in DERIVED_MEMBER_TABLES.get(table, ())
+                if _table_columns(conn, member_table)
+            ]
 
             try:
                 conn.execute("BEGIN IMMEDIATE")
@@ -849,8 +853,7 @@ def apply_derived_retention(
                 for key in candidates:
                     if budget is not None and budget.exceeded():
                         break
-                    if delete_members and member is not None:
-                        member_table, member_key = member
+                    for member_table, member_key in members:
                         conn.execute(
                             f"DELETE FROM {member_table} WHERE {member_key} = ?",  # noqa: S608
                             (key,),

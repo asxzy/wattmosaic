@@ -21,6 +21,7 @@ requested subjects already projected onto a stable column order.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from collections.abc import Mapping, Sequence
 from datetime import datetime
@@ -111,6 +112,73 @@ def spec_on_level_w(spec: Any) -> float | None:
                     amplitudes.append(value)
         return max(amplitudes) if amplitudes else None
     return None
+
+
+def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone()
+    except sqlite3.Error:
+        return False
+    return row is not None
+
+
+def _row_is_confirmed_numeric(row: sqlite3.Row, subject: str) -> bool:
+    """Whether a stored record row holds a confirmed non-negative numeric point.
+
+    Mirrors the read layer's confirmed-estimate rules (confirmed record, finite
+    point >= 0, estimated/measured, identifiable, no unavailable reason,
+    direct_reading for measured, not provisional) without building the full
+    read entry.
+    """
+    try:
+        payload = json.loads(row["result_json"])
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    if str(payload.get("status") or "").lower() != "confirmed":
+        return False
+    estimates = payload.get("device_estimates")
+    if not isinstance(estimates, list):
+        return False
+    for estimate in estimates:
+        if not isinstance(estimate, dict) or estimate.get("subject_id") != subject:
+            continue
+        if estimate.get("provisional"):
+            return False
+        status = str(estimate.get("status") or "").lower()
+        if status not in ("estimated", "measured"):
+            continue
+        point = estimate.get("point_w")
+        if isinstance(point, bool) or not isinstance(point, (int, float)):
+            continue
+        if not math.isfinite(float(point)) or float(point) < 0.0:
+            continue
+        if str(estimate.get("identifiability") or "").lower() != "identifiable":
+            continue
+        reason = estimate.get("unavailable_reason")
+        if isinstance(reason, str) and reason:
+            continue
+        if status == "measured" and str(estimate.get("method") or "").lower() != "direct_reading":
+            continue
+        return True
+    return False
+
+
+def _record_subjects(result: Any) -> list[str]:
+    """Distinct non-empty text ``subject_id`` values in a result's estimates."""
+    subjects: list[str] = []
+    seen: set[str] = set()
+    for estimate in getattr(result, "device_estimates", ()) or ():
+        subject = getattr(estimate, "subject_id", None)
+        if not isinstance(subject, str) or not subject:
+            continue
+        if subject not in seen:
+            seen.add(subject)
+            subjects.append(subject)
+    return subjects
 
 
 class EvidenceRepository(Repository):
@@ -660,14 +728,41 @@ class EvidenceRepository(Repository):
         return EventInferenceRecord(**data)
 
     def put_record(self, record: EventInferenceRecord) -> None:
-        """Append one versioned interpretation.  An existing id/revision raises."""
-        with self._lock:
+        """Append one versioned interpretation.  An existing id/revision raises.
+
+        The narrow subject index rows (v036) are written in the same transaction
+        so the indexed read path and the record are never out of step, and the
+        write generation is bumped after commit so the read-layer confirmed
+        estimate/reason caches drop immediately.
+        """
+        row = self._record_row(record)
+        subjects = _record_subjects(record.result)
+        has_subjects = bool(_table_exists(self._conn, "event_inference_record_subjects"))
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
             self._conn.execute(
                 """INSERT INTO event_inference_records(record_id, event_group_id,
                 interpretation_revision, previous_record_id, result_json, reason, created_at)
                 VALUES(?,?,?,?,?,?,?)""",
-                self._record_row(record),
+                row,
             )
+            if has_subjects:
+                self._conn.executemany(
+                    "INSERT OR IGNORE INTO event_inference_record_subjects"
+                    "(record_id, subject_id, created_at) VALUES(?,?,?)",
+                    [
+                        (record.record_id, subject, row[6])
+                        for subject in subjects
+                    ],
+                )
+            self._conn.execute("COMMIT")
+        except Exception:
+            if self._conn.in_transaction:
+                self._conn.execute("ROLLBACK")
+            raise
+        invalidate = getattr(self.db, "invalidate_latest_results", None)
+        if callable(invalidate):
+            invalidate()
 
     def record_head(self, group_id: str) -> tuple[str, int] | None:
         """``(record_id, interpretation_revision)`` of a group's latest record.
@@ -723,7 +818,7 @@ class EvidenceRepository(Repository):
     )
 
     def device_records_from_v3(
-        self, device_id: str, *, limit: int = 200
+        self, device_id: str, *, limit: int = 200, include_confirmed: bool = False
     ) -> list[dict[str, Any]]:
         """The v3 interpretation chain for one device, oldest first.
 
@@ -754,6 +849,28 @@ class EvidenceRepository(Repository):
             "r.interpretation_revision DESC, r.record_id DESC LIMIT ?"
         )
         rows = self._select_device_records(subject, wanted, order)
+        confirmed_rows: list[sqlite3.Row] = []
+        if include_confirmed:
+            # Dev.45: the newest *confirmed numeric* record for a subject may
+            # sit behind an unbounded number of newer non-numeric rows (live:
+            # 138 newer rows for the shower).  Walk the subject index newest
+            # first until one qualifies (or rows run out) instead of a fixed
+            # small window, and keep only that row beside the newest one.
+            seen_ids = {str(row["record_id"]) for row in rows}
+            try:
+                confirmed_limit = max(1, min(int(limit), 5000))
+            except (TypeError, ValueError):
+                confirmed_limit = 200
+            if confirmed_limit < 2000:
+                confirmed_limit = 2000
+            for candidate in self._select_device_records(subject, confirmed_limit, order):
+                candidate_id = str(candidate["record_id"])
+                if candidate_id in seen_ids:
+                    continue
+                if _row_is_confirmed_numeric(candidate, subject):
+                    confirmed_rows.append(candidate)
+                    seen_ids.add(candidate_id)
+                    break
         # Item 213: resolve the referenced HA events up front so a negative
         # stored point can be identified as a measured OFF transition unless
         # a resolved HA direction contradicts it (sign conflict).
@@ -776,6 +893,18 @@ class EvidenceRepository(Repository):
             if entry is not None:
                 entries.append(entry)
         entries.reverse()
+        if confirmed_rows:
+            # The confirmed row is older than every selected newest row, so it
+            # goes first (oldest-first contract); the newest row stays last.
+            for row in confirmed_rows:
+                entry = self._device_record_entry(
+                    row,
+                    subject,
+                    ha_states=ha_states,
+                    known_level_w=known_level_w,
+                )
+                if entry is not None:
+                    entries.insert(0, entry)
         previous_power: float | None = None
         for entry in entries:
             entry["previous_power_w"] = previous_power
@@ -783,10 +912,22 @@ class EvidenceRepository(Repository):
             previous_power = point if isinstance(point, (int, float)) else None
         return entries
 
+    _SUBJECT_JOIN = (
+        "SELECT r.* FROM event_inference_record_subjects s "
+        "JOIN event_inference_records r ON r.record_id = s.record_id "
+        "WHERE s.subject_id = ?"
+    )
+
     def _select_device_records(
         self, subject: str, limit: int, order: str
     ) -> list[sqlite3.Row]:
-        """Newest ``limit`` matching rows; JSON1 pushdown when available."""
+        """Newest ``limit`` matching rows via the v036 subject index.
+
+        The indexed subject table answers one subject's chain without touching
+        every record; a database created before v036 (or with no JSON1) falls
+        back to the previous bounded scan.
+        """
+        join_query = self._SUBJECT_JOIN + order
         query = (
             "SELECT r.* FROM event_inference_records r INDEXED BY idx_event_records_created "
             "WHERE (" + self._DEVICE_RECORD_WHERE + ")"
@@ -799,6 +940,8 @@ class EvidenceRepository(Repository):
         )
         try:
             with self._reader() as conn:
+                if _table_exists(conn, "event_inference_record_subjects"):
+                    return conn.execute(join_query, (subject, limit)).fetchall()
                 if self._sqlite_has_json(conn):
                     return conn.execute(query, (subject, limit)).fetchall()
                 # No JSON1: bounded streaming over the created-time index so a
@@ -820,6 +963,60 @@ class EvidenceRepository(Repository):
         except sqlite3.OperationalError:
             with self._lock:
                 return self._conn.execute(query, (subject, limit)).fetchall()
+
+    def subject_entries_newest_first(
+        self, subject: str, *, max_rows: int = 2000
+    ) -> list[dict[str, Any]]:
+        """Newest-first read-layer entries for one subject (dev.45).
+
+        Uses the v036 subject index (or the bounded fallback) and stops after
+        ``max_rows``; the bulk read layer needs the newest entry for its reason
+        and the newest confirmed numeric one anywhere behind it, so a fixed
+        small window (the old 20) is not enough.  Only the newest row gets the
+        expensive HA-direction / learned-level / sigma enrichment that the
+        reason depends on; older rows are built without per-group queries
+        because non-numeric rows can never qualify as a confirmed estimate.
+        """
+        subject = str(subject or "")
+        if not subject:
+            return []
+        try:
+            wanted = max(1, int(max_rows))
+        except (TypeError, ValueError):
+            wanted = 2000
+        order = (
+            " ORDER BY r.created_at DESC, r.event_group_id DESC, "
+            "r.interpretation_revision DESC, r.record_id DESC LIMIT ?"
+        )
+        rows = self._select_device_records(subject, wanted, order)
+        if not rows:
+            return []
+        newest = rows[0]
+        ha_states = self._ha_event_states([newest])
+        known_level_w = self.known_on_level_w(subject)
+        group_id = str(newest["event_group_id"])
+        newest_entry = self._device_record_entry(
+            newest,
+            subject,
+            ha_states=ha_states,
+            known_level_w=known_level_w,
+            step_sigma_w=self.group_member_sigmas(group_id).get(subject),
+        )
+        entries: list[dict[str, Any]] = []
+        if newest_entry is not None:
+            entries.append(newest_entry)
+        for row in rows[1:]:
+            entry = self._device_record_entry(
+                row,
+                subject,
+                ha_states=ha_states,
+                known_level_w=known_level_w,
+            )
+            if entry is not None:
+                entries.append(entry)
+        # Oldest-first, matching device_records_from_v3's contract.
+        entries.reverse()
+        return entries
 
     @staticmethod
     def _sqlite_has_json(conn: sqlite3.Connection) -> bool:
@@ -1008,6 +1205,7 @@ class EvidenceRepository(Repository):
             "bounds": bounds if isinstance(bounds, dict) else None,
             "confidence": confidence if isinstance(confidence, dict) else {},
             "unavailable_reason": estimate.get("unavailable_reason"),
+            "provisional": bool(estimate.get("provisional", False)),
             "versions": estimate.get("versions") or payload.get("versions"),
             "updated_at": estimate.get("updated_at"),
             "estimate": estimate,

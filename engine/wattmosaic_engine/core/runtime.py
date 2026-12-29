@@ -6333,13 +6333,15 @@ class RuntimeMixin:
         # between tables instead of waiting out a multi-second protection scan
         # (item 35).
         try:
-            apply_derived_retention(
+            counts = apply_derived_retention(
                 self.db._conn,
                 now=self._clock(),
                 horizons=horizons,
                 budget=budget,
                 lock=self.db._lock,
             )
+            if any(counts.values()):
+                self.db.invalidate_latest_results()
         except Exception:  # noqa: BLE001 - table may not exist yet
             log.debug("derived retention prune skipped", exc_info=True)
 

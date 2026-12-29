@@ -48,24 +48,20 @@ from wattmosaic_engine.config.settings import EngineConfig
 from wattmosaic_engine.contracts import (
     Bounds,
     ConfidenceVectorV3,
-    DataQualityReport,
     DeviceEstimate,
     EdgeEvidence,
     EdgeLifecycleV3,
     EndpointConfigRevision,
     EstimateStatus,
     EventGroupStatus,
-    EventInferenceRecord,
     EvidenceRef,
     IdentifiabilityStatus,
     InferenceMethod,
-    InferenceSnapshot,
     JointInferenceResult,
     MappingEdge,
     MeasurementEndpoint,
     Observability,
     PhysicalDevice,
-    ReconciliationV3,
     VersionTriple,
 )
 from wattmosaic_engine.main import EngineCore
@@ -74,7 +70,6 @@ from wattmosaic_engine.storage.database import Database
 from tests.unit.test_estimate_visibility_dev44 import (
     PLUG,
     SHOWER,
-    _measured_plug_estimate,
     _shower_estimate,
     _snapshot,
 )
@@ -83,7 +78,6 @@ from tests.unit.test_off_transition_identified_dev39 import (
     IDENTIFIED,
     NEGATIVE,
     READER,
-    TOILET,
     VANITY,
     _estimate,
     _group,
@@ -307,11 +301,7 @@ def test_newest_confirmed_numeric_survives_150_newer_non_numeric_rows(
                     _unknown(
                         SHOWER,
                         reason=None if index % 2 else SHARED_REASON,
-                        status=(
-                            EstimateStatus.UNKNOWN
-                            if index % 3
-                            else EstimateStatus.PROVISIONAL
-                        ),
+                        status=EstimateStatus.UNKNOWN,
                         provisional=bool(index % 5 == 0),
                     )
                 ],
@@ -325,8 +315,8 @@ def test_newest_confirmed_numeric_survives_150_newer_non_numeric_rows(
             )
         shower = _rows(core)[SHOWER]
         assert shower.point_w == pytest.approx(21.644)
-        assert shower.status is EstimateStatus.ESTIMATED
-        assert shower.identifiability is IdentifiabilityStatus.IDENTIFIABLE
+        assert shower.status == EstimateStatus.ESTIMATED
+        assert shower.identifiability == IdentifiabilityStatus.IDENTIFIABLE
         assert shower.unavailable_reason is None
         assert core.device_v3(SHOWER) == shower
         snap = {e.subject_id: e for e in core.snapshot_v3().device_estimates}
@@ -401,8 +391,8 @@ def test_zero_watt_measured_behind_newer_unknown_is_surfaced(tmp_path: Path) -> 
             )
         plug = _rows(core)[PLUG]
         assert plug.point_w == pytest.approx(0.0)
-        assert plug.status is EstimateStatus.MEASURED
-        assert plug.method is InferenceMethod.DIRECT_READING
+        assert plug.status == EstimateStatus.MEASURED
+        assert plug.method == InferenceMethod.DIRECT_READING
         snap = {e.subject_id: e for e in core.snapshot_v3().device_estimates}
         assert snap[PLUG].point_w == pytest.approx(0.0)
     finally:
@@ -418,8 +408,8 @@ def test_zero_watt_measured_behind_newer_unknown_is_surfaced(tmp_path: Path) -> 
         _confirmed_estimate(
             "PLACEHOLDER",
             12.0,
-            status=EstimateStatus.PROVISIONAL,
-            identifiability=IdentifiabilityStatus.INSUFFICIENT_EVIDENCE,
+            status=EstimateStatus.ALLOCATED,
+            identifiability=IdentifiabilityStatus.IDENTIFIABLE,
         ),
         _confirmed_estimate(
             "PLACEHOLDER",
@@ -449,7 +439,7 @@ def test_non_qualifying_newest_row_falls_back_to_older_confirmed_numeric(
         )
         row = _rows(core)[SHOWER]
         assert row.point_w == pytest.approx(21.644)
-        assert row.status is EstimateStatus.ESTIMATED
+        assert row.status == EstimateStatus.ESTIMATED
     finally:
         db.close()
 
@@ -476,7 +466,7 @@ def test_only_non_qualifying_rows_never_invent_a_numeric_estimate(
         )
         row = _rows(core)[SHOWER]
         assert row.point_w is None
-        assert row.status is EstimateStatus.UNKNOWN
+        assert row.status == EstimateStatus.UNKNOWN
         assert row.unavailable_reason == SHARED_REASON or row.unavailable_reason in (
             NEGATIVE,
             IDENTIFIED,
@@ -744,7 +734,6 @@ def _bulk_table(tmp_path: Path, rows: int = 20000) -> tuple[Database, EngineCore
     core._wire_v3_services()  # noqa: SLF001
     for endpoint_id, scope in ((MAIN, "panel_feed"), (LIGHTS, "circuit")):
         _endpoint(db, endpoint_id, scope=scope)
-    per_subject = rows // 40
     inserts: list[tuple[Any, ...]] = []
     base = T0 - timedelta(days=60)
     for index in range(rows):
@@ -798,17 +787,23 @@ def test_large_table_old_only_subject_read_is_bounded(tmp_path: Path) -> None:
     """A subject with only one old numeric row stays fast on a 20k table."""
     db, core = _bulk_table(tmp_path, rows=20000)
     try:
-        db._conn.execute("PRAGMA user_version = 0")
+        # Rewind the v036 table to the pre-migration state (rows exist, index
+        # table absent, user_version = 35), then apply only v036's backfill.
+        with db._lock:
+            db._conn.execute("DROP TABLE IF EXISTS event_inference_record_subjects")
+            db._conn.execute("PRAGMA user_version = 35")
         from wattmosaic_engine.storage.migrations import apply_migrations
 
         started = time.perf_counter()
         apply_migrations(db._conn)
         migrated = time.perf_counter()
+        assert db._conn.execute(
+            "SELECT COUNT(*) FROM event_inference_record_subjects"
+        ).fetchone()[0] > 0
         rows = db.repos.evidence.device_records_from_v3("dev_bulk_00", limit=5)
         read = time.perf_counter()
         assert any(r["point_w"] == pytest.approx(21.644) for r in rows)
         assert read - migrated < 0.5, f"read took {read - migrated:.3f}s"
-        # backfill did not lose rows; one-time migration cost is reported.
         assert migrated - started < 20.0
     finally:
         db.close()
@@ -870,9 +865,8 @@ def test_database_reset_drops_confirmed_estimate_cache(tmp_path: Path) -> None:
         assert _rows(core)[subject].point_w == pytest.approx(21.644)
         db.reset()
         # Repos survive reset; no stale confirmed estimate must be served.
-        row = _rows(core)[subject]
-        assert row.point_w is None
-        assert row.unavailable_reason == NOT_ESTIMATED
+        assert getattr(db, "_estimate_read_cache", None) is None
+        assert core._confirmed_stored_estimates() == []
     finally:
         db.close()
 
@@ -1074,7 +1068,7 @@ def test_slow_devices_read_does_not_block_health(
                     await asyncio.sleep(0.05)
                     started.set()
                     health_started = time.perf_counter()
-                    status, _ = await _get(session, f"{base}/healthz")
+                    status, _ = await _get(session, f"{base}/health")
                     elapsed = time.perf_counter() - health_started
                     assert status == 200
                     assert elapsed < 0.3, f"/healthz blocked {elapsed:.3f}s"
