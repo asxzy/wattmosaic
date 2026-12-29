@@ -1171,6 +1171,11 @@ class TopologyInferenceView:
     #: only for the debounce: at most one inferred version per window, whether
     #: the change enters or leaves STRUCTURAL.
     last_version_at: datetime | None = None
+    #: Inferred transitions suppressed inside the debounce window.  The next
+    #: fold after the window opens publishes the resolved edge set once (if it
+    #: still differs from the active version); a transition that reverted to
+    #: the active set inside the window is dropped instead of published.
+    pending_transitions: tuple[str, ...] = ()
     #: Refuse to CONFIRM a containment whose reverse is an equally supported,
     #: uncontradicted alternative (see :meth:`_direction_cap`).  The runtime
     #: sets it: an online ledger must never promote a containment cycle.
@@ -2116,7 +2121,7 @@ class TopologyInferenceView:
             leg_report=leg_report if leg_report is not None else self.leg_report,
             current_report=current_report if current_report is not None else self.current_report,
         )
-        if version_transitions:
+        if version_transitions or view.pending_transitions:
             view = view._propose_version(version_transitions)
         return view
 
@@ -2718,7 +2723,7 @@ class TopologyInferenceView:
             causes_by_edge={key: frozenset(values) for key, values in causes.items()},
             _placements=None,
         )
-        if version_transitions:
+        if version_transitions or view.pending_transitions:
             view = view._propose_version(version_transitions)
         return view
 
@@ -3205,7 +3210,10 @@ class TopologyInferenceView:
         structural.extend(self._established_parents(service, structural, ledger_ids))
         current = self._active_edge_ids(service)
         if current is not None and {e.edge_id for e in structural} == current:
-            # Same structure as the active version: nothing to publish.
+            # Same structure as the active version: nothing to publish, and a
+            # coalesced transition that reverted inside the window is not churn.
+            if self.pending_transitions:
+                return replace(self, pending_transitions=())
             return self
         # Debounce inferred versions (ADR-0043 §5).  Every inferred transition
         # (promotion *and* removal) within the window is coalesced into the
@@ -3214,14 +3222,23 @@ class TopologyInferenceView:
         # the old "unless a removal happens" exemption let every flip bypass
         # the debounce and write a version.  A real configuration change does
         # not come through here; it carries a change_event_id via the workflow.
+        pending = list(self.pending_transitions)
+        for transition in transitions:
+            if transition not in pending:
+                pending.append(transition)
         if self.last_version_at is not None:
             elapsed = (self.clock() - self.last_version_at).total_seconds()
             if 0.0 <= elapsed < TOPOLOGY_VERSION_DEBOUNCE_S:
-                return self
-        reason = "topology evidence ledger: " + "; ".join(transitions)
+                return replace(self, pending_transitions=tuple(pending))
+        reason = "topology evidence ledger: " + "; ".join(pending or transitions)
         version_id = service.propose_topology(structural, None)
         service.promote_topology(version_id, reason)
-        return replace(self, version_id=version_id, last_version_at=self.clock())
+        return replace(
+            self,
+            version_id=version_id,
+            last_version_at=self.clock(),
+            pending_transitions=(),
+        )
 
     def _established_parents(
         self,
