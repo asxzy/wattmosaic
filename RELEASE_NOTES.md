@@ -1834,6 +1834,24 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.45 — 2026-12-29 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs: dev.45 release notes + contract notes (no version bump; CI bumps)
+- Revert "Release 0.3.0-dev.45 notes + contract notes"
+- Release 0.3.0-dev.45 notes + contract notes
+- Merge asxzy/dev45-readpath: AT-17 placeholder-only stored-estimate override
+- fix(dev45): only replace known placeholder rows with stored numeric estimates (AT-17)
+- Merge asxzy/dev45-panel: dev.45 panel dev.44 confirm fixes (vanity hero, debug deep-link, scene wording, Overview/Diagnostics/matrix copy)
+- fix(panel): resolve dev.45 confirm-round contradictions (vanity hero, debug deep link, scene rows, mixed instants, diagnostics, matrix counter)
+- Merge asxzy/dev45-readpath: dev.45 engine confirmed-estimate visibility, indexed subject record lookup, off-loop read handlers, reason agreement
+- test(dev45): focused v036 migration/backfill coverage
+- fix(dev45): indexed subject record lookup, cached confirmed estimates, off-loop reads, reason agreement
+- test(dev45): failing-first pins for estimate visibility, read-path latency and reason agreement
+
 ## v0.3.0-dev.44 — 2026-12-29 (development channel)
 
 Automatic development build.
