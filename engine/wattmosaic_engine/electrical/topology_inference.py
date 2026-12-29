@@ -170,8 +170,9 @@ EVIDENCE_WINDOW = 20  # round(1 / (1 - EVIDENCE_DECAY))
 #: bar.  A plug move still demotes it once the recent conflicts accumulate.
 KEEP_SUPPORT_STRUCTURAL = 2
 KEEP_CONFLICT_RATIO_STRUCTURAL = 0.15
-#: Topology versions are debounced: at most one inferred version per window
-#: unless the change *removes* an edge from STRUCTURAL (which must publish now).
+#: Topology versions are debounced: at most one inferred version per window,
+#: including transitions that remove an edge from STRUCTURAL (rapid flips are
+#: churn; a real configuration change goes through the workflow with an event).
 TOPOLOGY_VERSION_DEBOUNCE_S = 900.0
 #: Leaving the good states judges the conflict *rate*, not the point ratio of a
 #: handful of events: a one-sided Wilson bound at z = 1.0 (84 %).  CONFLICTED
@@ -1160,8 +1161,9 @@ class TopologyInferenceView:
     co_response_causes: Mapping[frozenset[str], frozenset[str]] = field(default_factory=dict)
     co_response_events: Mapping[frozenset[str], int] = field(default_factory=dict)
     version_id: str | None = None
-    #: Last inferred topology-version publication time (ADR-0043 §4).  Used
-    #: only for the debounce; an edge *leaving* STRUCTURAL publishes regardless.
+    #: Last inferred topology-version publication time (ADR-0043 §5).  Used
+    #: only for the debounce: at most one inferred version per window, whether
+    #: the change enters or leaves STRUCTURAL.
     last_version_at: datetime | None = None
     #: Refuse to CONFIRM a containment whose reverse is an equally supported,
     #: uncontradicted alternative (see :meth:`_direction_cap`).  The runtime
@@ -3161,15 +3163,14 @@ class TopologyInferenceView:
         if current is not None and {e.edge_id for e in structural} == current:
             # Same structure as the active version: nothing to publish.
             return self
-        # Debounce inferred versions (ADR-0043 §4).  A change that *removes* an
-        # edge from STRUCTURAL must publish at once (it changes what H uses
-        # right now); a promotion may wait, and the transitions inside the
-        # window are coalesced into the single version published when it opens.
-        structural_value = _value(TopologyEdgeState.STRUCTURAL)
-        removal = any(
-            f": {structural_value} -> " in text for text in transitions
-        )
-        if not removal and self.last_version_at is not None:
+        # Debounce inferred versions (ADR-0043 §5).  Every inferred transition
+        # (promotion *and* removal) within the window is coalesced into the
+        # single version published when it opens.  The live churn was a
+        # structural -> provisional removal every ~3-5 min (twice within 4 s):
+        # the old "unless a removal happens" exemption let every flip bypass
+        # the debounce and write a version.  A real configuration change does
+        # not come through here; it carries a change_event_id via the workflow.
+        if self.last_version_at is not None:
             elapsed = (self.clock() - self.last_version_at).total_seconds()
             if 0.0 <= elapsed < TOPOLOGY_VERSION_DEBOUNCE_S:
                 return self
