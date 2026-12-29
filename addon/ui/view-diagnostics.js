@@ -587,7 +587,9 @@ function channelHealthCard(channels, aligner, qualityChannels = null) {
     : '';
   const plainBuffer = count > 0 || entries.length > 0
     ? `Reading channels buffered: ${count}${hasSamples ? ` · ${a.samples} samples held.` : '.'}`
-    : 'No reading channels have been buffered yet. Channel readings and their quality are on the Data quality tab.';
+    : (audited.length
+      ? 'The event aligner holds no reading channels right now.'
+      : 'No reading channels have been buffered yet. Channel readings and their quality are on the Data quality tab.');
   const plain = `${plainBuffer}${auditedText}`;
   const engineDetail = count > 0 || entries.length > 0 || (hasSamples && Number(a.samples) > 0)
     ? el('details', { class: 'panel' }, [

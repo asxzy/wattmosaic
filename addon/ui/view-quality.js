@@ -395,7 +395,7 @@ function qualityScoreCard(report, options = null) {
       ]),
     ]),
     el('div', { class: 'card-foot' },
-      'Audits every configured reader, including readers with no sample in the window. The Overview stat is the latest snapshot score; the channel audit here counts stale and missing readers. Values here are the raw reader readings the engine audited, not the engine’s published device estimate: a plug reading 0.10 W as a channel and 0.00 W as a device estimate are two different published facts, not disagreeing views of one value.'),
+      'Audits every configured reader, including readers with no sample in the window. The Overview stat is the latest snapshot score; the channel audit here counts stale and missing readers. Values here are the raw reader readings the engine audited, not the engine’s published device estimate: a plug channel reading and its device estimate are two different published facts, not disagreeing views of one value.'),
   ]);
 }
 

@@ -265,7 +265,7 @@ def test_channel_health_names_audited_channels_when_buffer_empty() -> None:
     )
     out = run_esm(program, shim=EVENT_DOM_SHIM)
     text = out["visible"]
-    assert "No reading channels have been buffered yet. Channel readings and their quality are on the Data quality tab." in text, text
+    assert "The event aligner holds no reading channels right now." in text, text
     assert "41 channels are audited on the Data quality tab: 29 good, 11 missing, 1 stale." in text, text
     for bad in ("Event-aligner", "event-aligner", "tracked in the aligner", "structural"):
         assert bad not in text, (bad, text)
