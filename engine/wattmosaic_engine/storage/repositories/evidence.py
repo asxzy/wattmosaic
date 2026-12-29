@@ -967,15 +967,23 @@ class EvidenceRepository(Repository):
     def subject_entries_newest_first(
         self, subject: str, *, max_rows: int = 2000
     ) -> list[dict[str, Any]]:
-        """Newest-first read-layer entries for one subject (dev.45).
+        """Newest-first read-layer entries for one subject (dev.45/dev.46).
 
-        Uses the v036 subject index (or the bounded fallback) and stops after
-        ``max_rows``; the bulk read layer needs the newest entry for its reason
-        and the newest confirmed numeric one anywhere behind it, so a fixed
-        small window (the old 20) is not enough.  Only the newest row gets the
-        expensive HA-direction / learned-level / sigma enrichment that the
-        reason depends on; older rows are built without per-group queries
-        because non-numeric rows can never qualify as a confirmed estimate.
+        The bulk read layer (``/devices``, ``/devices/{id}``) only needs two
+        things per subject: the newest row's reason and the newest confirmed
+        numeric row anywhere behind it.  This walks the v036 subject index
+        newest-first without decoding every row in between:
+
+        * the newest row always gets one full entry (with HA-direction /
+          learned-level / sigma enrichment for its reason);
+        * older rows are tested with the light ``_row_is_confirmed_numeric``
+          predicate and only the first qualifying row is decoded into a full
+          entry -- never the thousands of non-numeric rows behind it.
+
+        Returns at most two entries, oldest-first (``[confirmed, newest]``) so
+        the existing ``entries[-1]`` newest-reason lookup is unchanged.  A
+        monkeypatched ``_row_is_confirmed_numeric`` degrades to decoding every
+        candidate row as before.
         """
         subject = str(subject or "")
         if not subject:
@@ -1006,6 +1014,8 @@ class EvidenceRepository(Repository):
         if newest_entry is not None:
             entries.append(newest_entry)
         for row in rows[1:]:
+            if not _row_is_confirmed_numeric(row, subject):
+                continue
             entry = self._device_record_entry(
                 row,
                 subject,
@@ -1014,6 +1024,7 @@ class EvidenceRepository(Repository):
             )
             if entry is not None:
                 entries.append(entry)
+            break
         # Oldest-first, matching device_records_from_v3's contract.
         entries.reverse()
         return entries

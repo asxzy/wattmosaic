@@ -318,6 +318,7 @@ class MappingRepository(Repository):
             except Exception:
                 self._conn.execute("ROLLBACK")
                 raise
+            self._note_cell_write()
         return len(cells)
 
     # -- current-view removal (HB §17 step 10) ----------------------------- #
@@ -341,7 +342,17 @@ class MappingRepository(Repository):
                     key,
                 )
                 removed += cursor.rowcount
+            if removed:
+                self._note_cell_write()
         return removed
+
+    def _note_cell_write(self) -> None:
+        """Invalidate the matrix read cache after a committed cell write."""
+        self.db._matrix_cell_generation = int(
+            getattr(self.db, "_matrix_cell_generation", 0)
+        ) + 1
+        self.db._matrix_service_cache = None
+        self.db._matrix_history_cache = None
 
     # -- history / as-of reads -------------------------------------------- #
     def cell_history(

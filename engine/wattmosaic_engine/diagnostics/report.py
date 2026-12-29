@@ -89,10 +89,17 @@ def _safe_call(source: Any, name: str, default: Any = None) -> Any:
         return {"error": f"{type(exc).__name__}: {exc}"}
 
 
-def _db_section(database: Any) -> dict[str, Any]:
+def _db_section(
+    database: Any, *, integrity_report: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
     if database is None:
         return {"available": False, "reason": "not configured"}
-    integrity = _safe_call(database, "integrity_check", {})
+    if isinstance(integrity_report, Mapping) and integrity_report:
+        # Reuse the startup whole-file verdict (``core.verify_integrity``) so
+        # /diagnostics does not rescan a multi-GB database on every request.
+        integrity = dict(integrity_report)
+    else:
+        integrity = _safe_call(database, "integrity_check", {})
     stats = _safe_call(database, "stats", {})
     healthy = isinstance(integrity, dict) and integrity.get("integrity") == "ok"
     return {
@@ -188,34 +195,65 @@ def storage_health_section(database: Any, *, now: datetime | None = None) -> dic
     value, or ``None`` when the table is empty or has no single age key.
     """
     current = now if now is not None else utcnow()
-    result: dict[str, Any] = {}
-    for table, tier in table_tiers():
-        base: dict[str, Any] = {
+    tiers = list(table_tiers())
+    result: dict[str, Any] = {
+        table: {
             "tier": tier if tier in TIERS else None,
             "row_count": 0,
             "growth_per_day": None,
             "oldest_row": None,
         }
-        result[table] = base
-        if database is None:
-            continue
-        # The shared connection is also used by the background executor; every
-        # read of it takes the writer lock (an unlocked read can be reset by a
-        # concurrent statement on the same connection -- see Z12).
-        lock = getattr(database, "_lock", None)
-        with lock if lock is not None else contextlib.nullcontext():
-            _table_health(database, table, tier, base, current)
+        for table, tier in tiers
+    }
+    if database is None:
+        return result
+    reader_factory = getattr(database, "_reader", None)
+    if callable(reader_factory):
+        # Read-only pooled connection (WAL): the scan never holds the writer
+        # lock, so /health and ingestion keep flowing while storage health
+        # walks every registered table.
+        try:
+            with reader_factory() as conn:
+                for table, tier in tiers:
+                    _table_health(database, table, tier, result[table], current, conn=conn)
+            return result
+        except Exception:  # noqa: BLE001 - fall back to the shared connection
+            pass
+    for table, tier in tiers:
+        _locked_table_health(database, table, tier, result[table], current)
     return result
 
 
-def _table_health(
+def _locked_table_health(
     database: Any, table: str, tier: str, base: dict[str, Any], current: datetime
 ) -> None:
-    """Fill one table's health row; the caller holds the database lock."""
+    # The shared connection is also used by the background executor; every
+    # read of it takes the writer lock (an unlocked read can be reset by a
+    # concurrent statement on the same connection -- see Z12).
+    lock = getattr(database, "_lock", None)
+    with lock if lock is not None else contextlib.nullcontext():
+        _table_health(database, table, tier, base, current)
+
+
+def _table_health(
+    database: Any,
+    table: str,
+    tier: str,
+    base: dict[str, Any],
+    current: datetime,
+    *,
+    conn: Any = None,
+) -> None:
+    """Fill one table's health row.
+
+    Callers either hold the shared-connection writer lock or pass a read-only
+    ``conn`` (from ``database._reader()``) so the scans never block writers.
+    """
+    conn = conn if conn is not None else database._conn
     try:
         columns = {
             str(row[1])
-            for row in database._conn.execute(f"PRAGMA table_info({table})").fetchall()
+            for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
         }
     except Exception:  # noqa: BLE001 - a missing table reports an empty health row
         return
@@ -223,13 +261,13 @@ def _table_health(
         return
     with contextlib.suppress(Exception):  # noqa: BLE001 - a missing table is an empty health row
         base["row_count"] = int(
-            database._conn.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()["n"]
+            conn.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()["n"]
         )
     column = time_column_of(table)
     if column is None or column not in columns:
         return
     with contextlib.suppress(Exception):  # noqa: BLE001
-        oldest = database._conn.execute(
+        oldest = conn.execute(
             f"SELECT MIN({column}) AS oldest FROM {table}"
         ).fetchone()["oldest"]
         base["oldest_row"] = None if oldest is None else str(oldest)
@@ -237,7 +275,7 @@ def _table_health(
         with contextlib.suppress(Exception):  # noqa: BLE001
             cutoff = (current - timedelta(days=1)).isoformat()
             base["growth_per_day"] = int(
-                database._conn.execute(
+                conn.execute(
                     f"SELECT COUNT(*) AS n FROM {table} WHERE {column} >= ?", (cutoff,)
                 ).fetchone()["n"]
             )
@@ -254,6 +292,7 @@ def collect_diagnostics(
     extra: Mapping[str, Any] | None = None,
     error_limit: int = 20,
     now: datetime | None = None,
+    integrity_report: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble the diagnostics report as a plain JSON-safe dict.
 
@@ -297,7 +336,7 @@ def collect_diagnostics(
         "aligner": aligner_stats,
         "models": _model_section(core, database),
         "inference_quality": _quality_section(quality),
-        "database": _db_section(database),
+        "database": _db_section(database, integrity_report=integrity_report),
         # D5: the per-table health of every registered table, including the new
         # wave-2/3 tables.  Reads the tier registry, not a second list.
         "storage_health": storage_health_section(database, now=generated),
