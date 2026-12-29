@@ -796,13 +796,22 @@ def materialise_cells(
 
 
 def reader_totals_from_cells(
-    cells: Sequence[MappingCell], result_or_snapshot: Any = None
+    cells: Sequence[MappingCell],
+    result_or_snapshot: Any = None,
+    *,
+    column_reader_ids: Sequence[str] = (),
 ) -> dict[str, ReaderColumnSummary]:
-    """Per-reader totals.  Each reader is independent; nothing is summed across."""
+    """Per-reader totals.  Each reader is independent; nothing is summed across.
+
+    Every column leaf reader is present in the result even when it has no cell,
+    so the matrix columns and the reader drill-downs agree on the reader set
+    (item 190: four null ``vec_*`` readers had no total).
+    """
     totals: dict[str, ReaderColumnSummary] = {}
     residual_by_reader = _residual_by_reader(result_or_snapshot) if result_or_snapshot is not None else {}
     readers = {cell.reader_id for cell in cells}
     readers.update(str(r) for r in residual_by_reader)
+    readers.update(str(r) for r in column_reader_ids if r)
     for reader_id in sorted(readers):
         measured: float | None = None
         known: float | None = None
@@ -949,6 +958,7 @@ def totals_from_snapshot(
     snapshot: Any,
     *,
     root_reader_ids: Sequence[str] = (),
+    column_reader_ids: Sequence[str] = (),
 ) -> tuple[dict[str, ReaderColumnSummary], PhysicalTotal]:
     """Per-reader and physical totals for the *current* matrix view.
 
@@ -984,7 +994,8 @@ def totals_from_snapshot(
 
     base = reader_totals_from_cells(cells, None)
     totals: dict[str, ReaderColumnSummary] = {}
-    for reader in sorted(set(base) | set(readings) | set(residuals)):
+    column_readers = {str(r) for r in column_reader_ids if r}
+    for reader in sorted(set(base) | set(readings) | set(residuals) | column_readers):
         cell_totals = base.get(reader) or ReaderColumnSummary()
         residual = None if reader in stale else (
             cell_totals.residual_w if cell_totals.residual_w is not None else residuals.get(reader)

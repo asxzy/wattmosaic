@@ -226,6 +226,164 @@ def _all_rows(nodes: Any) -> list[Any]:
     return out
 
 
+def test_offtree_cells_neutralised_against_the_panel_tree(tmp_path: Path) -> None:
+    """Item 190: ``/matrix`` agrees with ``/topology/tree`` placement.
+
+    A device row not placed in the active tree is not presented confirmed, and
+    the reader totals include every column leaf reader.
+    """
+    from wattmosaic_engine.config.settings import EngineConfig
+    from wattmosaic_engine.contracts import (
+        EdgeLifecycleV3,
+        EndpointConfigRevision,
+        MappingEdge,
+        MeasurementEndpoint,
+        PhysicalDevice,
+    )
+    from wattmosaic_engine.main import EngineCore
+    from wattmosaic_engine.storage.database import Database
+
+    db_file = tmp_path / "offtree.db"
+    db = Database(db_file)
+    config = EngineConfig(
+        database_path=str(db_file), ha_token="x", learning_enabled=False
+    )
+    core = EngineCore(config, db, clock=lambda: _ORIGIN)
+    try:
+        core._wire_v3_services()  # noqa: SLF001 - the production start path
+        entities = core.db.repos.entities
+        for reader in ("Main", "Circuit A"):
+            endpoint = MeasurementEndpoint(
+                endpoint_id=reader,
+                kind="ct",
+                entity_id=f"sensor.{reader.lower().replace(' ', '_')}_power",
+                display_name=reader,
+                scope="circuit",
+                scope_status="confirmed",
+                enabled=True,
+                created_at=_ORIGIN,
+            )
+            row = endpoint.model_dump(mode="json")
+            row["metadata"] = {"source": "ha_discovery"}
+            entities.upsert_endpoint(row)
+            entities.append_endpoint_revision(
+                EndpointConfigRevision(
+                    endpoint_id=reader,
+                    revision=1,
+                    valid_from=_ORIGIN,
+                    phase="unknown",
+                    polarity="normal",
+                    multiplier=1.0,
+                    calibration_version="test",
+                    measurement_type="instantaneous",
+                    declared_by="discovery",
+                )
+            )
+        versions = core._v3_topology_service().versions  # noqa: SLF001
+        edge = TopologyEdgeV3(
+            edge_id="e-main-a",
+            relation=RelationType.CONTAINS,
+            source_endpoint_id="Main",
+            target_endpoint_id="Circuit A",
+            lifecycle=TopologyEdgeState.STRUCTURAL,
+            declared_by="user",
+            evidence=EdgeEvidence(),
+            valid_from=_ORIGIN,
+            pinned=True,
+        )
+        core.db.repos.topology_v3.upsert_edge(edge)
+        vid = versions.propose_topology([edge], None)
+        versions.promote_topology(vid, "seed")
+
+        entities.upsert_device(
+            PhysicalDevice(
+                device_id="dev_placed", name="Oven", origin="user", created_at=_ORIGIN
+            )
+        )
+        mapping_edge = MappingEdge(
+            mapping_edge_id="m-oven",
+            subject_kind="device",
+            subject_id="dev_placed",
+            endpoint_id="Circuit A",
+            observability=Observability.DIRECT,
+            lifecycle=EdgeLifecycleV3.CONFIRMED,
+            declared_by="user",
+            evidence=EdgeEvidence(),
+            valid_from=_ORIGIN,
+        )
+        mvid = versions.propose_mapping([mapping_edge], None)
+        versions.promote_mapping(mvid, "seed")
+        active_map = core.db.repos.mapping.active_mapping_version_id()
+        core.db.repos.mapping.upsert_cells(
+            [
+                _make_cell("dev_placed", "Circuit A", power_w=12.0, at=_ORIGIN),
+                _make_cell("dev_offtree", "Circuit A", power_w=99.0, at=_ORIGIN),
+            ],
+            mapping_version_id=active_map,
+            at=_ORIGIN,
+        )
+
+        tree = core.panel_tree()
+        placed = {
+            str(node["device_id"])
+            for node in _walk_nodes(tree["roots"])
+            if node.get("kind") == "device"
+        }
+        assert placed == {"dev_placed"}
+
+        payload = core.matrix_payload()
+        by_row = {cell.row_id: cell for cell in payload.cells}
+        assert by_row["dev_placed"].mapping.mapping_status == MappingStatus.CONFIRMED
+        assert by_row["dev_placed"].power.estimated_power_w == 12.0
+        off = by_row["dev_offtree"]
+        assert off.mapping.mapping_status == MappingStatus.UNKNOWN
+        assert off.visual == CellVisual.UNKNOWN
+        assert off.power.estimated_power_w is None
+        # Stored row is untouched.
+        raw_row = core.matrix_cells_as_of(_ORIGIN)
+        raw_off = next(c for c in raw_row if c.row_id == "dev_offtree")
+        assert raw_off.mapping.mapping_status == MappingStatus.CONFIRMED
+        assert raw_off.power.estimated_power_w == 99.0
+        # Every column reader leaf has a total, including ones with no cell.
+        leaves = {
+            str(node["reader_id"])
+            for node in _walk_nodes(tree["roots"])
+            if node.get("kind") == "circuit" and node.get("reader_id")
+        }
+        assert leaves <= set(payload.reader_totals)
+        assert set(payload.reader_totals) == {
+            str(leaf.reader_id) for leaf in _column_leaves(payload.columns)
+        }
+    finally:
+        core.db.close()
+
+
+def _walk_nodes(nodes: Any) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    stack = list(nodes or [])
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            out.append(node)
+            stack.extend(node.get("children") or [])
+        else:
+            children = getattr(node, "children", None) or []
+            stack.extend(children)
+    return out
+
+
+def _column_leaves(columns: Any) -> list[Any]:
+    out: list[Any] = []
+    stack = list(columns or [])
+    while stack:
+        node = stack.pop()
+        if getattr(node, "kind", None) == "reader":
+            out.append(node)
+        else:
+            stack.extend(getattr(node, "children", ()) or [])
+    return out
+
+
 async def _with_server(facade: Any, fn: Any, *, token: str = TOKEN) -> Any:
     from wattmosaic_engine.api.server import APIServer
 

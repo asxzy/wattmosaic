@@ -129,6 +129,31 @@ def _neutralised_cell(cell: MappingCell) -> MappingCell:
     data["identifiability"] = "insufficient_evidence"
     return MappingCell.model_validate(data)
 
+
+def _off_tree_cell(cell: MappingCell) -> MappingCell:
+    """A current-view cell for a row outside the active topology tree.
+
+    Item 190: a device/component row that is not placed on the active topology
+    must not be presented as ``confirmed`` / ``confirmed_inferred``.  Read-time
+    only: stored rows and history are untouched.  The copy is neutralised on
+    mapping, observability, visual, lifecycle and power; provenance, event
+    association, confidence and timestamps stay for audit.
+    """
+    data = cell.model_dump()
+    mapping = dict(data.get("mapping") or {})
+    mapping["mapping_status"] = "unknown"
+    mapping["observability"] = "unknown"
+    data["mapping"] = mapping
+    data["visual"] = "unknown"
+    data["identifiability"] = "insufficient_evidence"
+    power = dict(data.get("power") or {})
+    power["measurement_status"] = "unknown"
+    power["estimated_power_w"] = None
+    power["bounds"] = None
+    data["power"] = power
+    return MappingCell.model_validate(data)
+
+
 #: Columns that may be used as SQL equality filters on ``matrix_cells``.  These
 #: mirror the S15 table's indexed scalar columns; a key outside this set is
 #: dropped before it reaches SQL.
@@ -679,6 +704,7 @@ class MatrixService:
         mapping_version_id: str | None = None,
         versions: VersionTriple | MappingABC[str, Any] | None = None,
         clock: Any | None = None,
+        placed_device_ids: Sequence[str] | frozenset[str] | None = None,
     ) -> None:
         self.source = source
         self.columns = list(columns)
@@ -687,6 +713,29 @@ class MatrixService:
         self._mapping_version_id = mapping_version_id
         self._versions = versions
         self._clock = clock or (lambda: _FIXED_ORIGIN)
+        #: Current tree placement set (item 190).  ``None`` or empty means the
+        #: caller has no tree: cells are left exactly as stored.
+        self._placed_device_ids: frozenset[str] = frozenset(
+            str(d) for d in (placed_device_ids or ()) if d
+        )
+        self._column_reader_ids: tuple[str, ...] = tuple(
+            str(getattr(leaf, "reader_id", ""))
+            for leaf in _tree_leaves(self.columns, "reader")
+            if getattr(leaf, "reader_id", "")
+        )
+
+    def _is_off_tree(self, cell: MappingCell) -> bool:
+        """True for a device/component cell whose row is not in the active tree."""
+        if not self._placed_device_ids:
+            return False
+        if str(cell.row_kind) not in ("device", "component"):
+            return False
+        return str(cell.row_id) not in self._placed_device_ids
+
+    def _neutralise_off_tree(self, cells: Sequence[MappingCell]) -> list[MappingCell]:
+        if not self._placed_device_ids:
+            return list(cells)
+        return [_off_tree_cell(c) if self._is_off_tree(c) else c for c in cells]
 
     # -- version metadata ---------------------------------------------------- #
 
@@ -787,13 +836,24 @@ class MatrixService:
             # watts or bounds.  Stored history is never rewritten.
             all_cells = self._neutralise_current_cells(all_cells, versions, snapshot)
 
+        # Item 190: in the current view a cell whose device/component row is
+        # not on the active topology tree is not confirmed evidence.  The
+        # historical ``at=`` view stays raw stored evidence.
+        if filters.at is None:
+            all_cells = self._neutralise_off_tree(all_cells)
+
         cells = self._filter_cells(all_cells, filters)
         if snapshot is not None and filters.at is None:
             reader_totals, total = totals_from_snapshot(
-                all_cells, snapshot, root_reader_ids=root_reader_ids
+                all_cells,
+                snapshot,
+                root_reader_ids=root_reader_ids,
+                column_reader_ids=self._column_reader_ids,
             )
         else:
-            reader_totals = reader_totals_from_cells(all_cells, None)
+            reader_totals = reader_totals_from_cells(
+                all_cells, None, column_reader_ids=self._column_reader_ids
+            )
             total = physical_total_from_cells(all_cells)
         generated = self._clock()
         return MatrixPayload(
@@ -896,6 +956,8 @@ class MatrixService:
         if cell is not None and snapshot is not None:
             _, versions = self._version_info([cell], snapshot)
             cell = self._neutralise_current_cells([cell], versions, snapshot)[0]
+        if cell is not None and self._is_off_tree(cell):
+            cell = _off_tree_cell(cell)
         if cell is None:
             # Honest empty detail: no fabricated cell, no zero-valued estimate.
             from wattmosaic_engine.contracts import (
@@ -982,6 +1044,7 @@ class MatrixService:
         if snapshot is not None and cells:
             _, versions = self._version_info(cells, snapshot)
             cells = self._neutralise_current_cells(cells, versions, snapshot)
+        cells = self._neutralise_off_tree(cells)
         if snapshot is not None:
             totals: ReaderColumnSummary = totals_from_snapshot(
                 cells, snapshot, root_reader_ids=root_reader_ids
@@ -1048,6 +1111,7 @@ class MatrixService:
         if snapshot is not None and cells:
             _, versions = self._version_info(cells, snapshot)
             cells = self._neutralise_current_cells(cells, versions, snapshot)
+        cells = self._neutralise_off_tree(cells)
         readers = sorted({cell.reader_id for cell in cells})
         operating_state = next(
             (cell.power.operating_state for cell in cells if cell.power.operating_state is not None),

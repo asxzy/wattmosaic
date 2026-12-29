@@ -76,7 +76,116 @@ class MappingApiMixin:
             mapping_version_id=self._matrix_version_id(),
             versions=versions,
             clock=self._clock,
+            placed_device_ids=self._matrix_placed_device_ids(versions),
         )
+
+    def _matrix_placed_device_ids(self, versions: Mapping[str, Any] | None = None) -> frozenset[str]:
+        """Device ids the active panel tree places (item 190).
+
+        The same derivation as :meth:`SnapshotMixin.panel_tree`: the active
+        topology graph, the active mapping edges, the user placement overlay
+        and disabled-reader exclusion, then the placement roots walked for
+        ``kind == "device"`` nodes.  When no placement report exists the
+        classic display-tree roots are used.  Any missing source or broken
+        read degrades to an empty set (no neutralisation), never a 500.
+        """
+        try:
+            endpoints = self._matrix_endpoints()
+            versions = versions or self._matrix_versions()
+            if not endpoints:
+                return frozenset()
+            mapping_version = str(versions.get("mapping_version_id") or "")
+            rows: list[Any] = []
+            mapping_repo = getattr(getattr(self, "db", None), "repos", None)
+            mapping_repo = getattr(mapping_repo, "mapping", None)
+            if mapping_repo is not None:
+                try:
+                    rows = list(mapping_repo.mapping_edges(mapping_version))
+                except Exception:  # noqa: BLE001 - no mapping yet
+                    rows = []
+            # Reader -> mapped subjects (only membership matters here; labels
+            # are cosmetic and need no per-device query).
+            devices_by_reader: dict[str, list[dict[str, Any]]] = {}
+            seen: set[tuple[str, str]] = set()
+            for row in rows:
+                kind = str(row.get("subject_kind") or "")
+                lifecycle = str(row.get("lifecycle") or "")
+                if kind not in ("device", "component") or lifecycle in ("rejected", "retired"):
+                    continue
+                if row.get("valid_until"):
+                    continue
+                subject = str(row.get("subject_id") or "")
+                reader = str(row.get("endpoint_id") or "")
+                if not subject or not reader or (subject, reader) in seen:
+                    continue
+                seen.add((subject, reader))
+                devices_by_reader.setdefault(reader, []).append(
+                    {
+                        "device_id": subject,
+                        "label": subject,
+                        "lifecycle": lifecycle or None,
+                        "declared_by": row.get("declared_by"),
+                    }
+                )
+            if not seen:
+                return frozenset()
+            graph = self._matrix_topology_graph(endpoints, str(versions.get("topology_version_id") or ""))
+            ledger = getattr(self, "topology_inference", None)
+            report = getattr(ledger, "placements", None) if ledger is not None else None
+            if report is not None:
+                from ..contracts import TopologyEdgeV3
+                from ..electrical.topology_placement import apply_user_placements, exclude_readers
+                from .snapshot import SnapshotMixin
+                from .topology_api import _contains_rows, _edge_row
+
+                try:
+                    report = apply_user_placements(
+                        report,
+                        [TopologyEdgeV3(**_edge_row(row)) for row in _contains_rows(self.db)],
+                    )
+                except Exception:  # noqa: BLE001 - degraded tree, never a 500
+                    report = getattr(ledger, "placements", None)
+                disabled = getattr(getattr(self, "disabled_sensors", None), "endpoint_ids", frozenset())
+                report = exclude_readers(report, disabled)
+                active = [
+                    (str(e.source_endpoint_id), str(e.target_endpoint_id))
+                    for e in graph.edges_all
+                    if str(getattr(e.relation, "value", e.relation)) == "contains"
+                    and str(getattr(e.lifecycle, "value", e.lifecycle)) == "structural"
+                ]
+                if callable(getattr(self, "_placement_roots", None)):
+                    roots = self._placement_roots(graph, report, active, devices_by_reader)
+                else:
+                    roots = SnapshotMixin._placement_roots(
+                        self, graph, report, active, devices_by_reader
+                    )
+            else:
+                from ..mapping.display_tree import build_display_tree_v3
+
+                tree = build_display_tree_v3(
+                    graph,
+                    generated_at=(
+                        self._clock().isoformat().replace("+00:00", "Z")
+                        if callable(getattr(self, "_clock", None))
+                        else None
+                    ),
+                    devices_by_reader=devices_by_reader,
+                )
+                roots = list(tree.get("roots") or ())
+            out: set[str] = set()
+            stack = list(roots)
+            while stack:
+                node = stack.pop()
+                if not isinstance(node, Mapping):
+                    continue
+                if str(node.get("kind") or "") == "device":
+                    ident = str(node.get("device_id") or node.get("row_id") or "")
+                    if ident:
+                        out.add(ident)
+                stack.extend(node.get("children") or ())
+            return frozenset(out)
+        except Exception:  # noqa: BLE001 - no tree context -> leave cells unchanged
+            return frozenset()
 
     # -- tree building (M3b) ------------------------------------------------- #
 
