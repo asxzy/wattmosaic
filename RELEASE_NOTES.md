@@ -1,5 +1,57 @@
 # Release Notes
 
+## Unreleased — dev.42: binary_sensor clean-path honesty, panel scene/OFF/mapping copy round 2, matrix detail snapshot stamps, event-evidence topology version (items 238, 239)
+
+Fix batch from the dev.41 functional-correctness confirmation round. Contract
+4.4.0 (additive: `ReaderDetail`/`RowDetail` gain optional `generated_at` and
+`versions`).
+
+- **A `binary_sensor` running-state toggle never enters the clean
+  single-candidate numeric path or earns an auto_placement edge (item 239).**
+  `_clean_single_behavioural_candidate` in `inference/orchestrator.py` rejects a
+  lone `binary_sensor.*` HA event after the single-behavioural gate, so the
+  air-handler shape (`binary_sensor.upper_floor_air_handler_running`, candidate
+  `auto_placement` edge on `upper_floor_furance`) stays honest UNKNOWN with
+  `shared_ct_mapping_unconfirmed` and produces no learning observation; the
+  clean light/switch/humidifier candidate path (item 221 slice B) keeps its
+  numeric point. `_maybe_adopt_clean_single_toggle_placement` in
+  `core/runtime.py` also skips `binary_sensor` toggles so they never create
+  candidate edges; a concurrent `binary_sensor` change still blocks a clean
+  light toggle through the behavioural-count rule. Existing map-362 edge and
+  historical records stay (append-only).
+- **Matrix drill-downs carry the same snapshot stamps as `/matrix` (item 239).**
+  `ReaderDetail` and `RowDetail` add `generated_at` and `versions`
+  (`VersionTriple`) populated from the same snapshot/version info as
+  `/matrix` (placeholder fallback from a view cell for empty readers), reader
+  totals use `column_reader_ids` so `/matrix/readers/{id}` agrees with
+  `/matrix` `reader_totals` for every reader; contract 4.4.0, schemas and docs
+  pins regenerated.
+- **Event evidence stamps the active topology version (item 239).**
+  `_on_reading_event` passes `version_service.current().topology_version_id`
+  to `window_collector.on_detected` (degrading to the collector default when
+  no version service exists) instead of writing `topo-0`; existing historical
+  `topo-0` evidence rows are kept.
+- **Panel copy round 2 (item 238).** A multi-light scene record
+  (`negative_estimate` + `is_scene_estimate: true`) reads as a scene on the
+  device hero, Estimate card, next-step and "Why this number" ("unknown
+  (several loads changed together in one scene — the step stays shared)"), not
+  as one stored negative reading; plain non-scene stored-negative rows keep
+  their wording. A concrete record reason (identified OFF, scene, mapping
+  blocker) no longer sits beside the generic "Not yet estimated — this load is
+  placed on the active topology…" line. `/devices` cards name the mapping
+  blocker ("not yet an estimate (shared circuit mapping is not confirmed
+  yet)") and learned-model hints say "mapping not confirmed yet" / "no device
+  estimate yet; mapping confirmed" instead of "wait for learning"; a
+  learned-model load on a confirmed mapping with unidentifiable neighbours says
+  the mapping is confirmed and the engine still has to tell it apart. Topology
+  version history uses neutral labels ("Automatic" / "Automated update") unless
+  a change event or real creator/summary exists; the records-table Reason
+  prefers a concrete `shared_ct_mapping_unconfirmed` over "Window Closed".
+- **Capture script `specs/iteration-1/capture_ui_dev43.py`** saves
+  `/devices/{id}/recent-events` for all devices and additionally captures the
+  newest confirmed/revised event details (operator-only; not run against live
+  by the worker).
+
 ## Unreleased — dev.41: full device inventory, runtime auto-placement for unmapped lights, leg-unidentified tree node drawn once, panel copy honesty, topology churn, disjoint grouping evidence (items 221 slice B, 224, 229, 230, 231, 233)
 
 Fix batch from the dev.40 functional-correctness confirmation round. Contract stays 4.3.0.

@@ -15,17 +15,19 @@ endpoint, v2 forms and the legacy HA confirm endpoint were removed at that
 cutover. Legacy tables were archived by migration v025 and are read-only for one
 release; no down-migration exists. The current contract is **4.4.0**; 4.1.0
 added optional companion-quantity entity ids to endpoint config revisions
-(ADR-0044) and 4.4.0 adds the optional `DeviceEstimate.display_name` (additive,
-default `None`) carrying the human label of the estimate's physical device.
-dev.41 makes `GET /devices` the full known-load inventory at the read layer by
-adding rows that use the existing `unavailable_reason` string values
-(`unplaced_no_mapping_edge`, and the new additive value `not_yet_estimated` for
-placed loads without a published estimate, with `point_w: null` and
-non-negativity bounds); no schema field is added, `/snapshot` is unchanged and
-the contract stays 4.3.0.  Contract **4.4.0** adds optional `generated_at` and
-`versions` (`VersionTriple`) to `ReaderDetail` and `RowDetail` (both additive,
-default `null`) so `/matrix/readers/{id}` and `/matrix/rows/{id}` carry the
-same snapshot view stamps as `/matrix`; all existing fields are unchanged.
+(ADR-0044), 4.2.0 added the optional `DeviceEstimate.display_name` (additive,
+default `None`) carrying the human label of the estimate's physical device, and
+4.3.0 added the optional `DeviceEstimate.unavailable_reason` (additive,
+default `None`). dev.41 makes `GET /devices` the full known-load inventory at
+the read layer by adding rows that use the existing `unavailable_reason` string
+values (`unplaced_no_mapping_edge`, and the new additive value
+`not_yet_estimated` for placed loads without a published estimate, with
+`point_w: null` and non-negativity bounds); no schema field is added,
+`/snapshot` is unchanged and the contract stays 4.3.0. Contract **4.4.0** adds
+optional `generated_at` and `versions` (`VersionTriple`) to `ReaderDetail` and
+`RowDetail` (both additive, default `null`) so `/matrix/readers/{id}` and
+`/matrix/rows/{id}` carry the same snapshot view stamps as `/matrix`; all
+existing fields are unchanged.
 
 ## 1. Ownership map
 
