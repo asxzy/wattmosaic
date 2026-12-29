@@ -248,6 +248,41 @@ class DiagnosticsApiMixin:
         redacted = redact(data)
         return redacted if isinstance(redacted, dict) else data
 
+    def _learning_block(self) -> dict[str, Any]:
+        """The top-level ``learning`` block shared by /status and /diagnostics."""
+        learning_status = self._learning_status_payload()
+        return {
+            "enabled": bool(learning_status.get("enabled", False)),
+            "active": bool(learning_status.get("active", False)),
+            "effective_state": learning_status.get("effective_state"),
+            "summary": learning_status.get("summary"),
+            "counters_scope": learning_status.get("counters_scope", "since_start"),
+            # Since-start in-memory counters (same values as the nested
+            # ``inference.backend_status.learning_status``), additive so
+            # health/panel readers get one consistent block at top level.
+            "samples_seen": learning_status.get("samples_seen", 0),
+            "samples_accepted": learning_status.get("samples_accepted", 0),
+            "samples_rejected": learning_status.get("samples_rejected", 0),
+            "acceptance_rate": learning_status.get("acceptance_rate"),
+            "rejection_reasons": learning_status.get("rejection_reasons") or {},
+            "dominant_rejection_reason": learning_status.get(
+                "dominant_rejection_reason"
+            ),
+            "dominant_rejection_count": learning_status.get(
+                "dominant_rejection_count", 0
+            ),
+            "blocked_by": learning_status.get("blocked_by"),
+            "mostly_rejected": learning_status.get("mostly_rejected"),
+            "active_model_count": learning_status.get("active_model_count"),
+            "persisted": learning_status.get("persisted"),
+            "promotion_readiness": learning_status.get("promotion_readiness"),
+            "newest_observation_at": learning_status.get("newest_observation_at"),
+            # Informational only (OD-51): a dynamic topology is authoritative
+            # for learning with reduced confidence, never a block/remedy.
+            "topology_note": learning_status.get("topology_note"),
+            "remedy": learning_status.get("remedy"),
+        }
+
     def status(self) -> dict[str, Any]:
         health = self.health()
         try:
@@ -255,9 +290,7 @@ class DiagnosticsApiMixin:
         except Exception:  # noqa: BLE001
             db_stats = {"error": "unavailable"}
         quality = self.latest_quality
-        learning_status = self._learning_status_payload()
-        learning_enabled = bool(learning_status.get("enabled", False))
-        learning_active = bool(learning_status.get("active", False))
+        learning_block = self._learning_block()
         return {
             "status": health.status,
             "contract_version": CONTRACT_VERSION,
@@ -276,37 +309,7 @@ class DiagnosticsApiMixin:
                 "cycles": self.cycles,
                 "backend_status": self.inference_backend_status(),
             },
-            "learning": {
-                "enabled": learning_enabled,
-                "active": learning_active,
-                "effective_state": learning_status.get("effective_state"),
-                "summary": learning_status.get("summary"),
-                "counters_scope": learning_status.get("counters_scope", "since_start"),
-                # Since-start in-memory counters (same values as the nested
-                # ``inference.backend_status.learning_status``), additive so
-                # health/panel readers get one consistent block at top level.
-                "samples_seen": learning_status.get("samples_seen", 0),
-                "samples_accepted": learning_status.get("samples_accepted", 0),
-                "samples_rejected": learning_status.get("samples_rejected", 0),
-                "acceptance_rate": learning_status.get("acceptance_rate"),
-                "rejection_reasons": learning_status.get("rejection_reasons") or {},
-                "dominant_rejection_reason": learning_status.get(
-                    "dominant_rejection_reason"
-                ),
-                "dominant_rejection_count": learning_status.get(
-                    "dominant_rejection_count", 0
-                ),
-                "blocked_by": learning_status.get("blocked_by"),
-                "mostly_rejected": learning_status.get("mostly_rejected"),
-                "active_model_count": learning_status.get("active_model_count"),
-                "persisted": learning_status.get("persisted"),
-                "promotion_readiness": learning_status.get("promotion_readiness"),
-                "newest_observation_at": learning_status.get("newest_observation_at"),
-                # Informational only (OD-51): a dynamic topology is authoritative
-                # for learning with reduced confidence, never a block/remedy.
-                "topology_note": learning_status.get("topology_note"),
-                "remedy": learning_status.get("remedy"),
-            },
+            "learning": learning_block,
             "database": db_stats,
             "quality": (
                 {"overall_score": quality.overall_score, "issues": len(quality.issues)}
@@ -401,6 +404,9 @@ class DiagnosticsApiMixin:
         )
         # Adapter self-description (never credentials).
         report["inference_backend"] = self.inference_backend_status()
+        # Item 191: /diagnostics carries the same top-level ``learning`` block
+        # as /status (chloe's review).
+        report["learning"] = self._learning_block()
         return report
 
     def metrics(self) -> str:

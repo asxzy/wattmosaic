@@ -306,6 +306,10 @@ def collect_diagnostics(
         "configuration": redact(config.redacted()) if config is not None and hasattr(config, "redacted") else {},
         "runtime": _safe_call(core, "runtime_stats", {}),
     }
+    # Item 191: the same top-level ``learning`` block as /status.
+    learning_block = _safe_call(core, "_learning_block", None)
+    if isinstance(learning_block, Mapping):
+        report["learning"] = learning_block
     if extra:
         report["extra"] = redact(dict(extra))
     # Guarantee JSON-safety and redaction even for values added by components.
