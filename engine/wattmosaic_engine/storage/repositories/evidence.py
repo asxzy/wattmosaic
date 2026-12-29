@@ -929,11 +929,20 @@ class EvidenceRepository(Repository):
         if any(key in estimate for key in transition_keys):
             for key in transition_keys:
                 entry_out[key] = estimate.get(key)
-        # Dev.41: additive flat scene flag on a negative_estimate row only, so
-        # the panel can label a multi-light scene step as a scene rather than a
-        # stored negative reading.  Positive/identified-OFF rows stay unchanged.
-        if estimate.get("unavailable_reason") == "negative_estimate":
+        # Dev.41: additive flat scene flag so the panel can label a multi-light
+        # scene step as a scene rather than a stored negative reading.  Dev.43:
+        # on a scene result every member row whose level stays unknown carries
+        # the flat flag (the negative strip row AND its
+        # ``shared_ct_mapping_unconfirmed`` siblings), so the panel can name the
+        # scene on the siblings too.  The nested ``estimate`` dicts are not
+        # rewritten.  Single-behaviour rows (identified OFF, positive, plain
+        # non-scene negative) keep their previous shape; a positive row with a
+        # published numeric point never gets the flag even inside a scene.
+        reason_value = estimate.get("unavailable_reason")
+        if reason_value == "negative_estimate":
             entry_out["is_scene_estimate"] = bool(scene)
+        elif scene and point is None:
+            entry_out["is_scene_estimate"] = True
         return entry_out
 
     # -- identifiability history ------------------------------------------ #
