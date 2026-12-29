@@ -499,7 +499,7 @@ async function renderOverview(root, signal) {
   root.append(overviewHero(recon, health, snapshot));
 
   const cols = el('div', { class: 'grid cols-2' }, [
-    reconciliationCard(recon, snapshot, matrix),
+    reconciliationCard(recon, snapshot, matrix, tree),
     systemCard(health, status, snapshot),
   ]);
   root.append(cols);
@@ -955,15 +955,51 @@ function reconciliationBreakdown(recon, snapshot = null) {
   return el('div', {}, [meter, legend]);
 }
 
+// Item 219: readers the active placement tree draws under another reader
+// (``parent`` non-null or non-empty ``both_legs``).  The engine's shared root
+// definition drops these from mains, so the Overview must drop them from the
+// Included meters list and the nested-reader note too.  With no placement
+// data this stays empty and the old matrix-column fallback is unchanged.
+function _placedChildReaders(tree) {
+  const out = new Set();
+  const placements = tree && typeof tree === 'object' ? tree.placements : null;
+  if (!placements || typeof placements !== 'object') return out;
+  for (const id of Object.keys(placements)) {
+    const placement = placements[id];
+    if (!placement || typeof placement !== 'object') continue;
+    const parent = placement.parent;
+    const both = Array.isArray(placement.both_legs) ? placement.both_legs : [];
+    if ((parent !== null && parent !== undefined && String(parent) !== '') || both.length) {
+      out.add(String(id));
+    }
+  }
+  return out;
+}
+
+// Disabled sensors are hidden by the engine's root definition too; the tree
+// lists them separately from placements.
+function _disabledReaders(tree) {
+  const out = new Set();
+  const disabled = tree && typeof tree === 'object' ? tree.disabled_sensors : null;
+  if (Array.isArray(disabled)) {
+    for (const id of disabled) {
+      if (id !== null && id !== undefined) out.add(String(id));
+    }
+  }
+  return out;
+}
+
 // The root CTs that make up the whole-home total: every L1 panel's direct
 // reader child in the Matrix column tree, with its published measured_w from
-// ``reader_totals``.  Derived only from payload fields; returns [] when the
-// payload does not make the composition knowable.
-function _rootMeters(matrix) {
+// ``reader_totals``, minus readers the active placement tree nests under
+// another reader (item 219).  Derived only from payload fields; returns []
+// when the payload does not make the composition knowable.
+function _rootMeters(matrix, tree = null) {
   if (!matrix || !Array.isArray(matrix.columns)) return [];
   const totals = matrix.reader_totals && typeof matrix.reader_totals === 'object'
     ? matrix.reader_totals
     : {};
+  const excluded = new Set([..._placedChildReaders(tree), ..._disabledReaders(tree)]);
   const out = [];
   const seen = new Set();
   const visit = (nodes) => {
@@ -973,7 +1009,7 @@ function _rootMeters(matrix) {
         for (const child of node.children || []) {
           if (!child || String(child.kind || '') !== 'reader' || !child.reader_id) continue;
           const id = String(child.reader_id);
-          if (seen.has(id)) continue;
+          if (seen.has(id) || excluded.has(id)) continue;
           const row = totals[id];
           if (!row || row.measured_w === null || row.measured_w === undefined) continue;
           const value = Number(row.measured_w);
@@ -991,19 +1027,32 @@ function _rootMeters(matrix) {
 
 // The largest nested non-zero reader under a listed root meter, if any.
 // Root meters are the direct reader children of an L1 panel in the matrix
-// column tree; a reader further down a subpanel/circuit is nested inside a
-// listed root and must never be added to the mains total a second time.
-function _nestedReaders(matrix) {
+// column tree, minus readers the active placement tree nests under another
+// reader (item 219); any placed child reader and any leaf further down a
+// subpanel/circuit is nested inside a listed root and must never be added to
+// the mains total a second time.
+function _nestedReaders(matrix, tree = null) {
   if (!matrix || !Array.isArray(matrix.columns)) return [];
   const totals = matrix.reader_totals && typeof matrix.reader_totals === 'object'
     ? matrix.reader_totals
     : {};
+  const placed = _placedChildReaders(tree);
+  const disabled = _disabledReaders(tree);
+  const labels = new Map();
   const out = [];
+  const seen = new Set();
   const measured = (id) => {
     const row = totals[id];
     if (!row || row.measured_w === null || row.measured_w === undefined) return null;
     const value = Number(row.measured_w);
     return Number.isFinite(value) ? value : null;
+  };
+  const push = (id, label) => {
+    if (seen.has(id) || disabled.has(id)) return;
+    const value = measured(id);
+    if (value === null || value <= 0) return;
+    seen.add(id);
+    out.push({ reader_id: id, label: String(label || labels.get(id) || id), measured_w: value });
   };
   const nestedLeaves = (node, acc) => {
     for (const child of node.children || []) {
@@ -1018,7 +1067,15 @@ function _nestedReaders(matrix) {
   const visit = (nodes) => {
     for (const node of nodes || []) {
       if (!node || typeof node !== 'object') continue;
+      if (String(node.kind || '') === 'reader' && node.reader_id) {
+        labels.set(String(node.reader_id), String(node.label || node.reader_id));
+      }
       if (String(node.kind || '') === 'panel' && String(node.level || '') === 'L1') {
+        for (const child of node.children || []) {
+          if (child && String(child.kind || '') === 'reader' && child.reader_id) {
+            labels.set(String(child.reader_id), String(child.label || child.reader_id));
+          }
+        }
         const hasRoot = (node.children || []).some((child) =>
           child && String(child.kind || '') === 'reader' && child.reader_id
           && measured(String(child.reader_id)) !== null);
@@ -1028,10 +1085,7 @@ function _nestedReaders(matrix) {
             const leaves = [];
             nestedLeaves(child, leaves);
             for (const leaf of leaves) {
-              const id = String(leaf.reader_id);
-              const value = measured(id);
-              if (value === null || value <= 0) continue;
-              out.push({ reader_id: id, label: String(leaf.label || id), measured_w: value });
+              push(String(leaf.reader_id), leaf.label);
             }
           }
         }
@@ -1041,10 +1095,16 @@ function _nestedReaders(matrix) {
     }
   };
   visit(matrix.columns);
+  // Placement-aware roots: a reader the engine's placement tree puts under
+  // another reader is nested even when the Matrix column tree still lists its
+  // panel at the top level (the live Refoss sub panel L1 under main L2).
+  for (const id of placed) {
+    push(String(id), labels.get(String(id)));
+  }
   return out.sort((a, b) => b.measured_w - a.measured_w);
 }
 
-function reconciliationCard(recon, snapshot = null, matrix = null) {
+function reconciliationCard(recon, snapshot = null, matrix = null, tree = null) {
   const r = _reconciliation(recon, snapshot);
   const main = r.main;
   const residual = r.residual;
@@ -1056,8 +1116,9 @@ function reconciliationCard(recon, snapshot = null, matrix = null) {
     : undefined;
   // The whole-home figure is the sum of every root CT (both panels), not just
   // L1 + L2.  Label it plainly and list the included meters when the Matrix
-  // payload names them.
-  const roots = _rootMeters(matrix);
+  // payload names them.  The active placement tree (item 219) drops readers
+  // nested under another reader so the list matches the engine's main_w.
+  const roots = _rootMeters(matrix, tree);
   const includedMeters = roots.length
     ? roots.map((m) => `${m.label} ${watts(m.measured_w)}`).join(' · ')
     : null;
@@ -1092,7 +1153,7 @@ function reconciliationCard(recon, snapshot = null, matrix = null) {
       : 'The mains figure sums the root CTs the engine reads as the whole-home total; per-reader rows show each CT separately, so they are not expected to add up to it.');
   // Measured residual is a published measurement; unknown_w null only means
   // the engine has no unknown-load model, not that the residual is absent.
-  const nested = _nestedReaders(matrix);
+  const nested = _nestedReaders(matrix, tree);
   const nestedNote = nested.length && roots.length
     ? el('p', { class: 'stat-hint overview-nested-note', style: 'margin-top:10px' },
         `Nested readers (e.g. ${nested[0].label}, ${watts(nested[0].measured_w)}) sit inside a listed root meter, are measured separately, and are therefore not added again to the mains total.`)
