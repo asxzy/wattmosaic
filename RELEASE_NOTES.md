@@ -1432,6 +1432,44 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.37 — 2026-12-29 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- Merge branch 'asxzy/dev37-refreshrace': only refresh already-published direct readings under active triple (item 189 CI race)
+- fix(runtime): only refresh already-published direct readings (189 race)
+- docs: RELEASE_NOTES entry for dev.37 batch (items 189-191, 193)
+- Merge release 0.3.0-dev.36 into main
+- Merge branch 'asxzy/dev37-plug': directly-measured plug confidence identifiable + refresh direct readings under active triple (189)
+- Merge branch 'asxzy/dev37-offtree': off-tree rows neutralised + labelled Not in the active topology, reader_totals include all column leaves (190)
+- fix(runtime): refresh direct readings under active triple (item 189)
+- fix(panel): neutralise off-tree rows and make placement copy conditional (item 190)
+- Merge branch 'asxzy/dev37-minors-engine': physical_total agrees with reconciliation, stale_sources dedup, diagnostics learning block, GET /mapping (191 part A)
+- feat(mapping): add read-only GET /mapping summary route (item 191)
+- fix(matrix): neutralise off-tree cells and include column leaves in reader totals (item 190)
+- fix(matrix): physical_total agrees with the published reconciliation (item 191)
+- fix(inference): keep measured direct plug confidence identifiable
+- fix(diagnostics): carry the same learning block as /status (item 191)
+- fix(snapshot): emit stale_sources once per reader with a single reason (item 191)
+- Merge branch 'asxzy/dev37-minors-panel': HA-down Overview Main power Not live + reader drawer nested-child residual note (191 part B)
+- Merge branch 'asxzy/dev38-stepclaim': churn-only unrelated group cannot claim a reader step (193)
+- fix(panel): mark cached Main power not live when HA is down; note nested reader residuals (item 191)
+- fix(grouping): churn-only unrelated group cannot claim a reader step (item 193)
+- Merge branch 'asxzy/dev37-panel': neutralised cell visual + drill uncertainty reasons + Older version caveat (186,187,169 panel)
+- Merge branch 'asxzy/dev37-records': /devices/{id}/records from v3 event_inference_records + panel history card + Debug group link (182)
+- Merge branch 'asxzy/dev37-removal2': reader-removal self-heal idempotent + burst coalescing (188)
+- Merge branch 'asxzy/dev37-unknown': unknown split identical-support collapse (185)
+- Merge branch 'asxzy/dev37-off': OFF negative publish as unknown with reason (181)
+- Merge branch 'asxzy/dev37-churn': persist churn reason + legacy read-time classification + churn close record (183,184)
+- fix(self-heal): coalesce reader-removal bursts into one version pair and confirm each reader once (item 188)
+- fix(records): serve device interpretation chain from v3 event records (item 182)
+- fix(runtime): publish negative consumer transitions as UNKNOWN with a reason (item 181)
+- fix(grouping): persist churn close reason and reinterpret legacy confirmed rows (items 183-184)
+- fix(panel): neutralised cells drop stale visual; drill shows published reasons (items 186, 187)
+- fix(inference): reconcile unknown split across identical-support scopes (item 185)
+
 ## v0.3.0-dev.36 — 2026-12-29 (development channel)
 
 Automatic development build.
