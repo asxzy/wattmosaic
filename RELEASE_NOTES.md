@@ -1561,6 +1561,23 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.40 — 2026-12-29 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- test(routes): include /devices/{id}/recent-events in route snapshot (item 221)
+- docs: RELEASE_NOTES entry for dev.40 (items 221 slice A, 222, 223, 224)
+- Merge asxzy/dev39-unmapped2: known-unplaced devices slice A (item 221)
+- Merge asxzy/dev40-topochurn
+- Merge asxzy/dev40-sceneoff
+- Merge asxzy/dev40-mainw
+- fix(topology): keep structural parent over provisional rival, stop garage churn (item 224, dev.40)
+- fix(read): scene negative rows stay negative_estimate, not identified OFF (item 223, dev.40)
+- fix(snapshot): low-confidence placement never nests a structural root reader (item 222, dev.40)
+- feat(devices): report linked unmapped devices as known-unplaced (item 221)
+
 ## v0.3.0-dev.39 — 2026-12-29 (development channel)
 
 Automatic development build.
