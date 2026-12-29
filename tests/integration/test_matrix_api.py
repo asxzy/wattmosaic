@@ -767,6 +767,63 @@ def test_current_view_totals_come_from_the_published_snapshot(db_path: Path) -> 
     assert total.total_w == 1200.0
 
 
+def test_current_view_physical_total_agrees_with_published_reconciliation(db_path: Path) -> None:
+    """Item 191: physical_total matches the snapshot's reconciliation terms.
+
+    Live report: /matrix served identified/group null while reconciliation
+    published 0.0 for both, and measured_w read 0.0 beside a 1288 W main.
+    """
+    from types import SimpleNamespace
+
+    from wattmosaic_engine.contracts import ReconciliationV3
+
+    db = Database(db_path)
+    _set_active_map(db)
+    _seed_hb17_topology(db)
+    _seed(
+        db,
+        [
+            _make_cell("dev_plug", "Circuit A", power_w=0.0, at=_ORIGIN,
+                       status=EstimateStatus.MEASURED, measured=True),
+        ],
+    )
+    snapshot = SimpleNamespace(
+        versions=SimpleNamespace(topology_version_id="topo-1"),
+        reader_measurements=[
+            SimpleNamespace(reader_id="Main", active_power_w=1288.463),
+        ],
+        residual_estimates=[
+            SimpleNamespace(reader_id="Main", residual_w=1249.311),
+        ],
+        device_estimates=[
+            SimpleNamespace(
+                subject_id="dev_plug", point_w=0.0, status="measured",
+                identifiability="identifiable",
+            )
+        ],
+        group_estimates=[],
+        reconciliation=ReconciliationV3(
+            main_w=1288.463,
+            identified_w=0.0,
+            group_w=0.0,
+            unknown_w=None,
+            residual_w=1249.311,
+        ),
+        stale_sources=[],
+    )
+    facade = MatrixFacade(db_path)
+    facade._v3_snapshot = lambda: snapshot  # type: ignore[attr-defined]
+    facade._root_readers = lambda versions: ("Main",)  # type: ignore[attr-defined]
+
+    total = facade.matrix_payload().physical_total
+    assert total.measured_w == 0.0
+    assert total.identified_w == 0.0
+    assert total.group_w == 0.0
+    assert total.unknown_w is None
+    assert total.residual_w == 1249.311
+    assert total.total_w == 1249.311
+
+
 
 def test_reader_detail_folds_published_snapshot_like_matrix(db_path: Path) -> None:
     """``/matrix/readers/{id}`` agrees with ``/matrix`` reader totals (HB §19.4).

@@ -1007,6 +1007,38 @@ def totals_from_snapshot(
         residuals,
         root_reader_ids=root_reader_ids,
     )
+    # Item 191: the published reconciliation is the authoritative physical
+    # balance.  When the snapshot carries it, the known device/group sets are
+    # 0.0 (HB §18), unknown stays None when unconstrained, and the root
+    # residual is the reconciled one.  ``reconciliation.identified_w`` covers
+    # MEASURED + ESTIMATED devices, so split it into matrix measured/identified
+    # without double counting.
+    recon = _resolve(snapshot, "reconciliation")
+    if recon is not None:
+        identified_recon = finite_or_none(_resolve(recon, "identified_w"))
+        group = finite_or_none(_resolve(recon, "group_w"))
+        unknown = finite_or_none(_resolve(recon, "unknown_w"))
+        residual = finite_or_none(_resolve(recon, "residual_w"))
+        measured = total.measured_w if total.measured_w is not None else (
+            0.0 if identified_recon is not None else None
+        )
+        if identified_recon is not None:
+            identified = max(identified_recon - (measured or 0.0), 0.0)
+        else:
+            identified = total.identified_w
+        terms = [measured, identified, group, unknown, residual]
+        total = PhysicalTotal(
+            measured_w=measured,
+            identified_w=identified,
+            group_w=group,
+            unknown_w=unknown,
+            residual_w=residual,
+            total_w=(
+                sum(t for t in terms if t is not None)
+                if any(t is not None for t in terms)
+                else None
+            ),
+        )
     return totals, total
 
 
