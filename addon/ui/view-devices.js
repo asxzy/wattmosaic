@@ -345,6 +345,16 @@ function _estimateAbsentReason(d) {
   if (unavailable === 'unplaced_no_mapping_edge') {
     return absentReason('card', { unavailable_reason: facts.unavailable_reason });
   }
+  // Dev.43: a scene step is shared by every member, siblings included.  Even
+  // when a sibling also carries shared_ct_mapping_unconfirmed, the scene
+  // wording wins on the reason line (the mapping blocker stays the next step
+  // only for non-scene rows).
+  const isScene = facts.is_scene_estimate === true
+    || unavailable === 'multi_light_scene'
+    || Boolean(facts.estimate && facts.estimate.is_scene_estimate === true);
+  if (isScene) {
+    return absentReason('card', { unavailable_reason: unavailable, is_scene_estimate: true });
+  }
   // Dev.42: a placed load on a provisional shared-circuit mapping names the
   // mapping blocker (matching the detail page) and still states plainly that
   // it is placed with no published estimate yet.
@@ -397,6 +407,8 @@ function _estimateAbsentReason(d) {
     model_validity: facts.model_validity,
     stale: facts.stale === true,
     stale_reason: facts.stale_reason || null,
+    unavailable_reason: facts.unavailable_reason,
+    is_scene_estimate: facts.is_scene_estimate === true,
   });
 }
 
@@ -415,9 +427,35 @@ function _sharedMappingBlocker(model, cellFacts) {
 // estimate yet: say whether learning or mapping is what is missing.
 function _learnedModelBlockerLine(learned, sharedMappingBlocker) {
   if (!learned) return null;
-  const whenOn = learned.median_w !== null && learned.median_w !== undefined
-    ? ` (about ${watts(learned.median_w)} when on)` : '';
-  return `Model v${learned.version} learned${whenOn}${sharedMappingBlocker
+  // Dev.43 finding 5: a median over a thin level sample hides the spread and
+  // the separate OFF delta.  When the model publishes them, name the MAD, the
+  // sample count and the learned OFF step; a legacy payload without them
+  // keeps the original wording.
+  const hasMad = typeof learned.mad_w === 'number' && Number.isFinite(learned.mad_w);
+  const offDelta = learned.transition_off && typeof learned.transition_off === 'object'
+    ? learned.transition_off : null;
+  let whenOn = null;
+  if (learned.median_w !== null && learned.median_w !== undefined) {
+    let inside = `about ${watts(learned.median_w)} when on`;
+    // Without a published MAD (legacy payload) keep the pinned original
+    // wording: the spread context only joins when the model publishes it.
+    if (hasMad) {
+      inside += ` ± ${watts(learned.mad_w)} MAD`;
+      if (learned.sample_count !== null && learned.sample_count !== undefined
+        && Number.isFinite(Number(learned.sample_count))) {
+        const n = Number(learned.sample_count);
+        inside += `, ${n} reading${n === 1 ? '' : 's'}`;
+      }
+    }
+    whenOn = ` (${inside})`;
+  }
+  const offPart = offDelta && typeof offDelta.median_w === 'number'
+    && Number.isFinite(offDelta.median_w)
+    ? `; learned OFF step about ${watts(Math.abs(offDelta.median_w))}`
+      + (offDelta.n !== undefined && offDelta.n !== null && Number.isFinite(Number(offDelta.n))
+        ? ` (${Number(offDelta.n)} change${Number(offDelta.n) === 1 ? '' : 's'})` : '')
+    : '';
+  return `Model v${learned.version} learned${whenOn || ''}${offPart}${sharedMappingBlocker
     ? ' — what is missing is a confirmed mapping for the shared circuit, not more training.'
     : '; device-level estimate appears once the engine can tell it apart from other loads on the reader.'}`;
 }
@@ -774,6 +812,7 @@ async function renderDevice(root, signal) {
         unavailable_detail: adapted.unavailable_reason
           ? _v3UnavailableText(adapted.unavailable_reason, adapted)
           : null,
+        is_scene_estimate: adapted.is_scene_estimate === true,
         transition: adapted.transition,
         transition_identifiable: adapted.transition_identifiable,
         decrease_w: adapted.decrease_w,
@@ -886,7 +925,8 @@ async function renderDevice(root, signal) {
           device.latest_result = {
             ...device.latest_result,
             unavailable_reason: recordReason,
-            is_scene_estimate: recScene || device.latest_result.is_scene_estimate === true,
+            is_scene_estimate: recScene || device.latest_result.is_scene_estimate === true
+              || model.is_scene_estimate === true,
             decrease_w: model.decrease_w !== null && model.decrease_w !== undefined
               ? model.decrease_w : device.latest_result.decrease_w,
             transition: recTransition || device.latest_result.transition,
@@ -956,6 +996,7 @@ async function renderDevice(root, signal) {
       cell_status: cellFacts.status,
       mapping_status: cellFacts.mapping_status,
       mapped,
+      is_scene_estimate: model.is_scene_estimate === true,
     });
     // P1-8: the absence is explained in plain words, with the technical term
     // kept as a secondary hint and a concrete "What to do" line that names the
@@ -991,6 +1032,7 @@ async function renderDevice(root, signal) {
           mapping_status: cellFacts.mapping_status,
           unavailable_reason: model.unavailable_reason || (result && result.unavailable_reason),
           mapped,
+          is_scene_estimate: model.is_scene_estimate === true,
         });
     root.append(
       emptyState(
@@ -1384,7 +1426,11 @@ function _v3UnavailableText(reason, model) {
   if (!reason) return null;
   // Dev.42: a scene step keeps the honest ``negative_estimate`` reason but
   // must read as a scene everywhere, never as one stored negative reading.
-  if (reason === 'negative_estimate' && model && model.is_scene_estimate === true) {
+  // Dev.43: a scene sibling can also carry shared_ct_mapping_unconfirmed; the
+  // scene wording still wins on the reason line.
+  if (model && model.is_scene_estimate === true
+    && (reason === 'negative_estimate' || reason === 'multi_light_scene'
+      || reason === 'shared_ct_mapping_unconfirmed')) {
     return _V3_REASON_LABELS.multi_light_scene;
   }
   if (reason === 'off_transition_identified') {
@@ -2278,6 +2324,22 @@ function v3DeviceModel(device, cells, records, models, endpoints) {
         && ident !== 'non_identifiable');
   const point = !_absent(estimate.point_w) ? estimate.point_w
     : (hasNumber ? estimate.power_w : null);
+  // Dev.43: a scene sibling can carry the scene flag flat on the /devices
+  // row, on the estimate, or on its newest stored record (records arrive
+  // oldest first or unordered; pick the newest by created_at).
+  const recordList = Array.isArray(records) ? records : [];
+  const newestRecord = _newestFirst(recordList, (r) => _timeValue(
+    r && (r.created_at ?? r.timestamp ?? r.updated_at)))[0] || null;
+  const newestEst = newestRecord && newestRecord.estimate && typeof newestRecord.estimate === 'object'
+    ? newestRecord.estimate : {};
+  const newestScene = Boolean(newestRecord)
+    && (newestRecord.is_scene_estimate === true || newestEst.is_scene_estimate === true
+      || _str(newestRecord.unavailable_reason) === 'multi_light_scene'
+      || _str(newestEst.unavailable_reason) === 'multi_light_scene');
+  const rowVersions = (d.versions && typeof d.versions === 'object' && !Array.isArray(d.versions))
+    ? d.versions
+    : ((v3 && v3.versions && typeof v3.versions === 'object' ? v3.versions : null)
+      || (estimate.versions && typeof estimate.versions === 'object' ? estimate.versions : null));
   const observedBy = foundCells.map((c) => ({
     reader_id: _str(c && c.reader_id),
     status: _str((c && c.mapping || {}).mapping_status),
@@ -2297,8 +2359,16 @@ function v3DeviceModel(device, cells, records, models, endpoints) {
     transition_identifiable: estimate.transition_identifiable === true,
     decrease_w: estimate.decrease_w !== null && estimate.decrease_w !== undefined
       && Number.isFinite(Number(estimate.decrease_w)) ? Number(estimate.decrease_w) : null,
+    // Dev.43: a scene flag can arrive flat on the /devices row (all scene
+    // siblings now carry it) or on the estimate; read both.
     is_scene_estimate: estimate.is_scene_estimate === true
-      || estimate.unavailable_reason === 'multi_light_scene',
+      || estimate.unavailable_reason === 'multi_light_scene'
+      || d.is_scene_estimate === true
+      || (v3 && v3.is_scene_estimate === true)
+      || newestScene,
+    // Dev.43 finding 6: carry the device's current topology/mapping versions
+    // so history rows computed on older versions can be marked.
+    versions: rowVersions,
     point_w: hasNumber ? point : null,
     bounds: { lower_w: _absent(low) ? null : low, upper_w: _absent(high) ? null : high, basis: bounds.basis ?? null },
     group_id: _str(estimate.group_id) || _str(facts.group_id)
@@ -2412,6 +2482,20 @@ function _learnedModelSummary(modelState) {
   if (active && typeof active === 'object') {
     const spec = active.spec && typeof active.spec === 'object' ? active.spec : null;
     const level = spec && spec.levels && spec.levels.active ? spec.levels.active : null;
+    // Dev.43 finding 5: keep the active level's MAD and the learned on/off
+    // transition deltas (median, MAD, n) when published; null when absent so
+    // a legacy model payload still renders the original wording.
+    const delta = spec && spec.transition_delta && typeof spec.transition_delta === 'object'
+      ? spec.transition_delta : null;
+    const deltaOf = (key) => {
+      const item = delta && delta[key] && typeof delta[key] === 'object' ? delta[key] : null;
+      if (!item) return null;
+      return {
+        median_w: typeof item.median_w === 'number' && Number.isFinite(item.median_w) ? item.median_w : null,
+        mad_w: typeof item.mad_w === 'number' && Number.isFinite(item.mad_w) ? item.mad_w : null,
+        n: item.n !== undefined && item.n !== null && Number.isFinite(Number(item.n)) ? Number(item.n) : null,
+      };
+    };
     return {
       source: 'models',
       version: active.number ?? active.version ?? active.version_number ?? null,
@@ -2419,12 +2503,18 @@ function _learnedModelSummary(modelState) {
       model_class: _str(active.model_class || active.model_type),
       basis: _str(active.basis),
       median_w: level && typeof level.median_w === 'number' ? level.median_w : null,
+      mad_w: level && typeof level.mad_w === 'number' && Number.isFinite(level.mad_w) ? level.mad_w : null,
       sample_count: level && level.n !== undefined && level.n !== null ? level.n : null,
+      transition_on: deltaOf('on'),
+      transition_off: deltaOf('off'),
+      transition_delta: deltaOf('delta'),
       created_at: active.created_at || null,
     };
   }
   const diag = _diagnosticsModel(modelState);
   if (diag) {
+    const diagDelta = diag.transition_delta && typeof diag.transition_delta === 'object'
+      ? diag.transition_delta : null;
     return {
       source: 'diagnostics',
       version: diag.version ?? null,
@@ -2432,7 +2522,11 @@ function _learnedModelSummary(modelState) {
       model_class: _str(diag.model_class || diag.model_type),
       basis: _str(diag.basis),
       median_w: null,
+      mad_w: null,
       sample_count: diag.sample_count ?? null,
+      transition_on: diagDelta ? diagDelta.on || null : null,
+      transition_off: diagDelta ? diagDelta.off || null : null,
+      transition_delta: diagDelta ? diagDelta.delta || null : null,
       created_at: diag.created_at || null,
     };
   }
@@ -2468,7 +2562,12 @@ function learnedModelCard(modelState) {
     rows.push(['Type', parts.join(' · ')]);
   }
   if (summary.median_w !== null && summary.median_w !== undefined) {
-    rows.push(['When on', `About ${watts(summary.median_w)}`]);
+    // Dev.43 finding 5: show the learned spread beside the level when the
+    // model publishes it, matching the blocker sentence's range wording.
+    const hasMad = typeof summary.mad_w === 'number' && Number.isFinite(summary.mad_w);
+    rows.push(['When on', hasMad
+      ? `About ${watts(summary.median_w)} ± ${watts(summary.mad_w)} MAD`
+      : `About ${watts(summary.median_w)}`]);
   }
   if (summary.sample_count !== null && summary.sample_count !== undefined) {
     rows.push(['Samples', `${summary.sample_count} learned reading${Number(summary.sample_count) === 1 ? '' : 's'}`]);
@@ -2637,27 +2736,59 @@ function v3HistoryCard(model, maps = null) {
       ? `Showing the latest ${shownRecords.length} of ${allRecords.length} interpretation records, newest first.`
       : `Showing all ${allRecords.length} interpretation record${allRecords.length === 1 ? '' : 's'}, newest first.`)
     : null;
+  // Dev.43 finding 6: a record row computed under an older topology or mapping
+  // version than the device's current versions gets a plain cue beside its
+  // reason.  Rows without versions, or matching either current pair, carry no
+  // cue; all ids stay in the title path only.
+  const currentVersions = m.versions && typeof m.versions === 'object' && !Array.isArray(m.versions)
+    ? m.versions : null;
+  const versionPairText = (topo, map) => [
+    topo ? `Topology ${_versionPlainLabel(topo)}` : null,
+    map ? `Mapping ${_versionPlainLabel(map)}` : null,
+  ].filter(Boolean).join(' / ');
+  const oldVersionsCue = (r) => {
+    if (!currentVersions) return null;
+    const rv = (r && r.versions && typeof r.versions === 'object' && !Array.isArray(r.versions))
+      ? r.versions
+      : ((r && r.estimate && r.estimate.versions && typeof r.estimate.versions === 'object')
+        ? r.estimate.versions : null);
+    if (!rv) return null;
+    const curTopo = _str(currentVersions.topology_version_id);
+    const curMap = _str(currentVersions.mapping_version_id);
+    const rowTopo = _str(rv.topology_version_id);
+    const rowMap = _str(rv.mapping_version_id);
+    const topoOld = Boolean(curTopo && rowTopo && String(rowTopo) !== String(curTopo));
+    const mapOld = Boolean(curMap && rowMap && String(rowMap) !== String(curMap));
+    if (!topoOld && !mapOld) return null;
+    const rowPlain = versionPairText(rowTopo, rowMap);
+    const curPlain = versionPairText(curTopo, curMap);
+    const rawTitle = `Older versions: record ${rowTopo || '—'} / ${rowMap || '—'} vs current ${curTopo || '—'} / ${curMap || '—'}`;
+    return badge('Older versions', 'warn', {
+      title: _showRawIds() ? rawTitle : `Older versions: record ${rowPlain} vs current ${curPlain}`,
+    });
+  };
   const recordReasonText = (r) => {
     const est = (r && r.estimate && typeof r.estimate === 'object') ? r.estimate : {};
-    // Dev.42: a concrete mapping blocker wins over the generic lifecycle
-    // "Window Closed" reason.
-    if (_str(r && r.unavailable_reason) === 'shared_ct_mapping_unconfirmed'
-      || _str(est.unavailable_reason) === 'shared_ct_mapping_unconfirmed') {
-      return _V3_REASON_LABELS.shared_ct_mapping_unconfirmed;
-    }
-    // Dev.41 item 2: a multi-light scene row kept the honest
-    // ``negative_estimate`` reason, but the panel can now tell a scene step
-    // from one stored negative reading and must name the scene.
-    const isScene = r && (r.is_scene_estimate === true || est.is_scene_estimate === true
-      || _str(r.unavailable_reason) === 'multi_light_scene'
-      || _str(est.unavailable_reason) === 'multi_light_scene');
-    if (isScene && (_str(r && r.unavailable_reason) === 'negative_estimate'
-      || _str(est.unavailable_reason) === 'negative_estimate'
-      || _str(r && r.unavailable_reason) === 'multi_light_scene'
-      || _str(est.unavailable_reason) === 'multi_light_scene')) {
+    const flatReason = _str(r && r.unavailable_reason);
+    const estReason = _str(est.unavailable_reason);
+    // Dev.41 item 2 + dev.43: a scene step kept the honest reason, but the
+    // panel can tell a scene from one stored negative reading and must name
+    // the scene.  A scene sibling may also carry shared_ct_mapping_unconfirmed;
+    // the scene wording still wins on the reason line.
+    const recSceneFlag = Boolean(r && (r.is_scene_estimate === true || est.is_scene_estimate === true));
+    const isScene = recSceneFlag || flatReason === 'multi_light_scene' || estReason === 'multi_light_scene';
+    if (isScene && (recSceneFlag || flatReason === 'negative_estimate' || estReason === 'negative_estimate'
+      || flatReason === 'multi_light_scene' || estReason === 'multi_light_scene'
+      || flatReason === 'shared_ct_mapping_unconfirmed' || estReason === 'shared_ct_mapping_unconfirmed')) {
       return 'Several lights or devices changed together in one scene — the measured step cannot be assigned to this one load alone.';
     }
-    if (_str(r && r.unavailable_reason) === 'negative_estimate') {
+    // Dev.42: a concrete mapping blocker wins over the generic lifecycle
+    // "Window Closed" reason.
+    if (flatReason === 'shared_ct_mapping_unconfirmed'
+      || estReason === 'shared_ct_mapping_unconfirmed') {
+      return _V3_REASON_LABELS.shared_ct_mapping_unconfirmed;
+    }
+    if (flatReason === 'negative_estimate') {
       return 'Negative stored reading — shown as unknown';
     }
     if (_str(r && r.unavailable_reason) === 'off_transition_identified') {
@@ -2670,9 +2801,19 @@ function v3HistoryCard(model, maps = null) {
     }
     return label(_str((r && r.reason) || recordStatus(r)) || 'unknown');
   };
+  const recordReasonCell = (r) => {
+    const cue = oldVersionsCue(r);
+    const reason = recordReasonText(r);
+    if (!cue) return reason;
+    return el('div', { class: 'record-reason' }, [
+      el('span', {}, reason),
+      ' ',
+      cue,
+    ]);
+  };
   const recordRows = shownRecords.map((r) => [
     recordCell(r),
-    recordReasonText(r),
+    recordReasonCell(r),
     recordStatus(r) ? statusBadge(recordStatus(r)) : '—',
     recordEstimateStatus(r) ? statusBadge(recordEstimateStatus(r)) : '—',
     recordPoint(r) === null || recordPoint(r) === undefined ? '—' : watts(recordPoint(r)),
