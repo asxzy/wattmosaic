@@ -130,6 +130,37 @@ def _neutralised_cell(cell: MappingCell) -> MappingCell:
     return MappingCell.model_validate(data)
 
 
+def _nonpoint_claim_cell(cell: MappingCell) -> MappingCell:
+    """A current-view cell whose absent point must not carry point-only claims.
+
+    Dev.44 E3: a device/component cell with no ``estimated_power_w`` (e.g. an
+    unconfirmed/provisional mapping cell whose point was suppressed) must not
+    simultaneously publish point-only bounds or an ``identifiable`` grade.
+    Rows that legitimately carry bounds without a point (group members with
+    ``group_id``, group summaries, readers/unknown profiles) are left alone.
+    """
+    if str(cell.row_kind) not in ("device", "component"):
+        return cell
+    if cell.group_id is not None:
+        return cell
+    if cell.power.estimated_power_w is not None:
+        return cell
+    if (
+        cell.power.bounds is None
+        and str(cell.identifiability) == "insufficient_evidence"
+        and str(cell.power.measurement_status) == "unknown"
+    ):
+        return cell
+    data = cell.model_dump()
+    power = dict(data.get("power") or {})
+    power["measurement_status"] = "unknown"
+    power["estimated_power_w"] = None
+    power["bounds"] = None
+    data["power"] = power
+    data["identifiability"] = "insufficient_evidence"
+    return MappingCell.model_validate(data)
+
+
 def _off_tree_cell(cell: MappingCell) -> MappingCell:
     """A current-view cell for a row outside the active topology tree.
 
@@ -737,6 +768,12 @@ class MatrixService:
             return list(cells)
         return [_off_tree_cell(c) if self._is_off_tree(c) else c for c in cells]
 
+    def _neutralise_nonpoint_claims(
+        self, cells: Sequence[MappingCell]
+    ) -> list[MappingCell]:
+        """Clear point-only bounds/identifiability on cells with no point (E3)."""
+        return [_nonpoint_claim_cell(c) for c in cells]
+
     # -- version metadata ---------------------------------------------------- #
 
     def _version_info(
@@ -841,6 +878,7 @@ class MatrixService:
         # historical ``at=`` view stays raw stored evidence.
         if filters.at is None:
             all_cells = self._neutralise_off_tree(all_cells)
+            all_cells = self._neutralise_nonpoint_claims(all_cells)
 
         cells = self._filter_cells(all_cells, filters)
         if snapshot is not None and filters.at is None:
@@ -958,6 +996,8 @@ class MatrixService:
             cell = self._neutralise_current_cells([cell], versions, snapshot)[0]
         if cell is not None and self._is_off_tree(cell):
             cell = _off_tree_cell(cell)
+        if cell is not None:
+            cell = _nonpoint_claim_cell(cell)
         if cell is None:
             # Honest empty detail: no fabricated cell, no zero-valued estimate.
             from wattmosaic_engine.contracts import (
@@ -1049,6 +1089,7 @@ class MatrixService:
         if snapshot is not None and cells:
             cells = self._neutralise_current_cells(cells, versions, snapshot)
         cells = self._neutralise_off_tree(cells)
+        cells = self._neutralise_nonpoint_claims(cells)
         if snapshot is not None:
             totals: ReaderColumnSummary = totals_from_snapshot(
                 cells,
@@ -1123,6 +1164,7 @@ class MatrixService:
         if snapshot is not None and cells:
             cells = self._neutralise_current_cells(cells, versions, snapshot)
         cells = self._neutralise_off_tree(cells)
+        cells = self._neutralise_nonpoint_claims(cells)
         readers = sorted({cell.reader_id for cell in cells})
         operating_state = next(
             (cell.power.operating_state for cell in cells if cell.power.operating_state is not None),

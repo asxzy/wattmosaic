@@ -804,7 +804,20 @@ class RuntimeMixin:
             versions=self.version_service,
             clock=self._clock,
         )
-        self.snapshot_assembler = SnapshotAssembler(db.repos.inference, self._clock)
+        self.snapshot_assembler = SnapshotAssembler(
+            db.repos.inference,
+            self._clock,
+            stored_estimates=self._confirmed_stored_estimates,
+        )
+        # Dev.44 E2: on restart the assembler started with ``_current=None``,
+        # so the first publish dropped every pre-restart estimate even though
+        # S17 still held the snapshot and S16 held the confirmed record.  Load
+        # the persisted snapshot on wire; a read failure degrades to an empty
+        # base, never a crash loop.
+        try:
+            self.snapshot_assembler.load_latest()
+        except Exception:  # noqa: BLE001 - optional snapshot restore
+            log.exception("restoring the persisted v3 snapshot failed")
         self.background_executor = BackgroundExecutor(
             max_chunk_s=2.0, now=time.monotonic
         )
@@ -1300,6 +1313,11 @@ class RuntimeMixin:
         versions = self.version_service
         delta = event.delta_w
         sigma = event.sigma_w
+        if not bool(getattr(getattr(self, "config", None), "auto_placement", False)):
+            # auto_placement is opt-in (docs/configuration.md, dev.44 F2): a
+            # stored false must prevent runtime candidate placement just like
+            # the manual discover/apply path.
+            return None
         if (
             engine is None
             or versions is None
@@ -1349,6 +1367,19 @@ class RuntimeMixin:
                 for sub in group.sub_events
             ):
                 continue
+            if len(ha_events) != 1:
+                # Dev.44 F2: a clean single toggle has exactly one HA event.
+                # Companion attribute/automation events (the live map-364
+                # trigger held two on->on automation attribute events) make
+                # the group noisy and must never earn a placement.
+                continue
+            if any(
+                str(getattr(sub.kind, "value", sub.kind)) not in ("ha_state", "reader_step")
+                for sub in group.sub_events
+            ):
+                # Attribute-only companion sub-events (e.g. automation churn)
+                # are ambiguity context, not a clean single toggle.
+                continue
             behavioural = [
                 ha
                 for ha in ha_events
@@ -1394,6 +1425,32 @@ class RuntimeMixin:
             stepped = matcher.candidates_by_reader(ha.observed_at, branch_readers)
             if list(stepped) != [reader]:
                 return None
+            # Dev.44 F2: per-reader cadence windows can hide a noisy burst of
+            # co-temporal branch steps (the live map-364 trigger had six reader
+            # deltas within a few seconds, several on branch rows).  A clean
+            # single toggle has no other branch reader stepping near the same
+            # onset, regardless of whether that step falls inside its own
+            # cadence-aware lag window.
+            own_onset = min(
+                (
+                    entry.onset_lo
+                    for entry in matcher.journal.entries(reader)
+                    if entry.event is event
+                    or entry.event_id == event.event_id
+                    or (evidence_id is not None and entry.evidence_id == evidence_id)
+                ),
+                default=event.onset_lo,
+            )
+            tolerance = float(getattr(engine.config, "tolerance_s", 5.0))
+            for other in branch_readers:
+                if other == reader:
+                    continue
+                for entry in matcher.journal.entries(other):
+                    delta_s = abs((entry.onset_lo - own_onset).total_seconds())
+                    if delta_s <= tolerance:
+                        # A branch peer stepping co-temporally (within the
+                        # physical simultaneity tolerance) makes it ambiguous.
+                        return None
             own_found = matcher.candidates_for(reader, ha.observed_at)
             if not any(
                 candidate.entry.event is event

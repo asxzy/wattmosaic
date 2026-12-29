@@ -578,11 +578,20 @@ def materialise_cells(
         emitted_status = (
             EstimateStatus.UNKNOWN if (is_group_member or unconfirmed) else estimate_status
         )
+        # Dev.44 E3: suppressing the point on an unconfirmed mapping must also
+        # suppress the point-only bounds and identifiability claim.  Leaving
+        # ``bounds=[21.644, 21.644]`` and ``identifiability=identifiable`` on
+        # an UNKNOWN/null cell was a stale contradiction in /matrix.
+        emitted_bounds = None if unconfirmed else bounds
+        if is_group_member or unconfirmed:
+            emitted_ident = IdentifiabilityStatus.INSUFFICIENT_EVIDENCE
+        else:
+            emitted_ident = ident
 
         power = _cell_power(
             measurement_status=emitted_status,
             estimated_power_w=emitted_point,
-            bounds=bounds,
+            bounds=emitted_bounds,
             operating_state=_resolve(est, "level") if est is not None else None,
             uncertainty_w=finite_or_none(_resolve(est, "uncertainty_w")) if est is not None else None,
         )
@@ -599,7 +608,7 @@ def materialise_cells(
                 valid_from=at,
             ),
             power=power,
-            identifiability=ident,
+            identifiability=emitted_ident,
             group_id=group_id,
             event_association=CellEvents(
                 matched_event_count=matched_count,

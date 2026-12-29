@@ -106,7 +106,14 @@ def _core(tmp_path: Path, *, confirmed: bool = False) -> tuple[EngineCore, list[
     db = Database(path)
     now = [T0]
     core = EngineCore(
-        EngineConfig(database_path=str(path), ha_token="x", learning_enabled=False),
+        EngineConfig(
+            database_path=str(path),
+            ha_token="x",
+            learning_enabled=False,
+            # Dev.44: runtime auto-placement is opt-in (F2); these fixtures pin
+            # the opt-in clean-single-toggle path.
+            auto_placement=True,
+        ),
         db,
         clock=lambda: now[0],
     )

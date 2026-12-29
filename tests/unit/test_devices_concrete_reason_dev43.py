@@ -513,10 +513,13 @@ def test_positive_single_record_keeps_no_flat_scene_flag(tmp_path: Path) -> None
         assert entry["point_w"] == pytest.approx(42.0)
         assert "is_scene_estimate" not in entry
         assert "is_scene_estimate" not in entry["estimate"]
-        # A positive newest record has no unavailable reason; the placeholder
-        # row keeps the generic not_yet_estimated string.
-        _assert_placeholder_shape(
-            _rows_by_id(core)[TOILET], reason="not_yet_estimated"
-        )
+        # Dev.44 E2: a confirmed positive numeric record is real evidence and
+        # must now surface as a numeric estimate instead of hiding behind
+        # ``not_yet_estimated``.  The flat scene flag still stays absent.
+        row = _rows_by_id(core)[TOILET]
+        assert row.point_w == pytest.approx(42.0)
+        assert row.status == "estimated"
+        assert row.identifiability == "identifiable"
+        assert row.unavailable_reason is None
     finally:
         db.close()
