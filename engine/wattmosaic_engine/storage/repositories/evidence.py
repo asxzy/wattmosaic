@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -53,6 +53,64 @@ def _device_estimates_of(result_json: Any) -> list[Any]:
         return []
     estimates = payload.get("device_estimates")
     return estimates if isinstance(estimates, list) else []
+
+
+def _positive(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    out = float(value)
+    if out != out or out in (float("inf"), float("-inf")) or out <= 0.0:
+        return None
+    return out
+
+
+def spec_on_level_w(spec: Any) -> float | None:
+    """The learned/known ON wattage of a decoded power-model spec, or ``None``.
+
+    Dev.44 item 254 noise floor: reads the active version's spec only (never a
+    candidate/rejected version, DEC-31).  ``None`` means unknown, never 0.
+    """
+    if spec is None:
+        return None
+    kind = str(getattr(spec, "kind", "") or "").lower()
+    if kind == "fixed":
+        levels = getattr(spec, "levels", None) or {}
+        for key, stat in levels.items():
+            name = str(getattr(key, "value", key) or "").lower()
+            if name == "active":
+                level = _positive(getattr(stat, "median_w", None))
+                if level is not None:
+                    return level
+        fixed_levels = [
+            value
+            for stat in levels.values()
+            if (value := _positive(getattr(stat, "median_w", None))) is not None
+        ]
+        return max(fixed_levels) if fixed_levels else None
+    if kind == "dynamic":
+        dynamic_levels = [
+            value
+            for stat in (getattr(spec, "states", None) or {}).values()
+            if (value := _positive(getattr(stat, "median_w", None))) is not None
+        ]
+        return max(dynamic_levels) if dynamic_levels else None
+    if kind == "adjustable":
+        knots = [
+            value
+            for raw in (getattr(spec, "knots_w", None) or [])
+            if (value := _positive(raw)) is not None
+        ]
+        return max(knots) if knots else None
+    if kind == "response_kernel":
+        amplitudes: list[float] = []
+        for phases in (getattr(spec, "by_transition", None) or {}).values():
+            for phase in phases or ():
+                amplitude = getattr(phase, "amplitude_w", None)
+                value = _positive(getattr(amplitude, "median_w", None))
+                if value is not None:
+                    amplitudes.append(value)
+        return max(amplitudes) if amplitudes else None
+    return None
 
 
 class EvidenceRepository(Repository):
@@ -700,9 +758,21 @@ class EvidenceRepository(Repository):
         # stored point can be identified as a measured OFF transition unless
         # a resolved HA direction contradicts it (sign conflict).
         ha_states = self._ha_event_states(rows)
+        # Dev.44 item 254: the learned/known ON level for the noise floor.
+        known_level_w = self.known_on_level_w(subject)
+        sigmas_by_group: dict[str, dict[str, float]] = {}
         entries: list[dict[str, Any]] = []
         for row in rows:
-            entry = self._device_record_entry(row, subject, ha_states=ha_states)
+            group_id = str(row["event_group_id"])
+            if group_id not in sigmas_by_group:
+                sigmas_by_group[group_id] = self.group_member_sigmas(group_id)
+            entry = self._device_record_entry(
+                row,
+                subject,
+                ha_states=ha_states,
+                known_level_w=known_level_w,
+                step_sigma_w=sigmas_by_group[group_id].get(subject),
+            )
             if entry is not None:
                 entries.append(entry)
         entries.reverse()
@@ -831,12 +901,47 @@ class EvidenceRepository(Repository):
             for row in found
         }
 
+    def known_on_level_w(self, subject_id: str) -> float | None:
+        """The subject's active model ON level in watts, or ``None`` (dev.44)."""
+        try:
+            repos = getattr(self.db, "repos", None)
+            models = getattr(repos, "models", None) if repos is not None else None
+            if models is None:
+                return None
+            active = models.active_version(str(subject_id))
+        except Exception:  # noqa: BLE001 - optional model read, never fails a read
+            return None
+        if not isinstance(active, Mapping):
+            return None
+        return spec_on_level_w(active.get("spec"))
+
+    def group_member_sigmas(self, group_id: str) -> dict[str, float]:
+        """Per-subject step sigma recorded for a group's latest revision."""
+        try:
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT subject_id, sigma_w FROM event_group_members "
+                    "WHERE group_id=? AND revision=("
+                    "SELECT MAX(revision) FROM event_group_members WHERE group_id=?)",
+                    (str(group_id), str(group_id)),
+                ).fetchall()
+        except sqlite3.OperationalError:
+            return {}
+        out: dict[str, float] = {}
+        for row in rows:
+            sigma = _positive(row["sigma_w"])
+            if sigma is not None:
+                out[str(row["subject_id"])] = sigma
+        return out
+
     @staticmethod
     def _device_record_entry(
         row: sqlite3.Row,
         subject: str,
         *,
         ha_states: dict[str, tuple[Any, Any]] | None = None,
+        known_level_w: float | None = None,
+        step_sigma_w: float | None = None,
     ) -> dict[str, Any] | None:
         try:
             payload = json.loads(row["result_json"])
@@ -865,7 +970,13 @@ class EvidenceRepository(Repository):
         # unchanged.
         scene = is_scene_estimates(estimates)
         matched = [
-            reinterpret_estimate_dict(entry, ha_states=ha_states, scene=scene)
+            reinterpret_estimate_dict(
+                entry,
+                ha_states=ha_states,
+                scene=scene,
+                known_level_w=known_level_w,
+                step_sigma_w=step_sigma_w,
+            )
             for entry in matched
         ]
         estimate = matched[0]

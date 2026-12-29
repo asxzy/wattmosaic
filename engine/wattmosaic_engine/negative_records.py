@@ -65,6 +65,27 @@ NEGATIVE_ESTIMATE_REASON = "negative_estimate"
 #: unknown/non-negative, the decrease is reported with its magnitude.
 OFF_TRANSITION_REASON = "off_transition_identified"
 
+#: Dev.44 item 254: noise floor for an identified OFF transition.  A measured
+#: decrease is only plausible as a load switching off when it is not a noise
+#: flicker.  The three guards are cumulative (all known ones must pass):
+#:
+#: * ``OFF_TRANSITION_MIN_DECREASE_W`` -- absolute floor: a sub-1 W step is
+#:   never a load's OFF transition (the live shared-CT noise flicker was
+#:   0.116 W);
+#: * ``OFF_TRANSITION_MIN_LEVEL_FRACTION`` -- when the subject has a learned /
+#:   known ON level, the decrease must be at least 10% of that level (the live
+#:   vanity/theater lights are learned at 80.9 W / 91.7 W, so 0.116 W is
+#:   0.14% / 0.13% and refused; the toilet 6.899 W vs 9.7 W is 71% and kept);
+#: * ``OFF_TRANSITION_MIN_SIGMA_MULTIPLE`` -- when the reader step sigma is
+#:   known, the decrease must be at least 3 sigma (a step inside the noise
+#:   band is not a measured transition).
+#:
+#: An unavailable learned level or sigma skips only that guard; the absolute
+#: floor and the shared-reader scene rule always apply.
+OFF_TRANSITION_MIN_DECREASE_W = 1.0
+OFF_TRANSITION_MIN_LEVEL_FRACTION = 0.10
+OFF_TRANSITION_MIN_SIGMA_MULTIPLE = 3.0
+
 #: The non-negativity bound published for a negative consumer point.
 NON_NEGATIVITY_BOUNDS: dict[str, Any] = {
     "lower_w": 0.0,
@@ -185,9 +206,22 @@ def is_scene_estimates(
         return False
     event_ids: set[str] = set()
     subjects: set[str] = set()
+    # Dev.44 item 254: two or more distinct subjects each carrying a negative
+    # measured decrease on the *same* reader is a shared-reader multi-subject
+    # step, even when no ``ha_event`` refs exist (the live
+    # ``grp-a2863878a479759e`` noisy shared-CT step for the vanity and theater
+    # lights).  One shared step cannot belong to any single member.
+    negative_readers: dict[str, set[str]] = {}
     for estimate in estimates:
         if not isinstance(estimate, Mapping):
             continue
+        if _is_negative_number(estimate.get("point_w")):
+            subject = estimate.get("subject_id")
+            readers = estimate.get("source_reader_ids")
+            if subject is not None and isinstance(readers, list):
+                named = {str(reader) for reader in readers if reader}
+                if named:
+                    negative_readers.setdefault(str(subject), set()).update(named)
         refs = _refs_of_kind(estimate, "ha_event")
         if not refs:
             continue
@@ -195,7 +229,45 @@ def is_scene_estimates(
         subject = estimate.get("subject_id")
         if subject is not None:
             subjects.add(str(subject))
-    return len(subjects) >= 2 or len(event_ids) >= 2
+    if len(subjects) >= 2 or len(event_ids) >= 2:
+        return True
+    owners_by_reader: dict[str, set[str]] = {}
+    for subject, readers in negative_readers.items():
+        for reader in readers:
+            owners_by_reader.setdefault(reader, set()).add(subject)
+    return any(len(owners) >= 2 for owners in owners_by_reader.values())
+
+
+def _finite_positive(value: Any) -> float | None:
+    """A finite strictly positive float, or ``None`` (booleans are not numbers)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    out = float(value)
+    if out != out or out in (float("inf"), float("-inf")) or out <= 0.0:
+        return None
+    return out
+
+
+def _plausible_off_decrease(
+    decrease_w: float,
+    *,
+    known_level_w: float | None = None,
+    step_sigma_w: float | None = None,
+) -> bool:
+    """Dev.44 item 254: is the measured decrease plausible as a load switch-off?
+
+    A load switch-off cannot be a sub-1 W noise flicker, must be at least 10%
+    of the subject's learned/known ON level when that level is known, and must
+    be at least 3 sigma when the step sigma is known.  Unknown level/sigma skip
+    only their own guard; the absolute floor always applies.
+    """
+    if decrease_w < OFF_TRANSITION_MIN_DECREASE_W:
+        return False
+    level = _finite_positive(known_level_w)
+    if level is not None and decrease_w < OFF_TRANSITION_MIN_LEVEL_FRACTION * level:
+        return False
+    sigma = _finite_positive(step_sigma_w)
+    return sigma is None or decrease_w >= OFF_TRANSITION_MIN_SIGMA_MULTIPLE * sigma
 
 
 def _is_measured_decrease(
@@ -203,6 +275,8 @@ def _is_measured_decrease(
     ha_states: Mapping[str, Sequence[Any]] | None,
     *,
     scene: bool = False,
+    known_level_w: float | None = None,
+    step_sigma_w: float | None = None,
 ) -> bool:
     """Whether a stored negative point is a verifiable identified OFF step.
 
@@ -213,6 +287,8 @@ def _is_measured_decrease(
     resolved OFF event) is a sign conflict and refuses identification.  A row
     in a multi-behavioural scene (``scene=True``, item 223) is never an
     identified single-subject OFF: the step may belong to any toggled load.
+    Dev.44 item 254: the decrease must also clear the noise floor
+    (:func:`_plausible_off_decrease`).
     """
     if scene:
         return False
@@ -237,7 +313,13 @@ def _is_measured_decrease(
         if known and all(dir > 0 for dir in known):
             # The HA event says ON while the delta is negative: sign conflict.
             return False
-    return True
+    point = estimate.get("point_w")
+    if not _is_negative_number(point):
+        return False
+    assert isinstance(point, (int, float))  # narrowed by _is_negative_number
+    return _plausible_off_decrease(
+        -float(point), known_level_w=known_level_w, step_sigma_w=step_sigma_w
+    )
 
 
 def reinterpret_estimate_dict(
@@ -245,6 +327,8 @@ def reinterpret_estimate_dict(
     *,
     ha_states: Mapping[str, Sequence[Any]] | None = None,
     scene: bool = False,
+    known_level_w: float | None = None,
+    step_sigma_w: float | None = None,
 ) -> Any:
     """Return one device-estimate dict as an honest view when negative.
 
@@ -280,7 +364,13 @@ def reinterpret_estimate_dict(
             "unavailable_reason": NEGATIVE_ESTIMATE_REASON,
         }
     )
-    if _is_measured_decrease(estimate, ha_states, scene=scene):
+    if _is_measured_decrease(
+        estimate,
+        ha_states,
+        scene=scene,
+        known_level_w=known_level_w,
+        step_sigma_w=step_sigma_w,
+    ):
         stored_confidence = estimate.get("confidence")
         out.update(
             {
@@ -310,14 +400,28 @@ def reinterpret_device_estimates(
     *,
     ha_states: Mapping[str, Sequence[Any]] | None = None,
     scene: bool | None = None,
+    known_levels_w: Mapping[str, float] | None = None,
+    step_sigmas_w: Mapping[str, float] | None = None,
 ) -> Any:
     """Reinterpret a list of device-estimate dicts; non-lists pass through."""
     if not isinstance(estimates, list):
         return estimates
     if scene is None:
         scene = is_scene_estimates(estimates)
+    known = known_levels_w or {}
+    sigmas = step_sigmas_w or {}
     return [
-        reinterpret_estimate_dict(estimate, ha_states=ha_states, scene=scene)
+        reinterpret_estimate_dict(
+            estimate,
+            ha_states=ha_states,
+            scene=scene,
+            known_level_w=known.get(str(estimate.get("subject_id")))
+            if isinstance(estimate, Mapping)
+            else None,
+            step_sigma_w=sigmas.get(str(estimate.get("subject_id")))
+            if isinstance(estimate, Mapping)
+            else None,
+        )
         for estimate in estimates
     ]
 
@@ -327,6 +431,8 @@ def reinterpret_result_dict(
     *,
     ha_states: Mapping[str, Sequence[Any]] | None = None,
     scene: bool | None = None,
+    known_levels_w: Mapping[str, float] | None = None,
+    step_sigmas_w: Mapping[str, float] | None = None,
 ) -> Any:
     """Return a ``JointInferenceResult`` dict with its device estimates fixed.
 
@@ -335,7 +441,10 @@ def reinterpret_result_dict(
     dicts.  Signed reader residuals (``residual_w_by_reader``) and group
     estimates are never touched.  A multi-behavioural scene result (item 223,
     detected here unless ``scene`` is supplied by a caller with group context)
-    keeps every negative row at ``negative_estimate``, never identified OFF.
+    keeps every negative row at ``negative_estimate``, never identified OFF;
+    a shared-reader multi-subject step is detected the same way (dev.44).
+    ``known_levels_w`` / ``step_sigmas_w`` (keyed by subject id) feed the
+    dev.44 noise floor when the caller has them.
     """
     if not isinstance(result, dict):
         return result
@@ -350,10 +459,13 @@ def reinterpret_result_dict(
     if scene is None:
         scene = is_scene_estimates(estimates)
     out = copy.copy(result)
-    out["device_estimates"] = [
-        reinterpret_estimate_dict(estimate, ha_states=ha_states, scene=scene)
-        for estimate in estimates
-    ]
+    out["device_estimates"] = reinterpret_device_estimates(
+        estimates,
+        ha_states=ha_states,
+        scene=scene,
+        known_levels_w=known_levels_w,
+        step_sigmas_w=step_sigmas_w,
+    )
     return out
 
 
@@ -362,6 +474,8 @@ def reinterpret_record_dict(
     *,
     ha_states: Mapping[str, Sequence[Any]] | None = None,
     scene: bool | None = None,
+    known_levels_w: Mapping[str, float] | None = None,
+    step_sigmas_w: Mapping[str, float] | None = None,
 ) -> Any:
     """Return a serialized ``EventInferenceRecord`` dict with the view fixed.
 
@@ -374,7 +488,13 @@ def reinterpret_record_dict(
     if not isinstance(record, dict):
         return record
     result = record.get("result")
-    fixed = reinterpret_result_dict(result, ha_states=ha_states, scene=scene)
+    fixed = reinterpret_result_dict(
+        result,
+        ha_states=ha_states,
+        scene=scene,
+        known_levels_w=known_levels_w,
+        step_sigmas_w=step_sigmas_w,
+    )
     if fixed is result:
         return record
     out = dict(record)
@@ -385,6 +505,9 @@ def reinterpret_record_dict(
 __all__ = [
     "NEGATIVE_ESTIMATE_REASON",
     "OFF_TRANSITION_REASON",
+    "OFF_TRANSITION_MIN_DECREASE_W",
+    "OFF_TRANSITION_MIN_LEVEL_FRACTION",
+    "OFF_TRANSITION_MIN_SIGMA_MULTIPLE",
     "NON_NEGATIVITY_BOUNDS",
     "is_scene_estimates",
     "reinterpret_estimate_dict",
