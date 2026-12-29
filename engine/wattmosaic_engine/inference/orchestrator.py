@@ -1899,6 +1899,7 @@ def _steady_report(
     groups: list[GroupIdentifiability] = []
     subjects: dict[str, IdentifiabilityStatus] = {}
     shares: dict[str, float] = {}
+    direct_subjects = set(_direct_subjects(operator, declared_single_subject))
     for _column, (_kind, sid) in enumerate(operator.subjects):
         members = tuple(
             sorted(
@@ -1908,13 +1909,17 @@ def _steady_report(
                 for sid2 in (str(i) for i in ids)
             )
         )
-        shares[sid] = 0.0 if sid in identities or sid in membership else 1.0
+        shares[sid] = (
+            0.0
+            if sid in identities or sid in membership or sid in direct_subjects
+            else 1.0
+        )
         if sid in identities:
             subjects[sid] = IdentifiabilityStatus.IDENTIFIABLE
         elif members:
             membership[sid] = _group_id_for(established.groups(), sid)
             subjects[sid] = IdentifiabilityStatus.NON_IDENTIFIABLE
-        elif sid in _direct_subjects(operator, declared_single_subject):
+        elif sid in direct_subjects:
             # Only a *declared* single-subject endpoint is an IDENTIFIABLE
             # direct reading (DEC-05); a lone circuit CT is not.
             subjects[sid] = IdentifiabilityStatus.IDENTIFIABLE
