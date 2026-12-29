@@ -36,6 +36,7 @@ from ...contracts import (
     SubEvent,
     VersionTriple,
 )
+from ...negative_records import reinterpret_estimate_dict
 from ..payload import decode_payload, encode_if_worthwhile
 from ..repositories import Repository, as_utc, enum_value, iso
 from .inference import repair_point_bounds
@@ -773,6 +774,11 @@ class EvidenceRepository(Repository):
         ]
         if not matched:
             return None
+        # Item 204: a stored negative consumer point (pre-dev.37 rows) is
+        # presented as an honest unknown at read time; the stored row is
+        # never rewritten (raw ``result_json`` stays signed for runtime and
+        # learning).  Positive/zero/absent points pass through unchanged.
+        matched = [reinterpret_estimate_dict(entry) for entry in matched]
         estimate = matched[0]
         record_status = payload.get("status")
         estimate_status = estimate.get("status")

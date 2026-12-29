@@ -796,11 +796,15 @@ function _deviceEstimatesTable(estimates, model = null) {
       { label: 'Source readers' },
       { label: 'Evidence refs' },
       { label: 'Provisional' },
+      { label: 'Reason' },
     ],
     estimates.map((row) => {
       const est = _obj(row);
       const readers = _list(est.source_reader_ids);
       const refs = _list(est.evidence_refs).map(_refText);
+      const reason = String(est.unavailable_reason || '') === 'negative_estimate'
+        ? 'Negative stored reading — shown as unknown'
+        : '—';
       return el('tr', {}, [
         el('td', { title: _debugRawOn() ? _text(est.subject_id) : undefined }, `${_text(est.subject_kind)}:${_debugDevice(est.subject_id, model)}`),
         el('td', { class: 'num' }, _watts(est.point_w)),
@@ -812,6 +816,7 @@ function _deviceEstimatesTable(estimates, model = null) {
         el('td', {}, _debugLabelList(readers, 'reader', model)),
         el('td', {}, refs.length ? refs.join(', ') : '—'),
         el('td', {}, est.provisional ? badge('Provisional', 'warn') : 'No'),
+        el('td', {}, reason),
       ]);
     })
   );

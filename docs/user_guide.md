@@ -272,6 +272,13 @@ negative watt value and never a fabricated `0 W`/OFF level. A generator whose
 model predicts negative power keeps its signed value. The next positive
 transition or steady reading replaces the unknown with an estimated level.
 
+A stored historical record from before negative power was refused for consumer
+loads can also be negative. Those rows are never rewritten; when
+`/devices/{id}/records` or `/events/{id}` returns them, a negative device point
+is shown as unknown (`point_w = None`, the non-negativity bound, empty
+confidence) with `unavailable_reason = negative_estimate`, never as a negative
+watt. Signed reader residuals stay signed.
+
 ### Confidence — *how well supported*
 
 A seven-component vector (measurement quality, event association, model fit,
@@ -443,6 +450,13 @@ not the level the load draws afterwards. The signed change stays in the record
 and learning evidence, while the published estimate is `UNKNOWN` with
 `unavailable_reason = negative_transition_published_as_unknown` until the next
 reading or steady estimate. It is not published as a negative value or as 0 W.
+
+**Why does an older history entry say unknown instead of a number?**
+Before dev.37 the engine could store a negative consumer estimate (a load whose
+reading dropped below zero). The stored row is kept as evidence, but the read
+views show it as unknown with `unavailable_reason = negative_estimate` and the
+non-negativity bound. No action is needed; the next reading or steady estimate
+replaces it.
 
 **Why did my HA history get gaps where it used to show 0 W?**
 Unknown now publishes as `unknown` rather than a fabricated 0 W (DEC-25). HA

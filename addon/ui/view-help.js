@@ -59,7 +59,7 @@ function _terms() {
     ],
     notYet: [
       'Not yet an estimate',
-      'There is no honest per-device watt for this load yet: either it shares a circuit with other loads, it just switched off, or there is not enough evidence so far. A load that just switched off is not shown as 0 W; the next reading or steady estimate replaces the unknown. No number is shown instead of a guess.',
+      'There is no honest per-device watt for this load yet: either it shares a circuit with other loads, it just switched off, or there is not enough evidence so far. A load that just switched off is not shown as 0 W; the next reading or steady estimate replaces the unknown. A saved negative reading from before negative power was refused is also shown as unknown, never as a negative watt. No number is shown instead of a guess.',
       'The engine publishes the reason in unavailable_reason and identifiability.',
     ],
     ct: [

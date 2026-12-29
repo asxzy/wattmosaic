@@ -1060,6 +1060,16 @@ thread (`asyncio.to_thread`), never on the event loop.
   `previous_power_w`, `confidence_json`).
 - **Absent is `null`.** A non-identifiable or unknown estimate carries
   `point_w: null` (never `0`), justified `bounds` and its `unavailable_reason`.
+- **Stored negative device points read as unknown.** A row saved before dev.37
+  with a negative consumer `point_w` is returned as `point_w: null`,
+  `estimate_status: unknown`, `identifiability: insufficient_evidence`,
+  `method: none`, `bounds: {lower_w: 0.0, upper_w: null, basis:
+  "non_negativity"}`, empty `confidence` (and `confidence_json: "{}"`) and
+  `unavailable_reason: "negative_estimate"`; `GET /events/{id}` returns the
+  same view in `records[].result.device_estimates`. The record lifecycle
+  `status`/`record_status`/`result_status`, `event_group_id`, revision,
+  group estimates and signed reader residuals are unchanged, and the stored
+  row is not rewritten.
 - **Unknown `device_id` → `200` + `[]`**, not `404`. A direct-measured plug
   with no v3 interpretation records also answers `200` + `[]`; a device with no
   record is not a missing resource, it is a device with no history.

@@ -2811,3 +2811,54 @@ whose model predicts negative power keep their signed value; positive/zero
 points, steady results and already-unknown estimates are unchanged.  Additive
 use of the existing `DeviceEstimate.unavailable_reason` field (contract 4.3.0),
 no schema or validator change (HB §8.1 sign rules, HB §18, DEC-19).
+
+---
+
+## Stored negative device estimates reinterpret as unknown on read (item 204, dev.38)
+
+Rows written to `event_inference_records` before dev.37 can carry a negative
+consumer device point (for example `-72.104 W`) marked
+`estimated`/`identifiable` with a `posterior` bound of that same negative value.
+The dev.37 publication fix (`RuntimeMixin._publishable`, item 181) only stops
+*new* negative consumer points from being published; stored rows are immutable
+and keep their signed delta for the runtime, learning and history. The read
+surfaces that present a stored row as a *power* estimate now reinterpret a
+negative device point as an honest unknown without rewriting the row:
+
+* `GET /devices/{id}/records` (`device_records_from_v3`) and `GET /events/{id}`
+  (`v3_event`, also used by `/export` records through the same repository view)
+  rewrite only a stored negative numeric device `point_w` into
+  `point_w = None`, `status = unknown`, `method = none`, `level = None`,
+  `allocation_rule = None`, `bounds = {lower_w: 0.0, upper_w: null, basis:
+  "non_negativity"}`, `identifiability = insufficient_evidence`, an empty
+  confidence vector and `unavailable_reason = "negative_estimate"`. Positive
+  and zero points, negative bounds around a positive point, the record
+  lifecycle `status`/`record_status`/`result_status`, `event_group_id`,
+  revision, group estimates and the signed reader residuals
+  (`residual_w_by_reader`, `residual_components`, `reader_residual_series`) are
+  left untouched. The flattened record aliases (`power_w`, `estimate`,
+  `device_estimates`, `estimate_status`, `confidence_json`) follow the
+  reinterpreted estimate, and `previous_power_w` skips the reinterpreted row.
+* The raw `result_json` bytes, `records_for_group`, learning observations and
+  `/export` (`inference_results` is empty on dev.38 installs; only signed
+  `learning_observations` are exported) are unchanged.
+* The pure helper lives in `engine/wattmosaic_engine/negative_records.py` and is
+  shared by `storage/repositories/evidence.py` and `core/debug_api.py`. Additive
+  use of the existing `DeviceEstimate.unavailable_reason` field (contract
+  4.3.0); no schema, migration or validator change.
+* The reason is distinct from `negative_transition_published_as_unknown`, which
+  describes a live clean OFF transition (item 181). A generator's stored
+  negative point cannot be told apart at the storage layer (no model registry
+  there), so it is reinterpreted too; new generator estimates keep their signed
+  value in `_publishable`.
+* Panel: `deviceCard`, `deviceHero`, `deviceEvidenceCard`,
+  `v3DeviceEstimateCard`, `v3HistoryCard` (plain Reason cell), the debug
+  device-estimates table (plain Reason column) and Help explain
+  `negative_estimate` in plain words and never print the raw code or a negative
+  watt value.
+
+**Verification.** `tests/unit/test_negative_records_reinterpretation_dev38.py`
+(read-time reinterpretation on both surfaces, raw row bytes unchanged, aliases
+and `previous_power_w`, positive/zero and negative-bounds cases, signed reader
+residuals untouched) and `tests/unit/test_panel_dev38_negatives.py` (cards,
+history, debug trace and Help wording).
