@@ -1,9 +1,28 @@
 # Release Notes
 
-## Unreleased — dev.41: full device inventory and honest not-yet-estimated rows (item 229)
+## Unreleased — dev.41: full device inventory, runtime auto-placement for unmapped lights, leg-unidentified tree node drawn once, panel copy honesty, topology churn (items 221 slice B, 224, 229, 230, 233)
 
-Fix batch from the dev.40 live verification. Contract stays 4.3.0.
+Fix batch from the dev.40 functional-correctness confirmation round. Contract stays 4.3.0.
 
+- **A clean single-light toggle of an unmapped linked light gets placed at
+  runtime (item 221, slice B).** `_maybe_adopt_clean_single_toggle_placement`
+  in `core/runtime.py` (called from `_offer_step_to_grouping`) accepts a clean
+  single-toggle unmapped light, validates it against the unique branch reader
+  and applies only that subject via `_apply_auto_placement_mapping(...,
+  only_subject=...)`, producing a CANDIDATE `auto_placement` edge on the
+  unique branch reader (never the mains row, never a panel feed). Promotion
+  closes the in-flight group under the old triple and `GroupingEngine.
+  adopt_preformed` forms a fresh group under the new triple and publishes the
+  numeric point. Multi-light scenes get no edge and no point, gym panel_feed
+  stays unplaced, confirmed user edges are untouched. Event-driven: the next
+  qualifying toggle triggers placement (no retroactive backfill).
+- **Published topology versions never drop a live established parent, and a
+  structural parent beats a provisional rival (item 224 follow-up).**
+  `_settle` keeps a retained structural parent over a provisional rival, and
+  `_propose_version` retains active inferred parents whose ledger edge is still
+  live and not conflicted; when the retained edge set equals the active version
+  no version is published. Fixes live 1875 -> 1876 dropping the garage parent
+  while its edge stayed live (0 configuration events, 0 mapping versions).
 - **Every known load is listed in `GET /devices` (item 229).** The API returns
   the full non-retired inventory: published estimates, then known-unplaced
   loads (`unavailable_reason: unplaced_no_mapping_edge`, unchanged), then placed
@@ -22,6 +41,28 @@ Fix batch from the dev.40 live verification. Contract stays 4.3.0.
   not published a power estimate for it yet" with a wait-for-learning next
   step, and placed zero-cell rows say "No matrix cell yet" instead of claiming
   they are not placed.
+- **A leg-unidentified 240 V reader is drawn once with an explicit leg chip
+  (item 230).** A `both_legs` placement nests under one deterministic primary
+  leg (the candidate not itself nested under another candidate leg, else the
+  sorted first; live `[L2, sub_l1]` -> L2) with node id `reader:<id>` (no
+  `@parent` suffix) and a chip "240 V, leg not identifiable — either <parent A>
+  or <parent B>" in plain labels (no raw ids). The duplicate device node is
+  gone: 39 device nodes -> 38 for 38 unique devices; `placement_nests` stays
+  true for `both_legs` (items 222/219 hold) and the reader is not listed under
+  Unplaced measurements.
+- **Panel copy honesty (items 233).** A shared-circuit load with an unconfirmed
+  mapping names the real blocker ("shares a circuit ... mapping is not
+  confirmed yet", open Topology) instead of "wait for learning", even when a
+  learned model exists; the status banner separates current-run activity
+  (`samples_seen`) from all-time stored learning counts; multi-light scene rows
+  on the device page use the scene wording via the additive read-layer
+  `is_scene_estimate` flag instead of "Negative stored reading"; a mapped load
+  with no matrix cell says "No matrix cell yet" instead of "Not placed on a
+  circuit yet"; the Topology header shows the real placed count (`20 placed of
+  38`), always fetches `/topology/versions` and renders a bounded version
+  history with plain provenance (change event / "automatic, evidence changed").
+  Optional Soffit South look-alike pair and `#/debug?group=` deep link remain
+  open.
 
 ## Unreleased — dev.40: dev.39 live-verify regressions (items 222, 223, 224) and known-unplaced devices (item 221, slice A)
 
