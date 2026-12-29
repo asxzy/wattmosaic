@@ -3192,6 +3192,15 @@ class TopologyInferenceView:
         structural.extend(
             edge for edge in self._declared_in_force(service) if edge.edge_id not in ledger_ids
         )
+        # A child that the active version held under an inferred parent must not
+        # silently disappear from the published topology while that parent edge
+        # is still live evidence.  Live dev.40: a transient fold demoted both
+        # garage parents to PROVISIONAL; another edge's promotion then published
+        # a version built from STRUCTURAL rows alone, dropping the garage parent
+        # entirely (1875 -> 1876 had neither garage edge).  Keep the established
+        # parent only while its ledger edge is live and not conflicted, so a
+        # real move (old parent conflicted or dormant) still moves the child.
+        structural.extend(self._established_parents(service, structural, ledger_ids))
         current = self._active_edge_ids(service)
         if current is not None and {e.edge_id for e in structural} == current:
             # Same structure as the active version: nothing to publish.
@@ -3211,6 +3220,57 @@ class TopologyInferenceView:
         version_id = service.propose_topology(structural, None)
         service.promote_topology(version_id, reason)
         return replace(self, version_id=version_id, last_version_at=self.clock())
+
+    def _established_parents(
+        self,
+        service: Any,
+        structural: Sequence[TopologyEdgeV3],
+        ledger_ids: set[str],
+    ) -> list[TopologyEdgeV3]:
+        """Active inferred parents that stay published while their evidence is live."""
+        try:
+            triple = service.current()
+            active = [
+                edge
+                for edge in service.topology_view(triple.topology_version_id).edges()
+                if isinstance(edge, TopologyEdgeV3)
+            ]
+        except Exception:  # noqa: BLE001 - no active version: nothing to retain
+            return []
+        published_children = {
+            edge.target_endpoint_id
+            for edge in structural
+            if _relation(edge.relation) == _CONTAINS
+            and edge.lifecycle == TopologyEdgeState.STRUCTURAL
+        }
+        live = {
+            edge.edge_id: edge
+            for edge in self.edges
+            if _relation(edge.relation) == _CONTAINS
+            and edge.lifecycle not in _DORMANT
+            and _value(edge.lifecycle) != _value(TopologyEdgeState.CONFLICTED)
+            and edge.evidence.conflict_ratio < CONFLICT_RATIO_PROVISIONAL
+        }
+        retained: list[TopologyEdgeV3] = []
+        for edge in active:
+            if (
+                edge.edge_id in ledger_ids
+                or edge.declared_by != "inference"
+                or edge.pinned
+                or _relation(edge.relation) != _CONTAINS
+                or edge.target_endpoint_id in published_children
+            ):
+                continue
+            ledger_edge = live.get(edge.edge_id)
+            if (
+                ledger_edge is None
+                or ledger_edge.source_endpoint_id != edge.source_endpoint_id
+                or ledger_edge.target_endpoint_id != edge.target_endpoint_id
+            ):
+                continue
+            retained.append(edge)
+            published_children.add(edge.target_endpoint_id)
+        return retained
 
     @staticmethod
     def _declared_in_force(service: Any) -> list[TopologyEdgeV3]:
