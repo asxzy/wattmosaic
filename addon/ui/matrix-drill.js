@@ -590,6 +590,58 @@ function matrixCellDrill(cell, payload, context = null) {
   ]);
 }
 
+// True when a reader's total includes the residual of nested child readers.
+// The engine's display tree puts a parent reader's leaf beside the branches
+// (subpanels/circuits) holding its child reader leaves, under one grouping
+// node (see view-overview.js::_nestedReaders).  A reader counts as a parent
+// only when at least one sibling/descendant reader leaf publishes a finite
+// residual; leaf readers, unknown readers and readers whose children publish
+// nothing get no note.
+function _readerHasNestedChildResidual(payload, readerId) {
+  const data = payload || {};
+  const id = String(readerId);
+  const totals = data.reader_totals && typeof data.reader_totals === 'object'
+    ? data.reader_totals : {};
+  const leavesUnder = (node, out) => {
+    for (const child of (Array.isArray(node.children) ? node.children : [])) {
+      if (!child || typeof child !== 'object') continue;
+      if (String(child.kind || '') === 'reader' && child.reader_id) {
+        out.push(String(child.reader_id));
+      }
+      if (Array.isArray(child.children) && child.children.length) {
+        leavesUnder(child, out);
+      }
+    }
+    return out;
+  };
+  const hasPublishedResidual = (rid) => {
+    const row = totals[rid];
+    if (!row || typeof row !== 'object') return false;
+    const raw = row.residual_w;
+    return raw !== null && raw !== undefined && raw !== '' && Number.isFinite(Number(raw));
+  };
+  const check = (nodes) => {
+    for (const node of (Array.isArray(nodes) ? nodes : [])) {
+      if (!node || typeof node !== 'object') continue;
+      const children = Array.isArray(node.children) ? node.children : [];
+      if (children.some((c) => c && String(c.kind || '') === 'reader'
+        && String(c.reader_id || '') === id)) {
+        const nested = [];
+        for (const child of children) {
+          if (String(child.kind || '') === 'reader' && child.reader_id) {
+            nested.push(String(child.reader_id));
+          }
+          leavesUnder(child, nested);
+        }
+        if (nested.filter((rid) => rid !== id).some(hasPublishedResidual)) return true;
+      }
+      if (check(children)) return true;
+    }
+    return false;
+  };
+  return check(data.columns);
+}
+
 function matrixReaderDrill(payload, readerId) {
   const data = payload || {};
   const totals = data.reader_totals || {};
@@ -649,6 +701,10 @@ function matrixReaderDrill(payload, readerId) {
       : null,
     el('p', { class: 'stat-hint' },
       'A reader column shows its own measured total, known contributions and unexplained residual. Columns are never summed. These are reader-level measurements, not per-device estimates.'),
+    one && _readerHasNestedChildResidual(data, readerId)
+      ? el('p', { class: 'stat-hint matrix-reader-nested-note' },
+          'The residual of nested child readers is included in this reader’s total.')
+      : null,
     table,
   ]);
   return _drillShell('Reader drill-down', body);

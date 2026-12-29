@@ -6,10 +6,10 @@
    ========================================================================== */
 
 import { slots } from './slots.js';
-import { SOURCE_SWATCH, accountedText, ago, badge, card, clock, duration, el, emptyState, get, kv, label, notice, num, percent, render, residualStat, setConnection, setFooter, sourceTone, statCard, state, statusBadge, tierBadge, titleCase, toneFor, watts } from './core.js';
+import { SOURCE_SWATCH, accountedText, ago, badge, card, clock, duration, el, emptyState, get, haConnected, kv, label, mainPowerStat, notice, num, percent, render, residualStat, setConnection, setFooter, sourceTone, statCard, state, statusBadge, tierBadge, titleCase, toneFor, watts } from './core.js';
 import { cellView } from './matrix-model.js';
 import { buildLabelMaps, deviceEntries, deviceEstimate, displayLabel, labelCounts } from './labels.js';
-import { absentReason, effectiveLearningState, estimateCounts, haConnected, persistedLearning, persistedObservationSummary, renderStatusBanner, statusBanner } from './reasons.js';
+import { absentReason, effectiveLearningState, estimateCounts, persistedLearning, persistedObservationSummary, renderStatusBanner, statusBanner } from './reasons.js';
 
 /* ====================================================================== *
  *  U2 — v3 overview model (pure, node-testable).
@@ -767,11 +767,18 @@ function overviewStats(health, status, recon, snapshot = null) {
     : (quality.timestamp
         ? `Snapshot ${_utcTime(quality.timestamp)} (${ago(quality.timestamp)}) — reader freshness, not explained power; the channel audit is under Data quality`
         : 'Latest snapshot score — reader freshness, not explained power; the channel audit is under Data quality');
+  // dev.37: while Home Assistant is disconnected the cached snapshot power is
+  // last-known, never live; one shared rule (core.mainPowerStat) keeps the
+  // first paint and the 8 s poll in step.
+  const mainTile = mainPowerStat(r.main, {
+    haDown: haConnected(health, status, null) === false,
+    snapshot: snap,
+  });
   return el('div', { class: 'grid cols-5', style: 'margin-bottom:16px' }, [
-    statCard('Main power', r.main === null ? '—' : num(r.main, 0), {
-      unit: r.main === null ? null : 'W',
-      hint: 'Sum of confirmed main CTs',
-      tone: 'accent',
+    statCard(mainTile.label, mainTile.value, {
+      unit: mainTile.unit,
+      hint: mainTile.hint,
+      tone: mainTile.tone,
     }),
     statCard('Accounted for', accountedText(r.accounted, r.legacy), {
       hint: r.accounted === null

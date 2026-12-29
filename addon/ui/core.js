@@ -1228,6 +1228,84 @@ async function pollTick() {
   }
 }
 
+// Absolute UTC wall time (23:09 UTC) so a cached-timestamp hint is traceable
+// and timezone-independent.
+const utcTime = (iso) => {
+  if (!iso) return '';
+  const date = new Date(String(iso));
+  if (Number.isNaN(date.getTime())) return '';
+  const hh = String(date.getUTCHours()).padStart(2, '0');
+  const mm = String(date.getUTCMinutes()).padStart(2, '0');
+  return `${hh}:${mm} UTC`;
+};
+
+// dev.37: the one rule for the Overview "Main power" tile, shared by
+// view-overview.js's overviewStats() (first paint) and updateOverviewLive()
+// (the 8 s poll).  While Home Assistant is disconnected the engine cannot
+// ingest new samples, so the cached snapshot value is last-known, never live:
+// keep the number, but say so and name the snapshot time.  With HA connected
+// (or unknown) the tile keeps its original hint.  Returns
+// { label, value, unit, hint, tone }.
+function mainPowerStat(main, { haDown = false, snapshot = null } = {}) {
+  const value = main === null || main === undefined || !Number.isFinite(Number(main))
+    ? '—' : num(main, 0);
+  if (!haDown) {
+    return {
+      label: 'Main power',
+      value,
+      unit: main === null || main === undefined ? null : 'W',
+      hint: 'Sum of confirmed main CTs',
+      tone: 'accent',
+    };
+  }
+  const snap = snapshot || {};
+  const at = snap.observed_at || snap.computed_at || snap.timestamp || null;
+  const stamp = utcTime(at);
+  if (!stamp) {
+    // No timestamp to age the cached value: never print it unqualified.
+    return {
+      label: 'Main power',
+      value: '—',
+      unit: null,
+      hint: 'Not live — Home Assistant is disconnected and the cached snapshot has no timestamp.',
+      tone: 'warn',
+    };
+  }
+  return {
+    label: 'Main power',
+    value,
+    unit: main === null || main === undefined ? null : 'W',
+    hint: `Not live — last known snapshot at ${stamp} (${ago(at)}); Home Assistant is disconnected.`,
+    tone: 'warn',
+  };
+}
+
+const _plainObject = (value) => (value && typeof value === 'object' ? value : null);
+
+// Whether Home Assistant is connected, with the most direct evidence winning.
+// ``health.ha_connected:false`` is authoritative even when a stale ``/status``
+// still says true; the diagnostics report is the next best fact, and
+// ``/status`` is only a fallback when health is silent.  Returns true, false
+// or null (unknown) so an absent field never becomes a claim.  Lives in core
+// so reasons.js, the Overview first paint and the 8 s live poll share one rule.
+function haConnected(health, status, diagnostics) {
+  const h = health && typeof health === 'object' ? health : null;
+  if (h && typeof h.ha_connected === 'boolean') {
+    const state = String(_plainObject(h.details)?.ha_state || '').toLowerCase();
+    if (h.ha_connected === false) return false;
+    if (state && state !== 'connected' && state !== 'running' && state !== 'ok') return false;
+    return true;
+  }
+  const hState = String(h?.ha_state || _plainObject(h?.details)?.ha_state || '').toLowerCase();
+  if (hState) return hState === 'connected' || hState === 'running' || hState === 'ok';
+  const diag = _plainObject(diagnostics);
+  const diagHa = _plainObject(diag?.home_assistant);
+  if (diagHa && typeof diagHa.connected === 'boolean') return diagHa.connected;
+  const st = _plainObject(status);
+  if (st && typeof st.ha_connected === 'boolean') return st.ha_connected;
+  return null;
+}
+
 // dev.33 I1: the one rule for the Overview residual tile, shared by
 // view-overview.js's overviewStats() (first paint) and updateOverviewLive()
 // (the 8 s poll).  Returns { label, value, unit, hint, tone }:
@@ -1320,6 +1398,11 @@ function updateOverviewLive(health, status, snapshot, devices) {
   // shared helper) so the 8 s poll never blanks the tile to "—" when
   // unknown_w is null.  Legacy shapes keep raw unknown_residual_w digits.
   const tile = residualStat(recon);
+  const mainTile = mainPowerStat(
+    (legacy ? recon.main_power_w : recon.main_w) === undefined
+      ? null : (legacy ? recon.main_power_w : recon.main_w),
+    { haDown: haConnected(health, status, null) === false, snapshot }
+  );
   let unknownText = tile.value;
   if (legacy) {
     main = recon.main_power_w === null || recon.main_power_w === undefined ? null : Number(recon.main_power_w);
@@ -1349,7 +1432,27 @@ function updateOverviewLive(health, status, snapshot, devices) {
       node.textContent = value;
       if (unit) node.append(unit);
     };
-    set(0, main === null ? '—' : num(main, 0));
+    // Keep the Main power tile's value, unit, hint and tone in step with the
+    // shared rule (dev.37: HA-down last-known marker survives the poll).
+    set(0, mainTile.value);
+    if (statValues[0] && typeof statValues[0].querySelector === 'function') {
+      const unit0 = statValues[0].querySelector('.unit');
+      if (unit0) {
+        unit0.textContent = mainTile.unit || '';
+        if (mainTile.unit) {
+          const attached = Array.from(statValues[0].children || []).includes(unit0);
+          if (!attached) statValues[0].append(unit0);
+        } else {
+          unit0.remove();
+        }
+      }
+    }
+    const stat0 = stats[0];
+    if (stat0 && typeof stat0.querySelector === 'function') {
+      const hint0 = stat0.querySelector('.stat-hint');
+      if (hint0) hint0.textContent = mainTile.hint;
+      if (stat0.dataset) stat0.dataset.tone = mainTile.tone || '';
+    }
     set(1, accountedText(accounted, legacy));
     // Keep the Accounted-for hint in step with the value (the "<1%" hint must
     // never sit beside "0%" and vice versa).
@@ -1466,6 +1569,8 @@ export {
   state,
   viewRoot,
   setConnection,
+  haConnected,
+  mainPowerStat,
   residualStat,
   setBanner,
   hideBanner,

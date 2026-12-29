@@ -16,7 +16,7 @@
      the engine is silent it returns the documented fallback.
    ========================================================================== */
 
-import { el } from './core.js';
+import { el, haConnected } from './core.js';
 
 const _obj = (value) => (value && typeof value === 'object' ? value : null);
 const _isNum = (value) => typeof value === 'number' && Number.isFinite(value);
@@ -179,28 +179,8 @@ function persistedObservationSummary(p) {
   return `Learning has ${total} reading${total === 1 ? '' : 's'} stored${body}.`;
 }
 
-// Whether Home Assistant is connected, with the most direct evidence winning.
-// ``health.ha_connected:false`` is authoritative even when a stale ``/status``
-// still says true; the diagnostics report is the next best fact, and
-// ``/status`` is only a fallback when health is silent.  Returns true, false
-// or null (unknown) so an absent field never becomes a claim.
-function haConnected(health, status, diagnostics) {
-  const h = _obj(health);
-  if (h && typeof h.ha_connected === 'boolean') {
-    const state = String(_obj(h.details)?.ha_state || '').toLowerCase();
-    if (h.ha_connected === false) return false;
-    if (state && state !== 'connected' && state !== 'running' && state !== 'ok') return false;
-    return true;
-  }
-  const hState = String(h?.ha_state || _obj(h?.details)?.ha_state || '').toLowerCase();
-  if (hState) return hState === 'connected' || hState === 'running' || hState === 'ok';
-  const diag = _obj(diagnostics);
-  const diagHa = _obj(diag?.home_assistant);
-  if (diagHa && typeof diagHa.connected === 'boolean') return diagHa.connected;
-  const st = _obj(status);
-  if (st && typeof st.ha_connected === 'boolean') return st.ha_connected;
-  return null;
-}
+// haConnected(health, status, diagnostics) lives in core.js so the Overview
+// tile, its 8 s poll and the status banner share one rule.
 
 function _modelsUnavailable(health, diagnostics) {
   const diag = _obj(diagnostics);
