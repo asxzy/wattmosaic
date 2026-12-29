@@ -31,6 +31,9 @@ def _edge(
     declared_by: str,
     *,
     support: int = 0,
+    conflict: int = 0,
+    support_w: float = 0.0,
+    conflict_w: float = 0.0,
 ) -> TopologyEdgeV3:
     prefix = "decl" if declared_by == "user" else "te-inf"
     return TopologyEdgeV3(
@@ -42,7 +45,13 @@ def _edge(
         declared_by=declared_by,
         beta=1.0,
         beta_basis="unity",
-        evidence=EdgeEvidence(support=support, independent_causes=2 if support else 0),
+        evidence=EdgeEvidence(
+            support=support,
+            conflict=conflict,
+            support_w=support_w,
+            conflict_w=conflict_w,
+            independent_causes=2 if support else 0,
+        ),
         valid_from=T0,
         pinned=False,
     )
@@ -92,9 +101,20 @@ def test_inferred_promotion_keeps_declared_pairs_and_aliases() -> None:
 
 
 def test_inferred_edges_of_the_old_version_are_not_carried() -> None:
-    """Only declarations are carried; a demoted inferred edge leaves the version."""
+    """Only declarations and live non-conflicted parents are carried.
+
+    A stale inferred edge whose ledger evidence is now conflicted (conflict
+    ratio above the PROVISIONAL bound) leaves the next published version; a
+    user declaration is always carried.
+    """
     stale = _edge(
-        RelationType.CONTAINS, "feed", "old", TopologyEdgeState.STRUCTURAL, "inference", support=20
+        RelationType.CONTAINS,
+        "feed",
+        "old",
+        TopologyEdgeState.STRUCTURAL,
+        "inference",
+        support=20,
+        conflict=20,
     )
     declared = _edge(
         RelationType.PAIRED_LEG, "leg_a", "leg_b", TopologyEdgeState.STRUCTURAL, "user"
@@ -108,20 +128,60 @@ def test_inferred_edges_of_the_old_version_are_not_carried() -> None:
     assert stale.edge_id not in ids
 
 
-def test_declared_in_force_excludes_rejected_retired_and_closed() -> None:
-    from datetime import timedelta
+def test_demoted_clean_established_parent_is_retained_without_new_version() -> None:
+    """A soft-dip demotion (clean evidence, ratio 0) keeps the established parent.
 
-    live = _edge(RelationType.PAIRED_LEG, "leg_a", "leg_b", TopologyEdgeState.STRUCTURAL, "user")
-    rejected = live.model_copy(
-        update={"edge_id": "decl::rejected", "lifecycle": TopologyEdgeState.REJECTED}
+    This is the live dev.40 garage shape: support_w fell below the structural
+    floor while the conflict ratio stayed clean.  The published edge set is
+    unchanged, so no new version is written and the declaration is untouched.
+    """
+    stale = _edge(
+        RelationType.CONTAINS,
+        "feed",
+        "old",
+        TopologyEdgeState.STRUCTURAL,
+        "inference",
+        support=20,
+        support_w=2.5,
+        conflict_w=0.2,
     )
-    retired = live.model_copy(
-        update={"edge_id": "decl::retired", "lifecycle": TopologyEdgeState.RETIRED}
+    declared = _edge(
+        RelationType.PAIRED_LEG, "leg_a", "leg_b", TopologyEdgeState.STRUCTURAL, "user"
     )
-    closed = live.model_copy(
-        update={"edge_id": "decl::closed", "valid_until": T0 + timedelta(hours=1)}
-    )
-    service = _Versions([live, rejected, retired, closed])
-    carried = TopologyInferenceView._declared_in_force(service)  # noqa: SLF001
-    assert [edge.edge_id for edge in carried] == [live.edge_id]
+    service = _Versions([stale, declared])
+    demoted = stale.model_copy(update={"lifecycle": TopologyEdgeState.PROVISIONAL})
+    view = TopologyInferenceView(edges=(demoted,), clock=lambda: T0, versions=service)
+    after = view._propose_version(["te-inf::feed::old: structural -> provisional"])  # noqa: SLF001
+    assert service.proposed == []
+    assert after.version_id == view.version_id
+    # The active version still holds both the declaration and the parent.
+    assert {edge.edge_id for edge in service.active} == {stale.edge_id, declared.edge_id}
 
+
+def test_demoted_absent_or_dormant_established_parent_is_not_carried() -> None:
+    """A demoted edge missing from the ledger or dormant leaves the next version."""
+    declared = _edge(
+        RelationType.PAIRED_LEG, "leg_a", "leg_b", TopologyEdgeState.STRUCTURAL, "user"
+    )
+    stale = _edge(
+        RelationType.CONTAINS,
+        "feed",
+        "old",
+        TopologyEdgeState.STRUCTURAL,
+        "inference",
+        support=20,
+    )
+    service = _Versions([stale, declared])
+    view = TopologyInferenceView(edges=(), clock=lambda: T0, versions=service)
+    view._propose_version(["te-inf::feed::old: structural -> provisional"])  # noqa: SLF001
+    ids = {edge.edge_id for edge in service.proposed[-1]}
+    assert declared.edge_id in ids
+    assert stale.edge_id not in ids
+
+    dormant = stale.model_copy(update={"lifecycle": TopologyEdgeState.REJECTED})
+    service = _Versions([stale, declared])
+    view = TopologyInferenceView(edges=(dormant,), clock=lambda: T0, versions=service)
+    view._propose_version(["te-inf::feed::old: structural -> rejected"])  # noqa: SLF001
+    ids = {edge.edge_id for edge in service.proposed[-1]}
+    assert declared.edge_id in ids
+    assert stale.edge_id not in ids
