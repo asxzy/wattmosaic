@@ -1,5 +1,35 @@
 # Release Notes
 
+## Unreleased — dev.40: dev.39 live-verify regressions (items 222, 223, 224) and known-unplaced devices (item 221, slice A)
+
+Fix batch from the dev.39 live verification. Contract stays 4.3.0.
+
+- **Low-confidence placements never nest a mains root (item 222).** One
+  shared confidence rule (`placement_nests`: structural, high band, medium
+  band with rounded score >= 0.05, or both_legs; low/low_confidence never
+  nests) is used by `placed_child_readers`, the placement-tree roots and the
+  panel Overview Included meters. The stale candidate edge
+  `refoss_main_panel_kitchen_plug_ct2 -> refoss_main_panel_l2` (score 0.0)
+  no longer drops the main L2 feed leg from `main_w`/`residual_w` (live
+  regression: main_w 9 784.784 = L1 only vs L1+L2 17 995.743).
+- **Historical multi-light scene rows stay `negative_estimate` (item 223).**
+  Read-time scene detection (`is_scene_estimates`, a result citing >= 2
+  behavioural HA events) prevents a stored scene negative row (7-light
+  `grp-0ebd1258be9d4513`, hallway strip -170.408 W) from being over-read as
+  `off_transition_identified`; the single-light toilet OFF still reads as an
+  identified OFF on both `/events/{gid}` and `/devices/{id}/records`.
+- **Residual topology churn stopped (item 224).** `_settle` stage 1 never
+  promotes a provisional rival to structural while the child already has a
+  retained structural parent, and `_ambiguous_children` requires equal
+  lifecycle standing, so the garage_plug structural `sub_l2` parent beats the
+  provisional `main_l1` rival without flipping versions on unchanged evidence.
+- **Known-unplaced devices are reported honestly (item 221, slice A).**
+  Linked Home Assistant loads with no in-force mapping edge are counted in
+  `stats.unplaced_devices` and resolve in `/devices` and `/devices/{id}` as a
+  known-unplaced estimate (`unavailable_reason: unplaced_no_mapping_edge`,
+  no watts) with recent HA toggles via `GET /devices/{id}/recent-events`; the
+  Devices list/detail show them instead of a 404.
+
 ## Unreleased — dev.39: multi-light scene honesty, identified single-light OFF, observation dedupe, residual topology churn (items 212, 213, 214, 216)
 
 Fix batch from the dev.38 functional-correctness confirmation round and the
