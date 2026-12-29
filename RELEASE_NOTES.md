@@ -1636,6 +1636,29 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.41 — 2026-12-29 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- Merge asxzy/dev41-carryfix: pin declared-carry semantics for live established inferred parents (item 224 dev.41 fix)
+- fix(topology): pin declared-carry semantics for live established parents (dev.41)
+- docs: RELEASE_NOTES entry for dev.41 (item 231 disjoint grouping evidence)
+- Merge asxzy/dev41-groupdisjoint: disjoint reader-step evidence across groups, no duplicate same-reader overlapping steps (item 231)
+- fix(grouping): disjoint reader-step evidence across groups and no duplicate same-reader steps in a group (dev.41)
+- docs: RELEASE_NOTES entry for dev.41 (items 221 slice B, 224, 229, 230, 233)
+- Merge asxzy/dev41-copy: panel copy honesty (mapping-vs-learning blocker, current learning counts, scene wording, mapped-no-cell copy, topology counts + version history) (item 233)
+- fix(panel): honest mapping-vs-learning blocker copy, current learning counts, scene wording, mapped-no-cell copy, topology counts + version history (dev.41)
+- Merge asxzy/dev41-bothlegs: leg-unidentified both_legs reader drawn once with leg chip (item 230)
+- fix(topology): draw a leg-unidentified both_legs reader once with an explicit leg chip (dev.41)
+- Merge asxzy/dev41-devices: full device inventory with not_yet_estimated rows and detail 200 (item 229)
+- fix(devices): full device inventory and honest not-yet-estimated rows (dev.41)
+- Merge asxzy/dev40-topochurn: item 224 topology churn fixes (keep structural parent over provisional rival; retain live established parent in published version)
+- fix(topology): retain live established parent in published versions (item 224, dev.40)
+- Merge asxzy/dev39-unmapped2: runtime auto-placement for clean single-toggle unmapped lights (item 221 slice B)
+- feat(discovery): auto-place clean single-toggle unmapped lights at runtime (item 221)
+
 ## v0.3.0-dev.40 — 2026-12-29 (development channel)
 
 Automatic development build.
