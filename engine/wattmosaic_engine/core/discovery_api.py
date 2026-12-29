@@ -1348,7 +1348,12 @@ class DiscoveryApiMixin:
         return version_id
 
     def _apply_auto_placement_mapping(
-        self, versions: Any, plan: PlacementPlan, *, at: datetime
+        self,
+        versions: Any,
+        plan: PlacementPlan,
+        *,
+        at: datetime,
+        only_subject: tuple[str, str] | None = None,
     ) -> str | None:
         """Converge the active version onto this run's auto-placement edges.
 
@@ -1403,6 +1408,14 @@ class DiscoveryApiMixin:
             for edge in mapping_edges_for_plan(plan, valid_from=at)
             if (str(edge.subject_kind), str(edge.subject_id)) not in non_auto_subjects
         }
+        if only_subject is not None:
+            # A runtime clean single-toggle placement converges only the named
+            # subject's auto edge; every other subject's in-force auto edge is
+            # retained unchanged (still append-only, never retired as a side
+            # effect of one toggle).
+            for key, edge in current_auto.items():
+                if key != only_subject:
+                    desired.setdefault(key, edge)
         removed = sorted(
             current_auto[key].mapping_edge_id
             for key in current_auto
