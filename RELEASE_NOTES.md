@@ -1398,6 +1398,20 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.36 — 2026-12-29 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- test(panel): pin Date.now for Snapshot quality hint age forms
+- fix(panel): neutralised cells drop stale visual; drill shows published reasons (items 186, 187)
+- fix(records): serve device interpretation chain from v3 event records (item 182)
+- fix(self-heal): coalesce reader-removal bursts into one version pair and confirm each reader once (item 188)
+- fix(inference): reconcile unknown split across identical-support scopes (item 185)
+- fix(runtime): publish negative consumer transitions as UNKNOWN with a reason (item 181)
+- fix(grouping): persist churn close reason and reinterpret legacy confirmed rows (items 183-184)
+
 ## v0.3.0-dev.35 — 2026-12-28 (development channel)
 
 Automatic development build.
