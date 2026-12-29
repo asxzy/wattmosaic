@@ -420,6 +420,40 @@ class _Step:
         return self.event.reader_id
 
 
+def _missing_reader_delta(reader: str) -> ReaderDelta:
+    """The one justified absence a reader contributes when ambiguous."""
+    return ReaderDelta(
+        reader_id=reader,
+        delta_w=None,
+        sigma_w=None,
+        completeness="missing",
+        evidence_ref=None,
+    )
+
+
+def _dedupe_steps(steps: Sequence[_Step]) -> list[_Step]:
+    """Drop an identical re-delivery of the same step of one reader.
+
+    Two *distinct* steps of a reader stay distinct so the caller can collapse
+    them to one justified absence.  Re-delivering the same evidence/event
+    object must never create a second delta.
+    """
+    seen: set[tuple[Any, ...]] = set()
+    unique: list[_Step] = []
+    for step in steps:
+        key = (
+            step.reader_id,
+            step.evidence_id,
+            step.journal_evidence_id,
+            step.event.event_id,
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(step)
+    return unique
+
+
 def _node_onsets(sub: SubEvent | _Step) -> tuple[datetime, datetime]:
     if isinstance(sub, _Step):
         return _aware(sub.event.onset_lo), _aware(sub.event.onset_hi)
@@ -552,18 +586,31 @@ def form_groups(
         sub_events.sort(key=lambda s: (s.observed_at, s.sub_event_id))
         group_id = make_group_id(sub.sub_event_id for sub in sub_events)
         opened = min(sub.observed_at for sub in sub_events)
-        reasons = sorted(uf.reasons.get(root, set()))
+        reasons = set(uf.reasons.get(root, set()))
         deltas: list[ReaderDelta] = []
+        steps_by_reader: dict[str, list[_Step]] = {}
         for i in indices:
             step = nodes[i][3]
             if step is None:
                 continue
+            steps_by_reader.setdefault(step.reader_id, []).append(step)
+        for reader in sorted(steps_by_reader):
+            reader_steps = _dedupe_steps(steps_by_reader[reader])
+            if len(reader_steps) > 1:
+                # One reader contributes at most one delta per group.  Two
+                # distinct steps cannot be attributed to one / the other, so
+                # the reader keeps one justified absence (HB §18), never two
+                # numeric deltas and never the nearest pick.
+                reasons.add(AMBIGUOUS_REASON)
+                deltas.append(_missing_reader_delta(reader))
+                continue
+            step = reader_steps[0]
             delta = step.event.delta_w
             # A missing measurement stays None, never 0.0 (HB §18).
             completeness = "complete" if delta is not None else "missing"
             deltas.append(
                 ReaderDelta(
-                    reader_id=step.reader_id,
+                    reader_id=reader,
                     delta_w=delta,
                     sigma_w=step.event.sigma_w,
                     completeness=completeness,  # type: ignore[arg-type]
@@ -578,7 +625,7 @@ def form_groups(
                 opened_at=opened,
                 sub_events=sub_events,
                 reader_deltas=deltas,
-                grouping_reasons=reasons,
+                grouping_reasons=sorted(reasons),
                 versions=versions,
             )
         )
@@ -1331,10 +1378,25 @@ class GroupingEngine:
 
     def _update_deltas(self, entry: _Entry) -> None:
         deltas: list[ReaderDelta] = []
+        steps_by_reader: dict[str, list[_Step]] = {}
         for step in entry.steps:
-            if step.reader_id in entry.ambiguous_readers:
+            steps_by_reader.setdefault(step.reader_id, []).append(step)
+        for reader in sorted(steps_by_reader):
+            if reader in entry.ambiguous_readers:
                 continue
-            deltas.append(self._delta_for(step))
+            reader_steps = _dedupe_steps(steps_by_reader[reader])
+            if len(reader_steps) > 1:
+                # Defensive invariant: a reader never publishes two numeric
+                # deltas in one group.  Paths that did not run the cadence
+                # ambiguity guard (no matcher / no HA time) still collapse to
+                # one justified absence, and the reader is treated as
+                # ambiguous for later arrivals too.
+                entry.ambiguous_readers.add(reader)
+                entry.ambiguous_deltas.setdefault(
+                    reader, _missing_reader_delta(reader)
+                )
+                continue
+            deltas.append(self._delta_for(reader_steps[0]))
         ambiguous_ref = entry.ambiguous_deltas
         for reader in sorted(entry.ambiguous_readers):
             # An ambiguous reader contributes exactly one justified absence; if
@@ -1360,9 +1422,35 @@ class GroupingEngine:
         """Append the delta of a just-appended step (incremental, not O(N))."""
         if step.reader_id in entry.ambiguous_readers:
             return
-        entry.group = entry.group.model_copy(
-            update={"reader_deltas": [*entry.group.reader_deltas, self._delta_for(step)]}
-        )
+        existing = [
+            d for d in entry.group.reader_deltas if d.reader_id == step.reader_id
+        ]
+        if not existing:
+            entry.group = entry.group.model_copy(
+                update={
+                    "reader_deltas": [
+                        *entry.group.reader_deltas,
+                        self._delta_for(step),
+                    ]
+                }
+            )
+            return
+        # Idempotent re-delivery of the same step keeps the single entry; a
+        # second distinct step of this reader collapses to one justified
+        # absence rather than appending a duplicate numeric delta.
+        current = existing[0]
+        if (
+            len(existing) == 1
+            and current.delta_w == step.event.delta_w
+            and current.sigma_w == step.event.sigma_w
+            and current.evidence_ref is not None
+            and current.evidence_ref.id
+            == (step.journal_evidence_id or step.evidence_id)
+        ):
+            return
+        entry.ambiguous_readers.add(step.reader_id)
+        entry.ambiguous_deltas[step.reader_id] = _missing_reader_delta(step.reader_id)
+        self._update_deltas(entry)
 
     def _deliver_ambiguity(
         self,
