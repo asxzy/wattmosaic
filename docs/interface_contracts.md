@@ -50,6 +50,18 @@ with negative estimates on the same shared reader are treated as a shared step
 (never identified OFF). The runtime `auto_placement` candidate path honours
 `config.auto_placement: false`.
 
+dev.45 (no contract or schema change): a confirmed numeric stored record now
+replaces a published placeholder row on `/devices`, `/devices/{id}`,
+`/snapshot.device_estimates` and assembler carry-forward even when newer
+non-numeric placeholder records exist (newest confirmed numeric wins; a plain
+UNKNOWN row for a stale/missing reader is never replaced; provisional or
+reasoned numeric rows never surface); placeholder rows and the records read
+layer use the newest stored record's concrete reason when it is newer than the
+published row. Storage migration v036 adds the derived
+`event_inference_record_subjects(record_id, subject_id, created_at)` join
+table (backfilled, maintained on record insert, pruned with the parent record)
+that `device_records_from_v3` reads via `(subject_id, created_at DESC)`.
+
 ## 1. Ownership map
 
 | Module | Owner | Files |
