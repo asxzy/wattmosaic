@@ -488,7 +488,7 @@ function _debugRevisionState(model) {
     : (hasLive && hasStored && storedRev < liveRev
       ? `No interpretation stored for revision ${liveRev} yet (latest stored: revision ${storedRev}${storedStatus ? `, ${storedStatus}` : ''}).`
       : (hasLive && hasStored && storedRev > liveRev
-        ? `The newest stored record is for revision ${storedRev}${storedStatus ? ` (${storedStatus})` : ''}, ahead of the live group revision ${liveRev}.`
+        ? `The newest stored record is for revision ${storedRev}${storedStatus ? ` (${storedStatus})` : ''} — revision ${liveRev} is the current live group revision; the group projection has not yet caught up with the stored interpretation.`
         : (hasLive && hasStored && Number.isFinite(storedEgr) && storedEgr !== liveRev
           ? `The newest stored record is revision ${storedRev} but was computed for group revision ${storedEgr}; the live group revision is ${liveRev}.`
           : null)));

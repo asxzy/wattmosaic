@@ -672,13 +672,67 @@ function _readerHasNestedChildResidual(payload, readerId) {
   return check(data.columns);
 }
 
-function matrixReaderDrill(payload, readerId) {
+// dev.43: the stamped-detail provenance note for the reader/row drills.
+// generated_at is shown as an absolute UTC stamp with the relative age beside
+// it (the full ISO value stays in the title); versions are reduced to the
+// human "Topology v1878 / Mapping v363" form matching view-matrix.js.
+function _stampAbsolute(iso) {
+  const raw = iso === null || iso === undefined ? '' : String(iso).trim();
+  if (!raw) return '';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw;
+  return d.toISOString().replace('T', ' ').replace(/\.\d+Z$/, 'Z');
+}
+
+function _stampVersion(raw, kind) {
+  const text = raw === null || raw === undefined ? '' : String(raw).trim();
+  if (!text || text === '—') return `${kind} —`;
+  const m = /^(?:topo|map|mdl|mset)-v?([a-z0-9]+)$/i.exec(text);
+  if (m) {
+    const id = m[1];
+    if (/^\d+$/.test(id) || kind !== 'Model') return `${kind} v${id}`;
+    return `${kind} ${id.slice(0, 6)}…`;
+  }
+  if (/^v?\d+$/.test(text)) return `${kind} v${text.replace(/^v/i, '')}`;
+  return `${kind} ${shortId(text)}`;
+}
+
+function _stampNote(detail) {
+  if (!detail || typeof detail !== 'object') return null;
+  const iso = detail.generated_at;
+  if (iso === null || iso === undefined || String(iso).trim() === '') return null;
+  const absolute = _stampAbsolute(iso);
+  const versions = detail.versions && typeof detail.versions === 'object' ? detail.versions : {};
+  const parts = [
+    _stampVersion(versions.topology_version_id, 'Topology'),
+    _stampVersion(versions.mapping_version_id, 'Mapping'),
+  ];
+  if (versions.model_set_id !== null && versions.model_set_id !== undefined
+      && String(versions.model_set_id) !== '') {
+    parts.push(_stampVersion(versions.model_set_id, 'Model'));
+  }
+  return el('p', {
+    class: 'stat-hint matrix-drill-stamp',
+    title: `Published ${String(iso)}`,
+  }, `Stamped ${absolute}${Number.isNaN(new Date(iso).getTime()) ? '' : ` (${ago(String(iso))})`} · ${parts.join(' / ')}`);
+}
+
+function _detailFor(detail, key, id) {
+  if (!detail || typeof detail !== 'object') return null;
+  const actual = detail[key];
+  if (actual === null || actual === undefined || String(actual) === '') return null;
+  if (String(actual) !== String(id)) return null;
+  return detail;
+}
+
+function matrixReaderDrill(payload, readerId, detail = null) {
   const data = payload || {};
   const totals = data.reader_totals || {};
   const maps = _drillLabels(data);
   const one = readerId !== undefined && readerId !== null && String(readerId) !== '';
+  const detailHit = one ? _detailFor(detail, 'reader_id', readerId) : null;
   const readers = one
-    ? (Object.prototype.hasOwnProperty.call(totals, String(readerId)) ? [String(readerId)] : [])
+    ? ((Object.prototype.hasOwnProperty.call(totals, String(readerId)) || detailHit) ? [String(readerId)] : [])
     : Object.keys(totals).sort();
   const rawOn = _rawIdsOn();
   const readerCell = (reader, raw) => {
@@ -690,9 +744,10 @@ function matrixReaderDrill(payload, readerId) {
     ]);
   };
   // One selected reader: the heading already names it once (human label +
-  // raw secondary), so its single totals row carries only the numbers.
+  // raw secondary), so its single totals row carries only the numbers.  A
+  // matched detail endpoint supersedes the list totals with its fresher ones.
   const rows = readers.map((reader) => {
-    const t = totals[reader] || {};
+    const t = (detailHit && one ? detailHit : totals[reader]) || {};
     const tds = [
       el('td', { class: 'num' }, watts(t.measured_w)),
       el('td', { class: 'num' }, watts(t.known_contrib_w)),
@@ -720,6 +775,8 @@ function matrixReaderDrill(payload, readerId) {
       ])
     : el('p', { class: 'stat-hint' }, 'No published totals for this reader.');
   const selected = one ? _oneLabel('reader', readerId, maps) : null;
+  const contributions = detailHit && Array.isArray(detailHit.known_contributions)
+    ? detailHit.known_contributions.filter((c) => c && typeof c === 'object') : [];
   const body = el('div', {}, [
     one
       ? el('div', { class: 'matrix-drill-title' }, [
@@ -729,6 +786,7 @@ function matrixReaderDrill(payload, readerId) {
             : el('span', { class: 'matrix-drill-title-raw', hidden: !rawOn }, selected.raw),
         ])
       : null,
+    detailHit ? _stampNote(detailHit) : null,
     el('p', { class: 'stat-hint' },
       'A reader column shows its own measured total, known contributions and unexplained residual. Columns are never summed. These are reader-level measurements, not per-device estimates.'),
     one && _readerHasNestedChildResidual(data, readerId)
@@ -736,6 +794,21 @@ function matrixReaderDrill(payload, readerId) {
           'The residual of nested child readers is included in this reader’s total.')
       : null,
     table,
+    contributions.length
+      ? el('div', { class: 'matrix-reader-contributions' }, [
+          el('div', { class: 'stat-label' }, 'Known contributions'),
+          ...contributions.map((c) => {
+            const row = _oneLabel('device', c.row_id, maps);
+            return el('p', { class: 'stat-hint matrix-reader-contribution' }, [
+              el('span', { class: 'matrix-reader-contribution-row' }, row.isRaw ? '—' : row.label),
+              ' · ',
+              c.estimated_power_w === null || c.estimated_power_w === undefined
+                ? '—' : watts(c.estimated_power_w),
+              c.measurement_status ? ` · ${label(c.measurement_status)}` : '',
+            ]);
+          }),
+        ])
+      : null,
   ]);
   return _drillShell('Reader drill-down', body);
 }
@@ -753,11 +826,15 @@ function _rowLabels(payload) {
   return out;
 }
 
-function matrixRowDrill(payload, rowId) {
+function matrixRowDrill(payload, rowId, detail = null) {
   const data = payload || {};
-  const cells = Array.isArray(data.cells) ? data.cells : [];
+  const one = rowId !== undefined && rowId !== null && String(rowId) !== '';
+  const detailHit = one ? _detailFor(detail, 'row_id', rowId) : null;
+  const detailCells = detailHit && Array.isArray(detailHit.cells) ? detailHit.cells : null;
+  const cells = detailCells || (Array.isArray(data.cells) ? data.cells : []);
   const maps = _drillLabels(data);
   const rowLabels = _rowLabels(data);
+  if (detailHit && detailHit.label && one) rowLabels.set(String(rowId), String(detailHit.label));
   const rowName = (id) => {
     const raw = String(id);
     if (rowLabels.has(raw)) return rowLabels.get(raw);
@@ -786,8 +863,8 @@ function matrixRowDrill(payload, rowId) {
     if (!byRow.has(c.row_id)) byRow.set(c.row_id, []);
     byRow.get(c.row_id).push(c);
   });
-  const one = rowId !== undefined && rowId !== null && String(rowId) !== '';
   const body = el('div', {}, [
+    detailHit ? _stampNote(detailHit) : null,
     el('p', { class: 'stat-hint' },
       'A row shows its observed readers and mapping history. A group row represents its members; it does not identify them individually. Each reader line is a reader-level measurement; the device-level estimate for this row is published separately on its device page.'),
   ]);
@@ -813,6 +890,17 @@ function matrixRowDrill(payload, rowId) {
     } else {
       body.append(...rowLine(rcells));
     }
+    const observed = detailHit && Array.isArray(detailHit.observed_readers)
+      ? detailHit.observed_readers.filter((r) => r !== null && r !== undefined && String(r) !== '')
+      : [];
+    const seen = new Set(rcells.map((c) => String(c.reader_id)));
+    const extra = observed.filter((r) => !seen.has(String(r)));
+    if (extra.length) {
+      body.append(el('p', { class: 'stat-hint matrix-row-observed-readers' }, [
+        'Observed readers: ',
+        ...extra.flatMap((r, i) => [i ? ', ' : null, readerText(r).node]),
+      ].filter((x) => x !== null)));
+    }
   } else {
     [...byRow.entries()].sort((a, b) => a[0].localeCompare(b[0])).forEach(([rid, rcells]) => {
       body.append(el('div', { class: 'matrix-row-drill-item' }, [
@@ -831,8 +919,8 @@ function matrixRowDrill(payload, rowId) {
 // in the grid) so clicking a cell opens it on demand without a full re-render.
 function matrixDrillDrawer(kind, context) {
   if (kind === 'cell') return matrixCellDrill(context.cell, context.payload, context);
-  if (kind === 'reader') return matrixReaderDrill(context.payload, context.readerId);
-  if (kind === 'row') return matrixRowDrill(context.payload, context.rowId);
+  if (kind === 'reader') return matrixReaderDrill(context.payload, context.readerId, context.detail || null);
+  if (kind === 'row') return matrixRowDrill(context.payload, context.rowId, context.detail || null);
   return _drillShell('Detail', el('p', { class: 'stat-hint' }, 'No detail available.'));
 }
 

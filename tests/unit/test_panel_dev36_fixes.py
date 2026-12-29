@@ -544,5 +544,10 @@ def test_debug_record_revision_ahead_of_group_is_called_out() -> None:
     detail["records"] = [_event_detail()["records"][-1]]  # rev 4, egr 5
     out = _render_debug(detail)
     text = out["visible"]
-    assert "ahead of the live group revision 1" in text, text[:2500]
+    # dev.43: a stored revision ahead of the live group is normal timing (the
+    # group projection lags stored interpretation), not an anomaly; the copy is
+    # neutral and no longer says "ahead".
+    assert "The newest stored record is for revision 4 (Provisional) — revision 1 is the current live group revision" in text, text[:2500]
+    assert "the group projection has not yet caught up with the stored interpretation." in text, text[:2500]
+    assert "ahead of the live group revision" not in text, text[:2500]
     assert "a stored record can lag the live group revision" in text
