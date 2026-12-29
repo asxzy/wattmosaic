@@ -591,10 +591,22 @@ def _scene_unknown_estimates(
     operator: ObservationOperator,
     subject_ids: Collection[str],
     *,
+    report: IdentifiabilityReport,
+    existing: Mapping[str, DeviceEstimate],
     versions: VersionTriple,
     at: datetime,
 ) -> list[DeviceEstimate]:
-    """UNKNOWN, null-power estimates for blocked scene subjects."""
+    """UNKNOWN, null-power estimates for blocked scene subjects.
+
+    Dev.39 items 212/220: a scene subject never keeps a numeric point.  The
+    solve and identifiability analysis still run first (item 220) so a
+    history-backed co-switching scene can publish its GROUP_IDENTIFIABLE sum and
+    unknown-load accounting keeps its scope solution.  Here each blocked
+    subject is turned into an honest UNKNOWN that *keeps* its provenance:
+    a published group member keeps the analyzer's ``group_id`` and
+    ``non_identifiable`` state; every other scene subject gets
+    ``multi_light_scene`` and the contributing readers from the operator.
+    """
     if not subject_ids:
         return []
     estimates: list[DeviceEstimate] = []
@@ -605,20 +617,41 @@ def _scene_unknown_estimates(
         if subject_id not in subject_ids:
             continue
         seen.add(subject_id)
+        member = existing.get(subject_id)
+        group = report.group_of(subject_id)
+        grouped = (
+            group is not None
+            and group.identifiability is IdentifiabilityStatus.GROUP_IDENTIFIABLE
+            and group.sum_w is not None
+            and subject_id in group.member_ids
+        )
+        if grouped and member is not None:
+            # A history-backed group member: I5 already produced the honest
+            # non-identifiable UNKNOWN carrying the group_id and provenance.
+            estimates.append(member)
+            continue
+        readers = (
+            list(member.source_reader_ids)
+            if member is not None and member.source_reader_ids
+            else list(contributing_readers(operator, subject_id))
+        )
+        refs = list(member.evidence_refs) if member is not None else []
         estimates.append(
             DeviceEstimate(
                 subject_kind=kind,  # type: ignore[arg-type]
                 subject_id=subject_id,
+                display_name=member.display_name if member is not None else None,
                 point_w=None,
                 bounds=Bounds(lower_w=0.0, basis="non_negativity"),
                 status=EstimateStatus.UNKNOWN,
                 identifiability=IdentifiabilityStatus.INSUFFICIENT_EVIDENCE,
                 method=InferenceMethod.NONE,
                 confidence=ConfidenceVectorV3(),
-                source_reader_ids=[],
-                evidence_refs=[],
+                source_reader_ids=readers,
+                evidence_refs=refs,
                 versions=versions,
                 updated_at=at,
+                provisional=bool(getattr(member, "provisional", False)),
                 unavailable_reason=MULTI_LIGHT_SCENE_REASON,
             )
         )
@@ -1044,11 +1077,10 @@ def infer_group(
             # An unconfirmed mapping edge is never solved/attributed watts
             # (item 30): it is emitted UNKNOWN with an honest reason below.
             continue
-        if is_device and candidate.subject_id in scene_blocked:
-            # A toggled device in an inseparable multi-behavioural scene never
-            # derives a numeric point from its mapping edge alone (item 212):
-            # it is emitted UNKNOWN with the scene reason below.
-            continue
+        # Dev.39 items 212/220: a toggled device in an inseparable
+        # multi-behavioural scene still enters the solve and I4 analysis so a
+        # history-backed co-switching group can be published and unknown-load
+        # scopes keep their solution; its numeric point is stripped afterwards.
         # An untouched device (no event evidence of its own) is admitted by
         # model support only when the group carries no event evidence for
         # anyone (reader-only step / level report).  When the group already
@@ -1313,9 +1345,12 @@ def infer_group(
         )
     )
     scene_only = scene_blocked - unconfirmed_subjects
+    existing_by_subject = {e.subject_id: e for e in devices}
     scene_estimates = _scene_unknown_estimates(
         operator,
         scene_only,
+        report=report,
+        existing=existing_by_subject,
         versions=versions,
         at=at,
     )
