@@ -256,6 +256,40 @@ class DebugApiMixin:
                 ha_rows.append(row.model_dump(mode="json"))
                 ha_states[str(row.event_id)] = (row.from_state, row.to_state)
 
+        # Dev.44 item 254: feed the same learned-level / step-sigma noise floor
+        # the per-device records read uses, so /events/{id} and
+        # /devices/{id}/records tell one story for the same stored row.
+        member_sigmas: dict[str, float] = {}
+        group_sigmas = getattr(evidence, "group_member_sigmas", None)
+        if callable(group_sigmas):
+            try:
+                latest_sigmas = group_sigmas(latest.group_id)
+                if isinstance(latest_sigmas, dict):
+                    member_sigmas = {
+                        str(key): float(value)
+                        for key, value in latest_sigmas.items()
+                        if isinstance(value, (int, float)) and not isinstance(value, bool)
+                    }
+            except Exception:  # noqa: BLE001 - optional noise context
+                member_sigmas = {}
+        known_level = getattr(evidence, "known_on_level_w", None)
+
+        def _known_levels(record: EventInferenceRecord) -> dict[str, float]:
+            if not callable(known_level):
+                return {}
+            levels: dict[str, float] = {}
+            for estimate in record.result.device_estimates:
+                subject = estimate.subject_id
+                if subject in levels:
+                    continue
+                try:
+                    value = known_level(subject)
+                except Exception:  # noqa: BLE001 - optional noise context
+                    value = None
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    levels[subject] = float(value)
+            return levels
+
         return {
             "group_id": latest.group_id,
             "group_revision": latest.revision,
@@ -273,7 +307,10 @@ class DebugApiMixin:
             # stored record and its signed residual stay untouched.
             "records": [
                 reinterpret_record_dict(
-                    record.model_dump(mode="json"), ha_states=ha_states
+                    record.model_dump(mode="json"),
+                    ha_states=ha_states,
+                    known_levels_w=_known_levels(record),
+                    step_sigmas_w=member_sigmas,
                 )
                 for record in records
             ],

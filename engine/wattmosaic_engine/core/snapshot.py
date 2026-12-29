@@ -587,6 +587,11 @@ class SnapshotMixin:
             "shared_ct_mapping_unconfirmed",
             "negative_estimate",
             "multi_light_scene",
+            # Dev.44 item 256/257 (E4): the live negative-transition publication
+            # reason was omitted, so /devices still said ``not_yet_estimated``
+            # while /devices/{id} detail showed it.  Additive string value of
+            # the existing open ``unavailable_reason`` field; no contract bump.
+            "negative_transition_published_as_unknown",
         }
     )
 
