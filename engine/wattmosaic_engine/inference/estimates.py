@@ -403,6 +403,16 @@ def assemble_status_estimates(
             events=inputs.events,
         )
         share = report.null_space_share.get(subject_id)
+        # A MEASURED direct reading *is* the measurement (HB §8.5 / DEC-05): it
+        # has no null-space ambiguity even when an analyzer report's null-space
+        # basis did not know the declared endpoint.  Its identifiability
+        # confidence is 1.0, never 0.0 while the status says detectable.
+        is_measured = str(getattr(status, "value", status)) == EstimateStatus.MEASURED.value
+        identifiability_confidence = (
+            1.0
+            if is_measured
+            else (1.0 - share if share is not None else None)
+        )
         conf_inputs = ConfidenceInputs(
             reader_quality=inputs.reader_quality.get(subject_id, {}),
             match_states=inputs.match_states.get(subject_id, ()),
@@ -411,7 +421,7 @@ def assemble_status_estimates(
             null_space_share=share,
             independent_event_count=inputs.coverage_counts.get(subject_id),
             age_s=inputs.ages_s.get(subject_id),
-            overrides={"identifiability": 1.0 - share if share is not None else None},
+            overrides={"identifiability": identifiability_confidence},
         )
         computed_bounds = base_bounds.get(subject_id)
         bounds = inputs.bounds.get(

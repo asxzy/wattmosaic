@@ -652,6 +652,10 @@ class RuntimeMixin:
         self.configuration_workflow: Any | None = None
         self.reconciler: Any | None = None
         self._ledger_lock = threading.Lock()
+        # Serializes steady/event publication with the active-triple refresh of
+        # direct readings (item 189): background refresh jobs and the inference
+        # executor share one snapshot/record/matrix chain.
+        self._publish_lock = threading.RLock()
         self._association_history: dict[str, deque[str]] = {}
         self._recent_step_deltas: dict[str, tuple[datetime, float]] = {}
         self._reader_last_seen: dict[str, datetime] = {}
@@ -1600,6 +1604,7 @@ class RuntimeMixin:
                 "at": self._clock().isoformat(),
             }
         )
+        self._submit_measured_refresh()
 
     def _on_versions_changed(self, kind: str, version_id: str) -> None:
         """D1 hook: a topology or mapping version became active.
@@ -1607,13 +1612,53 @@ class RuntimeMixin:
         Refresh the triple P5 stamps, then reconcile the matrix store the runtime
         publishes (HB §17 step 10).  Reconciliation diffs the stored versions and
         writes cell versions, so it is submitted to the single background
-        executor, never run on the asyncio loop.
+        executor, never run on the asyncio loop.  Also re-publish fresh direct
+        readings under the active triple (item 189): a directly measured plug
+        stays MEASURED and agrees across /devices, /matrix and the snapshot.
         """
         self._refresh_grouping_versions()
         if self.matrix_reconciler is not None:
             self.submit_background(
                 self._run_matrix_reconcile, kind, version_id
             )
+        self._submit_measured_refresh()
+
+    def _submit_measured_refresh(self) -> None:
+        """Submit a refresh of fresh direct readings under the active triple."""
+        executor = self.background_executor
+        if executor is None or getattr(executor, "_closed", False):
+            return
+        try:
+            executor.submit(self._refresh_measured_for_active_triple)
+        except RuntimeError:
+            # The executor closed between the check and submit (shutdown race).
+            return
+
+    def _refresh_measured_for_active_triple(self) -> int:
+        """Re-publish fresh direct readings under the current version triple.
+
+        A promotion changes topology/mapping/model-set provenance; a direct
+        reading's value is still current, but its estimate, snapshot entry and
+        matrix cell carry the old versions and neutralise.  Re-publish the held
+        direct reading under the active triple so every read path agrees.
+        """
+        views = self._steady_views()
+        if views is None:
+            return 0
+        now = self._clock()
+        excluded = self._excluded_readers()
+        refreshed = 0
+        with self._publish_lock:
+            for reader in self.reader_state.readers():
+                reading = self.reader_state.held(reader, now)
+                if reading.value is None or reading.state != "held" or reader in excluded:
+                    continue
+                subjects, group_id = self._steady_target(reader, views[2], views[3])
+                if not subjects:
+                    continue
+                self._steady_publish(reader, reading, subjects, group_id, views, now)
+                refreshed += 1
+        return refreshed
 
     def _run_matrix_reconcile(self, kind: str, version_id: str) -> Any | None:
         """Background job: reconcile the live matrix after a version promotion."""
@@ -2085,6 +2130,16 @@ class RuntimeMixin:
         return mean is not None and float(mean) < 0.0
 
     def _publish_group_result(
+        self,
+        group: EventGroup,
+        result: JointInferenceResult,
+        bundle: dict[str, Any],
+    ) -> None:
+        """Serialize every publish (event, steady, active-triple refresh)."""
+        with self._publish_lock:
+            self._publish_group_result_unlocked(group, result, bundle)
+
+    def _publish_group_result_unlocked(
         self,
         group: EventGroup,
         result: JointInferenceResult,
@@ -3624,14 +3679,15 @@ class RuntimeMixin:
         if views is None:
             return
         now = self._clock()
-        for reader in dict.fromkeys(readers):
-            subjects, group_id = self._steady_target(reader, views[2], views[3])
-            if not subjects:
-                continue
-            reading = self.reader_state.held(reader, now)
-            if reading.value is None:
-                continue
-            self._steady_publish(reader, reading, subjects, group_id, views, now)
+        with self._publish_lock:
+            for reader in dict.fromkeys(readers):
+                subjects, group_id = self._steady_target(reader, views[2], views[3])
+                if not subjects:
+                    continue
+                reading = self.reader_state.held(reader, now)
+                if reading.value is None:
+                    continue
+                self._steady_publish(reader, reading, subjects, group_id, views, now)
 
     def _steady_pass(self) -> None:
         """Run one steady pass: group lifecycle, measured readers, >3σ changes."""
@@ -3713,34 +3769,36 @@ class RuntimeMixin:
         if views is None:
             return
         excluded = self._excluded_readers()
-        for reader in self.reader_state.readers():
-            reading = self.reader_state.held(reader, now)
-            sigma = self.reader_state.sigma(reader)
-            baseline = self.reader_state.baseline(reader)
-            if reading.value is None or reading.state != "held" or reader in excluded:
-                # Not a usable reading: what it measured is retracted, never
-                # re-solved from a stale/excluded value (HB §18).
-                self._steady_retract_measured(reader, views, now)
-                continue
-            if sigma is None or baseline is None:
-                continue
-            subjects, group_id = self._steady_target(reader, views[2], views[3])
-            if subjects:
-                # An exclusive reader *measures* its subject (or group): publish
-                # it when never published or when its level moved by more than
-                # 3σ since — a steady device (the HB §17 TV in standby) never
-                # steps, so the >3σ-from-baseline gate would never publish it.
-                last_value = self._last_direct_w.get(reader)
-                if last_value is not None and abs(reading.value - last_value) <= 3.0 * sigma:
+        with self._publish_lock:
+            for reader in self.reader_state.readers():
+                reading = self.reader_state.held(reader, now)
+                sigma = self.reader_state.sigma(reader)
+                baseline = self.reader_state.baseline(reader)
+                if reading.value is None or reading.state != "held" or reader in excluded:
+                    # Not a usable reading: what it measured is retracted, never
+                    # re-solved from a stale/excluded value (HB §18).
+                    self._steady_retract_measured(reader, views, now)
                     continue
-                self._steady_publish(reader, reading, subjects, group_id, views, now)
-                continue
-            if abs(reading.value - baseline) <= 3.0 * sigma:
-                continue
-            last = self._last_steady_at.get(reader)
-            if last is not None and (now - last).total_seconds() < self.config.steady_heartbeat_s:
-                continue
-            self._steady_publish(reader, reading, (), None, views, now)
+                if sigma is None or baseline is None:
+                    continue
+                subjects, group_id = self._steady_target(reader, views[2], views[3])
+                if subjects:
+                    # An exclusive reader *measures* its subject (or group):
+                    # publish it when never published or when its level moved by
+                    # more than 3σ since — a steady device (the HB §17 TV in
+                    # standby) never steps, so the >3σ-from-baseline gate would
+                    # never publish it.
+                    last_value = self._last_direct_w.get(reader)
+                    if last_value is not None and abs(reading.value - last_value) <= 3.0 * sigma:
+                        continue
+                    self._steady_publish(reader, reading, subjects, group_id, views, now)
+                    continue
+                if abs(reading.value - baseline) <= 3.0 * sigma:
+                    continue
+                last = self._last_steady_at.get(reader)
+                if last is not None and (now - last).total_seconds() < self.config.steady_heartbeat_s:
+                    continue
+                self._steady_publish(reader, reading, (), None, views, now)
 
         # Heartbeat publishes staleness only (DEC-14); no full solve.
         self.heartbeats += 1
