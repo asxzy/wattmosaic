@@ -22,15 +22,16 @@ from wattmosaic_engine.contracts import EstimateStatus, ReaderDetail, RowDetail,
 from wattmosaic_engine.storage.database import Database
 
 from tests.integration.test_matrix_api import (
-    HEADERS,
     _ORIGIN,
+    HEADERS,
+    MatrixFacade,
     _make_cell,
     _seed,
     _seed_hb17_topology,
     _set_active_map,
     _with_server,
-    MatrixFacade,
 )
+
 
 @pytest.fixture()
 def db_path(tmp_path: Path) -> Path:

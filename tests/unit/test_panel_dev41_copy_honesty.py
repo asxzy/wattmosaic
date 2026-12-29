@@ -301,7 +301,7 @@ def test_diagnostics_engine_card_reports_all_time_and_zero_new_this_run() -> Non
         "/diagnostics": {
             "ok": True,
             "generated_at": "2026-12-29T10:39:00Z",
-            "contract_version": "4.3.0",
+            "contract_version": "4.4.0",
             "engine_health": {"status": "ok", "learning_active": True},
             "home_assistant": {"connected": True},
             "database": {"available": True, "healthy": True},

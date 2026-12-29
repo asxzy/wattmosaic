@@ -22,23 +22,15 @@ from wattmosaic_engine.contracts import (
     EdgeLifecycleV3,
     EstimateStatus,
     EventGroupStatus,
-    MappingEdge,
     Observability,
     PhysicalDevice,
 )
-from wattmosaic_engine.inference.orchestrator import infer_group
 
-from tests.support.fakes import (
-    FakeModelSet,
-    FakeResidual,
-    InMemoryHistory,
-    InMemoryMatchStore,
-)
 from tests.unit.test_single_light_candidate_dev35 import (
     CT1,
     MAIN,
-    THEATER,
     T0,
+    THEATER,
     TOILET,
     VT,
     _assert_unknown_strip,
@@ -55,14 +47,15 @@ from tests.unit.test_single_light_candidate_dev35 import (
     _residual,
 )
 from tests.unit.test_unmapped_auto_placement_dev40 import (
-    L2,
     LIGHTS_CT2,
-    T0 as CORE_T0,
     _active_edges,
     _core,
     _drain,
     _in_force_for,
     _toggle,
+)
+from tests.unit.test_unmapped_auto_placement_dev40 import (
+    T0 as CORE_T0,
 )
 
 FURANCE = "refoss_main_panel_upper_floor_furance"

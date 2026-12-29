@@ -20,7 +20,7 @@ and the [design spec](../docs/specs/realtime-topology-disaggregation/design.md).
 
 The integration is deliberately thin: it computes nothing. If the engine is not
 running, the integration loads but its entities go `unavailable`. That is by
-design, not a bug. Engine and integration speak **contract 4.3.0** and must be
+design, not a bug. Engine and integration speak **contract 4.4.0** and must be
 upgraded together (a different major version is refused).
 
 ```text

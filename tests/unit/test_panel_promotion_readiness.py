@@ -180,7 +180,7 @@ def test_diagnostics_engine_cell_and_models_card_show_blocked_reason() -> None:
     health = {
         "status": "ok",
         "ha_connected": True,
-        "contract_version": "4.3.0",
+        "contract_version": "4.4.0",
         "details": {"learning_status": learning},
     }
     status = {"status": "ok", "ha_connected": True, "learning": learning}
