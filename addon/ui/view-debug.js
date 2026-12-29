@@ -802,9 +802,15 @@ function _deviceEstimatesTable(estimates, model = null) {
       const est = _obj(row);
       const readers = _list(est.source_reader_ids);
       const refs = _list(est.evidence_refs).map(_refText);
-      const reason = String(est.unavailable_reason || '') === 'negative_estimate'
+      const estReason = String(est.unavailable_reason || '');
+      const reason = estReason === 'negative_estimate'
         ? 'Negative stored reading — shown as unknown'
-        : '—';
+        : (estReason === 'off_transition_identified'
+          ? (est.decrease_w !== null && est.decrease_w !== undefined
+            && Number.isFinite(Number(est.decrease_w))
+            ? `Identified OFF — ${watts(Number(est.decrease_w))} decrease`
+            : 'Identified OFF')
+          : '—');
       return el('tr', {}, [
         el('td', { title: _debugRawOn() ? _text(est.subject_id) : undefined }, `${_text(est.subject_kind)}:${_debugDevice(est.subject_id, model)}`),
         el('td', { class: 'num' }, _watts(est.point_w)),

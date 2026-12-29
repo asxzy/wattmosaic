@@ -251,6 +251,15 @@ function deviceEstimate(d, maps = null) {
       model_version_id: raw.model_version_id || null,
       unavailable_reason: raw.unavailable_reason || null,
       evidence_refs: Array.isArray(raw.evidence_refs) ? raw.evidence_refs.slice() : [],
+      // Item 213: additive transition view for an identified OFF (null when
+      // absent so ordinary estimates are unchanged in meaning).
+      transition: raw.transition || null,
+      transition_identifiable: raw.transition_identifiable === true,
+      decrease_w: raw.decrease_w !== null && raw.decrease_w !== undefined
+        && Number.isFinite(Number(raw.decrease_w)) ? Number(raw.decrease_w) : null,
+      transition_method: raw.transition_method || null,
+      transition_confidence: raw.transition_confidence && typeof raw.transition_confidence === 'object'
+        ? { ...raw.transition_confidence } : null,
       // legacy-compatible vocabulary
       source: _sourceForStatus(status, raw.method),
       confidence_tier: confidenceTier,

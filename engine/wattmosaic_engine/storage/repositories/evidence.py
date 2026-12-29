@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
@@ -695,9 +696,13 @@ class EvidenceRepository(Repository):
             "r.interpretation_revision DESC, r.record_id DESC LIMIT ?"
         )
         rows = self._select_device_records(subject, wanted, order)
+        # Item 213: resolve the referenced HA events up front so a negative
+        # stored point can be identified as a measured OFF transition unless
+        # a resolved HA direction contradicts it (sign conflict).
+        ha_states = self._ha_event_states(rows)
         entries: list[dict[str, Any]] = []
         for row in rows:
-            entry = self._device_record_entry(row, subject)
+            entry = self._device_record_entry(row, subject, ha_states=ha_states)
             if entry is not None:
                 entries.append(entry)
         entries.reverse()
@@ -754,9 +759,54 @@ class EvidenceRepository(Repository):
         except sqlite3.OperationalError:
             return False
 
+    def _ha_event_states(
+        self, rows: Sequence[sqlite3.Row]
+    ) -> dict[str, tuple[Any, Any]]:
+        """Resolve referenced HA event ``(from_state, to_state)`` pairs (item 213).
+
+        Only ids cited by an ``ha_event`` evidence ref in one of the selected
+        records are looked up.  A missing table or row is simply absent, so
+        the read never fails or invents a direction.
+        """
+        ids: set[str] = set()
+        for row in rows:
+            for est in _device_estimates_of(row["result_json"]):
+                if not isinstance(est, dict):
+                    continue
+                refs = est.get("evidence_refs")
+                if not isinstance(refs, list):
+                    continue
+                for ref in refs:
+                    if (
+                        isinstance(ref, dict)
+                        and ref.get("kind") == "ha_event"
+                        and ref.get("id")
+                    ):
+                        ids.add(str(ref["id"]))
+        if not ids:
+            return {}
+        ordered = sorted(ids)
+        placeholders = ",".join("?" * len(ordered))
+        try:
+            with self._lock:
+                found = self._conn.execute(
+                    "SELECT event_id, from_state, to_state FROM ha_events_v3 "
+                    f"WHERE event_id IN ({placeholders})",
+                    ordered,
+                ).fetchall()
+        except sqlite3.OperationalError:
+            return {}
+        return {
+            str(row["event_id"]): (row["from_state"], row["to_state"])
+            for row in found
+        }
+
     @staticmethod
     def _device_record_entry(
-        row: sqlite3.Row, subject: str
+        row: sqlite3.Row,
+        subject: str,
+        *,
+        ha_states: dict[str, tuple[Any, Any]] | None = None,
     ) -> dict[str, Any] | None:
         try:
             payload = json.loads(row["result_json"])
@@ -774,11 +824,16 @@ class EvidenceRepository(Repository):
         ]
         if not matched:
             return None
-        # Item 204: a stored negative consumer point (pre-dev.37 rows) is
-        # presented as an honest unknown at read time; the stored row is
-        # never rewritten (raw ``result_json`` stays signed for runtime and
-        # learning).  Positive/zero/absent points pass through unchanged.
-        matched = [reinterpret_estimate_dict(entry) for entry in matched]
+        # Item 204/213: a stored negative consumer point (pre-dev.37 rows or
+        # signed event deltas) is presented honestly at read time; the stored
+        # row is never rewritten (raw ``result_json`` stays signed for runtime
+        # and learning).  A measured identified decrease keeps the transition
+        # (slug + magnitude) while the level stays unknown/non-negative;
+        # Positive/zero/absent points pass through unchanged.
+        matched = [
+            reinterpret_estimate_dict(entry, ha_states=ha_states)
+            for entry in matched
+        ]
         estimate = matched[0]
         record_status = payload.get("status")
         estimate_status = estimate.get("status")
@@ -790,7 +845,7 @@ class EvidenceRepository(Repository):
             confidence_json = json.dumps(confidence)
         except (TypeError, ValueError):
             confidence_json = "null"
-        return {
+        entry_out: dict[str, Any] = {
             "record_id": row["record_id"],
             "event_group_id": row["event_group_id"],
             "interpretation_revision": row["interpretation_revision"],
@@ -822,6 +877,25 @@ class EvidenceRepository(Repository):
             "previous_power_w": None,
             "confidence_json": confidence_json,
         }
+        # Item 213: additive transition view for an identified OFF row (or an
+        # explicit null view when the estimate is not an identified OFF), so
+        # read consumers can agree without a negative point ever appearing as
+        # a power level.
+        # ``transition_delta_w`` (signed) stays inside ``estimate`` /
+        # ``device_estimates`` only, so the flat entry carries no negative
+        # number outside the bounds/estimate aliases (dev.38 honesty rule);
+        # the flat magnitude is the positive ``decrease_w``.
+        transition_keys = (
+            "transition",
+            "transition_identifiable",
+            "decrease_w",
+            "transition_method",
+            "transition_confidence",
+        )
+        if any(key in estimate for key in transition_keys):
+            for key in transition_keys:
+                entry_out[key] = estimate.get(key)
+        return entry_out
 
     # -- identifiability history ------------------------------------------ #
     def history_rows_for_identifiability(
