@@ -1,5 +1,52 @@
 # Release Notes
 
+## Unreleased — dev.45: confirmed numeric estimates surface past newer placeholders, indexed subject record lookup + off-loop reads, reason agreement, confirm-round panel fixes (dev.44 confirm round, items 261/266)
+
+Fix batch from the dev.44 functional-correctness confirmation round (amara,
+ben, chloe, dev reports; `specs/iteration-1/user-sim-findings-func-dev44.md`).
+Contract stays 4.4.0 — no schema change; one derived table migration (v036).
+
+- **Confirmed numeric estimates surface even behind newer non-numeric rows
+  (dev.44 E2 not landed; chloe F1/F4, ben F1 BLOCKER, amara F3, dev F2).** The
+  read layer now finds a subject's newest confirmed numeric stored record
+  beyond the newest-20 window (shower 21.644 W, toilet 6.8875 W, air_handler
+  137.141 W behind 138 newer placeholders, vanity 80.93 W, theater 9.90 W,
+  strip 0.0 W in the live DB) and replaces an honest placeholder row
+  (`shared_ct_mapping_unconfirmed`, `not_yet_estimated`,
+  `negative_transition_published_as_unknown`, `negative_estimate`,
+  `off_transition_identified`, `multi_light_scene`) in place on `/devices`,
+  `/devices/{id}`, `/snapshot.device_estimates` and assembler carry-forward.
+  A plain UNKNOWN row for a stale/missing reader is never replaced (AT-17
+  regression test); provisional / reasoned numeric rows never surface.
+- **Read-path latency regression fixed (live `/devices` 19–32 s, `/health`
+  8–36 s).** New migration **v036** adds the derived
+  `event_inference_record_subjects(record_id, subject_id, created_at)` join
+  table (PK `(record_id, subject_id)`, index `(subject_id, created_at DESC)`,
+  backfilled idempotently, maintained by `put_record` and pruned with its
+  parent record); `device_records_from_v3` reads the subject index (fallback to
+  the JSON1 scan when the table is absent). Confirmed-estimate and reason maps
+  are computed once per database generation and cached. `GET /devices`,
+  `GET /devices/{id}`, `GET /snapshot` and the `/matrix` facade calls now run
+  in a worker thread (`asyncio.to_thread`) so `/health` is never blocked
+  behind them.
+- **One reason story per device (vanity/theater V1).** Snapshot placeholder
+  rows carry the newest stored record's reason when that reason is newer than
+  the published row; `/devices`, `/devices/{id}`, `/snapshot` and the records
+  read layer agree (vanity `off_transition_identified` + `decrease_w 72.131`
+  vs the stale `negative_transition_published_as_unknown`).
+- **Panel (dev.44 confirm round).** Vanity/device hero, Estimate card,
+  Why-this-number and next-step follow the newest stored
+  `off_transition_identified` record when it refines a stale placeholder
+  reason (no more "Switched off" beside "Identified OFF — 72.1 W decrease").
+  Device record links to groups outside the newest-200 events
+  (`#/debug?group=…`) fetch that group's detail with a notice instead of
+  silently showing another group. Device cards and Debug records table use
+  scene wording for scene rows. Overview no longer mixes snapshot mains with
+  matrix meter totals from another instant (snapshot breakdown from snapshot
+  reader measurements; matrix totals labelled "Matrix view at …").
+  Diagnostics header reflects degraded/reconnecting state from the
+  diagnostics payload. Matrix counter keeps readers/cells counts.
+
 ## Unreleased — dev.44: shared-reader OFF guard + noise floor, confirmed estimate visibility, auto_placement opt-in at runtime, panel scene-first hero + Debug refs (items 254–257 findings E1–E5, P1–P3)
 
 Fix batch from the dev.43 functional-correctness confirmation round (amara,
