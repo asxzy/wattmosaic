@@ -1091,3 +1091,136 @@ async def _get(
         except ValueError:
             body = text
         return resp.status, body
+
+
+# --------------------------------------------------------------------------- #
+# 4. AT-17 regression: a stale/missing-reader UNKNOWN row is not a placeholder.
+# --------------------------------------------------------------------------- #
+
+
+def test_unknown_row_without_placeholder_reason_is_not_replaced_by_stored_numeric(
+    tmp_path: Path,
+) -> None:
+    """AT-17: an absent reading stays UNKNOWN/null, never an older numeric point.
+
+    The runtime publishes a fridge estimate with ``point_w=None`` and
+    ``status=UNKNOWN`` because its reader went stale/missing; such a row carries
+    no placeholder reason (unavailable_reason is ``None`` or a stale/missing
+    blocker, never ``shared_ct_mapping_unconfirmed`` / ``not_yet_estimated`` /
+    ``negative_transition_published_as_unknown``).  A stored confirmed numeric
+    record for the same subject must not override it on ``/devices``,
+    ``/devices/{id}`` or ``/snapshot.device_estimates``.
+    """
+    for reason in (None, "reader_stale", "reader_missing", "missing_reader"):
+        case_dir = tmp_path / f"reason-{reason or 'none'}"
+        case_dir.mkdir(parents=True, exist_ok=True)
+        core, db = _core(
+            case_dir,
+            subjects={SHOWER: "Shower"},
+            snapshot_estimates=[
+                _unknown(SHOWER, reason=reason, readers=["ct_b"])
+            ],
+        )
+        try:
+            _put(db, 8, [_shower_estimate()], created_at=T0)
+            snap = {e.subject_id: e for e in core.snapshot_v3().device_estimates}
+            assert snap[SHOWER].point_w is None, reason
+            assert snap[SHOWER].status == EstimateStatus.UNKNOWN, reason
+            assert snap[SHOWER].unavailable_reason == reason, reason
+
+            row = _rows(core)[SHOWER]
+            assert row.point_w is None, reason
+            assert row.status == EstimateStatus.UNKNOWN, reason
+            assert core.device_v3(SHOWER).point_w is None, reason
+            assert core.device_v3(SHOWER).status == EstimateStatus.UNKNOWN, reason
+            device_rows = [
+                e for e in core.devices_v3() if e.subject_id == SHOWER
+            ]
+            assert len(device_rows) == 1, reason
+            assert device_rows[0].point_w is None, reason
+            assert device_rows[0].status == EstimateStatus.UNKNOWN, reason
+        finally:
+            db.close()
+
+
+def test_assembler_carry_forward_does_not_replace_unknown_stale_reader_row(
+    tmp_path: Path,
+) -> None:
+    """AT-17: publish carry-forward must keep a stale/missing-reader UNKNOWN row.
+
+    At ``00:17:10`` the real runtime publishes fridge ``point_w=None`` /
+    ``UNKNOWN`` with ``unavailable_reason=None`` (ct_b silent); the *next*
+    publish omits fridge and carry-forward must not swap in the stored
+    confirmed ``349.995 W`` record.
+    """
+    for reason in (None, "reader_stale", "reader_missing"):
+        case_dir = tmp_path / f"carry-{reason or 'none'}"
+        case_dir.mkdir(parents=True, exist_ok=True)
+        core, db = _core(
+            case_dir,
+            subjects={SHOWER: "Shower"},
+            snapshot_estimates=[],
+        )
+        try:
+            _put(db, 8, [_shower_estimate()], created_at=T0)
+            incoming = _unknown(SHOWER, reason=reason, readers=["ct_b"])
+            result = JointInferenceResult(
+                result_id="",
+                status=EventGroupStatus.CONFIRMED,
+                device_estimates=[incoming],
+                group_estimates=[],
+                unknown_estimates=[],
+                candidates=[],
+                matches={},
+                residual_w_by_reader={},
+                versions=core.version_service.current(),
+                computed_at=T0 + timedelta(seconds=5),
+            )
+            first = core.snapshot_assembler.on_result(result)
+            published = {
+                e.subject_id: e for e in first.device_estimates
+            }
+            assert published[SHOWER].point_w is None
+            assert published[SHOWER].status == EstimateStatus.UNKNOWN
+
+            # Next publish omits the subject: carry-forward must keep UNKNOWN.
+            empty = JointInferenceResult(
+                result_id="",
+                status=EventGroupStatus.CONFIRMED,
+                device_estimates=[],
+                group_estimates=[],
+                unknown_estimates=[],
+                candidates=[],
+                matches={},
+                residual_w_by_reader={},
+                versions=core.version_service.current(),
+                computed_at=T0 + timedelta(seconds=15),
+            )
+            second = core.snapshot_assembler.on_result(empty)
+            carried = {e.subject_id: e for e in second.device_estimates}
+            assert carried[SHOWER].point_w is None, reason
+            assert carried[SHOWER].status == EstimateStatus.UNKNOWN, reason
+            assert carried[SHOWER].unavailable_reason == reason, reason
+        finally:
+            db.close()
+
+
+def test_unknown_stale_reader_row_keeps_while_known_placeholder_is_still_replaced(
+    tmp_path: Path,
+) -> None:
+    """Only known placeholder rows are replaceable by a stored numeric record."""
+    core, db = _core(
+        tmp_path,
+        subjects={SHOWER: "Shower"},
+        snapshot_estimates=[
+            _unknown(SHOWER, reason=SHARED_REASON),
+        ],
+    )
+    try:
+        _put(db, 8, [_shower_estimate()], created_at=T0)
+        snap = {e.subject_id: e for e in core.snapshot_v3().device_estimates}
+        assert snap[SHOWER].point_w == pytest.approx(21.644)
+        row = _rows(core)[SHOWER]
+        assert row.point_w == pytest.approx(21.644)
+    finally:
+        db.close()
