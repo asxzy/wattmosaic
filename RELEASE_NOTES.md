@@ -30,6 +30,25 @@ natural light-toggle evidence in the 06:16Z payload. Contract stays 4.3.0.
   no-op, a changed revision replaces the row in place, different groups stay
   separate; duplicate confirmations no longer re-queue or promote a second
   model version. Pre-existing duplicates are untouched.
+- **Multi-light scenes keep provenance, group sums and unknown load (item 220).**
+  Scene-blocked subjects re-enter the solve/analyzer and are then post-processed
+  to null points, so HB17/accuracy_v3 contracts hold: provenance names the
+  scene readers (`source_reader_ids`), a history-backed co-toggle pair on one
+  shared CT publishes its GROUP_IDENTIFIABLE sum (members stay null), and the
+  HB17 fridge unknown load is counted once. The live 7-light scene still has no
+  group sum, no point and no learning observation.
+- **Mains total excludes nested readers everywhere (item 219).** One shared
+  root definition (`root_readers_with_placements`): a reader placed as a child
+  in the active topology tree is never added to `main_w`/reconciliation, and
+  the Overview "Included meters" list uses the same placement-aware rule
+  (nested readers move to the "Nested readers" note). Live-shaped case:
+  main_w 13 877.522 -> 13 608.927 W (L1+L2).
+- **Unmapped pot lights: placement rules pinned (item 215).** The planning
+  tests pin great-room placement on `lights_ct2` (never the main `l2` row) and
+  the main-row refusal for gym; the live runtime path (automatic candidate
+  placement for a clean single-light toggle of an unmapped linked light, and
+  honest unplaced-device accounting instead of "Device not found") is the
+  follow-up item 221.
 - **Residual inferred-edge churn stopped (item 216, item 197 residual).**
   `resolve()` receives rolling health and uses E4 mirror asymmetry as a
   decisive tie-break in `score_of` / `_disagreement` / `_ambiguous_parent` /
