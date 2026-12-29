@@ -670,6 +670,12 @@ def _ambiguous_children(
                 # An ancestor chain is not an ambiguous sibling pair.
                 if pa in ancestry.get(pb, ()) or pb in ancestry.get(pa, ()):
                     continue
+                # STRUCTURAL beats PROVISIONAL for the same child: only two
+                # candidates of equal standing are indistinguishable.  A
+                # PROVISIONAL rival next to an established STRUCTURAL parent
+                # is a soft alternative, not an ambiguity that caps the parent.
+                if _value(a.lifecycle) != _value(b.lifecycle):
+                    continue
                 sw_b = b.evidence.support_w or float(b.evidence.support)
                 if min(sw_a, sw_b) < 0.5 * max(sw_a, sw_b):
                     continue
@@ -2243,6 +2249,7 @@ class TopologyInferenceView:
                     )
 
         # (1) Evidence.
+        proposed_lifecycles: dict[int, TopologyEdgeState] = {}
         for index, edge in enumerate(edges):
             if _relation(edge.relation) != _CONTAINS or edge.pinned or edge.lifecycle in _DORMANT:
                 continue
@@ -2253,6 +2260,31 @@ class TopologyInferenceView:
                 and edge.declared_by != "user"
             ):
                 new_lifecycle = self._direction_cap(edge, edges, new_lifecycle, absolute_now)
+            proposed_lifecycles[index] = new_lifecycle
+        # One direct STRUCTURAL parent is the child's established crossing: a
+        # rival's clean decayed ratio may not promote it alongside an existing
+        # STRUCTURAL parent in the same settle (live dev.40: `main -> garage`
+        # flipped PROVISIONAL -> STRUCTURAL every fold, then the ambiguity cap
+        # demoted both and published `structural -> provisional`; the next fold
+        # restored the direct parent).  A real move still happens: the old
+        # parent falls first on its own conflict ratio, then the rival promotes.
+        retained_structural = {
+            edge.target_endpoint_id
+            for index, edge in enumerate(edges)
+            if index in proposed_lifecycles
+            and _value(edge.lifecycle) == _value(TopologyEdgeState.STRUCTURAL)
+            and proposed_lifecycles[index] == TopologyEdgeState.STRUCTURAL
+        }
+        for index, edge in enumerate(edges):
+            if index not in proposed_lifecycles:
+                continue
+            new_lifecycle = proposed_lifecycles[index]
+            if (
+                new_lifecycle == TopologyEdgeState.STRUCTURAL
+                and _value(edge.lifecycle) != _value(TopologyEdgeState.STRUCTURAL)
+                and edge.target_endpoint_id in retained_structural
+            ):
+                new_lifecycle = TopologyEdgeState.PROVISIONAL
             if new_lifecycle != edge.lifecycle:
                 labels[index] = edge.edge_id
                 if new_lifecycle == TopologyEdgeState.CONFLICTED and (
