@@ -426,6 +426,40 @@ def _node_onsets(sub: SubEvent | _Step) -> tuple[datetime, datetime]:
     return sub.observed_at, sub.observed_at + timedelta(seconds=sub.timestamp_uncertainty_s)
 
 
+def _step_aligned_onset(
+    step: _Step, matcher: Any | None
+) -> tuple[datetime, datetime]:
+    """A group step's onset interval on the engine clock (skew removed)."""
+    if matcher is not None:
+        journal = matcher.journal.find_entry(
+            event=step.event,
+            evidence_id=step.journal_evidence_id or step.evidence_id,
+        )
+        if journal is not None:
+            return journal.aligned_onset()
+    return _aware(step.event.onset_lo), _aware(step.event.onset_hi)
+
+
+def _step_brackets(
+    onset: tuple[datetime, datetime], at: datetime, co: timedelta
+) -> bool:
+    """Whether the HA instant ``at`` lies in a P3 onset envelope ± ``co``.
+
+    A P3 step's physical onset interval is ``[onset_lo, onset_hi]`` (last pre
+    sample .. trigger sample; the switch lies inside it).  "This step is near
+    / coincides with the HA change at ``at``" is therefore the widened envelope
+    ``onset_lo - co <= at < onset_hi + co``, NOT ``|onset_lo - at| <= co``:
+    ``onset_lo`` is up to one cadence before the trigger and the HA instant,
+    so onset-only distance misses a step whose envelope clearly brackets the
+    change (dev.38 single-light sequential toggle).  The upper edge is
+    half-open so an HA instant exactly ``co`` after the trigger belongs to the
+    next sequential switch (3 s cadence regression); the live dev.38 instants
+    sit strictly inside the envelope.
+    """
+    lo, hi = onset
+    return lo - co <= _aware(at) < hi + co
+
+
 def form_groups(
     *,
     ha_events: Sequence[HAEvent] = (),
@@ -1153,17 +1187,34 @@ class GroupingEngine:
                         and abs(_aware(known.observed_at) - at) <= tol2
                     ):
                         return True
-            if entry.step_los:
-                # A reader step has a conservative confirmation envelope
-                # [onset_lo, onset_hi] (tens of seconds); its *onset_lo* is the
-                # aligned onset time, within ``step_coincidence_s`` of the HA
-                # change that caused it.  Require that proximity instead of an
-                # overlap of the wide envelope, which is what chained sequential
-                # toggles (owner light-off 2026-12-25).
+            if entry.steps:
+                # A reader step's physical onset is its P3 envelope
+                # [onset_lo, onset_hi]; the switch that caused it lies inside
+                # it.  Require the HA instant to be inside that envelope widened
+                # by ``step_coincidence_s`` (the same bracket used everywhere
+                # else), which is narrower than chaining sequential toggles
+                # through the full confirmation envelope (owner light-off
+                # 2026-12-25) yet accepts a step whose onset_lo precedes the HA
+                # change by up to one cadence (dev.38).
                 step_pad = timedelta(seconds=self.config.step_coincidence_s)
-                pos = bisect_left(entry.step_los, at - step_pad)
-                if pos < len(entry.step_los) and entry.step_los[pos] <= at + step_pad:
-                    return True
+                # Fast rejection on the sorted onset_lo index: could any step
+                # lie within the widened envelope of ``at``?
+                pos = bisect_right(entry.step_los, at + step_pad) - 1
+                if pos < 0 or entry.step_hi_prefix[pos] <= at - step_pad:
+                    return False
+                for step in entry.steps:
+                    onset = _step_aligned_onset(step, self.step_matcher)
+                    if not _step_brackets(onset, at, step_pad):
+                        continue
+                    # One step whose envelope brackets two distinct HA changes
+                    # cannot explain either uniquely: never chain the second
+                    # change into the first group here.  Let it open its own
+                    # group; the shared step then contends and both groups go
+                    # ambiguous (HB §18 / dev.38 honesty test).
+                    return not any(
+                        abs(t - at) > sim and _step_brackets(onset, t, step_pad)
+                        for t in times
+                    )
             return False
         tol = timedelta(seconds=self.config.tolerance_s)
         tol2 = tol + tol
@@ -1497,8 +1548,13 @@ class GroupingEngine:
             # change must not contend for it.
             return True
         co = timedelta(seconds=self.config.step_coincidence_s)
-        onset = candidate.entry.aligned_onset()[0]
-        return any(abs(onset - t) <= co for t in other.ha_times)
+        onset = candidate.entry.aligned_onset()
+        if _step_brackets(onset, at, co):
+            # The step also brackets this group's HA change: genuine
+            # contention between two coincident groups, never "already
+            # claimed" by one of them.
+            return False
+        return any(_step_brackets(onset, t, co) for t in other.ha_times)
 
     # -- relevance filter (Item 23) ---------------------------------------- #
     @staticmethod
@@ -1660,7 +1716,11 @@ class GroupingEngine:
             pending = [c for c in pending if not self._claimed_by_coincident_group(c, at)]
             if not pending:
                 continue
-            near = [c for c in pending if abs(c.entry.aligned_onset()[0] - at) <= co]
+            near = [
+                c
+                for c in pending
+                if _step_brackets(c.entry.aligned_onset(), at, co)
+            ]
             if near:
                 pending = near
             evidence_ids = [c.entry.evidence_id for c in pending if c.entry.evidence_id]
@@ -1853,20 +1913,23 @@ class GroupingEngine:
                 if self._entry_has_ha_in_window(entry, step_lo - co, step_hi + co)
             ]
             if near:
+                # One or more groups have an HA change genuinely inside this
+                # step's onset envelope ± co.  Keep every such group: the
+                # caller marks them ambiguous (never the nearest pick, HB §18).
                 targets = near
             narrow = (step_hi - step_lo).total_seconds() <= 2.0 * matcher.cadence_for(
                 reader
             ).seconds
-            if len(targets) > 1 and narrow and (near or len(targets) > 2):
+            if len(targets) > 1 and narrow and len(targets) > 2:
                 # A narrow-envelope step (P3's physical onset interval) can
                 # still span several sequential HA changes faster than the CT
                 # cadence.  Assign it deterministically to the HA change
-                # nearest the trigger (onset_hi) only when a coincident group
-                # exists or the broad window holds a run of rapid toggles;
-                # with exactly two non-coincident candidates the step falls
-                # between them and both stay ambiguous (never the nearest
-                # pick, HB §18).  Several candidate steps of one reader for
-                # the same change also stay ambiguous when the step attaches.
+                # nearest the trigger (onset_hi) only for a run of three or
+                # more rapid toggles; with exactly two candidates the step
+                # brackets or falls between them and both stay ambiguous (HB
+                # §18; never the nearest pick / dev.38).  Several candidate
+                # steps of one reader for the same change also stay ambiguous
+                # when the step attaches.
                 def _distance(entry: _Entry) -> tuple[float, str]:
                     nearest = min(
                         (abs((at - step_hi).total_seconds()) for at in entry.ha_times),
@@ -1989,7 +2052,7 @@ class GroupingEngine:
                 if journal is None:
                     continue
                 lo, hi = journal.aligned_onset()
-                if abs(lo - at) <= co:
+                if _step_brackets((lo, hi), at, co):
                     near_targets.append(entry)
                     break
                 if matcher.window_for(journal.reader_id, at).contains(lo, hi):
@@ -2180,7 +2243,9 @@ class GroupingEngine:
                     continue
                 if self.step_matcher is not None:
                     co = timedelta(seconds=self.config.step_coincidence_s)
-                    ha_match = self._entry_has_ha_in_window(entry, step_lo - co, step_lo + co)
+                    ha_match = self._entry_has_ha_in_window(
+                        entry, match_lo - co, match_hi + co
+                    )
                 else:
                     ha_match = self._entry_has_ha_in_window(
                         entry, step_lo - overlap_pad, step_hi + overlap_pad
