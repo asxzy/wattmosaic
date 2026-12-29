@@ -308,6 +308,19 @@ LINK_CACHE_MAX = 10_000
 #: Link roles that declare a measurement (a reading), not a behavioural change.
 MEASUREMENT_LINK_ROLES = frozenset({"power_measurement", "energy_counter"})
 
+#: Mid-run registry refresh (dev.43).  An entity created after ``_prime`` has
+#: no entry in ``_entity_meta``, so the pattern-only own-output check cannot
+#: tell an own entity (``sensor.<slug>_power`` from the integration) from a real
+#: one.  The first live event for such an entity is deferred while a coalesced
+#: background refresh reloads the registries (never inline from the reader
+#: loop: ``_request`` is resolved BY that loop, so awaiting it there deadlocks).
+#: One refresh in flight at a time, and no more often than this interval.
+REGISTRY_REFRESH_MIN_INTERVAL_S = 2.0
+#: Cap on events held for an unknown entity while a refresh is in flight.
+MAX_DEFERRED_UNKNOWN_EVENTS = 1000
+#: Cap on entity ids remembered as already refreshed (bounded like link cache).
+REGISTRY_REFRESH_ATTEMPTED_MAX = 10_000
+
 
 def _link_field(link: Any, name: str) -> Any:
     return link.get(name) if isinstance(link, Mapping) else getattr(link, name, None)
@@ -572,6 +585,17 @@ class HASource:
         self._states_cache: list[dict[str, Any]] = []
         self._registries_cache: dict[str, Any] = {}
         self._entity_meta: dict[str, dict[str, Any]] = {}
+        #: Mid-run registry refresh state (dev.43).  See
+        #: ``REGISTRY_REFRESH_MIN_INTERVAL_S``: the task is single-flight, the
+        #: deferred events are replayed after it settles, and neither is ever
+        #: awaited from ``_reader_loop``.
+        self._registry_refresh_task: asyncio.Task[None] | None = None
+        self._registry_refresh_last_at: float | None = None
+        self._registry_refresh_min_interval_s = REGISTRY_REFRESH_MIN_INTERVAL_S
+        self._registry_refresh_attempted: set[str] = set()
+        self._deferred_unknown_events: list[
+            tuple[str, dict[str, Any], dict[str, Any] | None, Any]
+        ] = []
 
         self.stats: dict[str, int] = {
             "frames_received": 0,
@@ -766,6 +790,11 @@ class HASource:
         self._state = ConnectionState.STOPPED
         task, self._task = self._task, None
         reader, self._reader_task = self._reader_task, None
+        refresh, self._registry_refresh_task = self._registry_refresh_task, None
+        self._deferred_unknown_events.clear()
+        self._registry_refresh_attempted.clear()
+        if refresh is not None:
+            await self._cancel_task(refresh)
         for fut in list(self._pending.values()):
             if not fut.done():
                 fut.set_exception(ConnectionError("ingestion stopped"))
@@ -1053,6 +1082,12 @@ class HASource:
         self._state = ConnectionState.DISCONNECTED
         self._connected_since = None
         self._connected_event.clear()
+        refresh, self._registry_refresh_task = self._registry_refresh_task, None
+        if refresh is not None and not refresh.done():
+            refresh.cancel()
+        self._deferred_unknown_events.clear()
+        self._registry_refresh_attempted.clear()
+        self._registry_refresh_last_at = None
         for fut in list(self._pending.values()):
             if not fut.done():
                 fut.set_exception(ConnectionError("connection lost"))
@@ -1196,7 +1231,8 @@ class HASource:
                     self.stats["malformed_skipped"] += 1
                     log.warning("skipping malformed initial state: %s", exc)
 
-    async def _load_registries(self) -> None:
+    async def _load_registries(self) -> bool:
+        """Reload the HA registries.  Returns True when entities were fetched."""
         out: dict[str, Any] = {}
         for name, command in (
             ("entities", "config/entity_registry/list"),
@@ -1211,7 +1247,112 @@ class HASource:
                 out[name] = {"error": type(exc).__name__}
                 log.debug("registry %s unavailable: %s", name, exc)
         self._registries_cache = out
-        self._entity_meta = self._build_entity_meta(out)
+        entities = out.get("entities")
+        if isinstance(entities, list):
+            self._entity_meta = self._build_entity_meta(out)
+            return True
+        # A failed entity-registry fetch must not wipe the metadata we already
+        # have (a mid-run refresh failure is retried later; the previously
+        # known platforms stay authoritative meanwhile).
+        return False
+
+    async def _refresh_registries(self) -> bool:
+        """Mid-run registry reload (dev.43).
+
+        Returns True when the entity registry was fetched.  Never raises: a
+        failed refresh is swallowed and the next unknown entity retries.
+        """
+        try:
+            ok = await self._load_registries()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - registry refresh is best effort
+            log.debug("mid-run registry refresh failed: %s", exc)
+            return False
+        self._registry_refresh_last_at = time.monotonic()
+        return ok
+
+    def _remember_registry_refresh_attempt(self, entity_ids: Iterable[str]) -> None:
+        for entity_id in entity_ids:
+            if len(self._registry_refresh_attempted) >= REGISTRY_REFRESH_ATTEMPTED_MAX:
+                self._registry_refresh_attempted.clear()
+            self._registry_refresh_attempted.add(entity_id)
+
+    def _defer_unknown_event(
+        self,
+        entity_id: str,
+        new_state: dict[str, Any],
+        old_state: dict[str, Any] | None,
+        fired_at: Any,
+    ) -> bool:
+        """Hold an unknown entity's event while the registries refresh.
+
+        Returns False when the deferral queue is full (the caller then processes
+        the event immediately rather than growing without bound).
+        """
+        if len(self._deferred_unknown_events) >= MAX_DEFERRED_UNKNOWN_EVENTS:
+            return False
+        self._deferred_unknown_events.append((entity_id, new_state, old_state, fired_at))
+        self._ensure_registry_refresh()
+        return True
+
+    def _ensure_registry_refresh(self) -> None:
+        task = self._registry_refresh_task
+        if task is not None and not task.done():
+            return
+        task = asyncio.create_task(
+            self._run_registry_refresh(), name="wattmosaic-ha-registry-refresh"
+        )
+        self._registry_refresh_task = task
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    async def _run_registry_refresh(self) -> None:
+        """Coalesced background registry refresh + replay of deferred events.
+
+        Runs as its own task so the reader loop keeps resolving ``_request``
+        futures (awaiting ``_request`` inline from the reader loop deadlocks).
+        """
+        try:
+            while self._deferred_unknown_events:
+                if self._stopping or self._ws is None:
+                    break
+                last = self._registry_refresh_last_at
+                if last is not None:
+                    wait = self._registry_refresh_min_interval_s - (time.monotonic() - last)
+                    if wait > 0:
+                        await asyncio.sleep(wait)
+                if self._stopping or self._ws is None:
+                    break
+                cycle_ids = {item[0] for item in self._deferred_unknown_events}
+                ok = await self._refresh_registries()
+                if ok:
+                    self._remember_registry_refresh_attempt(cycle_ids)
+                deferred, self._deferred_unknown_events = self._deferred_unknown_events, []
+                for entity_id, new_state, old_state, fired_at in deferred:
+                    try:
+                        await self._process_state(
+                            entity_id,
+                            new_state,
+                            old_state,
+                            fired_at,
+                            refresh_checked=True,
+                        )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:  # noqa: BLE001 - one bad event never hurts
+                        self.stats["malformed_skipped"] += 1
+                        log.warning("skipping malformed deferred HA event: %s", exc)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - refresh must never kill ingestion
+            log.debug("mid-run registry refresh task failed: %s", exc)
+        finally:
+            if self._registry_refresh_task is asyncio.current_task():
+                self._registry_refresh_task = None
+            if self._stopping or self._ws is None:
+                # Orphaned deferrals would never be replayed after a teardown.
+                self._deferred_unknown_events.clear()
 
     @staticmethod
     def _build_entity_meta(registries: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -1336,6 +1477,7 @@ class HASource:
         fired_at: Any,
         *,
         initial: bool = False,
+        refresh_checked: bool = False,
     ) -> None:
         if not entity_allowed(entity_id, allow=self.allow_entities, deny=self.deny_entities):
             return
@@ -1344,6 +1486,22 @@ class HASource:
             # measurements: that feeds predictions back into the model and
             # makes the output look like independent evidence.
             self.stats["own_entities_skipped"] += 1
+            return
+        if (
+            not initial
+            and not refresh_checked
+            and self._ws is not None
+            and not self._stopping
+            and entity_id not in self._entity_meta
+            and entity_id not in self._registry_refresh_attempted
+            and self._defer_unknown_event(entity_id, new_state, old_state, fired_at)
+        ):
+            # Mid-run staleness (dev.43): an entity created after ``_prime``
+            # has no registry platform yet, so pattern-only own detection
+            # cannot rule out ``sensor.<slug>_power`` from the integration.
+            # Hold this event until a coalesced background refresh answers;
+            # never call ``_request`` inline here (the reader loop resolves
+            # request futures, so awaiting one from here would deadlock).
             return
         attributes = new_state.get("attributes")
         if not isinstance(attributes, dict):

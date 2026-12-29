@@ -55,6 +55,7 @@ from wattmosaic_engine.contracts import (
     UnknownEstimate,
     VersionTriple,
 )
+from wattmosaic_engine.ingestion.normalize import is_own_output_entity_id
 from wattmosaic_engine.runtime.interfaces import (
     Clock,
     EstablishedStructure,
@@ -261,15 +262,6 @@ _CLEAN_BEHAVIOURAL_DOMAINS = frozenset(
         "binary_sensor",
     }
 )
-#: WattMosaic's own output entities are never an observed load change.
-_CLEAN_OWN_ENTITY_PREFIXES = (
-    "sensor.wattmosaic_",
-    "binary_sensor.wattmosaic_",
-    "sensor.dev_auto_",
-    "binary_sensor.dev_auto_",
-    "sensor.pd_from_ha_",
-    "binary_sensor.pd_from_ha_",
-)
 _CLEAN_POSITIVE_STATES = frozenset(
     {
         "on",
@@ -328,10 +320,10 @@ def _ha_state_is_present(value: Any) -> bool:
 
 
 def _is_own_ha_entity(entity_id: str) -> bool:
-    name = entity_id.strip().lower()
-    return name.startswith("wattmosaic.") or any(
-        name.startswith(prefix) for prefix in _CLEAN_OWN_ENTITY_PREFIXES
-    )
+    # Shared with ingestion's is_own_entity so the two lists cannot drift
+    # (dev.43: slug-named per-load diagnostics like
+    # ``binary_sensor.<slug>_running_running`` leaked as load behaviour).
+    return is_own_output_entity_id(entity_id)
 
 
 def _clean_transition_direction(event: HAEvent) -> int | None:
