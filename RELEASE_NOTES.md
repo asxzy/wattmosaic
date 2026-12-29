@@ -1688,6 +1688,19 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.42 — 2026-12-29 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs: RELEASE_NOTES entry + contract 4.4.0 doc fix for dev.42 (items 238, 239)
+- Merge asxzy/dev42-engine-api: binary_sensor candidate honesty, matrix detail stamps, evidence topology version (item 239)
+- Merge asxzy/dev42-panel-copy: panel copy round 2 — scene/OFF/shared-CT wording, history labels, device cards (item 238)
+- feat(contracts): 4.4.0 detail stamps, doc pins, schemas (dev.42)
+- fix(engine): candidate binary_sensor honesty, detail stamps, evidence topology version (dev.42)
+- fix(panel): scene, mapping and history copy honesty (dev.42)
+
 ## v0.3.0-dev.41 — 2026-12-29 (development channel)
 
 Automatic development build.
