@@ -325,6 +325,40 @@ function _confidenceGlyph(confidence) {
   return '—';
 }
 
+// Item 190: a device/component cell whose row is not placed on the active
+// topology is neutralised at read time (the same shape the engine serves).
+// Pure and non-mutating: the input payload is never changed.
+function _offTreeCell(cell) {
+  const c = cell || {};
+  const mapping = c.mapping && typeof c.mapping === 'object' ? c.mapping : {};
+  const power = c.power && typeof c.power === 'object' ? c.power : {};
+  return {
+    ...c,
+    mapping: { ...mapping, mapping_status: 'unknown', observability: 'unknown' },
+    power: { ...power, measurement_status: 'unknown', estimated_power_w: null, bounds: null },
+    visual: 'unknown',
+    identifiability: 'insufficient_evidence',
+    off_tree: true,
+  };
+}
+
+function neutraliseOffTreeCell(cell, placed) {
+  if (!cell || typeof cell !== 'object') return cell;
+  if (!placed || typeof placed.has !== 'function' || !placed.size) return cell;
+  const kind = String(cell.row_kind || '');
+  if (kind !== 'device' && kind !== 'component') return cell;
+  return placed.has(String(cell.row_id || '')) ? cell : _offTreeCell(cell);
+}
+
+function neutraliseOffTreeCells(payload, placed) {
+  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.cells)) return payload;
+  if (!placed || typeof placed.has !== 'function' || !placed.size) return payload;
+  return {
+    ...payload,
+    cells: payload.cells.map((cell) => neutraliseOffTreeCell(cell, placed)),
+  };
+}
+
 // cellView(cell) -> {category, text, glyph, value, interval, confidence, age}.
 // The M1 ``visual`` field is the deterministic category; a fallback derives it
 // from mapping status/observability for hand-built or legacy cells.  The text
@@ -336,8 +370,9 @@ function cellView(cell) {
   const mapping = c.mapping || {};
   const timestamps = c.timestamps || {};
   const bounds = power.bounds || {};
-  const status = String(mapping.mapping_status || '').toLowerCase();
-  const obs = String(mapping.observability || '').toLowerCase();
+  const offTree = c.off_tree === true;
+  const status = offTree ? 'unknown' : String(mapping.mapping_status || '').toLowerCase();
+  const obs = offTree ? 'unknown' : String(mapping.observability || '').toLowerCase();
   const measureStatus = String(power.measurement_status || '').toLowerCase();
   const estimateAbsent = _isAbsent(power.estimated_power_w);
   let category = String(c.visual || '').toLowerCase();
@@ -348,7 +383,10 @@ function cellView(cell) {
   // not_observable) is an honest lifecycle state on its own.
   const staleMeasuredVisual = (category === 'directly_measured' || category === 'confirmed_inferred')
     && (measureStatus === 'unknown' || estimateAbsent);
-  if (!CATEGORY_BY_ID[category] || staleMeasuredVisual) {
+  if (offTree) {
+    // Item 190: an off-tree row is never confirmed / measured / estimated.
+    category = 'unknown';
+  } else if (!CATEGORY_BY_ID[category] || staleMeasuredVisual) {
     if (obs === 'not_observable') category = 'not_observable';
     else if (status === 'retired') category = 'retired';
     else if (status === 'conflicted') category = 'conflicted';
@@ -362,10 +400,10 @@ function cellView(cell) {
     else category = 'unknown';
   }
   const meta = CATEGORY_BY_ID[category] || CATEGORY_BY_ID.unknown;
-  const nonIdentifiable =
-    category === 'group_only' ||
-    String(c.identifiability || '').toLowerCase() === 'non_identifiable' ||
-    (obs === 'unknown' && _isAbsent(power.estimated_power_w));
+  const nonIdentifiable = !offTree
+    && (category === 'group_only'
+      || String(c.identifiability || '').toLowerCase() === 'non_identifiable'
+      || (obs === 'unknown' && _isAbsent(power.estimated_power_w)));
 
   const estimate = power.estimated_power_w;
   // An UNKNOWN / NOT_OBSERVABLE cell never publishes a number, even if a
@@ -545,7 +583,22 @@ function applyFilters(payload, filters) {
   const f = filters || {};
   const columns = Array.isArray(data.columns) ? data.columns : [];
   const rows = Array.isArray(data.rows) ? data.rows : [];
-  const cells = Array.isArray(data.cells) ? data.cells : [];
+  // Item 190: an off-tree row (marked off_tree, or neutralised by the engine
+  // with unknown status / no estimate) never counts as confirmed / measured /
+  // estimated in a status or category filter.  Non-load rows are untouched.
+  const cells = (Array.isArray(data.cells) ? data.cells : []).map((cell) => {
+    const c = cell || {};
+    if (c.off_tree === true) {
+      return {
+        ...c,
+        mapping: { ...(c.mapping || {}), mapping_status: 'unknown', observability: 'unknown' },
+        power: { ...(c.power || {}), measurement_status: 'unknown', estimated_power_w: null, bounds: null },
+        visual: 'unknown',
+        identifiability: 'insufficient_evidence',
+      };
+    }
+    return c;
+  });
 
   const readerSet = new Set();
   const restrictReaders = (ids) => ids.forEach((id) => readerSet.add(id));
@@ -632,6 +685,8 @@ export {
   rowTree,
   flattenRows,
   cellView,
+  neutraliseOffTreeCell,
+  neutraliseOffTreeCells,
   mappingSummary,
   applyFilters,
   matrixObserveVersion,

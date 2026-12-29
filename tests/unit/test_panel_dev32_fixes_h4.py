@@ -124,6 +124,8 @@ def _dev15_api() -> dict:
         "/endpoints": d["endpoints"],
         "/health": d["health"],
         "/status": d["status"],
+        # Item 190: the device page reads the active topology tree for placement.
+        "/topology/tree": json.loads((DEV15_DIR / "topology_tree.json").read_text(encoding="utf-8")),
         # Live dev.31 /diagnostics publishes the model listing (subjects/devices);
         # the dev.15 fixture predates that shape, so use the listing the panel
         # gates /models on so unlisted loads make zero /models requests.
@@ -371,18 +373,22 @@ def test_reader_ceiling_bounds_plain_text_in_card_and_detail_and_other_shapes_un
 
 
 def test_soffit_east_and_dock_details_keep_what_to_do() -> None:
+    # Item 190 superseded the off-tree Soffit East branch: on the dev.15 tree
+    # Soffit East is not placed on the active topology, so its next step is
+    # placement in Topology rather than "wait for learning".  Dock is placed
+    # and keeps the learning step.
     d = _dev15()
     dock = "dev_auto_basement_laundry_basement_dock_mop_drying"
-    for dev_id, records, rows in (
-        (SOFFIT_EAST_ID, [], [c for c in d["matrix"]["cells"] if c.get("row_id") == SOFFIT_EAST_ID]),
-        (dock, [], [c for c in d["matrix"]["cells"] if c.get("row_id") == dock]),
+    for dev_id, records, rows, expected in (
+        (SOFFIT_EAST_ID, [], [c for c in d["matrix"]["cells"] if c.get("row_id") == SOFFIT_EAST_ID], "not placed on the active topology"),
+        (dock, [], [c for c in d["matrix"]["cells"] if c.get("row_id") == dock], "wait for learning"),
     ):
         api = _dev15_api()
         api[f"/devices/{dev_id}/records"] = records
         api[f"/matrix/rows/{dev_id}"] = rows
         out = _render_device(dev_id, api)
         assert "What to do:" in out["visible"], (dev_id, out["visible"][:1500])
-        assert "wait for learning" in out["visible"], (dev_id, out["visible"][:1500])
+        assert expected in out["visible"], (dev_id, expected, out["visible"][:1500])
 
 
 # --------------------------------------------------------------------------- #

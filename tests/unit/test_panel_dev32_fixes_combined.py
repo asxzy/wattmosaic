@@ -520,9 +520,13 @@ def test_h2_decomposition_labels_and_stacked_phone_css_survive_h1_nav_css() -> N
 
 
 def _dev15_api(d: dict, **overrides) -> dict:
+    import json as _json
+    from pathlib import Path as _Path
+    tree = _json.loads((_Path(__file__).resolve().parents[1] / "fixtures" / "v3_live_dev15_2026-12-25" / "topology_tree.json").read_text(encoding="utf-8"))
     api = {
         "/devices": d["devices"], "/matrix": d["matrix"], "/endpoints": d["endpoints"],
         "/health": d["health"], "/status": d["status"],
+        "/topology/tree": tree,
         "/diagnostics": {"models": {"available": True, "devices": {}, "subjects": []}},
     }
     api.update(overrides)
@@ -654,6 +658,7 @@ def test_h4_cybertruck_reader_ceiling_bounds_and_next_step(dev15: dict) -> None:
         "/devices": [device], "/matrix": matrix, "/endpoints": {"endpoints": []},
         "/diagnostics": {"models": {"available": True, "devices": {}, "subjects": []}},
         "/status": {"learning": {"promotion_readiness": {"subjects": []}}},
+        "/topology/tree": None,
         f"/devices/{CYBERTRUCK_ID}/records": [], f"/matrix/rows/{CYBERTRUCK_ID}": matrix["cells"],
     }
     detail = _render_device(CYBERTRUCK_ID, api)

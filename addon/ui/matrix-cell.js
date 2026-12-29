@@ -642,21 +642,24 @@ function matrixCompactCell(cell) {
   const primary = hasValue ? view.value : (view.interval || '—');
   const events = view.matchedEvents
     ? `${view.matchedEvents} event${view.matchedEvents === 1 ? '' : 's'}` : '';
-  const meta = [mappingSummary(view), events].filter(Boolean).join(' · ');
-  const reason = hasValue ? '' : _absentReasonForCell(cell, view);
+  const offTree = Boolean(cell && cell.off_tree === true);
+  const meta = offTree ? '' : [mappingSummary(view), events].filter(Boolean).join(' · ');
+  const reason = offTree
+    ? 'Not in the active topology'
+    : (hasValue ? '' : _absentReasonForCell(cell, view));
   const tip = [
     view.text,
-    'Reader-level measurement (what this reader sees)',
+    offTree ? 'Not in the active topology' : 'Reader-level measurement (what this reader sees)',
     meta,
-    reason ? `No estimate: ${reason}` : '',
+    reason && !offTree ? `No estimate: ${reason}` : '',
     view.relation ? `Relation: ${label(view.relation)}` : '',
     view.interval ? `Interval: ${view.interval}` : '',
     view.confidence !== '—' ? `Confidence ${view.confidence} (dimensions assessed; not a probability)` : '',
     view.age !== '—' ? `Last evidence ${view.age}` : '',
   ].filter(Boolean).join('\n');
   return el('span', {
-    class: `matrix-cell-compact matrix-cat-${view.category}`,
-    dataset: { category: view.category },
+    class: `matrix-cell-compact matrix-cat-${view.category}${offTree ? ' matrix-cell-off-tree' : ''}`,
+    dataset: { category: view.category, ...(offTree ? { offTree: 'true' } : {}) },
     title: tip,
   }, [
     el('span', { class: 'matrix-cell-line' }, [

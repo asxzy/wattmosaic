@@ -7,8 +7,8 @@
 
 import { slots } from './slots.js';
 import { SOURCE_SWATCH, accountedText, ago, badge, card, clock, duration, el, emptyState, get, haConnected, kv, label, mainPowerStat, notice, num, percent, render, residualStat, setConnection, setFooter, sourceTone, statCard, state, statusBadge, tierBadge, titleCase, toneFor, watts } from './core.js';
-import { cellView } from './matrix-model.js';
-import { buildLabelMaps, deviceEntries, deviceEstimate, displayLabel, labelCounts } from './labels.js';
+import { cellView, neutraliseOffTreeCells } from './matrix-model.js';
+import { buildLabelMaps, deviceEntries, deviceEstimate, displayLabel, labelCounts, placedDeviceIds } from './labels.js';
 import { absentReason, effectiveLearningState, estimateCounts, persistedLearning, persistedObservationSummary, renderStatusBanner, statusBanner } from './reasons.js';
 
 /* ====================================================================== *
@@ -418,7 +418,7 @@ function overviewMatrixPayload(snapshot, devices, residuals, matrix = null) {
 // requested the flat /mapping payload on first render; that card is gone, so
 // this local fetch deliberately omits /mapping (core.js is not owned by U2).
 async function fetchOverviewV3(signal) {
-  const [health, status, snapshot, devices, residuals, matrix] = await Promise.all([
+  const [health, status, snapshot, devices, residuals, matrix, tree] = await Promise.all([
     get('/health', signal),
     get('/status', signal).catch(() => null),
     get('/snapshot', signal).catch(() => null),
@@ -427,13 +427,23 @@ async function fetchOverviewV3(signal) {
     // The live matrix (physical_total, reader_totals, row labels).  Tolerated
     // as null so an engine without the route still renders the overview.
     get('/matrix', signal).catch(() => null),
+    // Item 190: the active topology tree; tolerated as null so an older engine
+    // without the route keeps the raw overview.
+    get('/topology/tree', signal).catch(() => null),
   ]);
-  return { health, status, snapshot, devices, residuals, matrix };
+  return { health, status, snapshot, devices, residuals, matrix, tree };
 }
 
 async function renderOverview(root, signal) {
-  const { health, status, snapshot, devices, residuals, matrix } = await fetchOverviewV3(signal);
+  const fetched = await fetchOverviewV3(signal);
   if (signal.aborted) return;
+  const { health, status, snapshot, devices, residuals, tree } = fetched;
+  // Item 190: off-tree device/component cells are neutralised before any card
+  // or count reads the matrix; the original payload is untouched.
+  const placed = placedDeviceIds(tree);
+  const matrix = fetched.matrix
+    ? neutraliseOffTreeCells(fetched.matrix, placed)
+    : fetched.matrix;
   // U2: the flat /mapping card is gone, and the first render never calls
   // /mapping.  The live /matrix payload (fetched above, tolerated as null)
   // supplies the physical total, reader totals and human labels; without it
@@ -494,7 +504,7 @@ async function renderOverview(root, signal) {
   ]);
   root.append(cols);
 
-  root.append(overviewDevices(devices, snapshot, matrix, maps));
+  root.append(overviewDevices(devices, snapshot, matrix, maps, placed));
 
   const groupRanges = slots.groupRangesCard ? slots.groupRangesCard(devices) : null;
   if (groupRanges) root.append(groupRanges);
@@ -1244,12 +1254,17 @@ function overviewResidualReaderRow(m, maps) {
   ]);
 }
 
-function overviewDevices(devices, snapshot, matrix = null, maps = null) {
+function overviewDevices(devices, snapshot, matrix = null, maps = null, placed = null) {
   const list = Array.isArray(devices) ? devices : [];
   const labelMaps = maps || buildLabelMaps(matrix, null);
-  const entries = deviceEntries(list, matrix, null).map((e) => ({ ...e, name: e.name || displayName(e, labelMaps) }));
+  const entries = deviceEntries(list, matrix, null, placed)
+    .map((e) => ({ ...e, name: e.name || displayName(e, labelMaps) }));
+  const placedSet = placed && typeof placed.has === 'function' && placed.size ? placed : null;
+  const shownCount = placedSet
+    ? entries.filter((e) => !e.off_tree).length
+    : entries.length;
   const withPower = entries
-    .filter((e) => e.has_estimate && e.has_power && Number(e.point_w) !== 0)
+    .filter((e) => !e.off_tree && e.has_estimate && e.has_power && Number(e.point_w) !== 0)
     .sort((a, b) => Number(b.point_w) - Number(a.point_w))
     .slice(0, 8);
 
@@ -1278,9 +1293,9 @@ function overviewDevices(devices, snapshot, matrix = null, maps = null) {
   } else if (residualNonZero && readerResiduals.length) {
     heading = el('div', { class: 'card-subhead' }, 'Not yet attributed — reader residual');
     body = readerResiduals.slice(0, 8).map((m) => overviewResidualReaderRow(m, labelMaps));
-  } else if (entries.some((e) => e.has_estimate && e.has_power)) {
+  } else if (entries.some((e) => !e.off_tree && e.has_estimate && e.has_power)) {
     const zeroDevices = entries
-      .filter((e) => e.has_estimate && e.has_power)
+      .filter((e) => !e.off_tree && e.has_estimate && e.has_power)
       .slice(0, 8);
     body = zeroDevices.map((e) => deviceMiniRow(e, null, labelMaps));
   } else {
@@ -1296,7 +1311,7 @@ function overviewDevices(devices, snapshot, matrix = null, maps = null) {
     el('div', { class: 'card-head' }, [
       el('h2', {}, 'Top consumers'),
       el('span', { class: 'spacer' }),
-      el('a', { class: 'btn btn-sm btn-ghost', href: '#/devices' }, `All devices (${entries.length})`),
+      el('a', { class: 'btn btn-sm btn-ghost', href: '#/devices' }, `All devices (${shownCount})`),
     ]),
     heading,
     el('div', {}, body),

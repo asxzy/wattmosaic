@@ -415,6 +415,67 @@ function deviceCellsFor(matrix, deviceId) {
     && String(c.row_id || '') === String(deviceId));
 }
 
+// Item 190: device ids placed on the active topology tree (the same
+// /topology/tree the Topology view draws).  Returns null when no tree was
+// supplied or it carries no device nodes, so callers keep legacy behaviour.
+function placedDeviceIds(tree) {
+  if (!tree || typeof tree !== 'object') return null;
+  const out = new Set();
+  const walk = (nodes) => {
+    (Array.isArray(nodes) ? nodes : []).forEach((node) => {
+      if (!node || typeof node !== 'object') return;
+      if (String(node.kind || '') === 'device') {
+        const id = node.device_id || node.row_id || null;
+        if (id) out.add(String(id));
+      }
+      if (Array.isArray(node.children)) walk(node.children);
+    });
+  };
+  if (Array.isArray(tree.roots)) walk(tree.roots);
+  if (!out.size && tree.flat && Array.isArray(tree.flat.devices)) {
+    for (const item of tree.flat.devices) {
+      const id = item && (item.device_id || item.row_id);
+      if (id) out.add(String(id));
+    }
+  }
+  return out;
+}
+
+// A neutralised entry for a device row that is not placed on the active
+// topology: never confirmed / measured / estimated, with an explicit off_tree
+// marker so cards and the device page can say so plainly.
+function _offTreeEntry(entry, id, name, kind) {
+  const base = deviceEstimate({
+    subject_id: String(id),
+    label: String(name || id),
+    status: 'unknown',
+    identifiability: 'insufficient_evidence',
+    point_w: null,
+    bounds: null,
+    source_reader_ids: [],
+  });
+  return {
+    ...base,
+    name: String(name || id),
+    has_estimate: false,
+    has_power: false,
+    point_w: null,
+    bounds: null,
+    status: 'unknown',
+    identifiability: 'insufficient_evidence',
+    mapping_status: 'unknown',
+    cell_status: 'unknown',
+    cell_count: 0,
+    group_id: null,
+    source_reader_ids: [],
+    reader_labels: [],
+    updated_at: null,
+    timestamp: null,
+    off_tree: true,
+    kind: kind || 'device',
+  };
+}
+
 // Build one entry per load in the active topology: every device row of the
 // Matrix payload, plus any estimate whose subject has no matrix row yet.  A
 // matrix row with no published estimate is an honest unknown entry (no point
@@ -422,8 +483,11 @@ function deviceCellsFor(matrix, deviceId) {
 // identifiability, bounds, readers and mapping status are attached so the
 // absence is explained.  Duplicate display names get a short id suffix.
 // Without a matrix payload the devices list is the topology as far as the
-// panel knows.
-function deviceEntries(devices, matrix, endpoints) {
+// panel knows.  An optional fourth argument is the placed-device set from
+// /topology/tree: off-tree rows are neutralised (item 190).
+function deviceEntries(devices, matrix, endpoints, placed = null) {
+  const placedSet = placed && typeof placed.has === 'function' ? placed : null;
+  const offTree = (id) => Boolean(placedSet && placedSet.size && !placedSet.has(String(id)));
   const list = Array.isArray(devices) ? devices : [];
   const maps = {
     devices: deviceLabelMap(matrix, endpoints),
@@ -453,7 +517,10 @@ function deviceEntries(devices, matrix, endpoints) {
   if (!matrixRows.size) {
     return [...estimatesById.values()].map((estimate) => {
       const mapped = typeof maps.devices.get === 'function' ? maps.devices.get(estimate.id) : null;
-      return mapped ? { ...estimate, name: nameFor(estimate.id, estimate.name) } : estimate;
+      const shaped = mapped ? { ...estimate, name: nameFor(estimate.id, estimate.name) } : estimate;
+      return offTree(estimate.id)
+        ? _offTreeEntry(shaped, estimate.id, shaped.name, shaped.kind)
+        : shaped;
     });
   }
   const entries = [];
@@ -463,6 +530,11 @@ function deviceEntries(devices, matrix, endpoints) {
     const cells = deviceCellsFor(matrix, id);
     const facts = deviceCellFacts(cells);
     const label = nameFor(id, row.label || id);
+    if (offTree(id)) {
+      entries.push(_offTreeEntry(null, id, label, String(row.kind || 'device')));
+      seen.add(id);
+      continue;
+    }
     const readerLabels = facts.reader_ids.map((rid) =>
       displayLabel('reader', rid, maps, { duplicates: counts }));
     if (estimate) {
@@ -522,7 +594,8 @@ function deviceEntries(devices, matrix, endpoints) {
   for (const [id, estimate] of estimatesById) {
     if (!seen.has(id)) {
       const mapped = typeof maps.devices.get === 'function' ? maps.devices.get(id) : null;
-      entries.push(mapped ? { ...estimate, name: nameFor(id, estimate.name) } : estimate);
+      const shaped = mapped ? { ...estimate, name: nameFor(id, estimate.name) } : estimate;
+      entries.push(offTree(id) ? _offTreeEntry(shaped, id, shaped.name, shaped.kind) : shaped);
     }
   }
   return entries;
@@ -536,6 +609,7 @@ export {
   deviceEntries,
   deviceCellFacts,
   deviceCellsFor,
+  placedDeviceIds,
 };
 
 
