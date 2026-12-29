@@ -1210,8 +1210,16 @@ class RuntimeMixin:
         self._time_stage("detect", at)
         self._record_association_from_step(event)
         evidence_id: str | None = None
+        topology_version_id: str | None = None
+        if self.version_service is not None:
+            try:
+                topology_version_id = self.version_service.current().topology_version_id
+            except Exception:  # noqa: BLE001 - degrade to collector default
+                topology_version_id = None
         try:
-            window = self.window_collector.on_detected(event, at=at)
+            window = self.window_collector.on_detected(
+                event, at=at, topology_version_id=topology_version_id
+            )
             if window is not None:
                 # P5's sub-event and reader delta must cite the evidence row P4
                 # actually wrote; without it ``on_provisional`` never finds the
@@ -1282,9 +1290,10 @@ class RuntimeMixin:
         numeric estimate.
 
         Refuses everything ambiguous: non-branch readers, excluded/owned rows,
-        multi-light scenes, concurrent behavioral changes, existing non-auto
-        edges, multiple branch readers stepping, sign clashes, and missing
-        links.  Returns the adopted group when it placed and re-grouped;
+        multi-light scenes, concurrent behavioral changes, binary_sensor
+        running-state toggles, existing non-auto edges, multiple branch readers
+        stepping, sign clashes, and missing links.  Returns the adopted group
+        when it placed and re-grouped;
         otherwise ``None`` so normal grouping runs unchanged.
         """
         engine = self.grouping_engine
@@ -1348,6 +1357,12 @@ class RuntimeMixin:
             if len(behavioural) != 1:
                 continue
             ha = behavioural[0]
+            # A lone binary_sensor toggle is a running-state sensor, not a
+            # switching load, and never earns an auto_placement candidate edge
+            # (dev.42 item 239).  Concurrent binary_sensor changes still block
+            # through the behavioural-count gate above.
+            if str(getattr(ha, "entity_id", "") or "").strip().lower().split(".", 1)[0] == "binary_sensor":
+                continue
             if matcher is not None:
                 window = matcher.window_for(reader, ha.observed_at)
                 if not window.contains(event.onset_lo, event.onset_hi):
