@@ -1,5 +1,39 @@
 # Release Notes
 
+## Unreleased — dev.37: step-claim race, off-tree rows, direct-measured plug, API honesty minors (items 189–191, 193)
+
+Third batch from the dev.36 functional-correctness review and the live
+single-light toggle re-test. Contract stays 4.3.0.
+
+- **Reader step can no longer be claimed by an unrelated attribute-only group
+  (item 193).** While a churn-only group (no genuine behavioural HA state
+  change) sits open, a fresh reader step is no longer attached to it as
+  `late_data`; the step stays available for the real device toggle that
+  follows (e.g. a light whose CT step lands seconds before its HA state
+  event), so the single-light path confirms a numeric watt value instead of
+  revising the churn group.
+- **Off-tree devices are neutralised at read time (item 190).** Matrix cells
+  and device/component rows whose device is not in the active topology tree
+  publish no estimate, bounds or `identifiable` state (measurement_status
+  `unknown`) and are labelled "Not in the active topology"; Devices/Overview
+  counts follow the active topology (20 of 38 placed on dev.15 data);
+  `reader_totals` includes every topology column leaf (45, including 4
+  `vec_*` leaves with null vectors) and the matrix drill fetches
+  `/topology/tree` tolerantly.
+- **Directly-measured plug agrees across every surface (item 189).** A
+  single-subject direct reading keeps `identifiable` confidence 1.0 and its
+  matrix cell shows the measured 0.0 W with 0.0..0.0 bounds; fresh direct
+  readings are re-published under the active triple after a real
+  topology/mapping/model-set change (serialised publish, relocated mapping
+  edge confirmed before promotion).
+- **API honesty minors (item 191).** `/matrix` `physical_total` agrees with
+  the published reconciliation; `stale_sources` lists one entry per reader;
+  `/diagnostics` carries the same `learning` block as `/status`; new
+  read-only `GET /api/v1/mapping` summary (`active_version_id`, `edge_count`,
+  `lifecycle_counts`, `observability_counts`, `recent_versions`); Overview
+  shows "Not live — last known snapshot …" for Main power when HA is down and
+  the Matrix reader drawer notes nested-child residuals.
+
 ## Unreleased — dev.36: single-device disaggregation + functional-correctness fix batch (items 155, 161–171)
 
 Engine + panel fix batch from the owner's single-light rule and the functional
