@@ -60,6 +60,8 @@ from .topology_capacity import (
     assign_parents,
     capacity_violation,
 )
+from .topology_health import HealthStatus
+from .topology_pairs import MIRROR_MIN
 from .topology_regression import (
     DUP_MAX_OFFSET_W,
     DUP_MIN_ACTIVE_SAMPLES,
@@ -119,6 +121,10 @@ STRUCTURAL_UNCONFIRM_MARGIN = 0.05
 #: Pair completion needs the leg's edge below the ledger's PROVISIONAL conflict
 #: bound (``CONFLICT_RATIO_PROVISIONAL`` of the T5 ledger).
 PAIR_MAX_CONFLICT_RATIO = 0.10
+#: A structural confirmation never promotes an edge whose recent conflict ratio
+#: is at/above the structural bound (live dev.39: a degraded, ratio-0.33 edge
+#: was confirmed on regression r alone).
+STRUCTURAL_MAX_CONFLICT_RATIO = 0.10
 #: Duplicate meters must be symmetric in the differenced regression.  Absolute
 #: r is low live (unsynchronised sampling: a true parent fits at r ~0.55), so
 #: symmetry is what is tested: r both ways above a floor and close together,
@@ -730,6 +736,8 @@ def _ambiguous_parent(
     candidates: Sequence[str],
     nested: Callable[[str, str], bool],
     siblings: Sequence[str],
+    *,
+    mirror_pref: Callable[[str], int] | None = None,
 ) -> str | None:
     """A sibling candidate fitting ``child`` indistinguishably from ``parent``.
 
@@ -756,6 +764,12 @@ def _ambiguous_parent(
         # child's siblings, the structure (not the balanced steps) picks a side.
         if not info.fits_capacity(parent, siblings) or not info.fits_capacity(rival, siblings):
             continue
+        if mirror_pref is not None:
+            preference = mirror_pref(rival)
+            if preference > 0:
+                continue  # chosen parent mirrors the child; rival does not
+            if preference < 0:
+                return rival  # rival mirrors the child; ambiguous for chosen
         return rival
     return None
 
@@ -853,6 +867,7 @@ def resolve(
     leg_unidentified: frozenset[str] = frozenset(),
     pairs_analysis: Any | None = None,
     current_kcl_ok: Any | None = None,
+    health: Any | None = None,
 ) -> StructureResolution:
     """One direct parent per child from evidence, capacity, legs and regression.
 
@@ -945,6 +960,44 @@ def resolve(
         if lifecycle in (_STRUCTURAL, _PROVISIONAL):
             inferred.setdefault(child, []).append(index)
 
+    def _mirror_pref(parent: str, rival: str, child: str) -> int:
+        """1 when pairs strongly mirror ``parent`` and not ``rival``, -1 vice versa."""
+        if pairs_analysis is None:
+            return 0
+        try:
+            mp = pairs_analysis.mirror(parent, child)
+            mr = pairs_analysis.mirror(rival, child)
+        except Exception:  # noqa: BLE001 - analysis is optional/advisory
+            return 0
+
+        def strong(value: float | None) -> bool:
+            return value is not None and value >= MIRROR_MIN
+
+        def weak(value: float | None) -> bool:
+            return value is None or value < MIRROR_MIN / 2.0
+
+        if strong(mp) and weak(mr):
+            return 1
+        if strong(mr) and weak(mp):
+            return -1
+        return 0
+
+    def _confirmation_evidence_ok(edge: TopologyEdgeV3) -> bool:
+        """A confirmation candidate must have clean recent evidence and health."""
+        if edge.evidence.conflict_ratio >= STRUCTURAL_MAX_CONFLICT_RATIO:
+            return False
+        if health is not None:
+            status = health.status(edge.source_endpoint_id, edge.target_endpoint_id)
+            if status in (HealthStatus.DEGRADED, HealthStatus.BROKEN):
+                return False
+        return True
+
+    def _mirror_pref_for(parent: str, child: str) -> Callable[[str], int]:
+        def pref(rival: str) -> int:
+            return _mirror_pref(parent, rival, child)
+
+        return pref
+
     def score_of(index: int) -> float:
         edge = out[index]
         parent, child = edge.source_endpoint_id, edge.target_endpoint_id
@@ -953,6 +1006,13 @@ def resolve(
         fit = info.sfit(parent, child)
         if fit is not None:
             value += _REGRESSION_WEIGHT * fit.r
+        if pairs_analysis is not None:
+            # Mirroring (P6) is asymmetric structural evidence: the parent whose
+            # residual still mirrors the child is the direct parent.  A candidate
+            # without it must not win on a tiny regression-r fluctuation.
+            mirror = pairs_analysis.mirror(parent, child)
+            if mirror is not None:
+                value += _REGRESSION_WEIGHT * float(mirror)
         return value + float(extra.get((parent, child), 0.0))
 
     def edge_index(parent: str, child: str) -> int | None:
@@ -1010,11 +1070,17 @@ def resolve(
         )
         # A decided parent that is now a confirmed ancestor of another confirmed
         # candidate is a grandparent: the lower one is direct (transitive feed).
-        reason = (
-            f"{below} is below it"
-            if below is not None
-            else _disagreement(info, kept, child, rivals, paired=child in pair_of)
-        )
+        if below is not None:
+            reason = f"{below} is below it"
+        else:
+            kept_pref = _mirror_pref_for(kept, child)
+
+            def _pref(rival: str, _fn: Callable[[str], int] = kept_pref) -> int:
+                return _fn(rival)
+
+            reason = _disagreement(
+                info, kept, child, rivals, paired=child in pair_of, mirror_pref=_pref
+            )
         if reason is None:
             held[child] = kept
         elif (kept, child) in sticky_set:
@@ -1053,7 +1119,10 @@ def resolve(
             and str(_value(before)) == _PROVISIONAL
             and child not in leg_unidentified
             and acyclic(parent, child)
-            and _structural_ok(info, parent, child, parents, [child])
+            and _structural_ok(
+                info, parent, child, parents, [child], mirror_pref=_mirror_pref_for(parent, child)
+            )
+            and _confirmation_evidence_ok(edge)
             and (allow_confirm is None or allow_confirm(edge, out))
         )
 
@@ -1158,8 +1227,19 @@ def resolve(
         before = (previous or {}).get(chosen_edge.edge_id, str(_value(chosen_edge.lifecycle)))
         # P5: if a sibling parent fits this child just as well, the crossing is
         # not identifiable from balanced steps; keep it PROVISIONAL (soft).
+        parent_pref = _mirror_pref_for(parent, child)
+
+        def _parent_rival(rival: str, _fn: Callable[[str], int] = parent_pref) -> int:
+            return _fn(rival)
+
         ambiguous = _ambiguous_parent(
-            info, child, parent, candidates[child], nested, children_of.get(parent, [child])
+            info,
+            child,
+            parent,
+            candidates[child],
+            nested,
+            children_of.get(parent, [child]),
+            mirror_pref=_parent_rival,
         )
         if ambiguous is not None and child in pair_of:
             # Capacity is the asymmetric evidence for a 240 V pair: if one
@@ -1194,8 +1274,14 @@ def resolve(
             and child not in leg_unidentified
             and acyclic(parent, child)
             and _structural_ok(
-                info, parent, child, candidates[child], children_of.get(parent, [child])
+                info,
+                parent,
+                child,
+                candidates[child],
+                children_of.get(parent, [child]),
+                mirror_pref=_parent_rival,
             )
+            and _confirmation_evidence_ok(chosen_edge)
             and (allow_confirm is None or allow_confirm(chosen_edge, out))
         ):
             set_lifecycle(chosen_index, _STRUCTURAL, "structural")
@@ -1261,6 +1347,7 @@ def resolve(
                 and str(_value(before)) == _PROVISIONAL
                 and other_leg not in leg_unidentified
                 and q_edge.evidence.conflict_ratio < PAIR_MAX_CONFLICT_RATIO
+                and _confirmation_evidence_ok(q_edge)
                 and acyclic(q, other_leg)
                 and info.fits_capacity(q, [other_leg])
                 and (allow_confirm is None or allow_confirm(q_edge, out))
@@ -1276,6 +1363,7 @@ def _disagreement(
     rivals: Sequence[str],
     *,
     paired: bool = False,
+    mirror_pref: Callable[[str], int] | None = None,
 ) -> str | None:
     """Why the structure positively disagrees with a decided parent, else None.
 
@@ -1297,6 +1385,15 @@ def _disagreement(
         # Both parents of a 240 V load follow both legs alike: rivals' r says
         # nothing about which leg is on which line.
         return None
+    if mirror_pref is not None:
+        prefs = {other: mirror_pref(other) for other in rivals}
+        for other, preference in prefs.items():
+            if preference < 0:
+                return f"{other} mirrors the child"
+        if any(preference > 0 for preference in prefs.values()):
+            # The kept direct parent mirrors the child while its rivals do not:
+            # a tiny regression-r fluctuation is not evidence to un-confirm it.
+            return None
     for other in rivals:
         other_fit = info.sfit(other, child)
         if other_fit is not None and other_fit.r - fit.r >= STRUCTURAL_UNCONFIRM_MARGIN - 1e-9:
@@ -1310,6 +1407,8 @@ def _structural_ok(
     child: str,
     candidates: Sequence[str],
     siblings: Sequence[str],
+    *,
+    mirror_pref: Callable[[str], int] | None = None,
 ) -> bool:
     """A PROVISIONAL parent singled out by regression and capacity."""
     fit = info.sfit(parent, child)
@@ -1321,6 +1420,8 @@ def _structural_ok(
     for other in candidates:
         if other == parent:
             continue
+        if mirror_pref is not None and mirror_pref(other) < 0:
+            return False  # a rival mirrors the child and this parent does not
         other_fit = info.sfit(other, child)
         if other_fit is not None and fit.r - other_fit.r < STRUCTURAL_MARGIN:
             return False
