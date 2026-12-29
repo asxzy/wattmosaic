@@ -21,39 +21,120 @@ from ..repositories import Repository, enum_value, iso
 class LearningRepository(Repository):
     # -- v3 learning observations (S18) ---------------------------------- #
     def put_observation(self, observation: LearningObservation) -> bool:
-        """Insert an observation idempotently by its deterministic id.
+        """Persist an observation, at most one row per ``(group, subject)``.
 
-        Returns ``True`` when a row was written and ``False`` when the id was
-        already present (a replay of the same event is a true no-op).  A plain
-        ``INSERT`` -- never ``INSERT OR REPLACE`` -- keeps an existing row and
-        its status intact.
+        The deterministic ``observation_id`` includes the group revision, so a
+        confirmed group that is revised/confirmed again produced a second row
+        for the same physical event (item 214).  The logical identity is
+        ``(subject_kind, subject_id, event_group_ref.id)``:
+
+        * no existing row for that identity -> insert (``True``);
+        * existing row with equivalent content (status, transition, delta,
+          level, endpoint, rejection reason, identifiability, basis) -> no-op
+          (``False``), keeping the original id/row;
+        * existing row with changed content -> replace it in place (``True``),
+          so a later revision supersedes earlier values without appending a
+          second training sample.
+
+        A subject in a *different* event group remains a separate row.
         """
         ref = observation.event_group_ref
+        group_id = str(ref.id)
+        attrs = observation.attributes or {}
+        # Runtime-derived observations carry their event-group provenance
+        # (``event_group_status``/``group_only``).  Only those are subject to
+        # the logical (group, subject) identity; hand-built legacy fixtures
+        # without provenance keep the historical id-only append semantics.
+        enforce_logical = bool(
+            attrs.get("event_group_status") or attrs.get("group_only")
+        )
+        payload = (
+            observation.observation_id,
+            observation.subject_kind,
+            observation.subject_id,
+            observation.endpoint_id,
+            json.dumps(ref.model_dump(mode="json"), sort_keys=True),
+            observation.transition,
+            json.dumps(observation.attributes, sort_keys=True, default=str),
+            observation.delta_w,
+            observation.level_w,
+            observation.status,
+            observation.rejection_reason,
+            enum_value(observation.identifiability),
+            enum_value(observation.basis),
+            iso(observation.created_at),
+        )
         with self._lock:
-            cursor = self._conn.execute(
-                """INSERT OR IGNORE INTO learning_observations(
-                    observation_id, subject_kind, subject_id, endpoint_id,
-                    event_group_ref_json, transition, attributes_json, delta_w,
-                    level_w, status, rejection_reason, identifiability, basis, created_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (
-                    observation.observation_id,
-                    observation.subject_kind,
-                    observation.subject_id,
-                    observation.endpoint_id,
-                    json.dumps(ref.model_dump(mode="json"), sort_keys=True),
-                    observation.transition,
-                    json.dumps(observation.attributes, sort_keys=True, default=str),
-                    observation.delta_w,
-                    observation.level_w,
-                    observation.status,
-                    observation.rejection_reason,
-                    enum_value(observation.identifiability),
-                    enum_value(observation.basis),
-                    iso(observation.created_at),
-                ),
+            if not enforce_logical:
+                cursor = self._conn.execute(
+                    """INSERT OR IGNORE INTO learning_observations(
+                        observation_id, subject_kind, subject_id, endpoint_id,
+                        event_group_ref_json, transition, attributes_json, delta_w,
+                        level_w, status, rejection_reason, identifiability, basis, created_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    payload,
+                )
+                return cursor.rowcount > 0
+            # Match the logical identity on the decoded group id (JSON key order
+            # and extra ref fields must not defeat the lookup).
+            rows = self._conn.execute(
+                """SELECT observation_id, subject_kind, subject_id, endpoint_id,
+                          event_group_ref_json, transition, delta_w, level_w,
+                          status, rejection_reason, identifiability, basis
+                   FROM learning_observations
+                   WHERE subject_kind=? AND subject_id=?""",
+                (observation.subject_kind, observation.subject_id),
+            ).fetchall()
+            match = None
+            for row in rows:
+                try:
+                    row_ref = json.loads(row["event_group_ref_json"] or "{}")
+                except (TypeError, ValueError):
+                    row_ref = {}
+                if str((row_ref or {}).get("id") or "") == group_id:
+                    match = row
+                    break
+                if str(row["observation_id"]) == str(observation.observation_id):
+                    match = row
+                    break
+            if match is None:
+                cursor = self._conn.execute(
+                    """INSERT OR IGNORE INTO learning_observations(
+                        observation_id, subject_kind, subject_id, endpoint_id,
+                        event_group_ref_json, transition, attributes_json, delta_w,
+                        level_w, status, rejection_reason, identifiability, basis, created_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    payload,
+                )
+                return cursor.rowcount > 0
+            same = (
+                str(match["endpoint_id"]) == str(observation.endpoint_id)
+                and str(match["transition"]) == str(observation.transition)
+                and match["delta_w"] == observation.delta_w
+                and match["level_w"] == observation.level_w
+                and str(match["status"]) == str(observation.status)
+                and match["rejection_reason"] == observation.rejection_reason
+                and str(match["identifiability"]) == enum_value(observation.identifiability)
+                and str(match["basis"]) == enum_value(observation.basis)
             )
-            return cursor.rowcount > 0
+            if same:
+                return False
+            # A changed revision supersedes the earlier row in place.  If the new
+            # deterministic id already exists (direct replay), keep one row.
+            self._conn.execute(
+                "DELETE FROM learning_observations WHERE observation_id=? AND observation_id<>?",
+                (observation.observation_id, match["observation_id"]),
+            )
+            self._conn.execute(
+                """UPDATE learning_observations SET
+                       observation_id=?, subject_kind=?, subject_id=?, endpoint_id=?,
+                       event_group_ref_json=?, transition=?, attributes_json=?,
+                       delta_w=?, level_w=?, status=?, rejection_reason=?,
+                       identifiability=?, basis=?, created_at=?
+                   WHERE observation_id=?""",
+                (*payload, match["observation_id"]),
+            )
+            return True
 
     def observation_by_id(self, observation_id: str) -> dict[str, Any] | None:
         """One observation row by its deterministic id, or ``None``.

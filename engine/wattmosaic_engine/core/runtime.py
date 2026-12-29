@@ -2679,17 +2679,10 @@ class RuntimeMixin:
                 if decision.accepted and not decision.group_only:
                     accepted.append(stamped)
                 continue
-            # A replay of the same immutable evidence keeps the stored row's
-            # status (``INSERT OR IGNORE``); only a confirmed row is trainable.
-            existing = self.db.repos.learning.observation_by_id(
-                stamped.observation_id
-            )
-            if (
-                existing is not None
-                and str(existing.get("status")) == "confirmed"
-                and not bool((existing.get("attributes") or {}).get("group_only"))
-            ):
-                accepted.append(stamped)
+            # A replay or a same-group/subject duplicate keeps the stored row
+            # (item 214): it is already persisted and must not be queued again,
+            # which would re-train and could promote another identical model
+            # version from one physical toggle.
         return accepted
 
     # -- L4 gate inputs (design §9) ---------------------------------------- #
