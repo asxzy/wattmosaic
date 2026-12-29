@@ -1041,12 +1041,15 @@ function deviceHistoryCard(device, context = null) {
     const unavailable = estimate && estimate.unavailable_reason
       ? String(estimate.unavailable_reason) : '';
     const shared = unavailable === 'shared_ct_mapping_unconfirmed';
+    const scene = unavailable === 'multi_light_scene';
     return card('History', [
       hasRun
         ? emptyState('No estimate history stored yet',
             shared
               ? 'The engine has run, but no estimate history is stored for this load yet. Its readings are on a shared circuit mapping that is not confirmed, so it has no individual estimate.'
-              : 'The engine has run, but no estimate history is stored for this load yet.')
+              : scene
+                ? 'The engine has run, but no estimate history is stored for this load yet. This load changed together with several other loads in one scene, so the step cannot be assigned to it alone.'
+                : 'The engine has run, but no estimate history is stored for this load yet.')
         : emptyState('No stored history',
             'Inference results appear here once the engine has run a few cycles for this device.'),
     ]);
@@ -1138,6 +1141,7 @@ const _V3_METHOD_LABELS = {
 
 const _V3_REASON_LABELS = {
   shared_ct_mapping_unconfirmed: 'Shared CT mapping unconfirmed — this load shares a circuit with other loads and its mapping is not confirmed yet.',
+  multi_light_scene: 'Several lights or devices changed together in one scene — the measured step cannot be assigned to this one load alone.',
   negative_transition_published_as_unknown: 'Switched off — this change shows how much power dropped, not the load’s current power. The next reading or steady estimate replaces this.',
   negative_estimate: 'Stored negative reading — a saved reading before negative power was refused for this load. It is not a real load level and is shown as unknown until the next reading or steady estimate replaces it.',
   insufficient_evidence: 'Not enough evidence yet — the engine has not seen readings that separate this load.',

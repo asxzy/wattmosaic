@@ -21,8 +21,8 @@ These failing-first tests pin the publication fix:
 * the clean single-device OFF runtime path (previous +9.915 W ON step, noisy
   -9.777 W OFF step, σ = 1 W) never publishes a negative point and leaves
   other estimates, groups, residuals and reconciliation alone;
-* an ambiguous multi-subject OFF path stays UNKNOWN with no fabricated reason
-  or negative point.
+* an ambiguous multi-subject OFF path stays UNKNOWN with a clear
+  ``multi_light_scene`` reason (dev.39 item 212) and no negative point.
 
 The contract validator is deliberately not tightened: existing pinned tests
 and helpers construct UNKNOWN estimates with the contract default
@@ -626,7 +626,10 @@ def test_ambiguous_multi_subject_off_stays_unknown_without_negative_point() -> N
                 assert _kind(estimate.status) == "unknown"
                 assert _kind(estimate.identifiability) == "insufficient_evidence"
                 assert _kind(estimate.method) == "none"
-                assert estimate.unavailable_reason is None
+                # dev.39 item 212: two lights toggled together on one shared CT
+                # is a multi-light scene and carries a clear reason, never a
+                # silent UNKNOWN.
+                assert estimate.unavailable_reason == "multi_light_scene"
                 assert estimate.bounds.lower_w == 0.0
                 assert estimate.bounds.upper_w is None
                 assert _kind(estimate.bounds.basis) == "non_negativity"
@@ -640,7 +643,7 @@ def test_ambiguous_multi_subject_off_stays_unknown_without_negative_point() -> N
             assert _kind(estimate.status) == "unknown"
             assert _kind(estimate.identifiability) == "insufficient_evidence"
             assert _kind(estimate.method) == "none"
-            assert estimate.unavailable_reason is None
+            assert estimate.unavailable_reason == "multi_light_scene"
             assert estimate.bounds.lower_w == 0.0
             assert estimate.bounds.upper_w is None
             assert _kind(estimate.bounds.basis) == "non_negativity"
