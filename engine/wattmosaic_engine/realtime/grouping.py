@@ -1593,6 +1593,23 @@ class GroupingEngine:
         relevant = self._relevant_readers(entry, at)
         return relevant is None or reader in relevant
 
+    def _churn_blocks_step_claim(self, entry: _Entry, reader: str, at: datetime) -> bool:
+        """Whether ``entry`` must not claim a step of ``reader`` (item 193).
+
+        An open group whose HA changes are all attribute-only / availability
+        churn (no behavioural state change) and whose entities do not resolve
+        to ``reader`` through the wired relevance scope is not a load event
+        that could have caused the step (it can never confirm, dev.36).  It
+        must leave the step claimable so the later behavioural group that
+        really explains it can still receive it.  Without a relevance view
+        (legacy all-readers tests) churn groups keep their existing behaviour.
+        """
+        if not entry.ha_events or self._has_behavioural_state_change(entry):
+            return False
+        if self.mapping is None or self.link_resolver is None:
+            return False
+        return not self._entry_accepts_reader(entry, reader, at)
+
     def _prefer_relevant(
         self, entries: Sequence[_Entry], reader: str, at: datetime
     ) -> list[_Entry]:
@@ -1817,6 +1834,8 @@ class GroupingEngine:
                 continue
             if not entry.ha_times:
                 continue
+            if self._churn_blocks_step_claim(entry, reader, step_lo):
+                continue
             for at in entry.ha_times:
                 if matcher.window_for(reader, at).contains(step_lo, step_hi):
                     targets.append(entry)
@@ -2005,6 +2024,8 @@ class GroupingEngine:
                 continue
             if not self._within_span(entry, step.onset_lo) or not entry.ha_times:
                 continue
+            if self._churn_blocks_step_claim(entry, reader, step.onset_lo):
+                continue
             for at in entry.ha_times:
                 if matcher.window_for(reader, at).contains(lo, hi):
                     targets.append(entry)
@@ -2123,6 +2144,8 @@ class GroupingEngine:
             for entry in self._entries.values():
                 if not self._joinable(entry) or not self._within_span(entry, step.onset_lo):
                     continue
+                if self._churn_blocks_step_claim(entry, step.reader_id, step_lo):
+                    continue
                 matched = self._entry_overlaps_step(entry, step_lo, step_hi, overlap_pad)
                 if not matched and self.topology is not None and entry.step_los:
                     start = bisect_left(entry.step_los, step_lo - related_window)
@@ -2152,6 +2175,8 @@ class GroupingEngine:
                     and not entry.terminal
                 )
                 if not (self._joinable(entry) or reopenable) or not self._within_span(entry, step.onset_lo):
+                    continue
+                if self._churn_blocks_step_claim(entry, step.reader_id, step_lo):
                     continue
                 if self.step_matcher is not None:
                     co = timedelta(seconds=self.config.step_coincidence_s)
