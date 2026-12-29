@@ -119,6 +119,11 @@ _UNCONFIRMED_MAPPING_LIFECYCLES = frozenset(
 )
 #: The reason a subject with an unconfirmed mapping has no angle estimate.
 UNCONFIRMED_MAPPING_REASON = "shared_ct_mapping_unconfirmed"
+#: The reason a toggled device in a multi-device / multi-light scene has no
+#: numeric point: several behavioural loads changed together and their measured
+#: readers are not unambiguously distinct, so the step cannot be assigned to one
+#: toggled device from its mapping edge alone (dev.39 item 212).
+MULTI_LIGHT_SCENE_REASON = "multi_light_scene"
 
 #: Candidate sources that carry evidence this event is about the subject
 #: (HB §7.1 sources 1, 2, 3, 5, 6, 8, 9).  Mapping-only and topology-only
@@ -507,6 +512,119 @@ def _clean_single_behavioural_candidate(
     )
 
 
+def _multi_behavioural_scene(
+    group: EventGroup,
+    operator: ObservationOperator,
+    *,
+    ha_events: Mapping[str, HAEvent] | None,
+    ha_subjects: Mapping[str, Sequence[tuple[str, str]]] | None,
+) -> tuple[set[str], bool]:
+    """Subjects toggled in a multi-behavioural HA scene that cannot be split.
+
+    Dev.39 item 212: when a group carries at least two distinct behavioural HA
+    state changes (a multi-light / multi-device scene, e.g. seven lights
+    toggled together), no single toggled device derives a numeric point from
+    its mapping edge alone for a shared-CT step.  The step may belong to any
+    toggled device (or several), so each one is honest UNKNOWN.
+
+    The second tuple item is ``True`` when the scene is unambiguously
+    separable — every toggled behavioural device resolves to its own distinct
+    measured reader and no reader is shared by two toggled devices — so the
+    normal per-reader solve may keep each device's separate number.  Anything
+    else (shared reader, unmapped toggled device, multiple toggled devices on
+    one reader) keeps the scene on the honest UNKNOWN path.
+    """
+    if not ha_events or ha_subjects is None:
+        return set(), False
+    toggled: set[str] = set()
+    for sub, event in _ordered_sub_events(group, ha_events):
+        if _name(sub.kind) != "ha_state":
+            continue
+        if event is None or not _is_behavioural_ha_change(event):
+            continue
+        for kind, subject_id in _sub_event_subjects(sub, ha_subjects):
+            if str(kind) in ("device", "component"):
+                toggled.add(str(subject_id))
+    if len(toggled) < 2:
+        return set(), False
+    direct_readers: dict[str, str] = {}
+    reader_counts: dict[str, int] = {}
+    separable = True
+    for subject_id in toggled:
+        reader = _clean_direct_reader(operator, subject_id)
+        if reader is None:
+            separable = False
+            continue
+        direct_readers[subject_id] = reader
+        reader_counts[reader] = reader_counts.get(reader, 0) + 1
+    if len(direct_readers) != len(toggled) or any(
+        count > 1 for count in reader_counts.values()
+    ):
+        separable = False
+    return toggled, separable
+
+
+def _clean_direct_reader(
+    operator: ObservationOperator, subject_id: str
+) -> str | None:
+    """The reader named by a subject's most-specific operator entry, if any.
+
+    A DIRECT entry has an empty topology ``edge_ids`` path (the mapped reader
+    itself); its observability may be DIRECT for a confirmed edge or UNKNOWN
+    for an unconfirmed one, but either way it names the subject's reader.
+    """
+    column = _op_column(operator, subject_id)
+    if column is None:
+        return None
+    for (row, col), entry in operator.entries.items():
+        if col != column or row >= len(operator.rows):
+            continue
+        if getattr(entry, "edge_ids", ()):
+            continue
+        if abs(float(entry.coefficient)) <= _NONZERO_TOL:
+            continue
+        return operator.rows[row].reader_id
+    return None
+
+
+def _scene_unknown_estimates(
+    operator: ObservationOperator,
+    subject_ids: Collection[str],
+    *,
+    versions: VersionTriple,
+    at: datetime,
+) -> list[DeviceEstimate]:
+    """UNKNOWN, null-power estimates for blocked scene subjects."""
+    if not subject_ids:
+        return []
+    estimates: list[DeviceEstimate] = []
+    seen: set[str] = set()
+    for kind, subject_id in operator.subjects:
+        if kind not in ("device", "component") or subject_id in seen:
+            continue
+        if subject_id not in subject_ids:
+            continue
+        seen.add(subject_id)
+        estimates.append(
+            DeviceEstimate(
+                subject_kind=kind,  # type: ignore[arg-type]
+                subject_id=subject_id,
+                point_w=None,
+                bounds=Bounds(lower_w=0.0, basis="non_negativity"),
+                status=EstimateStatus.UNKNOWN,
+                identifiability=IdentifiabilityStatus.INSUFFICIENT_EVIDENCE,
+                method=InferenceMethod.NONE,
+                confidence=ConfidenceVectorV3(),
+                source_reader_ids=[],
+                evidence_refs=[],
+                versions=versions,
+                updated_at=at,
+                unavailable_reason=MULTI_LIGHT_SCENE_REASON,
+            )
+        )
+    return estimates
+
+
 # --------------------------------------------------------------------------- #
 # Small adapters derived from the operator (no new public seam).
 # --------------------------------------------------------------------------- #
@@ -889,6 +1007,18 @@ def infer_group(
     rejected_ids = {result.candidate_id for result in evidence.values() if result.rejected}
     scored = [candidate for candidate in scored if candidate.candidate_id not in rejected_ids]
     unconfirmed_subjects = _unconfirmed_mapping_subjects(operator)
+    # Dev.39 item 212: a multi-behavioural HA scene (two or more distinct
+    # toggled lights/devices) must not attribute a shared-CT step to one
+    # toggled device from its mapping edge alone.  Only a fully unambiguous
+    # separation (each toggled device on its own distinct measured reader) may
+    # keep per-device numbers; everything else stays honest UNKNOWN.
+    scene_toggled, scene_separable = _multi_behavioural_scene(
+        group,
+        operator,
+        ha_events=ha_events,
+        ha_subjects=ha_subjects,
+    )
+    scene_blocked = scene_toggled if not scene_separable else set()
     # Mapping-only / topology-visible candidates describe what is *visible* on
     # the affected readers, not what changed.  An untouched device must not be
     # solved or published just because its mapping edge exists: it enters the
@@ -913,6 +1043,11 @@ def infer_group(
         if is_device and candidate.subject_id in unconfirmed_subjects:
             # An unconfirmed mapping edge is never solved/attributed watts
             # (item 30): it is emitted UNKNOWN with an honest reason below.
+            continue
+        if is_device and candidate.subject_id in scene_blocked:
+            # A toggled device in an inseparable multi-behavioural scene never
+            # derives a numeric point from its mapping edge alone (item 212):
+            # it is emitted UNKNOWN with the scene reason below.
             continue
         # An untouched device (no event evidence of its own) is admitted by
         # model support only when the group carries no event evidence for
@@ -1101,6 +1236,8 @@ def infer_group(
         ha_events=ha_events,
         ha_subjects=ha_subjects,
     )
+    if clean is not None and clean.subject_id in scene_blocked:
+        clean = None
     clean_devices: list[DeviceEstimate] = []
     clean_solution: Any | None = None
     clean_points: dict[str, float | None] = {}
@@ -1164,7 +1301,8 @@ def infer_group(
     # Every subject whose mapping is unconfirmed has a visible mapping but no
     # attributable watts: an honest UNKNOWN estimate with an explicit reason,
     # never a number, no matter what the group delta or solver says (item 30).
-    # The clean single-candidate subject already has its solved estimate.
+    # The clean single-candidate subject already has its solved estimate, and
+    # a blocked multi-behavioural scene subject gets the scene reason below.
     clean_subject = clean.subject_id if clean is not None else None
     devices.extend(
         _unconfirmed_mapping_estimates(
@@ -1174,6 +1312,16 @@ def infer_group(
             at=at,
         )
     )
+    scene_only = scene_blocked - unconfirmed_subjects
+    scene_estimates = _scene_unknown_estimates(
+        operator,
+        scene_only,
+        versions=versions,
+        at=at,
+    )
+    if scene_estimates:
+        devices = [e for e in devices if e.subject_id not in scene_only]
+        devices.extend(scene_estimates)
 
     # -- I6: match lifecycle; result.matches is the new snapshot ------------- #
     match_delta: dict[str, MatchState] = {}

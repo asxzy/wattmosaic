@@ -489,6 +489,9 @@ function absentReason(kind, context) {
   if (String(ctx.unavailable_reason || '') === 'negative_estimate') {
     return 'unknown (the stored reading was a negative power, not a real load level)';
   }
+  if (String(ctx.unavailable_reason || '') === 'multi_light_scene') {
+    return 'not yet an estimate (several loads changed together in one scene)';
+  }
   if (ident === 'non_identifiable') {
     const group = ctx.group_id ? 'group' : 'shared circuit';
     return `not yet an estimate (positions unidentifiable — ${group})`;
@@ -555,6 +558,13 @@ function absentNextStep(context) {
   if (String(ctx.unavailable_reason || '') === 'negative_estimate') {
     return {
       text: 'What to do: no action needed — a saved negative reading is not a real power level; the next reading or steady estimate replaces this.',
+      href: '#/help',
+      linkText: 'Help',
+    };
+  }
+  if (String(ctx.unavailable_reason || '') === 'multi_light_scene') {
+    return {
+      text: 'What to do: no action needed — several loads changed at once in one scene, so the step stays shared until they switch separately.',
       href: '#/help',
       linkText: 'Help',
     };
