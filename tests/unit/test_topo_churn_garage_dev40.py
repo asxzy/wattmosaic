@@ -328,3 +328,50 @@ def test_resolved_structural_edge_beats_provisional_rival_in_resolve() -> None:
     )
     assert _life(result.edges, SUB, CHILD) == "structural", result.transitions
     assert _life(result.edges, MAIN, CHILD) == "provisional", result.transitions
+
+
+
+def test_ambiguous_fold_never_publishes_version_without_garage_parent() -> None:
+    """dev.40 final shape: live 1875 -> 1876 dropped the garage edge entirely.
+
+    Version 1875 published the established STRUCTURAL parent for the child.
+    On the next fold the child's own edge dipped to PROVISIONAL (and the
+    rival was already PROVISIONAL); the structural pass could not confirm
+    either.  Another edge's promotion then published a version built from
+    STRUCTURAL rows alone, so 1876 carried NEITHER garage parent while both
+    garage edges remained live in the ledger (PROVISIONAL/CANDIDATE).
+
+    A slot that the active version held under a live, non-conflicted inferred
+    parent must remain published while that evidence is live; a fold with
+    unchanged evidence publishes no new version.
+    """
+    edges = _live_edges()
+    # The direct parent's own edge dips to PROVISIONAL (support_w < structural
+    # floor), the rival is PROVISIONAL, and no structure can confirm either.
+    edges[1] = _edge(SUB, CHILD, PROVISIONAL, support=324, conflict=15, support_w=2.5, conflict_w=0.2)
+    edges[2] = _edge(MAIN, CHILD, PROVISIONAL, support=166, conflict=65, support_w=19.05, conflict_w=0.94)
+    # Another child (new_edge) promotes in this fold; that triggers a publish
+    # while garage stays soft.  The active version holds the garage parent.
+    edges.append(_edge("other_a", "new_edge", STRUCTURAL, support=10, conflict=0, support_w=10.0, conflict_w=0.0))
+    active = [
+        edges[0],
+        _edge(SUB, CHILD, STRUCTURAL, support=324, conflict=15, support_w=19.27, conflict_w=0.72),
+    ]
+    versions = _Versions(active)
+    view = _view(edges, versions)
+    transitions = ["te-inf::other_a::new_edge: provisional -> structural"]
+    published = view._propose_version(transitions)  # noqa: SLF001
+    assert versions.proposed, "the triggering promotion must publish once"
+    assert f"te-inf::{SUB}::{CHILD}" in published_edges(versions), versions.proposed
+    assert f"te-inf::{MAIN}::{CHILD}" not in published_edges(versions), versions.proposed
+    # Identical fold against the just-published version: nothing new.
+    before = len(versions.proposed)
+    again = replace(published, edges=tuple(edges), last_version_at=T0)
+    later = T0.replace(minute=30)
+    again = replace(again, clock=lambda: later)
+    again._propose_version(transitions)  # noqa: SLF001
+    assert len(versions.proposed) == before
+
+
+def published_edges(versions: _Versions) -> set[str]:
+    return {edge_id for edge_ids, _change in versions.proposed for edge_id in edge_ids}
