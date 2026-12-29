@@ -208,6 +208,32 @@ def test_stale_sources_and_unresolved_events(db: Database) -> None:
     assert "eg-unresolved" in snapshot.unresolved_events
 
 
+def test_stale_sources_deduplicates_both_shapes_to_one_reader_entry(db: Database) -> None:
+    """Item 191: a reader reported as ``reader: reader: reason`` and as a bare
+    ``reader`` must appear once, keeping the readable reason."""
+    held = _held("Circuit A")
+    held["Main"] = HeldReading(None, T0, T0, "missing")
+    held["plug_x"] = HeldReading(None, T0, T0, "stale")
+    result = _result([_estimate("dev-1")])
+    snapshot = _assembler(db).on_result(
+        result,
+        held,
+        inputs=AssembleInputs(
+            result=result,
+            held_readings=held,
+            stale_sources=[
+                "plug_x: plug_x: missing_sample (no sample in window)",
+                "plug_x",
+                "Main",
+            ],
+        ),
+    )
+    assert snapshot.stale_sources.count("plug_x: missing_sample (no sample in window)") == 1
+    assert all(not entry.startswith("plug_x: plug_x:") for entry in snapshot.stale_sources)
+    assert "plug_x" not in snapshot.stale_sources
+    assert snapshot.stale_sources.count("Main") == 1
+
+
 def test_unchanged_state_writes_no_new_snapshot_row(db: Database) -> None:
     assembler = _assembler(db)
     result = _result([_estimate("dev-1")])

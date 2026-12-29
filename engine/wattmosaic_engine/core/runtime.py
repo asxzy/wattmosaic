@@ -137,7 +137,18 @@ def stale_sources_from_quality(report: DataQualityReport | None) -> list[str]:
     under (HB §6.1 / AT-17): a silent or bad reader appears with the concrete
     reason, never as a fabricated ``0 W`` estimate.
     """
-    return [f"{reader}: {reason}" for reader, reason in excluded_readers(report).items()]
+    stale: list[str] = []
+    seen: set[str] = set()
+    for reader, reason in excluded_readers(report).items():
+        if reader in seen:
+            continue
+        seen.add(reader)
+        text = str(reason).strip()
+        prefix = f"{reader}:"
+        while text.startswith(prefix):
+            text = text[len(prefix):].strip()
+        stale.append(f"{reader}: {text}" if text else str(reader))
+    return stale
 
 
 class _RevisionLookup:
