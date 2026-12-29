@@ -25,22 +25,18 @@ import pytest
 from tests.unit.panel_harness import lit, node_path, run_esm
 from tests.unit.test_panel_debug import _FETCH_STUB, _group, _health, _record
 from tests.unit.test_panel_dev43_devices import (
-    _FETCH,
     _SHIM,
-    _WALK,
-    _cell,
-    _detail_api,
-    _history,
-    _rec,
-    _render_device,
-    _row,
-    _shared_record,
     SCENE_HERO,
     SCENE_STEP,
     SCENE_WHY,
     SHARED_REASON,
     SHARED_STEP,
     STRIP,
+    _detail_api,
+    _history,
+    _render_device,
+    _row,
+    _shared_record,
 )
 
 THEATER = "dev_auto_media_room_basement_theater_pot_lights"
