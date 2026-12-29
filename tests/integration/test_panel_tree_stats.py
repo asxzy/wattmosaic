@@ -255,7 +255,7 @@ def test_unplaced_devices_and_devices_are_counted_once(tmp_path: Path) -> None:
         core.db.close()
 
 
-def test_both_legs_child_is_drawn_twice_but_counted_once(tmp_path: Path) -> None:
+def test_both_legs_child_is_drawn_once_and_counted_once(tmp_path: Path) -> None:
     core = _core(tmp_path)
     try:
         endpoints = [
@@ -277,7 +277,13 @@ def test_both_legs_child_is_drawn_twice_but_counted_once(tmp_path: Path) -> None
             for node in _walk(tree["roots"])
             if node.get("reader_id") == "dryer"
         ]
-        assert len(dryer_nodes) == 2, "both_legs child is drawn under both parents"
+        # Dev.41 F2: a both_legs child is drawn once under one deterministic
+        # primary leg (sorted first here: meter_l1) with a chip naming both,
+        # not twice with @parent ids.  It still nests (placement_nests) and is
+        # counted once.
+        assert len(dryer_nodes) == 1, "both_legs child is drawn once, not under both parents"
+        assert dryer_nodes[0]["id"] == "reader:dryer"
+        assert "leg not identifiable" in dryer_nodes[0]["chips"][0]["text"]
         assert stats["circuits"] == 3
         assert stats["channels"] == 3
         assert stats["feed_circuits"] == 2

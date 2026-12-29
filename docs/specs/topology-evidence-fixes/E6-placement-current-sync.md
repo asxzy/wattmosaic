@@ -54,8 +54,10 @@ vetoes get stronger. Engine code must not use names or id patterns.
   - draw every placed child under its single parent;
   - style the link by band: solid for high, dashed for medium, dotted with a
     "low confidence" chip for low;
-  - draw `both_legs` children under both roots with a "240 V, leg not
-    identifiable" chip;
+  - draw `both_legs` children once under one deterministic primary leg (the
+    candidate not itself nested under another candidate, else the sorted
+    first) with a "240 V, leg not identifiable — either A or B" chip naming
+    every candidate leg (dev.41 F2; never under both roots);
   - list unplaced readers separately.
   - The panel must keep passing `check_panel.py`: no inline script or style, and
     no external origins. Update the panel tests.
