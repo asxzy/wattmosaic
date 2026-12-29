@@ -19,10 +19,14 @@ from typing import Any, Protocol, runtime_checkable
 
 from ..api.facade import InvalidRequest, NotFound
 from ..contracts import (
+    Bounds,
+    ConfidenceVectorV3,
     DataQualityReport,
     DeviceEstimate,
     DeviceGroupEstimate,
     EstimateStatus,
+    IdentifiabilityStatus,
+    InferenceMethod,
     InferenceSnapshot,
     JointInferenceResult,
     MeasurementBasis,
@@ -42,6 +46,18 @@ from ..mapping.display_tree import (
 )
 
 log = logging.getLogger("wattmosaic.main")
+
+
+def _iso_value(value: Any) -> Any:
+    if isinstance(value, datetime):
+        return value.isoformat().replace("+00:00", "Z")
+    return value
+
+
+def _is_toggle(event: Mapping[str, Any]) -> bool:
+    before = str(event.get("from_state") or "").lower()
+    after = str(event.get("to_state") or "").lower()
+    return before in ("on", "off") and after in ("on", "off") and before != after
 
 
 # --------------------------------------------------------------------------- #
@@ -554,12 +570,202 @@ class SnapshotMixin:
                 enriched.append(estimate)
         return enriched
 
+    #: Reason carried by a known linked device with no active mapping edge.
+    UNPLACED_REASON = "unplaced_no_mapping_edge"
+
+    def _unplaced_devices(self) -> list[dict[str, Any]]:
+        """Linked physical devices with no active mapping edge (item 221).
+
+        These are loads the engine already knows and links to Home Assistant
+        entities, but which no in-force mapping edge places on a reader.  They
+        are reported as known-unplaced (name, linked entities, recent toggle
+        count) instead of vanishing from the tree and the device detail.
+        Degrades to an empty list without a snapshot/DB.
+        """
+        if self._v3_snapshot() is None:
+            return []
+        db = getattr(self, "db", None)
+        repos = getattr(db, "repos", None)
+        entities = getattr(repos, "entities", None)
+        if entities is None:
+            return []
+        try:
+            device_rows = entities.devices()
+            link_rows = entities.links()
+        except Exception:  # noqa: BLE001 - optional storage
+            return []
+        try:
+            mapping_repo = repos.mapping
+            version_id = self._matrix_version_id()
+            edges = mapping_repo.mapping_edges(version_id)
+        except Exception:  # noqa: BLE001 - no mapping version yet
+            edges = []
+        mapped: set[str] = set()
+        for row in edges or ():
+            if not isinstance(row, Mapping):
+                continue
+            kind = str(row.get("subject_kind") or "")
+            lifecycle = str(row.get("lifecycle") or "")
+            if kind not in ("device", "component") or lifecycle in ("rejected", "retired"):
+                continue
+            if row.get("valid_until"):
+                continue
+            subject = row.get("subject_id")
+            if subject:
+                mapped.add(str(subject))
+        linked: dict[str, list[str]] = {}
+        for row in link_rows or ():
+            if not isinstance(row, Mapping):
+                continue
+            if str(row.get("target_kind") or "") != "device" or row.get("valid_until"):
+                continue
+            target = str(row.get("target_id") or "")
+            entity_id = str(row.get("entity_id") or "")
+            if not target or not entity_id:
+                continue
+            bucket = linked.setdefault(target, [])
+            if entity_id not in bucket:
+                bucket.append(entity_id)
+        out: list[dict[str, Any]] = []
+        for row in sorted(device_rows or (), key=lambda r: str(r.get("device_id") or "")):
+            if not isinstance(row, Mapping) or row.get("retired_at"):
+                continue
+            device_id = str(row.get("device_id") or "")
+            if not device_id or device_id in mapped or device_id not in linked:
+                continue
+            label = str(row.get("name") or "").strip() or device_id
+            entities_for_device = sorted(linked[device_id])
+            out.append(
+                {
+                    "device_id": device_id,
+                    "label": label,
+                    "entities": entities_for_device,
+                    "recent_toggles": self._recent_toggle_count(entities_for_device),
+                    "reason": self.UNPLACED_REASON,
+                }
+            )
+        return out
+
+    def _recent_toggle_count(self, entity_ids: Sequence[str]) -> int:
+        """Count recent on/off state changes of the device's linked entities."""
+        events = self._recent_events_for_entities(entity_ids, limit=200)
+        return sum(1 for event in events if _is_toggle(event))
+
+    def _recent_events_for_entities(
+        self, entity_ids: Sequence[str], *, limit: int = 20
+    ) -> list[dict[str, Any]]:
+        if not entity_ids:
+            return []
+        db = getattr(self, "db", None)
+        repos = getattr(db, "repos", None)
+        evidence = getattr(repos, "evidence", None) if repos is not None else None
+        reader = getattr(evidence, "ha_events_for_entities", None)
+        if not callable(reader):
+            return []
+        try:
+            rows = reader(list(entity_ids), limit=max(1, int(limit)))
+        except Exception:  # noqa: BLE001 - never fail a read on optional evidence
+            return []
+        out: list[dict[str, Any]] = []
+        for row in rows or ():
+            if not isinstance(row, Mapping):
+                continue
+            out.append(
+                {
+                    "event_id": str(row.get("event_id") or ""),
+                    "entity_id": str(row.get("entity_id") or ""),
+                    "observed_at": _iso_value(row.get("observed_at")),
+                    "from_state": row.get("from_state"),
+                    "to_state": row.get("to_state"),
+                    "context_id": row.get("context_id"),
+                    "linked": bool(row.get("linked")),
+                }
+            )
+        return out
+
+    def device_recent_events(self, device_id: str, *, limit: int = 20) -> list[dict[str, Any]]:
+        """Recent HA events of the entities linked to one device (item 221)."""
+        db = getattr(self, "db", None)
+        repos = getattr(db, "repos", None)
+        entities = getattr(repos, "entities", None)
+        if entities is None or not device_id:
+            return []
+        try:
+            links = entities.links()
+        except Exception:  # noqa: BLE001
+            return []
+        wanted = sorted(
+            {
+                str(row.get("entity_id"))
+                for row in links or ()
+                if isinstance(row, Mapping)
+                and str(row.get("target_kind") or "") == "device"
+                and str(row.get("target_id") or "") == str(device_id)
+                and not row.get("valid_until")
+                and row.get("entity_id")
+            }
+        )
+        return self._recent_events_for_entities(wanted, limit=limit)
+
+    def _known_unplaced_estimates(self) -> list[DeviceEstimate]:
+        rows = self._unplaced_devices()
+        if not rows:
+            return []
+        try:
+            versions_raw = self._matrix_versions()
+            versions = VersionTriple(**versions_raw)
+        except Exception:  # noqa: BLE001
+            versions = VersionTriple(
+                topology_version_id="topo-1",
+                mapping_version_id="map-1",
+                model_set_id="mset-unknown",
+            )
+        now = self._clock() if callable(getattr(self, "_clock", None)) else None
+        if now is None:
+            from ..contracts import utcnow
+
+            now = utcnow()
+        out: list[DeviceEstimate] = []
+        for row in rows:
+            try:
+                out.append(
+                    DeviceEstimate(
+                        subject_kind="device",
+                        subject_id=str(row["device_id"]),
+                        display_name=str(row["label"]),
+                        point_w=None,
+                        bounds=Bounds(lower_w=0.0, upper_w=None, basis="non_negativity"),
+                        status=EstimateStatus.UNKNOWN,
+                        identifiability=IdentifiabilityStatus.INSUFFICIENT_EVIDENCE,
+                        method=InferenceMethod.NONE,
+                        confidence=ConfidenceVectorV3(),
+                        source_reader_ids=[],
+                        evidence_refs=[],
+                        versions=versions,
+                        updated_at=now,
+                        unavailable_reason=self.UNPLACED_REASON,
+                    )
+                )
+            except Exception:  # noqa: BLE001 - honest absence, never a 500
+                continue
+        return out
+
     def devices_v3(self) -> list[DeviceEstimate]:
-        """Device estimates from the latest v3 snapshot, with display names."""
+        """Device estimates from the latest v3 snapshot, with display names.
+
+        Linked devices with no active mapping edge follow the published
+        estimates as known-unplaced rows (never a fabricated watt value).
+        """
         snapshot = self._v3_snapshot()
         if not snapshot:
             return []
-        return self._with_display_names(snapshot.device_estimates)
+        estimates = self._with_display_names(snapshot.device_estimates)
+        present = {estimate.subject_id for estimate in estimates}
+        estimates.extend(
+            estimate for estimate in self._known_unplaced_estimates()
+            if estimate.subject_id not in present
+        )
+        return estimates
 
     def device_v3(self, device_id: str) -> DeviceEstimate:
         """One device estimate, or 404 when the snapshot has no such subject."""
@@ -654,6 +860,7 @@ class SnapshotMixin:
         )
         tree["topology_version"] = versions["topology_version_id"]
         tree["mapping_version"] = versions["mapping_version_id"]
+        unplaced_devices = self._unplaced_devices()
         # E6 §1: the panel hierarchy is built from one placement per child at
         # any confidence, not only from STRUCTURAL edges.  The engine owns the
         # derivation; ``structural_links`` tells the panel which links are
@@ -685,7 +892,13 @@ class SnapshotMixin:
                 and str(getattr(e.lifecycle, "value", e.lifecycle)) == "structural"
             ]
             tree["structural_links"] = active
-            tree["roots"] = self._placement_roots(graph, report, active, devices_by_reader)
+            tree["roots"] = self._placement_roots(
+                graph,
+                report,
+                active,
+                devices_by_reader,
+                unplaced_devices=unplaced_devices,
+            )
             # The legacy builder counted the legacy projection (panel roots and
             # STRUCTURAL only).  Once ``roots`` is the placement tree, every
             # stat must describe what the panel is actually sent; otherwise the
@@ -717,6 +930,8 @@ class SnapshotMixin:
         report: Any,
         structural_links: Sequence[tuple[str, str]],
         devices_by_reader: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+        *,
+        unplaced_devices: Sequence[Mapping[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         """Build the panel hierarchy from placements (E6 §1, ADR-0046).
 
@@ -878,18 +1093,39 @@ class SnapshotMixin:
         # Devices mapped onto a reader the topology does not know are never
         # dropped silently: they get their own final group (ADR-0046).
         stray = [reader for reader in sorted(devices) if reader not in labels]
-        if stray:
+        stray_nodes = [device for reader in stray for device in _devices(reader, 2)]
+        seen_devices = {str(node.get("device_id") or "") for node in stray_nodes}
+        for row in unplaced_devices or ():
+            if not isinstance(row, Mapping):
+                continue
+            device_id = str(row.get("device_id") or "")
+            if not device_id or device_id in seen_devices:
+                continue
+            seen_devices.add(device_id)
+            node = device_node(
+                {
+                    "device_id": device_id,
+                    "label": row.get("label") or device_id,
+                    "lifecycle": None,
+                    "declared_by": None,
+                },
+                "unplaced",
+                2,
+            )
+            node["mapping_lifecycle"] = None
+            node["subtitle"] = "not placed on the active topology yet"
+            node["unavailable_reason"] = str(row.get("reason") or "unplaced_no_mapping_edge")
+            node["recent_toggles"] = int(row.get("recent_toggles") or 0)
+            node["declared_by"] = None
+            stray_nodes.append(node)
+        if stray_nodes:
             out.append(
                 {
                     "id": "group:Unplaced devices:1",
                     "kind": "group",
                     "label": "Unplaced devices",
                     "depth_hint": 1,
-                    "children": [
-                        device
-                        for reader in stray
-                        for device in _devices(reader, 2)
-                    ],
+                    "children": stray_nodes,
                 }
             )
         return out

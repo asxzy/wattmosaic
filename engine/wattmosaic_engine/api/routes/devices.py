@@ -57,6 +57,15 @@ async def device(request: web.Request) -> web.Response:
     return _ok(await maybe_await(_method(request, "device_v3")(identifier)))
 
 
+async def device_recent_events(request: web.Request) -> web.Response:
+    """Recent HA events of the entities linked to one device (item 221)."""
+    device_id = request.match_info["device_id"]
+    limit_raw = _bounded_float(request, "limit", default=20.0, minimum=1.0, maximum=200.0)
+    method = _method(request, "device_recent_events")
+    payload = await asyncio.to_thread(method, device_id, limit=int(limit_raw))
+    return _ok(await maybe_await(payload))
+
+
 async def inference_records(request: web.Request) -> web.Response:
     """The append-only revision chain for one device, oldest revision first."""
     device_id = request.match_info["device_id"]
@@ -96,6 +105,7 @@ def register(router: web.UrlDispatcher, base: str, deps: object) -> None:
     router.add_get(f"{base}/devices", devices)
     router.add_get(f"{base}/devices/{{device_id}}", device)
     router.add_get(f"{base}/devices/{{device_id}}/records", inference_records)
+    router.add_get(f"{base}/devices/{{device_id}}/recent-events", device_recent_events)
     router.add_post(f"{base}/physical-devices", declare_physical_device)
     router.add_post(f"{base}/entity-links", declare_entity_link)
     router.add_post(f"{base}/mapping-edges", declare_mapping_edge)
@@ -106,6 +116,7 @@ __all__ = [
     "declare_mapping_edge",
     "declare_physical_device",
     "device",
+    "device_recent_events",
     "devices",
     "inference_records",
     "register",
