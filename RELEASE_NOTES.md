@@ -1,5 +1,57 @@
 # Release Notes
 
+## Unreleased — dev.43: own-output leak fix (safe suffix + mid-run registry refresh), concrete /devices reasons + scene siblings, stale matrix drills, panel honesty round 3 (items 224, 242, 243)
+
+Fix batch from the dev.42 functional-correctness confirmation round (ben F1–F7,
+amara/ chloe/ dev findings). Contract stays 4.4.0 — only existing additive
+values/flags; no schema change.
+
+- **WattMosaic's own output entities can no longer leak into HA events (ben F1,
+  MAJOR).** `is_own_output_entity_id` / `OWN_ENTITY_SAFE_SUFFIXES` in
+  `ingestion/normalize.py` (reused by `inference/orchestrator.py`
+  `_is_own_ha_entity`) recognises slug-named per-load output without registry
+  metadata — `sensor.<slug>_{estimate_status,identifiability,measurement_source,
+  evidence_tier,model_validity,data_quality,confidence,operating_stage,
+  last_inference,sample_count,source,tier}(_N)?` and
+  `binary_sensor.<slug>_running_running(_N)?` — while `_power`, `_energy` and
+  bare `_running` stay excluded (real `binary_sensor.file_editor_running`,
+  `sensor.kettle_plug_power`, etc.). `HASource` refreshes the entity registry
+  mid-run (single-flight background task, deferred replay, 2 s min interval,
+  teardown/stop cancellation, failures swallowed) so an entity created after
+  `_prime` (e.g. `sensor.<slug>_power` from the integration) is skipped rather
+  than ingested; known entities never trigger a refresh. Fixes live group
+  `grp-95d60fd2355d70c2` (confirmed from own events only).
+- **`/devices` placeholder rows name the newest stored record's concrete
+  reason, and every scene member row is flagged (bench findings 2/3, amara
+  F1).** Placeholder rows reuse `off_transition_identified`,
+  `shared_ct_mapping_unconfirmed`, `negative_estimate` or `multi_light_scene`
+  from the subject's newest record (else `not_yet_estimated`), still
+  `point_w: null`, bounds `0..null`, unknown/insufficient evidence, no schema
+  field. `_device_record_entry` sets flat `is_scene_estimate: true` on every
+  unknown-level member record of a scene result (negative strip row and its
+  `shared_ct_mapping_unconfirmed` siblings); stored estimates untouched.
+- **Panel device page honesty (amara F2–F4, ben findings 2/3/5/6).** Scene
+  siblings (flat flag or `multi_light_scene`) read as a scene on cards, hero,
+  Estimate/Why, next-step and history (scene step before the shared-mapping
+  step; plain shared-mapping rows keep dev.42 wording). Learned-model hint
+  names the active-level MAD, sample count and learned OFF step when published
+  (`about 9.70 W when on ± 0.22 W MAD, 3 readings; learned OFF step about
+  9.75 W (7 changes)`), keeping the mapping blocker sentence and legacy
+  wording when fields are absent. History rows computed on older
+  topology/mapping versions carry an "Older versions" badge (versions in
+  title).
+- **Matrix reader/row drills consume the stamped detail endpoints (dev F3,
+  239B).** `fetchReaderDetail`/`fetchRowDetail` in `view-matrix.js` fetch
+  `/matrix/readers/{id}` and `/matrix/rows/{id}` for clicked and deep-linked
+  drills (shared token, hidden-host guard, 404/error leaves the local card);
+  `matrixReaderDrill`/`matrixRowDrill` take an optional detail arg and render
+  fresh totals/cells with `Stamped <generated_at> · Topology vN / Mapping vN /
+  Model …`. Debug revision notice for stored revision newer than the live group
+  is neutral timing wording instead of "ahead".
+- **Topology residual churn coalesced (item 224).** `_propose_version` retains
+  inferred transitions suppressed inside the 900 s debounce and publishes once
+  at debounce expiry, clearing pending on revert; live check pending release.
+
 ## Unreleased — dev.42: binary_sensor clean-path honesty, panel scene/OFF/mapping copy round 2, matrix detail snapshot stamps, event-evidence topology version (items 238, 239)
 
 Fix batch from the dev.41 functional-correctness confirmation round. Contract

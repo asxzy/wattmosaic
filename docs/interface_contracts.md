@@ -27,7 +27,17 @@ values (`unplaced_no_mapping_edge`, and the new additive value
 optional `generated_at` and `versions` (`VersionTriple`) to `ReaderDetail` and
 `RowDetail` (both additive, default `null`) so `/matrix/readers/{id}` and
 `/matrix/rows/{id}` carry the same snapshot view stamps as `/matrix`; all
-existing fields are unchanged.
+existing fields are unchanged. dev.43 (no contract or schema change, already
+covered by the existing optional strings/flags): `/devices` and `/devices/{id}`
+placeholder rows (point `null`, bounds `0..null`, unknown/insufficient
+evidence, method none) reuse the subject's newest stored record
+`unavailable_reason` when it is one of the existing additive values
+`off_transition_identified`, `shared_ct_mapping_unconfirmed`,
+`negative_estimate`, `multi_light_scene` (otherwise `not_yet_estimated`); the
+read layer sets the additive flat `is_scene_estimate: true` on every
+unknown-level member record of a multi-behavioural scene result (the negative
+strip row and its `shared_ct_mapping_unconfirmed` siblings), while the stored
+estimate dicts stay unchanged.
 
 ## 1. Ownership map
 
