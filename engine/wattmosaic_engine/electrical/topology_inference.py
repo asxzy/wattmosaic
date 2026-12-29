@@ -2493,6 +2493,7 @@ class TopologyInferenceView:
                         if current_report is not None
                         else None
                     ),
+                    health=health,
                 )
                 texts.extend(result.transitions)
                 fresh = {
