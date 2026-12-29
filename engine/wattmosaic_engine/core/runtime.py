@@ -1689,11 +1689,14 @@ class RuntimeMixin:
         (Z7): a later step must not join them and be re-inferred with the
         superseded operator.  Groups formed from now on — and so their event
         records and matrix writes — carry the new triple.  A CONFIRMED close
-        is not re-published: its last result already stands under its own
-        triple.  An UNRESOLVED close (e.g. a has-watts churn-only group) is
-        re-delivered through P5's ``on_ha_group`` callback so its newest record
-        matches the closed revision, still under its own triple; every result
-        published after the promotion cites the new one.
+        is re-delivered to the event loop through ``on_group_ready`` (the same
+        path :meth:`tick_groups` uses) so its newest record carries the closed
+        revision as confirmed/``window_closed`` and the learning gate sees it;
+        without this the record stayed provisional/initial and the group could
+        never train.  An UNRESOLVED close (e.g. a has-watts churn-only group)
+        is re-delivered through P5's ``on_ha_group`` callback exactly once, so
+        its newest record matches the closed revision, still under its own
+        triple; every result published after the promotion cites the new one.
         """
         engine = self.grouping_engine
         service = self.version_service
@@ -1708,13 +1711,21 @@ class RuntimeMixin:
             mapping_changed = mapping is not getattr(engine, "mapping", None)
             if triple == engine.versions and not mapping_changed:
                 return
-            engine.rebind(
+            closed = engine.rebind(
                 triple,
                 service.topology_view(triple.topology_version_id),
                 now=self._clock(),
                 mapping=mapping,
                 link_resolver=self._grouping_link_resolver,
             )
+            for group in closed:
+                if group.status == EventGroupStatus.CONFIRMED:
+                    # A rebind close is a CONFIRMED lifecycle transition like
+                    # tick()'s; deliver it so inference appends the confirmed/
+                    # window_closed record (and L6 learning can open).  An
+                    # UNRESOLVED close is already delivered by rebind() through
+                    # P5's on_ha_group; never deliver it a second time here.
+                    self.on_group_ready(group)
         except Exception:  # noqa: BLE001 - a refresh must not undo a promotion
             log.exception("grouping version refresh failed")
 
