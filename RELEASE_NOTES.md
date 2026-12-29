@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased — dev.41: full device inventory, runtime auto-placement for unmapped lights, leg-unidentified tree node drawn once, panel copy honesty, topology churn (items 221 slice B, 224, 229, 230, 233)
+## Unreleased — dev.41: full device inventory, runtime auto-placement for unmapped lights, leg-unidentified tree node drawn once, panel copy honesty, topology churn, disjoint grouping evidence (items 221 slice B, 224, 229, 230, 231, 233)
 
 Fix batch from the dev.40 functional-correctness confirmation round. Contract stays 4.3.0.
 
@@ -63,6 +63,17 @@ Fix batch from the dev.40 functional-correctness confirmation round. Contract st
   history with plain provenance (change event / "automatic, evidence changed").
   Optional Soffit South look-alike pair and `#/debug?group=` deep link remain
   open.
+- **Grouping evidence is disjoint across groups (item 231).** A contended
+  reader step no longer gets copied as a sub-event into every contending
+  group: at most one owner per `reader_step` evidence id, the other group gets
+  the existing ambiguity treatment without a synthetic id copy. A primed step
+  followed by a later finalized step of the same reader supersedes it in the
+  group's deltas (`_primed_supersession`, no ambiguous collapse); `_revise`
+  never copies an id owned by another live group; `adopt_preformed` releases
+  the pre-promotion group sharing the same HA event and never steals steps
+  from unrelated live groups (`StepMatcher.release_evidence`). Fixes the live
+  dev.40 shapes (`sub_l1` +91.766 primed vs -95.165 final in one group; 19
+  ids shared across 16 groups).
 
 ## Unreleased — dev.40: dev.39 live-verify regressions (items 222, 223, 224) and known-unplaced devices (item 221, slice A)
 
