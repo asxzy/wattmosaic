@@ -250,6 +250,10 @@ function deviceEstimate(d, maps = null) {
       versions: raw.versions || null,
       model_version_id: raw.model_version_id || null,
       unavailable_reason: raw.unavailable_reason || null,
+      // Dev.43: the engine flags every member row of a scene result (siblings
+      // included) with a flat is_scene_estimate; carry it onto the card facts.
+      is_scene_estimate: raw.is_scene_estimate === true
+        || raw.unavailable_reason === 'multi_light_scene',
       mapped: raw.mapped === true,
       evidence_refs: Array.isArray(raw.evidence_refs) ? raw.evidence_refs.slice() : [],
       // Item 213: additive transition view for an identified OFF (null when
@@ -317,6 +321,8 @@ function deviceEstimate(d, maps = null) {
     level: null,
     model_version_id: raw.model_version_id || null,
     unavailable_reason: null,
+    is_scene_estimate: raw.is_scene_estimate === true
+      || Boolean(result && result.is_scene_estimate === true),
     evidence_refs: [],
     provisional: Boolean(result && result.provisional),
     confidence: (result && result.confidence) ?? null,

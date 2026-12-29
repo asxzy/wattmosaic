@@ -631,22 +631,26 @@ function absentNextStep(context) {
       linkText: 'Topology',
     };
   }
-  // Dev.41 item 1 + dev.42: an unconfirmed shared-circuit mapping is a mapping
-  // blocker, not a learning one.  It names what is missing even when the
-  // newest record is an identified OFF or a scene step, because the circuit
-  // mapping still blocks a device-level estimate.
-  if (sharedMappingBlocker) {
-    return {
-      text: 'What to do: this load shares a circuit with other loads and its mapping is not confirmed yet — this panel has no control to place or confirm it. Open Topology to see the circuit; wait for a clean single-load toggle or confirm the mapping.',
-      href: '#/topology',
-      linkText: 'Topology',
-    };
-  }
+  // Dev.43: a scene sibling can also carry shared_ct_mapping_unconfirmed.
+  // The shared scene step is the honest explanation there (the load is one of
+  // several that changed together), so the scene branch comes before the
+  // mapping blocker; plain shared-mapping rows keep the mapping step.
   if (isScene) {
     return {
       text: 'What to do: no action needed — several loads changed at once in one scene, so the step stays shared until they switch separately.',
       href: '#/help',
       linkText: 'Help',
+    };
+  }
+  // Dev.41 item 1 + dev.42: an unconfirmed shared-circuit mapping is a mapping
+  // blocker, not a learning one.  It names what is missing even when the
+  // newest record is an identified OFF, because the circuit mapping still
+  // blocks a device-level estimate.
+  if (sharedMappingBlocker) {
+    return {
+      text: 'What to do: this load shares a circuit with other loads and its mapping is not confirmed yet — this panel has no control to place or confirm it. Open Topology to see the circuit; wait for a clean single-load toggle or confirm the mapping.',
+      href: '#/topology',
+      linkText: 'Topology',
     };
   }
   if (reason === 'negative_transition_published_as_unknown') {
