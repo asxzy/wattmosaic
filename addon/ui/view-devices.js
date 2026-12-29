@@ -5,7 +5,7 @@
    under /api/hassio_ingress/<token>/.  No build step, no network beyond origin.
    ========================================================================== */
 
-import { absentNextStep, absentReason, estimateCounts, renderStatusBanner, statusBanner } from './reasons.js';
+import { absentNextStep, absentReason, estimateCounts, identifiedOffReason, renderStatusBanner, statusBanner } from './reasons.js';
 import { TIER_ORDER, ago, badge, card, clear, clock, copyWithFallback, describeError, duration, el, emptyState, fetchDevice, get, kWh, kv, label, notify, num, percent, post, sourceTone, statCard, state, statusBadge, tierBadge, tierInfo, titleCase, toneFor, watts } from './core.js';
 import { CASE_ONLY_NOTE, boundsText, buildLabelMaps, caseOnlyDuplicates, deviceCellFacts, deviceCellsFor, deviceEntries, deviceEstimate, deviceLabelMap, displayLabel, endpointEntityIds, labelCounts, lookAlikeDuplicates, placedDeviceIds, readerLabelMap, shortId } from './labels.js';
 
@@ -325,6 +325,9 @@ function _estimateAbsentReason(d) {
   if (unavailable === 'negative_transition_published_as_unknown'
     || unavailable === 'negative_estimate') {
     return absentReason('card', { unavailable_reason: facts.unavailable_reason });
+  }
+  if (unavailable === 'off_transition_identified') {
+    return identifiedOffReason(facts);
   }
   if (mapping === 'conflicted') return 'mapping is conflicted';
   if (ident === 'insufficient_evidence' || ident === 'non_identifiable' || ident === 'group_identifiable') {
@@ -660,6 +663,9 @@ async function renderDevice(root, signal) {
         max_w: adapted.bounds ? adapted.bounds.upper_w : null,
         model_version_id: adapted.model_version_id,
         unavailable_reason: adapted.unavailable_reason,
+        transition: adapted.transition,
+        transition_identifiable: adapted.transition_identifiable,
+        decrease_w: adapted.decrease_w,
         v3: true,
       },
       topology: null,
@@ -917,9 +923,13 @@ function deviceHero(device, result) {
   const hasPower = result !== null && result.power_w !== null && result.power_w !== undefined
     && Number.isFinite(Number(result.power_w)) && result.power_w_is_placeholder !== true;
   const estimate = (device && device.estimate) || {};
+  const decrease = (result && result.decrease_w !== null && result.decrease_w !== undefined)
+    ? result.decrease_w : estimate.decrease_w;
   const reason = hasPower ? null : absentReason('card', {
     identifiability: (result && result.identifiability) || estimate.identifiability,
     unavailable_reason: (result && result.unavailable_reason) || estimate.unavailable_reason,
+    decrease_w: decrease,
+    transition: (result && result.transition) || estimate.transition,
     group_id: (result && result.group_id) || estimate.group_id,
     confidence_tier: (result && result.confidence_tier) || estimate.confidence_tier,
     model_validity: (result && result.model_validity) || estimate.model_validity,
@@ -1140,6 +1150,7 @@ const _V3_REASON_LABELS = {
   shared_ct_mapping_unconfirmed: 'Shared CT mapping unconfirmed — this load shares a circuit with other loads and its mapping is not confirmed yet.',
   negative_transition_published_as_unknown: 'Switched off — this change shows how much power dropped, not the load’s current power. The next reading or steady estimate replaces this.',
   negative_estimate: 'Stored negative reading — a saved reading before negative power was refused for this load. It is not a real load level and is shown as unknown until the next reading or steady estimate replaces it.',
+  off_transition_identified: 'Identified OFF — the switch-off was measured as a power decrease; the remaining load is unknown (never 0 W, never negative) until the next reading or steady estimate.',
   insufficient_evidence: 'Not enough evidence yet — the engine has not seen readings that separate this load.',
   no_model_for_device: 'No learned model for this device yet.',
 };
@@ -1151,6 +1162,9 @@ function _v3MethodText(method) {
 
 function _v3UnavailableText(reason, model) {
   if (!reason) return null;
+  if (reason === 'off_transition_identified') {
+    return identifiedOffReason(model);
+  }
   if (_V3_REASON_LABELS[reason]) return _V3_REASON_LABELS[reason];
   const ident = String((model && model.identifiability) || '').toLowerCase();
   if (ident === 'non_identifiable' || ident === 'group_identifiable') {
@@ -2028,6 +2042,12 @@ function v3DeviceModel(device, cells, records, models, endpoints) {
     has_estimate: hasEstimate,
     identifiability: ident,
     unavailable_reason: _str(estimate.unavailable_reason),
+    // Item 213: an identified OFF keeps its measured decrease magnitude; the
+    // level stays unknown (point_w null, never a negative or a 0 W level).
+    transition: _str(estimate.transition) || null,
+    transition_identifiable: estimate.transition_identifiable === true,
+    decrease_w: estimate.decrease_w !== null && estimate.decrease_w !== undefined
+      && Number.isFinite(Number(estimate.decrease_w)) ? Number(estimate.decrease_w) : null,
     point_w: hasNumber ? point : null,
     bounds: { lower_w: _absent(low) ? null : low, upper_w: _absent(high) ? null : high, basis: bounds.basis ?? null },
     group_id: _str(estimate.group_id) || _str(facts.group_id)
@@ -2294,6 +2314,7 @@ function v3DeviceEstimateCard(model) {
           absentReason('card', { identifiability: m.identifiability, group_id: m.group_id }))
       : null,
     String(m.unavailable_reason || '') === 'negative_estimate'
+      || String(m.unavailable_reason || '') === 'off_transition_identified'
       ? el('p', { class: 'stat-hint absent-reason' },
           _v3UnavailableText(m.unavailable_reason, m))
       : null,
@@ -2368,6 +2389,14 @@ function v3HistoryCard(model, maps = null) {
   const recordReasonText = (r) => {
     if (_str(r && r.unavailable_reason) === 'negative_estimate') {
       return 'Negative stored reading — shown as unknown';
+    }
+    if (_str(r && r.unavailable_reason) === 'off_transition_identified') {
+      const est = estimate(r) || {};
+      const drop = r.decrease_w !== undefined && r.decrease_w !== null
+        ? r.decrease_w : est.decrease_w;
+      const dropText = drop !== undefined && drop !== null && Number.isFinite(Number(drop))
+        ? ` — ${watts(Number(drop))} decrease` : '';
+      return `Identified OFF${dropText}`;
     }
     return label(_str((r && r.reason) || recordStatus(r)) || 'unknown');
   };

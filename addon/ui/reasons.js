@@ -24,6 +24,31 @@ const _isNum = (value) => typeof value === 'number' && Number.isFinite(value);
 //: Returned whenever the engine publishes no reason for an absent value.
 const ABSENT_FALLBACK = 'reason not reported';
 
+//: Plain wording for a measured, identified OFF transition (item 213).  The
+//: engine reports the level as unknown (never 0 W, never negative) and the
+//: event delta as a positive decrease magnitude; the panel formats the
+//: magnitude itself and never prints a negative level.
+const OFF_TRANSITION_REASON = 'off_transition_identified';
+
+function _decreaseText(context) {
+  const ctx = _obj(context) || {};
+  const raw = ctx.decrease_w;
+  if (!_isNum(raw) || raw <= 0) return null;
+  const digits = raw >= 100 ? 0 : (raw >= 10 ? 1 : 2);
+  return `${raw.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits })} W`;
+}
+
+// One shared plain sentence for an identified OFF transition: names the
+// transition and its measured decrease, then says plainly that the remaining
+// level is unknown (not 0 W, not negative).
+function identifiedOffReason(context) {
+  const ctx = _obj(context) || {};
+  const drop = _decreaseText(ctx);
+  return drop
+    ? `identified OFF — the load switched off, a ${drop} decrease was measured; the remaining power level is unknown`
+    : 'identified OFF — the load switched off; the remaining power level is unknown';
+}
+
 //: The next links the banner may offer, in priority order, capped at three.
 const LINKS = {
   topology: { href: '#/topology', text: 'Topology' },
@@ -486,6 +511,9 @@ function absentReason(kind, context) {
   if (String(ctx.unavailable_reason || '') === 'negative_transition_published_as_unknown') {
     return 'switched off (the change shows the power drop, not the current level)';
   }
+  if (String(ctx.unavailable_reason || '') === OFF_TRANSITION_REASON) {
+    return identifiedOffReason(ctx);
+  }
   if (String(ctx.unavailable_reason || '') === 'negative_estimate') {
     return 'unknown (the stored reading was a negative power, not a real load level)';
   }
@@ -548,6 +576,13 @@ function absentNextStep(context) {
   if (String(ctx.unavailable_reason || '') === 'negative_transition_published_as_unknown') {
     return {
       text: 'What to do: no action needed — switching off only shows the power drop, not the remaining level; the next reading or steady estimate replaces this.',
+      href: '#/help',
+      linkText: 'Help',
+    };
+  }
+  if (String(ctx.unavailable_reason || '') === OFF_TRANSITION_REASON) {
+    return {
+      text: 'What to do: no action needed — the switch-off is identified by the measured power drop; the remaining level is unknown (not 0 W) until the next reading or steady estimate.',
       href: '#/help',
       linkText: 'Help',
     };
@@ -615,6 +650,8 @@ const estimateCounts = _estimateCounts;
 export {
   estimateCounts,
   effectiveLearningState,
+  OFF_TRANSITION_REASON,
+  identifiedOffReason,
   statusBanner,
   renderStatusBanner,
   haConnected,
