@@ -486,6 +486,9 @@ function absentReason(kind, context) {
   if (String(ctx.unavailable_reason || '') === 'negative_transition_published_as_unknown') {
     return 'switched off (the change shows the power drop, not the current level)';
   }
+  if (String(ctx.unavailable_reason || '') === 'negative_estimate') {
+    return 'unknown (the stored reading was a negative power, not a real load level)';
+  }
   if (ident === 'non_identifiable') {
     const group = ctx.group_id ? 'group' : 'shared circuit';
     return `not yet an estimate (positions unidentifiable — ${group})`;
@@ -545,6 +548,13 @@ function absentNextStep(context) {
   if (String(ctx.unavailable_reason || '') === 'negative_transition_published_as_unknown') {
     return {
       text: 'What to do: no action needed — switching off only shows the power drop, not the remaining level; the next reading or steady estimate replaces this.',
+      href: '#/help',
+      linkText: 'Help',
+    };
+  }
+  if (String(ctx.unavailable_reason || '') === 'negative_estimate') {
+    return {
+      text: 'What to do: no action needed — a saved negative reading is not a real power level; the next reading or steady estimate replaces this.',
       href: '#/help',
       linkText: 'Help',
     };

@@ -22,6 +22,7 @@ from typing import Any
 
 from ..contracts import EventGroup, EventGroupStatus, EventInferenceRecord, HAEvent
 from ..ingestion.normalize import is_behavioural_state_change
+from ..negative_records import reinterpret_record_dict
 from ..realtime.grouping import NO_BEHAVIOURAL_CHANGE_REASON
 
 
@@ -260,7 +261,14 @@ class DebugApiMixin:
             "versions": latest.versions.model_dump(mode="json"),
             "latest_group": latest.model_dump(mode="json"),
             "revisions": [group.model_dump(mode="json") for group in revisions],
-            "records": [record.model_dump(mode="json") for record in records],
+            # Item 204: a stored negative device point (pre-dev.37 rows) is
+            # shown as unknown with ``unavailable_reason='negative_estimate'``
+            # in the read-only trace, matching /devices/{id}/records; the
+            # stored record and its signed residual stay untouched.
+            "records": [
+                reinterpret_record_dict(record.model_dump(mode="json"))
+                for record in records
+            ],
             "event_evidence": evidence_rows,
             "ha_events": ha_rows,
             "members": members,

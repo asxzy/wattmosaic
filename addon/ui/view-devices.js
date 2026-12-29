@@ -321,7 +321,9 @@ function _estimateAbsentReason(d) {
   const ident = String(facts.identifiability || '').toLowerCase();
   const status = String(facts.cell_status || '').toLowerCase();
   const mapping = String(facts.mapping_status || '').toLowerCase();
-  if (String(facts.unavailable_reason || '') === 'negative_transition_published_as_unknown') {
+  const unavailable = String(facts.unavailable_reason || '');
+  if (unavailable === 'negative_transition_published_as_unknown'
+    || unavailable === 'negative_estimate') {
     return absentReason('card', { unavailable_reason: facts.unavailable_reason });
   }
   if (mapping === 'conflicted') return 'mapping is conflicted';
@@ -1098,6 +1100,7 @@ const _V3_METHOD_LABELS = {
 const _V3_REASON_LABELS = {
   shared_ct_mapping_unconfirmed: 'Shared CT mapping unconfirmed — this load shares a circuit with other loads and its mapping is not confirmed yet.',
   negative_transition_published_as_unknown: 'Switched off — this change shows how much power dropped, not the load’s current power. The next reading or steady estimate replaces this.',
+  negative_estimate: 'Stored negative reading — a saved reading before negative power was refused for this load. It is not a real load level and is shown as unknown until the next reading or steady estimate replaces it.',
   insufficient_evidence: 'Not enough evidence yet — the engine has not seen readings that separate this load.',
   no_model_for_device: 'No learned model for this device yet.',
 };
@@ -2251,6 +2254,10 @@ function v3DeviceEstimateCard(model) {
       ? el('p', { class: 'stat-hint absent-reason' },
           absentReason('card', { identifiability: m.identifiability, group_id: m.group_id }))
       : null,
+    String(m.unavailable_reason || '') === 'negative_estimate'
+      ? el('p', { class: 'stat-hint absent-reason' },
+          _v3UnavailableText(m.unavailable_reason, m))
+      : null,
   ], { foot: 'Status and bounds come from the engine’s latest reading for this load.' });
 }
 
@@ -2308,9 +2315,15 @@ function v3HistoryCard(model, maps = null) {
       _rawIdSpan(gid),
     ]);
   };
+  const recordReasonText = (r) => {
+    if (_str(r && r.unavailable_reason) === 'negative_estimate') {
+      return 'Negative stored reading — shown as unknown';
+    }
+    return label(_str((r && r.reason) || recordStatus(r)) || 'unknown');
+  };
   const recordRows = (m.records || []).slice(0, 12).map((r) => [
     recordCell(r),
-    label(_str((r && r.reason) || recordStatus(r)) || 'unknown'),
+    recordReasonText(r),
     recordStatus(r) ? statusBadge(recordStatus(r)) : '—',
     recordEstimateStatus(r) ? statusBadge(recordEstimateStatus(r)) : '—',
     recordPoint(r) === null || recordPoint(r) === undefined ? '—' : watts(recordPoint(r)),

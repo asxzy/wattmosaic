@@ -60,6 +60,7 @@ curl -s -H "X-API-Token: $WM_API_TOKEN" \
 | `ESTIMATED`, `group_identifiable` | member of a non-separable group | Read the group sensor, not a per-member number |
 | `MEASURED` expected but absent | single-subject scope not confirmed | Confirm the plug/appliance-monitor scope |
 | `UNKNOWN`, `insufficient_evidence`, `unavailable_reason` = `negative_transition_published_as_unknown` | a clean OFF transition: the negative delta shows the power drop, not the level drawn afterwards | No action; the next reading or steady estimate replaces it. The signed delta stays in history/learning |
+| `unknown` estimate with `unavailable_reason` = `negative_estimate` (history/records only) | a stored record from before dev.37 held a negative consumer point; read views reinterpret it as unknown with the non-negativity bound, the stored row is unchanged | No action; a negative watt is not a load level and the next reading or steady estimate replaces it |
 
 Past 0 W history is not rewritten; `unknown` going forward leaves a gap in HA
 statistics. That is intentional.
