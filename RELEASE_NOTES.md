@@ -1740,6 +1740,25 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.43 — 2026-12-29 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs: dev.43 release notes + interface contract additive value notes
+- Merge asxzy/dev43-ownleak: own-output safe-suffix predicate + mid-run registry refresh (item 246, dev.43)
+- fix(ingestion): refresh registry mid-run so post-prime own entities are skipped (dev.43)
+- fix(ingestion): shared own-output predicate covers slug-named per-load diagnostics (dev.43)
+- Merge asxzy/dev43-paneldev: device page honesty — scene sibling, learned-model range, old-version record cue (item 242, dev.43)
+- feat(panel): dev.43 device page honesty — scene sibling, learned-model range, old-version cue
+- Merge asxzy/dev43-panelmd: stamped matrix reader/row drills + neutral Debug revision notice (item 239B, dev.43)
+- fix(panel): fetch stamped reader/row drill details; neutral Debug revision notice (item 239B, dev.43)
+- Merge asxzy/dev43-devevice: /devices concrete record reasons + scene sibling flag (items 242/243, dev.43)
+- fix(devices): reuse newest concrete record reason on placeholders and flag scene siblings (item 242/243, dev.43)
+- Merge asxzy/dev43-topochurn: publish coalesced topology transitions once at debounce expiry (item 224, dev.43)
+- fix(topology): publish coalesced transitions once at debounce expiry (item 224, dev.43)
+
 ## v0.3.0-dev.42 — 2026-12-29 (development channel)
 
 Automatic development build.
