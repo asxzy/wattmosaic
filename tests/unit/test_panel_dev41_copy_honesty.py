@@ -620,9 +620,11 @@ def test_topology_version_history_card_is_ordered_bounded_and_plain() -> None:
     assert out["details"] == [{"open": False, "summary": "Show 4 older versions"}], out["details"]
     assert out["detailsCount"] == 4, out["detailsCount"]
     assert out["by"][0] == "Change event recorded", out["by"]
-    assert all(by == "Automatic (evidence changed)" for by in out["by"][1:]), out["by"]
+    # Dev.42: neutral fallback labels when the payload carries no creator or
+    # summary; never assume "evidence changed".
+    assert all(by == "Automatic" for by in out["by"][1:]), out["by"]
     assert out["summary"][0] == "Change event recorded", out["summary"]
-    assert out["summary"][1] == "Automatic update", out["summary"]
+    assert out["summary"][1] == "Automated update", out["summary"]
     assert "topo-10" not in out["visible"], out["visible"]
     assert "topo-10" in out["text"], "raw version id stays in the DOM behind Raw IDs"
 

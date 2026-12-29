@@ -534,22 +534,29 @@ function absentReason(kind, context) {
   if (String(ctx.unavailable_reason || '') === 'unplaced_no_mapping_edge') {
     return 'not placed on a circuit yet (no active mapping edge)';
   }
-  if (String(ctx.unavailable_reason || '') === 'not_yet_estimated') {
+  const reason = String(ctx.unavailable_reason || '');
+  // Dev.42: a multi-light scene step is its own explanation (both the flat
+  // multi_light_scene reason and a stored negative flagged as a scene), never
+  // a single stored negative reading.
+  const isScene = ctx.is_scene_estimate === true
+    || reason === 'multi_light_scene'
+    || Boolean(ctx.estimate && ctx.estimate.is_scene_estimate === true);
+  if (isScene) {
+    return 'unknown (several loads changed together in one scene — the step stays shared)';
+  }
+  if (reason === 'not_yet_estimated') {
     return 'not yet estimated — this load is placed on the active topology, but the engine has not published a power estimate for it yet';
   }
-  if (String(ctx.unavailable_reason || '') === 'negative_transition_published_as_unknown') {
+  if (reason === 'negative_transition_published_as_unknown') {
     return 'switched off (the change shows the power drop, not the current level)';
   }
-  if (String(ctx.unavailable_reason || '') === OFF_TRANSITION_REASON) {
+  if (reason === OFF_TRANSITION_REASON) {
     return identifiedOffReason(ctx);
   }
-  if (String(ctx.unavailable_reason || '') === 'negative_estimate') {
+  if (reason === 'negative_estimate') {
     return 'unknown (the stored reading was a negative power, not a real load level)';
   }
-  if (String(ctx.unavailable_reason || '') === 'multi_light_scene') {
-    return 'not yet an estimate (several loads changed together in one scene)';
-  }
-  if (String(ctx.unavailable_reason || '') === 'shared_ct_mapping_unconfirmed') {
+  if (reason === 'shared_ct_mapping_unconfirmed') {
     return 'not yet an estimate (shared circuit mapping is not confirmed yet)';
   }
   if (ident === 'non_identifiable') {
@@ -596,82 +603,78 @@ function absentReason(kind, context) {
 // device/Quality card as a secondary hint.
 function absentNextStep(context) {
   const ctx = _obj(context) || {};
+  const reason = String(ctx.unavailable_reason || '');
   const ident = String(ctx.identifiability || '').toLowerCase();
   const mapping = String(ctx.mapping_status || '').toLowerCase();
   const status = String(ctx.cell_status || '').toLowerCase();
   const hasCells = ctx.cell_count !== undefined && ctx.cell_count !== null
     ? Number(ctx.cell_count) > 0 : null;
   const stale = ctx.stale === true || ctx.stale === 'true' || Boolean(ctx.stale_reason) || Boolean(ctx.stale_sample);
+  const unidentifiable = ['insufficient_evidence', 'non_identifiable', 'group_identifiable'].includes(ident);
+  const sharedMappingBlocker = reason === 'shared_ct_mapping_unconfirmed'
+    || (mapping === 'provisional' && unidentifiable);
+  // Dev.42: a scene step is shared across several loads, never a single
+  // stored negative reading; check it before the plain negative branch.
+  const isScene = ctx.is_scene_estimate === true
+    || reason === 'multi_light_scene'
+    || Boolean(ctx.estimate && ctx.estimate.is_scene_estimate === true);
   // There is no place or confirm control on the Devices page.  Every branch
   // that would have pointed there names a real place in the panel instead:
   // Topology shows the circuits and readers the engine found (and its
   // Discover preview can apply proven placements), Quality shows reader
   // health, and the copy says plainly when this install has nothing to
   // confirm yet rather than sending the owner to a dead end.
-  if (String(ctx.unavailable_reason || '') === 'unplaced_no_mapping_edge') {
+  if (reason === 'unplaced_no_mapping_edge') {
     return {
       text: 'What to do: this load is linked but not placed on the active topology yet; open Topology to see the circuits and let a clean single-light toggle place it.',
       href: '#/topology',
       linkText: 'Topology',
     };
   }
-  if (String(ctx.unavailable_reason || '') === 'not_yet_estimated') {
-    return {
-      text: 'What to do: wait for learning — the engine knows this load and its circuit, and more readings let it publish a power estimate for it.',
-      href: '#/quality',
-      linkText: 'Check Data quality',
-    };
-  }
-  if (String(ctx.unavailable_reason || '') === 'negative_transition_published_as_unknown') {
-    return {
-      text: 'What to do: no action needed — switching off only shows the power drop, not the remaining level; the next reading or steady estimate replaces this.',
-      href: '#/help',
-      linkText: 'Help',
-    };
-  }
-  if (String(ctx.unavailable_reason || '') === OFF_TRANSITION_REASON) {
-    return {
-      text: 'What to do: no action needed — the switch-off is identified by the measured power drop; the remaining level is unknown (not 0 W) until the next reading or steady estimate.',
-      href: '#/help',
-      linkText: 'Help',
-    };
-  }
-  if (String(ctx.unavailable_reason || '') === 'negative_estimate') {
-    return {
-      text: 'What to do: no action needed — a saved negative reading is not a real power level; the next reading or steady estimate replaces this.',
-      href: '#/help',
-      linkText: 'Help',
-    };
-  }
-  if (String(ctx.unavailable_reason || '') === 'multi_light_scene') {
-    return {
-      text: 'What to do: no action needed — several loads changed at once in one scene, so the step stays shared until they switch separately.',
-      href: '#/help',
-      linkText: 'Help',
-    };
-  }
-  // Dev.41 item 1: an unconfirmed shared-circuit mapping is a mapping
-  // blocker, not a learning one.  Name the real blocker before the generic
-  // identifiability branches so a load with a learned model is never told
-  // to "wait for learning".
-  if (String(ctx.unavailable_reason || '') === 'shared_ct_mapping_unconfirmed'
-    || (mapping === 'provisional' && (ident === 'insufficient_evidence' || ident === 'non_identifiable' || ident === 'group_identifiable'))) {
+  // Dev.41 item 1 + dev.42: an unconfirmed shared-circuit mapping is a mapping
+  // blocker, not a learning one.  It names what is missing even when the
+  // newest record is an identified OFF or a scene step, because the circuit
+  // mapping still blocks a device-level estimate.
+  if (sharedMappingBlocker) {
     return {
       text: 'What to do: this load shares a circuit with other loads and its mapping is not confirmed yet — this panel has no control to place or confirm it. Open Topology to see the circuit; wait for a clean single-load toggle or confirm the mapping.',
       href: '#/topology',
       linkText: 'Topology',
     };
   }
-  if (ident === 'non_identifiable' || ident === 'group_identifiable' || ctx.group_id) {
+  if (isScene) {
     return {
-      text: 'What to do: this load shares a circuit with other loads, and this panel has no control to place or confirm it. Open Topology to see the circuits the engine has found.',
-      href: '#/topology',
-      linkText: 'Topology',
+      text: 'What to do: no action needed — several loads changed at once in one scene, so the step stays shared until they switch separately.',
+      href: '#/help',
+      linkText: 'Help',
     };
   }
-  if (ident === 'insufficient_evidence' || String(ctx.reason || '') === 'insufficient_evidence' || String(ctx.unavailable_reason || '') === 'insufficient_evidence') {
+  if (reason === 'negative_transition_published_as_unknown') {
     return {
-      text: 'What to do: wait for learning — more readings let the engine tell this load apart.',
+      text: 'What to do: no action needed — switching off only shows the power drop, not the remaining level; the next reading or steady estimate replaces this.',
+      href: '#/help',
+      linkText: 'Help',
+    };
+  }
+  if (reason === OFF_TRANSITION_REASON) {
+    return {
+      text: 'What to do: no action needed — the switch-off is identified by the measured power drop; the remaining level is unknown (not 0 W) until the next reading or steady estimate.',
+      href: '#/help',
+      linkText: 'Help',
+    };
+  }
+  if (reason === 'negative_estimate') {
+    return {
+      text: 'What to do: no action needed — a saved negative reading is not a real power level; the next reading or steady estimate replaces this.',
+      href: '#/help',
+      linkText: 'Help',
+    };
+  }
+  // A learned model on a confirmed mapping is not waiting for training; say
+  // the engine still has to tell this load apart from its reader's neighbours.
+  if (ctx.has_model === true && mapping === 'confirmed' && unidentifiable) {
+    return {
+      text: 'What to do: no action needed — the circuit mapping is confirmed and a learned model exists for this load; the engine publishes a device estimate once it can tell this load apart from other loads on the reader.',
       href: '#/quality',
       linkText: 'Check Data quality',
     };
@@ -690,13 +693,6 @@ function absentNextStep(context) {
       linkText: 'Topology',
     };
   }
-  if (ident === 'identifiable' && hasCells === true) {
-    return {
-      text: 'What to do: wait for learning — more readings let the engine tell this load apart from the other loads on its reader.',
-      href: '#/quality',
-      linkText: 'Check Data quality',
-    };
-  }
   if (hasCells === false) {
     const mapped = ctx.mapped === true || ctx.on_circuit === true;
     if (mapped) {
@@ -712,6 +708,34 @@ function absentNextStep(context) {
       text: 'What to do: no reader has been matched to this load yet, and this panel has no control to place it. Open Topology to see how readers are placed on circuits.',
       href: '#/topology',
       linkText: 'Topology',
+    };
+  }
+  if (ident === 'non_identifiable' || ident === 'group_identifiable' || ctx.group_id) {
+    return {
+      text: 'What to do: this load shares a circuit with other loads, and this panel has no control to place or confirm it. Open Topology to see the circuits the engine has found.',
+      href: '#/topology',
+      linkText: 'Topology',
+    };
+  }
+  if (ident === 'insufficient_evidence' || String(ctx.reason || '') === 'insufficient_evidence' || reason === 'insufficient_evidence') {
+    return {
+      text: 'What to do: wait for learning — more readings let the engine tell this load apart.',
+      href: '#/quality',
+      linkText: 'Check Data quality',
+    };
+  }
+  if (ident === 'identifiable' && hasCells === true) {
+    return {
+      text: 'What to do: wait for learning — more readings let the engine tell this load apart from the other loads on its reader.',
+      href: '#/quality',
+      linkText: 'Check Data quality',
+    };
+  }
+  if (reason === 'not_yet_estimated') {
+    return {
+      text: 'What to do: wait for learning — the engine knows this load and its circuit, and more readings let it publish a power estimate for it.',
+      href: '#/quality',
+      linkText: 'Check Data quality',
     };
   }
   return {

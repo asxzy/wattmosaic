@@ -342,8 +342,20 @@ function _estimateAbsentReason(d) {
   const status = String(facts.cell_status || '').toLowerCase();
   const mapping = String(facts.mapping_status || '').toLowerCase();
   const unavailable = String(facts.unavailable_reason || '');
-  if (unavailable === 'unplaced_no_mapping_edge'
-    || unavailable === 'not_yet_estimated') {
+  if (unavailable === 'unplaced_no_mapping_edge') {
+    return absentReason('card', { unavailable_reason: facts.unavailable_reason });
+  }
+  // Dev.42: a placed load on a provisional shared-circuit mapping names the
+  // mapping blocker (matching the detail page) and still states plainly that
+  // it is placed with no published estimate yet.
+  const sharedMapping = unavailable === 'shared_ct_mapping_unconfirmed'
+    || (mapping === 'provisional'
+      && ['insufficient_evidence', 'non_identifiable', 'group_identifiable'].includes(ident));
+  if (sharedMapping && cellCount !== 0) {
+    return `${absentReason('card', { unavailable_reason: 'shared_ct_mapping_unconfirmed' })} — `
+      + 'this load is placed on the active topology, but the engine has not published a power estimate for it yet';
+  }
+  if (unavailable === 'not_yet_estimated') {
     return absentReason('card', { unavailable_reason: facts.unavailable_reason });
   }
   if (unavailable === 'negative_transition_published_as_unknown'
@@ -410,16 +422,31 @@ function _learnedModelBlockerLine(learned, sharedMappingBlocker) {
     : '; device-level estimate appears once the engine can tell it apart from other loads on the reader.'}`;
 }
 
-function _diagnosticsLearnedHint(diagnostics, id) {
+function _diagnosticsModelEntry(diagnostics, id) {
   const devices = diagnostics && diagnostics.models && diagnostics.models.devices;
   if (!id || !devices || typeof devices !== 'object') return null;
   const entry = devices[String(id)];
-  if (!entry || typeof entry !== 'object') return null;
+  return entry && typeof entry === 'object' ? entry : null;
+}
+
+function _diagnosticsLearnedHint(diagnostics, id, mode = null) {
+  const entry = _diagnosticsModelEntry(diagnostics, id);
+  if (!entry) return null;
   const version = entry.version ?? entry.number ?? null;
   const versionText = version !== null && version !== undefined ? `v${version}` : 'published';
   const sample = entry.sample_count ?? null;
   const sampleText = sample !== null && sample !== undefined && Number.isFinite(Number(sample))
     ? ` (${sample} learned reading${Number(sample) === 1 ? '' : 's'})` : '';
+  const m = mode && typeof mode === 'object' ? mode : {};
+  // Dev.42: a learned model beside an unconfirmed shared mapping says what is
+  // actually missing; a learned model on a confirmed mapping says the mapping
+  // is confirmed so the remaining wait is not more training.
+  if (m.sharedMappingBlocker === true) {
+    return `Learned model ${versionText}${sampleText} — mapping not confirmed yet`;
+  }
+  if (String(m.mapping_status || '').toLowerCase() === 'confirmed') {
+    return `Learned model ${versionText}${sampleText} — no device estimate yet; mapping confirmed`;
+  }
   return `Learned model ${versionText}${sampleText} — no device estimate yet`;
 }
 
@@ -430,7 +457,15 @@ function deviceCard(device, options = null) {
     ? (opts.entityMap.get(String(d.id)) || [])
     : [];
   const offTree = d.off_tree === true;
-  const learnedHint = offTree ? null : _diagnosticsLearnedHint(opts.diagnostics, d.id);
+  const cardSharedMapping = _sharedMappingBlocker(d, {
+    mapping_status: d.mapping_status,
+    identifiability: d.identifiability,
+  });
+  const learnedEntry = offTree ? null : _diagnosticsModelEntry(opts.diagnostics, d.id);
+  const learnedHint = offTree ? null : _diagnosticsLearnedHint(opts.diagnostics, d.id, {
+    sharedMappingBlocker: cardSharedMapping,
+    mapping_status: d.mapping_status,
+  });
   const hasEstimate = d.has_estimate !== false && !offTree;
   const result = hasEstimate ? d : null;
   const hasPower = !offTree && d.has_power
@@ -555,6 +590,8 @@ function deviceCard(device, options = null) {
             mapping_status: d.mapping_status,
             unavailable_reason: d.unavailable_reason,
             mapped: d.mapped === true,
+            has_model: Boolean(learnedEntry),
+            is_scene_estimate: d.is_scene_estimate === true,
           }))
     : null;
 
@@ -803,11 +840,11 @@ async function renderDevice(root, signal) {
   }
   const model = v3DeviceModel(device, cells, v3data.records, models, endpoints);
   if (knownUnplaced) model.unavailable_reason = 'unplaced_no_mapping_edge';
-  // Dev.41 item 1: when the current estimate carries no unavailable reason,
-  // the newest stored interpretation record still names the real blocker
-  // (e.g. shared_ct_mapping_unconfirmed for a load whose latest reading is a
-  // confirmed window on an unconfirmed shared circuit).  Read it from the
-  // records already fetched; never invent one.
+  // Dev.41 item 1 + dev.42: when the current estimate carries no unavailable
+  // reason, the newest stored interpretation record still names the real
+  // blocker (e.g. shared_ct_mapping_unconfirmed, an identified OFF, or a
+  // scene step).  Read it from the records already fetched; never invent one.
+  let concreteRecordReason = false;
   if (!model.unavailable_reason || model.unavailable_reason === 'not_yet_estimated') {
     const recordRowsForReason = _newestFirst(
       Array.isArray(v3data.records) ? v3data.records : [],
@@ -817,17 +854,46 @@ async function renderDevice(root, signal) {
       && (_str(r.unavailable_reason)
         || _str(r.estimate && r.estimate.unavailable_reason)));
     if (newestWithReason) {
+      const recordEst = newestWithReason.estimate && typeof newestWithReason.estimate === 'object'
+        ? newestWithReason.estimate : {};
       const recordReason = _str(newestWithReason.unavailable_reason)
-        || _str(newestWithReason.estimate && newestWithReason.estimate.unavailable_reason);
+        || _str(recordEst.unavailable_reason);
       // A generic ``not_yet_estimated`` placeholder never hides a concrete
       // mapping blocker named by the newest stored record.
       if (recordReason && recordReason !== 'not_yet_estimated') {
+        concreteRecordReason = true;
         model.unavailable_reason = recordReason;
+        // Carry the record's own additive facts (scene flag, identified OFF
+        // transition, measured decrease) so every surface tells one story.
+        const recScene = newestWithReason.is_scene_estimate === true
+          || recordEst.is_scene_estimate === true;
+        const recDecrease = (newestWithReason.decrease_w !== undefined && newestWithReason.decrease_w !== null)
+          ? newestWithReason.decrease_w
+          : (recordEst.decrease_w !== undefined ? recordEst.decrease_w : null);
+        const recTransition = _str(newestWithReason.transition) || _str(recordEst.transition);
+        const recTransitionIdent = newestWithReason.transition_identifiable === true
+          || recordEst.transition_identifiable === true;
+        if (recScene) model.is_scene_estimate = true;
+        if (recDecrease !== null && Number.isFinite(Number(recDecrease))) {
+          model.decrease_w = Number(recDecrease);
+        }
+        if (recTransition) model.transition = recTransition;
+        if (recTransitionIdent) model.transition_identifiable = true;
         // The hero, Estimate card and "Why this number" read the adapted
         // latest_result; keep it honest about the same blocker the record and
         // the next-step line name rather than leaving the generic placeholder.
         if (device.latest_result && typeof device.latest_result === 'object') {
-          device.latest_result = { ...device.latest_result, unavailable_reason: recordReason };
+          device.latest_result = {
+            ...device.latest_result,
+            unavailable_reason: recordReason,
+            is_scene_estimate: recScene || device.latest_result.is_scene_estimate === true,
+            decrease_w: model.decrease_w !== null && model.decrease_w !== undefined
+              ? model.decrease_w : device.latest_result.decrease_w,
+            transition: recTransition || device.latest_result.transition,
+            transition_identifiable: recTransitionIdent
+              || device.latest_result.transition_identifiable === true,
+          };
+          device.latest_result.unavailable_detail = _v3UnavailableText(recordReason, model);
         }
       }
     }
@@ -871,7 +937,9 @@ async function renderDevice(root, signal) {
     ? `This load is linked to Home Assistant but not placed on the active topology yet — no power estimate can be published for it until it is placed on a circuit.`
     : (offTree
       ? `This load is not placed on the active topology yet, but it is still known to the engine — no power estimate can be published for it until it is placed on a circuit.`
-      : `The load is in the active topology, but the engine has not published a power estimate for it yet.`);
+      : (concreteRecordReason
+        ? `This load is in the active topology; its newest stored record explains why there is no device-level estimate yet.`
+        : `The load is in the active topology, but the engine has not published a power estimate for it yet.`));
 
   if (placed && placed.size && !offTree) {
     root.append(el('p', { class: 'stat-hint device-placement' }, 'Placement: this load is in the active topology.'));
@@ -959,6 +1027,7 @@ async function renderDevice(root, signal) {
       mapping_status: cellFacts.mapping_status,
       unavailable_reason: model.unavailable_reason || (result && result.unavailable_reason),
       mapped,
+      is_scene_estimate: model.is_scene_estimate === true,
     });
     const learnedLine = _learnedModelBlockerLine(
       _learnedModelSummary(modelState),
@@ -1069,6 +1138,8 @@ function deviceHero(device, result) {
   const reason = hasPower ? null : absentReason('card', {
     identifiability: (result && result.identifiability) || estimate.identifiability,
     unavailable_reason: (result && result.unavailable_reason) || estimate.unavailable_reason,
+    is_scene_estimate: (result && result.is_scene_estimate === true)
+      || estimate.is_scene_estimate === true,
     decrease_w: decrease,
     transition: (result && result.transition) || estimate.transition,
     group_id: (result && result.group_id) || estimate.group_id,
@@ -1311,6 +1382,11 @@ function _v3MethodText(method) {
 
 function _v3UnavailableText(reason, model) {
   if (!reason) return null;
+  // Dev.42: a scene step keeps the honest ``negative_estimate`` reason but
+  // must read as a scene everywhere, never as one stored negative reading.
+  if (reason === 'negative_estimate' && model && model.is_scene_estimate === true) {
+    return _V3_REASON_LABELS.multi_light_scene;
+  }
   if (reason === 'off_transition_identified') {
     return identifiedOffReason(model);
   }
@@ -1936,8 +2012,10 @@ function versionHistoryCard(topology, modelPayload, versionPayload) {
     // /topology/versions rows often carry no created_by/summary; state that
     // the version was written automatically rather than printing a dash row.
     const changeEvent = _str(v.change_event_id);
-    const by = _str(v.created_by) || (changeEvent ? 'Change event recorded' : 'Automatic (evidence changed)');
-    const summary = _str(v.summary) || (changeEvent ? 'Change event recorded' : 'Automatic update');
+    // Dev.42: neutral labels when the payload carries no creator or summary;
+    // never assume what changed.
+    const by = _str(v.created_by) || (changeEvent ? 'Change event recorded' : 'Automatic');
+    const summary = _str(v.summary) || (changeEvent ? 'Change event recorded' : 'Automated update');
     // Raw engine ids (topo-352) are auditing detail: keep them in the DOM
     // and title, hidden until Raw IDs is on; the human "v352" / number stays
     // visible.
@@ -2219,6 +2297,8 @@ function v3DeviceModel(device, cells, records, models, endpoints) {
     transition_identifiable: estimate.transition_identifiable === true,
     decrease_w: estimate.decrease_w !== null && estimate.decrease_w !== undefined
       && Number.isFinite(Number(estimate.decrease_w)) ? Number(estimate.decrease_w) : null,
+    is_scene_estimate: estimate.is_scene_estimate === true
+      || estimate.unavailable_reason === 'multi_light_scene',
     point_w: hasNumber ? point : null,
     bounds: { lower_w: _absent(low) ? null : low, upper_w: _absent(high) ? null : high, basis: bounds.basis ?? null },
     group_id: _str(estimate.group_id) || _str(facts.group_id)
@@ -2484,8 +2564,8 @@ function v3DeviceEstimateCard(model) {
       ? el('p', { class: 'stat-hint absent-reason' },
           absentReason('card', { identifiability: m.identifiability, group_id: m.group_id }))
       : null,
-    String(m.unavailable_reason || '') === 'negative_estimate'
-      || String(m.unavailable_reason || '') === 'off_transition_identified'
+    ['negative_estimate', 'off_transition_identified', 'multi_light_scene',
+      'shared_ct_mapping_unconfirmed'].includes(String(m.unavailable_reason || ''))
       ? el('p', { class: 'stat-hint absent-reason' },
           _v3UnavailableText(m.unavailable_reason, m))
       : null,
@@ -2559,6 +2639,12 @@ function v3HistoryCard(model, maps = null) {
     : null;
   const recordReasonText = (r) => {
     const est = (r && r.estimate && typeof r.estimate === 'object') ? r.estimate : {};
+    // Dev.42: a concrete mapping blocker wins over the generic lifecycle
+    // "Window Closed" reason.
+    if (_str(r && r.unavailable_reason) === 'shared_ct_mapping_unconfirmed'
+      || _str(est.unavailable_reason) === 'shared_ct_mapping_unconfirmed') {
+      return _V3_REASON_LABELS.shared_ct_mapping_unconfirmed;
+    }
     // Dev.41 item 2: a multi-light scene row kept the honest
     // ``negative_estimate`` reason, but the panel can now tell a scene step
     // from one stored negative reading and must name the scene.
