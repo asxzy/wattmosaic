@@ -480,10 +480,12 @@ def test_clean_single_device_off_publishes_unknown_reason_and_keeps_signed_recor
         assert _kind(cell.power.measurement_status) == "unknown"
         assert cell.power.estimated_power_w is None
         assert _kind(cell.identifiability) == "insufficient_evidence"
-        assert cell.power.bounds is not None
-        assert cell.power.bounds.lower_w == 0.0
-        assert cell.power.bounds.upper_w is None
-        assert _kind(cell.power.bounds.basis) == "non_negativity"
+        # Dev.44 E3: a point-less UNKNOWN device cell in the current-view
+        # matrix shows no point-only bounds (not even honest non-negativity
+        # bounds); the stored evidence record keeps its signed posterior
+        # bounds (asserted above via _assert_signed_off), and the historical
+        # at= view keeps the raw stored cell.
+        assert cell.power.bounds is None
         # The store decorates event_association from matched event count; no
         # estimate-derived confidence component survives (identifiability was
         # 1.0 before the fix).
@@ -493,6 +495,15 @@ def test_clean_single_device_off_publishes_unknown_reason_and_keeps_signed_recor
             for field in ConfidenceVectorV3.model_fields
             if field != "event_association"
         )
+        stored_records = core.db.repos.evidence.records_for_group(group_id)
+        stored_off = next(
+            e
+            for e in stored_records[-1].result.device_estimates
+            if e.subject_id == "lamp"
+        )
+        assert stored_off.bounds.lower_w == pytest.approx(-9.777, abs=1e-6)
+        assert stored_off.bounds.upper_w == pytest.approx(-9.777, abs=1e-6)
+        assert _kind(stored_off.bounds.basis) == "posterior"
 
         # Residual arithmetic, groups and other estimates are never corrupted.
         assert snap_off.group_estimates == []
@@ -562,10 +573,10 @@ def test_candidate_mapped_clean_off_publishes_unknown_reason_and_signed_observat
         assert _kind(cell.power.measurement_status) == "unknown"
         assert cell.power.estimated_power_w is None
         assert _kind(cell.identifiability) == "insufficient_evidence"
-        assert cell.power.bounds is not None
-        assert cell.power.bounds.lower_w == 0.0
-        assert cell.power.bounds.upper_w is None
-        assert _kind(cell.power.bounds.basis) == "non_negativity"
+        # Dev.44 E3: the current-view cell has no point-only bounds on a
+        # point-less UNKNOWN device cell; the stored evidence record keeps its
+        # signed posterior bounds (asserted above via _assert_signed_off).
+        assert cell.power.bounds is None
         # The store decorates event_association from matched event count; no
         # estimate-derived confidence component survives (identifiability was
         # 1.0 before the fix).
@@ -575,6 +586,14 @@ def test_candidate_mapped_clean_off_publishes_unknown_reason_and_signed_observat
             for field in ConfidenceVectorV3.model_fields
             if field != "event_association"
         )
+        stored_off = next(
+            e
+            for e in records[-1].result.device_estimates
+            if e.subject_id == "lamp"
+        )
+        assert stored_off.bounds.lower_w == pytest.approx(-9.777, abs=1e-6)
+        assert stored_off.bounds.upper_w == pytest.approx(-9.777, abs=1e-6)
+        assert _kind(stored_off.bounds.basis) == "posterior"
         assert snap.group_estimates == []
         assert snap.reconciliation.residual_w is None
         for point in snap.residual_estimates:
