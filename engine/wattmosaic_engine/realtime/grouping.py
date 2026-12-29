@@ -1399,6 +1399,13 @@ class GroupingEngine:
                 continue
             reader_steps = _dedupe_steps(steps_by_reader[reader])
             if len(reader_steps) > 1:
+                # A later primed/final step of one reader supersedes the
+                # earlier primed step instead of collapsing the reader to an
+                # absence; one numeric delta (the later step) is published.
+                if self._primed_supersession(reader_steps):
+                    latest = max(reader_steps, key=lambda s: _aware(s.event.onset_lo))
+                    deltas.append(self._delta_for(latest))
+                    continue
                 # Defensive invariant: a reader never publishes two numeric
                 # deltas in one group.  Paths that did not run the cadence
                 # ambiguity guard (no matcher / no HA time) still collapse to
@@ -1419,6 +1426,27 @@ class GroupingEngine:
             deltas.append(ambiguous_ref[reader])
         deltas.sort(key=lambda d: (d.reader_id, d.evidence_ref.id if d.evidence_ref else ""))
         entry.group = entry.group.model_copy(update={"reader_deltas": deltas})
+
+    def _step_primed(self, step: _Step) -> bool:
+        matcher = self.step_matcher
+        if matcher is None:
+            return False
+        journal = matcher.journal.find_entry(
+            event=step.event,
+            evidence_id=step.journal_evidence_id or step.evidence_id,
+        )
+        if journal is None:
+            return False
+        return "primed" in journal.quality_flag_values
+
+    def _primed_supersession(self, steps: Sequence[_Step]) -> bool:
+        """Whether a later step supersedes an earlier primed/unfinalized one."""
+        if len(steps) < 2:
+            return False
+        ordered = sorted(steps, key=lambda s: _aware(s.event.onset_lo))
+        return all(self._step_primed(s) for s in ordered[:-1]) and len(
+            {_aware(s.event.onset_lo) for s in ordered}
+        ) == len(ordered)
 
     @staticmethod
     def _delta_for(step: _Step) -> ReaderDelta:
@@ -1824,29 +1852,40 @@ class GroupingEngine:
             ]
             if near:
                 pending = near
-            evidence_ids = [c.entry.evidence_id for c in pending if c.entry.evidence_id]
+            owned_elsewhere: dict[str, _Entry | None] = {}
             conflicts: list[_Entry] = []
             contended = False
             for candidate in pending:
-                if candidate.entry.evidence_id is None:
+                eid = candidate.entry.evidence_id
+                if eid is None:
                     continue
-                other_id = matcher.conflicting_owner(candidate.entry.evidence_id, group_id)
+                other_id = matcher.conflicting_owner(eid, group_id)
                 if other_id is None or other_id == group_id:
                     continue
                 contended = True
                 other = self._entries.get(other_id)
+                owned_elsewhere[eid] = other
                 if other is not None and other is not entry and self._joinable(other):
                     conflicts.append(other)
+            attachable = [
+                c
+                for c in pending
+                if c.entry.evidence_id not in owned_elsewhere
+            ]
+            evidence_ids = [
+                c.entry.evidence_id for c in attachable if c.entry.evidence_id
+            ]
             # Ambiguity is group-scoped (Item 23): only a mark for *this* group
             # (or a wildcard mark) poisons it.
             poisoned = any(
-                matcher.is_ambiguous(c.entry.evidence_id or "", group_id) for c in pending
+                matcher.is_ambiguous(c.entry.evidence_id or "", group_id)
+                for c in attachable
             )
-            if contended or poisoned or len(pending) > 1:
-                # Keep every candidate visible as a sub-event (the widened
-                # envelope) before publishing the ambiguity, so the persisted
-                # and re-delivered revision carries the complete sub-event set.
-                for candidate in pending:
+            if contended or poisoned or len(attachable) > 1:
+                # Keep only candidates this group may hold visible as
+                # sub-events; a step owned by another live group is never
+                # copied into this group (disjoint evidence, item 231).
+                for candidate in attachable:
                     if not self._entry_has_journal_step(entry, candidate.entry):
                         self._append_sub(entry, sub_event_for(candidate.entry))
                 self._mark_reader_ambiguous(entry, reader, evidence_ids)
@@ -1859,15 +1898,13 @@ class GroupingEngine:
                     # out of ``pending``, so this cannot wipe an unrelated
                     # group's delta (Item 23).
                     other_ids = [
-                        c.entry.evidence_id
-                        for c in pending
-                        if c.entry.evidence_id
+                        eid for eid, owner in owned_elsewhere.items() if owner is other
                     ]
                     if not other_ids:
                         continue
                     self._mark_reader_ambiguous(other, reader, other_ids)
                 continue
-            self._attach_journal_step(entry, pending[0].entry)
+            self._attach_journal_step(entry, attachable[0].entry)
 
     # -- intake ------------------------------------------------------------ #
     def on_ha_event(
@@ -1982,6 +2019,36 @@ class GroupingEngine:
         the clean single-toggle inference path sees them together.
         """
         now = _aware(now)
+        adopted_steps: list[tuple[MeasurementEvent, str | None]] = []
+        ha_ids = {event.event_id for event in ha_events}
+        for step_event, evidence_id in steps:
+            eid = evidence_id or f"evd-{step_event.event_id}"
+            if self.step_matcher is not None:
+                owner_id = self.step_matcher.conflicting_owner(eid, "")
+                owner = self._entries.get(owner_id) if owner_id is not None else None
+                if owner is not None:
+                    same_event = any(
+                        event.event_id in ha_ids for event in owner.ha_events
+                    )
+                    if same_event:
+                        # Auto-placement promotion supersedes this pre-promotion
+                        # group: release its claims and drop it so the fresh
+                        # adopted group is the sole owner (item 231).
+                        for known in owner.steps:
+                            self.step_matcher.release_evidence(
+                                known.journal_evidence_id or known.evidence_id,
+                                owner.group.group_id,
+                            )
+                        self.step_matcher.release(owner.group.group_id)
+                        self._entries.pop(owner.group.group_id, None)
+                        self._latest_revision.pop(owner.group.group_id, None)
+                        self._dirty.pop(owner.group.group_id, None)
+                        self._persist_backoff.pop(owner.group.group_id, None)
+                    else:
+                        # Owned by another live group: never copy or steal it.
+                        continue
+            adopted_steps.append((step_event, evidence_id))
+        steps = adopted_steps
         wrapped_steps = [
             _Step(step_event, evidence_id or f"evd-{step_event.event_id}")
             for step_event, evidence_id in steps
@@ -2455,18 +2522,67 @@ class GroupingEngine:
                     cadence_targets, step.reader_id, match_lo
                 )
             if len(cadence_targets) > 1:
-                # Two open groups both inside the window: the step is ambiguous.
-                for entry in cadence_targets:
+                # Two open groups both inside the window: the step is ambiguous
+                # and can be owned by at most one of them (disjoint evidence,
+                # item 231).  It stays visible only in the owning group.
+                primed = bool(journal is not None and "primed" in journal.quality_flag_values)
+                owner = cadence_targets[0]
+                handover = None
+                if primed:
+                    holder = next(
+                        (
+                            e
+                            for e in cadence_targets
+                            if any(
+                                s.reader_id == step.reader_id and self._step_primed(s)
+                                for s in e.steps
+                            )
+                        ),
+                        None,
+                    )
+                    if holder is not None:
+                        handover = next(
+                            (
+                                e
+                                for e in cadence_targets
+                                if e is not holder
+                                and not any(s.reader_id == step.reader_id for s in e.steps)
+                            ),
+                            None,
+                        )
+                if handover is not None:
+                    entry = handover
                     self._append_sub(entry, build_reader_sub_event(step, wrapped.evidence_id))
+                    entry.ambiguous_readers.discard(step.reader_id)
+                    entry.ambiguous_deltas.pop(step.reader_id, None)
+                    self._append_step(entry, wrapped)
+                    if journal is not None:
+                        self._claim_journal(entry, journal, wrapped.evidence_id)
+                    self._update_deltas(entry)
+                    if not entry.ambiguous_readers:
+                        reasons = set(entry.group.grouping_reasons)
+                        reasons.discard(AMBIGUOUS_REASON)
+                        entry.group = entry.group.model_copy(
+                            update={"grouping_reasons": sorted(reasons)}
+                        )
+                    return entry.group
+                for entry in cadence_targets:
                     ids = [
                         s.journal_evidence_id or s.evidence_id
                         for s in entry.steps
                         if s.reader_id == step.reader_id
                     ]
-                    if wrapped.evidence_id not in ids:
-                        ids.append(wrapped.evidence_id)
+                    if entry is owner:
+                        self._append_sub(
+                            entry, build_reader_sub_event(step, wrapped.evidence_id)
+                        )
+                        self._append_step(entry, wrapped)
+                        if journal is not None:
+                            self._claim_journal(entry, journal, wrapped.evidence_id)
+                        if wrapped.evidence_id not in ids:
+                            ids.append(wrapped.evidence_id)
                     self._mark_reader_ambiguous(entry, step.reader_id, ids)
-                return cadence_targets[0].group
+                return owner.group
             if cadence_targets:
                 target = cadence_targets[0]
                 ha_reason = CADENCE_LAG_REASON
@@ -2526,8 +2642,14 @@ class GroupingEngine:
             # change arrived or the second one lands later.  The reader keeps
             # one justified absence (None/missing) and both steps stay visible
             # as sub-events -- never two numeric deltas, never the nearest one.
-            if self.step_matcher is not None and self._reader_step_ambiguous(
-                entry, step.reader_id
+            same_reader_steps = [
+                s for s in entry.steps if s.reader_id == step.reader_id
+            ]
+            superseding = self._primed_supersession(same_reader_steps)
+            if (
+                self.step_matcher is not None
+                and not superseding
+                and self._reader_step_ambiguous(entry, step.reader_id)
             ):
                 self._mark_reader_ambiguous(
                     entry,
@@ -2538,6 +2660,15 @@ class GroupingEngine:
                         if s.reader_id == step.reader_id
                     ],
                 )
+            elif superseding:
+                entry.ambiguous_readers.discard(step.reader_id)
+                entry.ambiguous_deltas.pop(step.reader_id, None)
+                reasons = set(entry.group.grouping_reasons)
+                reasons.discard(AMBIGUOUS_REASON)
+                entry.group = entry.group.model_copy(
+                    update={"grouping_reasons": sorted(reasons)}
+                )
+                self._update_deltas(entry)
             else:
                 # A reader that was already marked ambiguous (two candidates
                 # contended when the HA change arrived) stays a justified
@@ -2712,6 +2843,16 @@ class GroupingEngine:
         journal: StepEntry | None = None,
     ) -> EventGroup:
         prior = entry.group
+        if self.step_matcher is not None:
+            owner = self.step_matcher.conflicting_owner(
+                evidence_id or f"evd-{step.event_id}", prior.group_id
+            )
+            if owner is not None and owner != prior.group_id:
+                # The step belongs to another live group: never copy its id into
+                # this revision; the reader's contribution is a justified
+                # absence instead (disjoint evidence, item 231).
+                self._mark_reader_ambiguous(entry, step.reader_id, [])
+                return entry.group
         wrapped = _Step(
             step,
             evidence_id or f"evd-{step.event_id}",
