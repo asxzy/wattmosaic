@@ -258,6 +258,25 @@ Array of `DeviceEstimate` objects from the latest v3 snapshot. `display_name`
 (contract 4.3.0, additive) is the human label of the physical device and is
 `null` when none is known.
 
+The list is the full honest inventory of every known non-retired load, in three
+read-layer groups (dev.41, additive, no contract bump):
+
+1. **Published estimates** from the latest snapshot, in snapshot order.
+2. **Known-unplaced loads** (`unavailable_reason: "unplaced_no_mapping_edge"`,
+   `point_w: null`, non-negativity bounds `0..null`) — linked loads with no
+   in-force mapping edge.
+3. **Placed loads without a published estimate**
+   (`unavailable_reason: "not_yet_estimated"`, `point_w: null`, non-negativity
+   bounds `0..null`, `status: "unknown"`,
+   `identifiability: "insufficient_evidence"`, `method: "none"`, empty
+   confidence and evidence, current matrix versions) — loads with an active
+   mapping edge whose `DeviceEstimate` has not been published yet.
+
+No `subject_id` appears twice, and retired devices/components/edges are
+excluded. Placeholder rows are built only in this read layer: `/snapshot` (and
+its `device_estimates`) and `/matrix` are unchanged, so a placeholder never
+counts as an estimate.
+
 ```json
 [
   {
@@ -300,7 +319,8 @@ Array of `DeviceEstimate` objects from the latest v3 snapshot. `display_name`
 One `DeviceEstimate` (same shape as an element of `/devices`), or `404` when
 the snapshot has no such subject.
 
-- **200** — the estimate exists.
+- **200** — the row exists in `/devices`, including a known-unplaced or
+  not-yet-estimated read-layer row (dev.41: every `/devices` row resolves).
 - **404** — unknown `subject_id`; the facade raises `NotFound`, which the
   server converts centrally to an `ErrorResponse`.
 

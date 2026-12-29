@@ -165,16 +165,36 @@ function deviceSummary(devices, placed = null) {
       default: totals.unknown += 1;
     }
   }
-  // Item 190: when the active topology tree is available the count matches
-  // the topology placement rather than every known row.
+  // Item 190 / dev.41: the Devices total is every known load the API lists
+  // (measured, placed-but-not-yet-estimated and known-unplaced), and the
+  // hint splits the placed rows from the unplaced ones so the numbers
+  // reconcile with Topology.
   const placedSet = placed && typeof placed.has === 'function' && placed.size ? placed : null;
+  const total = list.length;
   const placedCount = placedSet
     ? list.filter((raw) => placedSet.has(String(raw && raw.id))).length
-    : list.length;
+    : total;
+  const unplacedCount = Math.max(0, total - placedCount);
+  const placedUnknown = placedSet
+    ? list.filter((raw) => {
+        const d = raw && raw.adapted ? raw : deviceEstimate(raw);
+        const source = d.source;
+        const unknownSource = source !== 'direct_measured' && source !== 'inferred'
+          && source !== 'model_estimated' && source !== 'configured_prior';
+        return unknownSource && placedSet.has(String(d.id));
+      }).length
+    : null;
+  const unplacedUnknown = placedUnknown === null
+    ? null
+    : Math.max(0, totals.unknown - placedUnknown);
+  const notEstimatedHint = 'A learned model can exist before a device has a number.'
+    + (placedSet && totals.unknown
+      ? ` ${placedUnknown} placed load${placedUnknown === 1 ? '' : 's'} await an estimate; ${unplacedUnknown} are not placed yet.`
+      : '');
   return el('div', { class: 'grid cols-5', style: 'margin-bottom:16px' }, [
-    statCard('Devices', String(placedCount), {
+    statCard('Devices', String(total), {
       hint: placedSet
-        ? `${placedCount} of ${list.length} rows placed in the active topology`
+        ? `${total} load${total === 1 ? '' : 's'} · ${placedCount} placed · ${unplacedCount} unplaced`
         : 'In the active topology',
     }),
     statCard('Direct measured', String(totals.measured), {
@@ -190,7 +210,7 @@ function deviceSummary(devices, placed = null) {
       tone: totals.modelled + totals.prior ? 'warn' : null,
     }),
     statCard('Not yet estimated', String(totals.unknown), {
-      hint: 'A learned model can exist before a device has a number.',
+      hint: notEstimatedHint,
       tone: totals.unknown ? 'bad' : null,
     }),
   ]);
@@ -322,7 +342,8 @@ function _estimateAbsentReason(d) {
   const status = String(facts.cell_status || '').toLowerCase();
   const mapping = String(facts.mapping_status || '').toLowerCase();
   const unavailable = String(facts.unavailable_reason || '');
-  if (unavailable === 'unplaced_no_mapping_edge') {
+  if (unavailable === 'unplaced_no_mapping_edge'
+    || unavailable === 'not_yet_estimated') {
     return absentReason('card', { unavailable_reason: facts.unavailable_reason });
   }
   if (unavailable === 'negative_transition_published_as_unknown'
@@ -484,6 +505,8 @@ function deviceCard(device, options = null) {
   const footText = [];
   if (offTree) footText.push('Not placed on the active topology yet');
   else if (model) footText.push(`Model v${model.version} · ${label(model.status)}`);
+  else if (String(d.unavailable_reason || '') === 'not_yet_estimated'
+    && (d.cell_count === 0 || d.cell_count === undefined)) footText.push('No matrix cell yet');
   else if (d.cell_count === 0 || d.cell_count === undefined) footText.push('Not placed on a circuit yet');
   else if (d.cell_count > 0) footText.push(`${d.cell_count} matrix cell${d.cell_count === 1 ? '' : 's'}`);
   if (d.updated_at) footText.push(ago(d.updated_at));
@@ -678,6 +701,9 @@ async function renderDevice(root, signal) {
         max_w: adapted.bounds ? adapted.bounds.upper_w : null,
         model_version_id: adapted.model_version_id,
         unavailable_reason: adapted.unavailable_reason,
+        unavailable_detail: adapted.unavailable_reason
+          ? _v3UnavailableText(adapted.unavailable_reason, adapted)
+          : null,
         transition: adapted.transition,
         transition_identifiable: adapted.transition_identifiable,
         decrease_w: adapted.decrease_w,
@@ -996,6 +1022,9 @@ function deviceHero(device, result) {
           reason
             ? el('p', { class: 'stat-hint absent-reason', style: 'margin-top:4px;max-width:40ch' }, reason)
             : null,
+          !hasPower && result && result.unavailable_detail
+            ? el('p', { class: 'stat-hint', style: 'margin-top:4px;max-width:52ch' }, result.unavailable_detail)
+            : null,
         ]),
         el('div', { class: 'meta' }, [
           result ? badge(label(result.source), sourceTone(result.source), { dot: true }) : null,
@@ -1194,6 +1223,7 @@ const _V3_METHOD_LABELS = {
 
 const _V3_REASON_LABELS = {
   shared_ct_mapping_unconfirmed: 'Shared CT mapping unconfirmed — this load shares a circuit with other loads and its mapping is not confirmed yet.',
+  not_yet_estimated: 'Not yet estimated — this load is placed on the active topology, but the engine has not published a power estimate for it yet.',
   multi_light_scene: 'Several lights or devices changed together in one scene — the measured step cannot be assigned to this one load alone.',
   negative_transition_published_as_unknown: 'Switched off — this change shows how much power dropped, not the load’s current power. The next reading or steady estimate replaces this.',
   negative_estimate: 'Stored negative reading — a saved reading before negative power was refused for this load. It is not a real load level and is shown as unknown until the next reading or steady estimate replaces it.',

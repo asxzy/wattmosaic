@@ -1,5 +1,28 @@
 # Release Notes
 
+## Unreleased — dev.41: full device inventory and honest not-yet-estimated rows (item 229)
+
+Fix batch from the dev.40 live verification. Contract stays 4.3.0.
+
+- **Every known load is listed in `GET /devices` (item 229).** The API returns
+  the full non-retired inventory: published estimates, then known-unplaced
+  loads (`unavailable_reason: unplaced_no_mapping_edge`, unchanged), then placed
+  loads with no published estimate as honest read-layer rows
+  (`unavailable_reason: not_yet_estimated`, `point_w: null`, non-negativity
+  bounds `0..null`, unknown/insufficient evidence, method none, empty
+  confidence and evidence). No `subject_id` repeats, retired subjects are
+  excluded, and `GET /devices/{id}` returns 200 for every `/devices` row (only
+  unknown ids stay 404). Placeholders live only in the `/devices` read layer;
+  `/snapshot`, `/matrix` and `/topology/tree` shapes are unchanged.
+- **Devices panel counts reconcile with the API list.** The Devices stat shows
+  the full row count with a placed/unplaced split (live: `38 loads · 20 placed
+  · 18 unplaced`); the "Not yet estimated" hint splits the 19 placed loads
+  awaiting an estimate from the 18 not placed yet. Placed-not-yet-estimated
+  cards and detail explain "placed on the active topology, but the engine has
+  not published a power estimate for it yet" with a wait-for-learning next
+  step, and placed zero-cell rows say "No matrix cell yet" instead of claiming
+  they are not placed.
+
 ## Unreleased — dev.40: dev.39 live-verify regressions (items 222, 223, 224) and known-unplaced devices (item 221, slice A)
 
 Fix batch from the dev.39 live verification. Contract stays 4.3.0.

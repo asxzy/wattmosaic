@@ -572,6 +572,10 @@ class SnapshotMixin:
 
     #: Reason carried by a known linked device with no active mapping edge.
     UNPLACED_REASON = "unplaced_no_mapping_edge"
+    #: Reason carried by a placed load with no published estimate yet (dev.41).
+    #: Additive string value of the existing optional ``unavailable_reason``
+    #: field; no contract version bump.
+    NOT_YET_ESTIMATED_REASON = "not_yet_estimated"
 
     def _unplaced_devices(self) -> list[dict[str, Any]]:
         """Linked physical devices with no active mapping edge (item 221).
@@ -750,21 +754,187 @@ class SnapshotMixin:
                 continue
         return out
 
+    @staticmethod
+    def _subject_text(value: Any) -> str:
+        if isinstance(value, bytes):
+            try:
+                return value.decode("utf-8").strip()
+            except Exception:  # noqa: BLE001 - malformed text is not an id
+                return ""
+        return str(value or "").strip()
+
+    def _placed_subjects(self) -> list[tuple[str, str, str | None]]:
+        """Non-retired physical devices/components with an active mapping edge.
+
+        Returns ``(subject_kind, subject_id, display_name)`` sorted by subject
+        id.  Degrades to an empty list when storage or mapping is unavailable.
+        """
+        db = getattr(self, "db", None)
+        repos = getattr(db, "repos", None)
+        entities = getattr(repos, "entities", None)
+        mapping_repo = getattr(repos, "mapping", None)
+        if entities is None or mapping_repo is None:
+            return []
+        version_getter = getattr(self, "_matrix_version_id", None)
+        try:
+            version_id = version_getter() if callable(version_getter) else "map-1"
+            edges = mapping_repo.mapping_edges(version_id)
+        except Exception:  # noqa: BLE001 - no mapping version yet
+            return []
+        placed: set[tuple[str, str]] = set()
+        for row in edges or ():
+            if not isinstance(row, Mapping):
+                continue
+            kind = str(row.get("subject_kind") or "")
+            lifecycle = str(row.get("lifecycle") or "")
+            if kind not in ("device", "component") or lifecycle in ("rejected", "retired"):
+                continue
+            if row.get("valid_until"):
+                continue
+            subject = self._subject_text(row.get("subject_id"))
+            if subject:
+                placed.add((kind, subject))
+        if not placed:
+            return []
+        try:
+            device_rows = entities.devices()
+        except Exception:  # noqa: BLE001 - optional storage
+            return []
+        names: dict[str, str | None] = {}
+        retired_devices: set[str] = set()
+        for row in device_rows or ():
+            if not isinstance(row, Mapping):
+                continue
+            device_id = self._subject_text(row.get("device_id"))
+            if not device_id:
+                continue
+            if row.get("retired_at"):
+                retired_devices.add(device_id)
+                continue
+            label = row.get("name")
+            names[device_id] = (
+                label.strip() if isinstance(label, str) and label.strip() else None
+            )
+        component_names: dict[str, tuple[str, str | None]] = {}
+        get_components = getattr(entities, "components", None)
+        if callable(get_components):
+            try:
+                component_rows = get_components()
+            except Exception:  # noqa: BLE001 - components are optional
+                component_rows = []
+            for row in component_rows or ():
+                if not isinstance(row, Mapping):
+                    continue
+                component_id = self._subject_text(row.get("component_id"))
+                if not component_id:
+                    continue
+                parent = self._subject_text(row.get("device_id"))
+                if parent in retired_devices:
+                    continue
+                label = row.get("name")
+                component_names[component_id] = (
+                    parent,
+                    label.strip() if isinstance(label, str) and label.strip() else None,
+                )
+        out: list[tuple[str, str, str | None]] = []
+        seen: set[tuple[str, str]] = set()
+        for kind, subject in sorted(placed, key=lambda item: (item[1], item[0])):
+            if (kind, subject) in seen:
+                continue
+            if kind == "device":
+                if subject not in names:
+                    continue
+                display_name = names[subject]
+            else:
+                component = component_names.get(subject)
+                if component is None:
+                    continue
+                display_name = component[1]
+            seen.add((kind, subject))
+            out.append((kind, subject, display_name))
+        out.sort(key=lambda item: (item[1], item[0]))
+        return out
+
+    def _not_yet_estimated_estimates(
+        self, exclude_ids: set[str] | None = None
+    ) -> list[DeviceEstimate]:
+        """Honest read-layer rows for placed loads with no published estimate.
+
+        These rows exist only in ``/devices`` (and ``/devices/{id}``); the
+        published snapshot's ``device_estimates`` never carries placeholders.
+        """
+        rows = [
+            row for row in self._placed_subjects()
+            if row[1] not in (exclude_ids or set())
+        ]
+        if not rows:
+            return []
+        try:
+            versions_raw = self._matrix_versions()
+            versions = VersionTriple(**versions_raw)
+        except Exception:  # noqa: BLE001
+            versions = VersionTriple(
+                topology_version_id="topo-1",
+                mapping_version_id="map-1",
+                model_set_id="mset-unknown",
+            )
+        now = self._clock() if callable(getattr(self, "_clock", None)) else None
+        if now is None:
+            from ..contracts import utcnow
+
+            now = utcnow()
+        out: list[DeviceEstimate] = []
+        for kind, subject_id, display_name in rows:
+            try:
+                out.append(
+                    DeviceEstimate(
+                        subject_kind=kind,
+                        subject_id=subject_id,
+                        display_name=display_name,
+                        point_w=None,
+                        bounds=Bounds(lower_w=0.0, upper_w=None, basis="non_negativity"),
+                        status=EstimateStatus.UNKNOWN,
+                        identifiability=IdentifiabilityStatus.INSUFFICIENT_EVIDENCE,
+                        method=InferenceMethod.NONE,
+                        confidence=ConfidenceVectorV3(),
+                        source_reader_ids=[],
+                        evidence_refs=[],
+                        versions=versions,
+                        updated_at=now,
+                        unavailable_reason=self.NOT_YET_ESTIMATED_REASON,
+                    )
+                )
+            except Exception:  # noqa: BLE001 - honest absence, never a 500
+                continue
+        return out
+
     def devices_v3(self) -> list[DeviceEstimate]:
         """Device estimates from the latest v3 snapshot, with display names.
 
         Linked devices with no active mapping edge follow the published
-        estimates as known-unplaced rows (never a fabricated watt value).
+        estimates as known-unplaced rows, then placed loads that have no
+        published estimate yet as honest not-yet-estimated rows (never a
+        fabricated watt value).  Placeholder rows live in this read layer
+        only; the published snapshot is untouched.
         """
         snapshot = self._v3_snapshot()
         if not snapshot:
             return []
         estimates = self._with_display_names(snapshot.device_estimates)
         present = {estimate.subject_id for estimate in estimates}
-        estimates.extend(
-            estimate for estimate in self._known_unplaced_estimates()
-            if estimate.subject_id not in present
-        )
+        seen = {(estimate.subject_kind, estimate.subject_id) for estimate in estimates}
+        for estimate in self._known_unplaced_estimates():
+            key = (estimate.subject_kind, estimate.subject_id)
+            if estimate.subject_id not in present and key not in seen:
+                estimates.append(estimate)
+                present.add(estimate.subject_id)
+                seen.add(key)
+        for estimate in self._not_yet_estimated_estimates(present):
+            key = (estimate.subject_kind, estimate.subject_id)
+            if estimate.subject_id not in present and key not in seen:
+                estimates.append(estimate)
+                present.add(estimate.subject_id)
+                seen.add(key)
         return estimates
 
     def device_v3(self, device_id: str) -> DeviceEstimate:

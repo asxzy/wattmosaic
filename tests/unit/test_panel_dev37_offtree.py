@@ -278,9 +278,10 @@ def test_devices_page_neutralises_off_tree_cards_and_counts_placement(dev15: dic
     toilet = by_href[TOILET]
     assert toilet["offTree"] is False, toilet
     stats = {s["label"]: s for s in out["stats"]}
-    assert stats["Devices"]["value"] == "20", stats["Devices"]
-    assert "20 of 38" in stats["Devices"]["hint"], stats["Devices"]
-    assert "placed in the active topology" in stats["Devices"]["hint"], stats["Devices"]
+    # dev.41: the Devices stat counts every listed load and splits placed vs
+    # unplaced, reconciling with the 38-row API list.
+    assert stats["Devices"]["value"] == "38", stats["Devices"]
+    assert stats["Devices"]["hint"] == "38 loads · 20 placed · 18 unplaced", stats["Devices"]
     # Unplaced next step points at Topology, never a dead confirm control.
     east = by_href[SOFFIT_EAST]
     assert "#/topology" in east["text"] or "Topology" in east["text"], east
