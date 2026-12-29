@@ -250,6 +250,7 @@ function deviceEstimate(d, maps = null) {
       versions: raw.versions || null,
       model_version_id: raw.model_version_id || null,
       unavailable_reason: raw.unavailable_reason || null,
+      mapped: raw.mapped === true,
       evidence_refs: Array.isArray(raw.evidence_refs) ? raw.evidence_refs.slice() : [],
       // Item 213: additive transition view for an identified OFF (null when
       // absent so ordinary estimates are unchanged in meaning).
@@ -487,6 +488,7 @@ function _offTreeEntry(entry, id, name, kind, reason = null) {
     off_tree: true,
     unavailable_reason: unavailable,
     known_unplaced: unavailable === 'unplaced_no_mapping_edge',
+    mapped: false,
     kind: kind || 'device',
   };
 }
@@ -503,6 +505,10 @@ function _offTreeEntry(entry, id, name, kind, reason = null) {
 function deviceEntries(devices, matrix, endpoints, placed = null) {
   const placedSet = placed && typeof placed.has === 'function' ? placed : null;
   const offTree = (id) => Boolean(placedSet && placedSet.size && !placedSet.has(String(id)));
+  // Dev.41 item 4: when a placed set is supplied, a device on it is assigned
+  // to a circuit even if it has no matrix cell yet.  Without one the panel
+  // cannot tell, so mapped stays false and the older wording stands.
+  const isMapped = (id) => Boolean(placedSet && placedSet.has(String(id)));
   const list = Array.isArray(devices) ? devices : [];
   const maps = {
     devices: deviceLabelMap(matrix, endpoints),
@@ -535,7 +541,7 @@ function deviceEntries(devices, matrix, endpoints, placed = null) {
       const shaped = mapped ? { ...estimate, name: nameFor(estimate.id, estimate.name) } : estimate;
       return offTree(estimate.id)
         ? _offTreeEntry(shaped, estimate.id, shaped.name, shaped.kind)
-        : shaped;
+        : { ...shaped, mapped: isMapped(estimate.id) };
     });
   }
   const entries = [];
@@ -572,6 +578,7 @@ function deviceEntries(devices, matrix, endpoints, placed = null) {
         identifiability: estimate.identifiability && estimate.identifiability !== 'unknown'
           ? estimate.identifiability
           : (facts.identifiability || estimate.identifiability),
+        mapped: isMapped(id),
       });
     } else {
       const adapted = deviceEstimate({
@@ -602,6 +609,7 @@ function deviceEntries(devices, matrix, endpoints, placed = null) {
         reader_labels: readerLabels,
         updated_at: facts.updated_at || null,
         timestamp: facts.updated_at || null,
+        mapped: isMapped(id),
       });
     }
     seen.add(id);
@@ -610,7 +618,9 @@ function deviceEntries(devices, matrix, endpoints, placed = null) {
     if (!seen.has(id)) {
       const mapped = typeof maps.devices.get === 'function' ? maps.devices.get(id) : null;
       const shaped = mapped ? { ...estimate, name: nameFor(id, estimate.name) } : estimate;
-      entries.push(offTree(id) ? _offTreeEntry(shaped, id, shaped.name, shaped.kind) : shaped);
+      entries.push(offTree(id)
+        ? _offTreeEntry(shaped, id, shaped.name, shaped.kind)
+        : { ...shaped, mapped: isMapped(id) });
     }
   }
   return entries;

@@ -961,11 +961,13 @@ def test_topology_endpoint_names_are_human_and_counts_are_split_honestly(live: d
     for link in links:
         assert link["href"].startswith("#/matrix/readers/"), link
         assert len(link["text"]) > len("Matrix columns"), link["text"]
-    # No new endpoints are requested beyond the documented three reads.
+    # No new endpoints are requested beyond the documented reads.  Dev.41
+    # also reads /topology/versions on every render so the version history
+    # shows more than the single active row.
     methods = {m for m, _ in out["requests"]}
     assert methods == {"GET"}, out["requests"]
     paths = {p.split("?")[0] for _, p in out["requests"]}
-    assert paths <= {"/topology/v3", "/endpoints", "/topology/tree", "/status", "/health", "/snapshot"}, paths
+    assert paths <= {"/topology/v3", "/topology/versions", "/endpoints", "/topology/tree", "/status", "/health", "/snapshot"}, paths
 
 
 def test_topology_image_link_text_names_the_reader(live: dict[str, dict]) -> None:

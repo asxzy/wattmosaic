@@ -368,7 +368,13 @@ function _estimateAbsentReason(d) {
   if (ident === 'identifiable' && (status === 'estimated' || status === 'allocated' || status === 'measured')) {
     return 'estimated per reader in the matrix — no device estimate published yet';
   }
-  if (cellCount === 0) return 'No matrix cell for this load yet';
+  if (cellCount === 0) {
+    // Dev.41 item 4: a load assigned to a circuit (on the tree) with no matrix
+    // cell yet is a different absence from an unmapped load.
+    return facts.mapped === true
+      ? 'Assigned to its circuit — no matrix cell yet'
+      : 'No matrix cell for this load yet';
+  }
   return absentReason('card', {
     identifiability: facts.identifiability,
     group_id: facts.group_id,
@@ -380,6 +386,28 @@ function _estimateAbsentReason(d) {
     stale: facts.stale === true,
     stale_reason: facts.stale_reason || null,
   });
+}
+
+// Dev.41 item 1: an unconfirmed shared-circuit mapping is a mapping blocker,
+// not a learning one.  True when the current reason names the mapping or the
+// cell is provisional with an unidentifiable load on it.
+function _sharedMappingBlocker(model, cellFacts) {
+  const facts = cellFacts || {};
+  const ident = String(facts.identifiability || (model && model.identifiability) || '').toLowerCase();
+  return String((model && model.unavailable_reason) || '') === 'shared_ct_mapping_unconfirmed'
+    || (String(facts.mapping_status || '').toLowerCase() === 'provisional'
+      && ['insufficient_evidence', 'non_identifiable', 'group_identifiable'].includes(ident));
+}
+
+// One sentence beside a learned model when the device has no published
+// estimate yet: say whether learning or mapping is what is missing.
+function _learnedModelBlockerLine(learned, sharedMappingBlocker) {
+  if (!learned) return null;
+  const whenOn = learned.median_w !== null && learned.median_w !== undefined
+    ? ` (about ${watts(learned.median_w)} when on)` : '';
+  return `Model v${learned.version} learned${whenOn}${sharedMappingBlocker
+    ? ' — what is missing is a confirmed mapping for the shared circuit, not more training.'
+    : '; device-level estimate appears once the engine can tell it apart from other loads on the reader.'}`;
 }
 
 function _diagnosticsLearnedHint(diagnostics, id) {
@@ -505,9 +533,13 @@ function deviceCard(device, options = null) {
   const footText = [];
   if (offTree) footText.push('Not placed on the active topology yet');
   else if (model) footText.push(`Model v${model.version} · ${label(model.status)}`);
-  else if (String(d.unavailable_reason || '') === 'not_yet_estimated'
-    && (d.cell_count === 0 || d.cell_count === undefined)) footText.push('No matrix cell yet');
-  else if (d.cell_count === 0 || d.cell_count === undefined) footText.push('Not placed on a circuit yet');
+  else if (d.cell_count === 0 || d.cell_count === undefined) {
+    // Dev.41 item 4 + item 229: a placed load with no matrix cell yet is
+    // assigned to its circuit, not unmapped; an unplaced row is not placed.
+    if (d.mapped === true) footText.push('Assigned to a circuit — no matrix cell yet');
+    else if (String(d.unavailable_reason || '') === 'not_yet_estimated') footText.push('No matrix cell yet');
+    else footText.push('Not placed on a circuit yet');
+  }
   else if (d.cell_count > 0) footText.push(`${d.cell_count} matrix cell${d.cell_count === 1 ? '' : 's'}`);
   if (d.updated_at) footText.push(ago(d.updated_at));
   // P1-8: an unknown / unavailable load spells out the plain next step, while
@@ -522,6 +554,7 @@ function deviceCard(device, options = null) {
             cell_status: d.cell_status,
             mapping_status: d.mapping_status,
             unavailable_reason: d.unavailable_reason,
+            mapped: d.mapped === true,
           }))
     : null;
 
@@ -770,6 +803,35 @@ async function renderDevice(root, signal) {
   }
   const model = v3DeviceModel(device, cells, v3data.records, models, endpoints);
   if (knownUnplaced) model.unavailable_reason = 'unplaced_no_mapping_edge';
+  // Dev.41 item 1: when the current estimate carries no unavailable reason,
+  // the newest stored interpretation record still names the real blocker
+  // (e.g. shared_ct_mapping_unconfirmed for a load whose latest reading is a
+  // confirmed window on an unconfirmed shared circuit).  Read it from the
+  // records already fetched; never invent one.
+  if (!model.unavailable_reason || model.unavailable_reason === 'not_yet_estimated') {
+    const recordRowsForReason = _newestFirst(
+      Array.isArray(v3data.records) ? v3data.records : [],
+      (r) => _timeValue(r && (r.created_at ?? r.timestamp ?? r.updated_at)),
+    );
+    const newestWithReason = recordRowsForReason.find((r) => r && typeof r === 'object'
+      && (_str(r.unavailable_reason)
+        || _str(r.estimate && r.estimate.unavailable_reason)));
+    if (newestWithReason) {
+      const recordReason = _str(newestWithReason.unavailable_reason)
+        || _str(newestWithReason.estimate && newestWithReason.estimate.unavailable_reason);
+      // A generic ``not_yet_estimated`` placeholder never hides a concrete
+      // mapping blocker named by the newest stored record.
+      if (recordReason && recordReason !== 'not_yet_estimated') {
+        model.unavailable_reason = recordReason;
+        // The hero, Estimate card and "Why this number" read the adapted
+        // latest_result; keep it honest about the same blocker the record and
+        // the next-step line name rather than leaving the generic placeholder.
+        if (device.latest_result && typeof device.latest_result === 'object') {
+          device.latest_result = { ...device.latest_result, unavailable_reason: recordReason };
+        }
+      }
+    }
+  }
   model.models_error = base.modelsError || null;
   model.model_error = base.modelsError || null;
   model.model_payload = modelState.payload;
@@ -777,6 +839,7 @@ async function renderDevice(root, signal) {
   const cellFacts = deviceCellFacts(cells);
   const result = device.latest_result || null;
   const topology = device.topology || null;
+  const mapped = Boolean(placed && placed.has(String(deviceId))) && !offTree;
   const hasEstimate = !offTree && (Boolean(result) || Boolean(matrixRow && matrixRow.estimate));
   const entry = offTree ? null : (matrixRow || null);
 
@@ -824,6 +887,7 @@ async function renderDevice(root, signal) {
       cell_count: cellFacts.cell_count,
       cell_status: cellFacts.status,
       mapping_status: cellFacts.mapping_status,
+      mapped,
     });
     // P1-8: the absence is explained in plain words, with the technical term
     // kept as a secondary hint and a concrete "What to do" line that names the
@@ -838,9 +902,10 @@ async function renderDevice(root, signal) {
         ? `A matrix cell is one pairing of one load with one reader; ${cellFacts.cell_count} such pairing${pairings === 1 ? '' : 's'} ${pairingCover} this load with per-reader estimates, but they are cell evidence and no device-level estimate has been published yet.`
         : `A matrix cell is one pairing of one load with one reader; ${cellFacts.cell_count} such pairing${pairings === 1 ? '' : 's'} ${pairingVerb} this load and ${pairingReport} ${label(cellFacts.identifiability || 'unknown')} / ${label(cellFacts.status || 'unknown')}, so ${String(reason).replace(/^not yet/, 'not yet')}.`)
       : `${reason.charAt(0).toUpperCase()}${reason.slice(1)}. A matrix cell is one pairing of one load with one reader.`;
-    const learnedLine = learned
-      ? `Model v${learned.version} learned${learned.median_w !== null && learned.median_w !== undefined ? ` (about ${watts(learned.median_w)} when on)` : ''}; device-level estimate appears once the engine can tell it apart from other loads on the reader.`
-      : null;
+    // Dev.41 item 1: when the blocker is an unconfirmed shared-circuit mapping,
+    // more training is not what is missing; say that plainly instead of the
+    // generic "tell it apart from other loads" training sentence.
+    const learnedLine = _learnedModelBlockerLine(learned, _sharedMappingBlocker(model, cellFacts));
     const parts = [];
     if (entry && entry.operating_state) {
       parts.push(`Entry state: ${titleCase(String(entry.operating_state))}.`);
@@ -856,7 +921,8 @@ async function renderDevice(root, signal) {
           cell_count: cellFacts.cell_count,
           cell_status: cellFacts.status,
           mapping_status: cellFacts.mapping_status,
-          unavailable_reason: model.unavailable_reason,
+          unavailable_reason: model.unavailable_reason || (result && result.unavailable_reason),
+          mapped,
         });
     root.append(
       emptyState(
@@ -891,10 +957,16 @@ async function renderDevice(root, signal) {
       group_id: model.group_id || (result && result.group_id),
       cell_count: model.observed_by ? model.observed_by.length : cellFacts.cell_count,
       mapping_status: cellFacts.mapping_status,
-      unavailable_reason: result && result.unavailable_reason,
+      unavailable_reason: model.unavailable_reason || (result && result.unavailable_reason),
+      mapped,
     });
+    const learnedLine = _learnedModelBlockerLine(
+      _learnedModelSummary(modelState),
+      _sharedMappingBlocker(model, cellFacts),
+    );
     root.append(el('div', { class: 'next-step-panel' }, [
       el('p', { class: 'next-step' }, step.text),
+      learnedLine ? el('p', { class: 'stat-hint learned-blocker-line' }, learnedLine) : null,
       el('p', { class: 'stat-hint' }, [
         'Plain-language guide to ',
         el('a', { class: 'help-link', href: '#/help' }, 'Help'),
@@ -1773,11 +1845,12 @@ function versionHistoryCard(topology, modelPayload, versionPayload) {
   const seen = new Set();
   const add = (record) => {
     if (!record || typeof record !== 'object') return;
+    const num = record.version_number ?? record.number ?? null;
     const id =
       record.version_id !== undefined && record.version_id !== null
         ? String(record.version_id)
-        : record.version_number !== undefined && record.version_number !== null
-          ? `v${record.version_number}`
+        : num !== null
+          ? `v${num}`
           : null;
     if (id !== null && seen.has(id)) return;
     if (id !== null) seen.add(id);
@@ -1802,8 +1875,11 @@ function versionHistoryCard(topology, modelPayload, versionPayload) {
     // its version number or id, so the same version is never shown twice.
     const already = versions.some(
       (v) => v && (
-        (topoVersion !== null && v.version_number !== undefined && v.version_number !== null
-          && Number(v.version_number) === Number(topoVersion))
+        (topoVersion !== null
+          && (v.version_number !== undefined && v.version_number !== null
+            ? Number(v.version_number) === Number(topoVersion)
+            : (v.number !== undefined && v.number !== null
+              && Number(v.number) === Number(topoVersion))))
         || (topoVersionId !== null && String(v.version_id ?? '') === String(topoVersionId))
       )
     );
@@ -1857,6 +1933,11 @@ function versionHistoryCard(topology, modelPayload, versionPayload) {
       : number !== null
         ? `v${number}`
         : null;
+    // /topology/versions rows often carry no created_by/summary; state that
+    // the version was written automatically rather than printing a dash row.
+    const changeEvent = _str(v.change_event_id);
+    const by = _str(v.created_by) || (changeEvent ? 'Change event recorded' : 'Automatic (evidence changed)');
+    const summary = _str(v.summary) || (changeEvent ? 'Change event recorded' : 'Automatic update');
     // Raw engine ids (topo-352) are auditing detail: keep them in the DOM
     // and title, hidden until Raw IDs is on; the human "v352" / number stays
     // visible.
@@ -1873,8 +1954,8 @@ function versionHistoryCard(topology, modelPayload, versionPayload) {
       v.status ? statusBadge(v.status) : '—',
       edgeCount === null ? '—' : String(edgeCount),
       v.created_at ? ago(v.created_at) : '—',
-      v.created_by ? String(v.created_by) : '—',
-      v.summary ? String(v.summary) : '—',
+      by,
+      summary,
     ];
   };
   // The live install has 315 topology versions.  Rendering every one made the
@@ -1882,11 +1963,24 @@ function versionHistoryCard(topology, modelPayload, versionPayload) {
   // visible, a bounded page of recent history follows, and the rest lives
   // behind a closed disclosure.
   const rank = (v) => (String(v.status || '').toLowerCase() === 'active' ? 0 : 1);
-  const ordered = versions.slice().sort((a, b) => rank(a) - rank(b)); // stable
-  // P1-12: the active version and one prior row keep the card compact on a
-  // phone; every older version stays one tap away behind the disclosure.
-  const directVersions = ordered.slice(0, 2);
-  const olderVersions = ordered.slice(2);
+  const numberOrder = (v) => {
+    const n = numberOf(v);
+    return n !== null && Number.isFinite(Number(n)) ? Number(n) : null;
+  };
+  const timeOrder = (v) => _timeValue(v && v.created_at) ?? -Infinity;
+  const ordered = versions.slice().sort((a, b) => {
+    const r = rank(a) - rank(b);
+    if (r !== 0) return r;
+    const na = numberOrder(a);
+    const nb = numberOrder(b);
+    if (na !== null && nb !== null && na !== nb) return nb - na;
+    return timeOrder(b) - timeOrder(a);
+  });
+  // The active version first, then the newest prior rows: a bounded page of
+  // recent history is visible directly and every older version stays one tap
+  // away behind the closed disclosure.
+  const directVersions = ordered.slice(0, 6);
+  const olderVersions = ordered.slice(6);
   const topRows = directVersions.map(topRowsFor);
   const olderRows = olderVersions.map(topRowsFor);
 
@@ -2240,7 +2334,7 @@ function _learnedModelSummary(modelState) {
     const level = spec && spec.levels && spec.levels.active ? spec.levels.active : null;
     return {
       source: 'models',
-      version: active.number ?? active.version ?? null,
+      version: active.number ?? active.version ?? active.version_number ?? null,
       version_id: _str(active.version_id),
       model_class: _str(active.model_class || active.model_type),
       basis: _str(active.basis),
@@ -2464,6 +2558,19 @@ function v3HistoryCard(model, maps = null) {
       : `Showing all ${allRecords.length} interpretation record${allRecords.length === 1 ? '' : 's'}, newest first.`)
     : null;
   const recordReasonText = (r) => {
+    const est = (r && r.estimate && typeof r.estimate === 'object') ? r.estimate : {};
+    // Dev.41 item 2: a multi-light scene row kept the honest
+    // ``negative_estimate`` reason, but the panel can now tell a scene step
+    // from one stored negative reading and must name the scene.
+    const isScene = r && (r.is_scene_estimate === true || est.is_scene_estimate === true
+      || _str(r.unavailable_reason) === 'multi_light_scene'
+      || _str(est.unavailable_reason) === 'multi_light_scene');
+    if (isScene && (_str(r && r.unavailable_reason) === 'negative_estimate'
+      || _str(est.unavailable_reason) === 'negative_estimate'
+      || _str(r && r.unavailable_reason) === 'multi_light_scene'
+      || _str(est.unavailable_reason) === 'multi_light_scene')) {
+      return 'Several lights or devices changed together in one scene — the measured step cannot be assigned to this one load alone.';
+    }
     if (_str(r && r.unavailable_reason) === 'negative_estimate') {
       return 'Negative stored reading — shown as unknown';
     }

@@ -291,8 +291,9 @@ def test_devices_summary_and_cards_reconcile_with_full_api_list() -> None:
         assert "confirm placements in devices" not in text.lower(), text
         assert "matrix cell has no matched reader" not in text.lower(), text
     # A placed row with zero matrix cells does not claim it is not placed.
+    # Dev.41 item 4: a placed load with no cell yet is assigned to a circuit.
     humid = out["cards"][HUMIDIFIER]["text"]
-    assert "No matrix cell yet" in humid, humid
+    assert "Assigned to a circuit — no matrix cell yet" in humid, humid
     assert "Not placed" not in humid, humid
 
     # Known-unplaced rows keep their honest off-tree copy.

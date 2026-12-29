@@ -162,10 +162,10 @@ async function renderTopology(root, signal) {
     get('/health', signal).catch(() => null),
     get('/snapshot', signal).catch(() => null),
   ]);
-  // P0 (dev.13): when /topology/v3 fails the version may still be read from
-  // /topology/versions, so the Version tile and history are real rather than
-  // a placeholder.  Only requested on the failure path.
-  const versionsResult = v3Result.ok ? null : await settle(get(VERSIONS_PATH, signal));
+  // P0 (dev.13): /topology/versions carries the version history even when
+  // /topology/v3 works — without it the Version history card could only show
+  // the single active row.  Requested every time, alongside the others.
+  const versionsResult = await settle(get(VERSIONS_PATH, signal));
   if (signal.aborted) return;
 
   const tree = treeResult.ok && treeResult.data && Array.isArray(treeResult.data.roots)
@@ -511,6 +511,11 @@ function topologyModel({ v3 = null, endpoints = null, tree = null, health = null
   const versionRecords = (Array.isArray(versions) ? versions : (versions && Array.isArray(versions.versions) ? versions.versions : []))
     .filter((r) => r && typeof r === 'object');
   const activeVersion = versionRecords.find((r) => String(r.status || '').toLowerCase() === 'active') || null;
+  // Dev.41 item 6: the versions list is now fetched even when v3 works, so read
+  // the active record's number/id from it.  On a working v3 the version comes
+  // from v3 itself; only a v3 failure falls back to the versions list, so the
+  // card/tile never shows a version when both the topology and the list are
+  // empty.
   const healthState = _edgeText(healthTopology.state) || _edgeText(healthTopology.status);
   // When /topology/v3 is unavailable the health state is the engine's own
   // published lifecycle: never downgrade a structural topology to "candidate".
@@ -629,7 +634,14 @@ function topologySummary(topology, tree) {
   // stay absent rather than guessed.
   const haDevices = topology.ha_device_count;
   const endpoints = topology.endpoint_count || channels.length;
-  const placed = stats && stats.devices !== undefined ? Number(stats.devices) : null;
+  // Dev.41 item 5: `devices` is the tree's placed-plus-unplaced count, not the
+  // number placed on circuits.  Prefer an explicit placed_devices count when
+  // the payload has one, else derive placed = devices - unplaced_devices.
+  const placed = stats && typeof stats.placed_devices === 'number' && Number.isFinite(stats.placed_devices)
+    ? Number(stats.placed_devices)
+    : (stats && stats.devices !== undefined
+      ? Math.max(0, Number(stats.devices) - Number(stats.unplaced_devices || 0))
+      : null);
   const haNotPlaced = haDevices !== null && haDevices !== undefined && !Number.isNaN(haDevices)
     && placed !== null && !Number.isNaN(placed)
     ? Math.max(0, Number(haDevices) - Number(placed)) : 0;

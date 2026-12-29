@@ -376,12 +376,14 @@ def test_soffit_east_and_dock_details_keep_what_to_do() -> None:
     # Item 190 superseded the off-tree Soffit East branch: on the dev.15 tree
     # Soffit East is not placed on the active topology, so its next step is
     # placement in Topology rather than "wait for learning".  Dock is placed
-    # and keeps the learning step.
+    # with a provisional cell mapping and insufficient evidence, so dev.41
+    # names the mapping blocker instead of sending the owner to "wait for
+    # learning" (the dock cell mapping_status is provisional).
     d = _dev15()
     dock = "dev_auto_basement_laundry_basement_dock_mop_drying"
     for dev_id, records, rows, expected in (
         (SOFFIT_EAST_ID, [], [c for c in d["matrix"]["cells"] if c.get("row_id") == SOFFIT_EAST_ID], "not placed on the active topology"),
-        (dock, [], [c for c in d["matrix"]["cells"] if c.get("row_id") == dock], "wait for learning"),
+        (dock, [], [c for c in d["matrix"]["cells"] if c.get("row_id") == dock], "shares a circuit with other loads and its mapping is not confirmed yet"),
     ):
         api = _dev15_api()
         api[f"/devices/{dev_id}/records"] = records

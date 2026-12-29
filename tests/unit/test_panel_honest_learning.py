@@ -107,8 +107,8 @@ def test_banner_rejected_only_persisted_never_claims_no_sample_offered() -> None
     model = _banner(health, None, _snapshot_with_one_estimate(), None, None)
     assert model["headline"] == "Still learning."
     assert model["detail"] == (
-        "1 of 38 devices estimated so far. Learning has 483 readings stored: "
-        "483 rejected, mostly because another load changed at the same time."
+        "1 of 38 devices estimated so far. Learning has 483 readings stored all-time "
+        "(483 rejected, mostly because another load changed at the same time); 0 new this run so far."
     ), model
     assert "has not accepted a sample yet" not in model["detail"]
     assert "no sample has been offered" not in model["detail"]
@@ -119,8 +119,8 @@ def test_banner_mixed_persisted_reports_accepted_and_rejected() -> None:
     model = _banner(health, None, _snapshot_with_one_estimate(), None, None)
     assert model["headline"] == "Still learning."
     assert model["detail"] == (
-        "1 of 38 devices estimated so far. Learning has 488 readings stored: "
-        "5 confirmed, 483 rejected, mostly because another load changed at the same time."
+        "1 of 38 devices estimated so far. Learning has 488 readings stored all-time "
+        "(5 confirmed, 483 rejected, mostly because another load changed at the same time); 0 new this run so far."
     ), model
     assert "has not accepted a sample yet" not in model["detail"]
 

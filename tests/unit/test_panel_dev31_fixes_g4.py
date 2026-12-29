@@ -314,12 +314,12 @@ def test_banner_says_readings_stored_and_keeps_rejection_reasons_plain() -> None
     detail = out["banner"]["detail"]
     assert out["banner"]["headline"] == "Still learning."
     assert "1 of 38 devices estimated so far" in detail, detail
-    assert "Learning has 508 readings stored: 21 confirmed, 487 rejected, mostly because another load changed at the same time." in detail, detail
+    assert "Learning has 508 readings stored all-time (21 confirmed, 487 rejected, mostly because another load changed at the same time); 0 new this run so far." in detail, detail
     assert "persisted observation" not in detail, detail
     assert "not_independent" not in detail, detail
-    assert out["one"] == "Learning has 1 reading stored: 1 confirmed.", out["one"]
+    assert out["one"] == "Learning has 1 reading stored all-time (1 confirmed).", out["one"]
     assert out["oneRejected"] == (
-        "Learning has 1 reading stored: 1 rejected, mostly because the change did not match the learned model."
+        "Learning has 1 reading stored all-time (1 rejected, mostly because the change did not match the learned model)."
     ), out["oneRejected"]
 
 

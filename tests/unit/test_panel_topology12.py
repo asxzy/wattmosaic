@@ -65,12 +65,16 @@ def test_topology_summary_states_unplaced_split_in_payload_terms_live24() -> Non
     assert "2 unplaced devices" not in text, text
 
 
-@pytest.mark.parametrize("folder", [LIVE13, LIVE24], ids=["live13", "live24"])
-def test_topology_summary_explains_ha_devices_vs_placed_circuits_vs_endpoints(folder: Path) -> None:
-    """One line explains 34 HA devices vs 23 placed on circuits vs 45 endpoints."""
+@pytest.mark.parametrize("folder, placed", [(LIVE13, 23), (LIVE24, 21)], ids=["live13", "live24"])
+def test_topology_summary_explains_ha_devices_vs_placed_circuits_vs_endpoints(folder: Path, placed: int) -> None:
+    """One line explains 34 HA devices vs the placed count vs 45 endpoints.
+
+    Dev.41: placed on circuits is ``devices - unplaced_devices`` (live24:
+    23 - 2 = 21), never the tree's devices count including unplaced rows.
+    """
     text = _summary_text(folder)
     assert "34 devices in Home Assistant" in text, text
-    assert "23 placed on circuits" in text, text
+    assert f"{placed} placed on circuits" in text, text
     assert "45 measurement endpoints" in text, text
 
 
