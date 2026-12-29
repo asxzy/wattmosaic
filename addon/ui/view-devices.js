@@ -938,6 +938,23 @@ async function renderDevice(root, signal) {
       }
     }
   }
+  // Dev.44: a scene step can arrive only on the newest stored record while the
+  // /devices row still carries the honest flat reason (``negative_estimate`` or
+  // ``shared_ct_mapping_unconfirmed``).  The hero and the Estimate card read
+  // the adapted result, while the next step reads the model; keep both on the
+  // scene wording so one device page never tells two stories.
+  if (model.is_scene_estimate === true && device.latest_result
+    && typeof device.latest_result === 'object') {
+    const resultReason = device.latest_result.unavailable_reason
+      || model.unavailable_reason;
+    device.latest_result = {
+      ...device.latest_result,
+      is_scene_estimate: true,
+    };
+    if (resultReason) {
+      device.latest_result.unavailable_detail = _v3UnavailableText(resultReason, model);
+    }
+  }
   model.models_error = base.modelsError || null;
   model.model_error = base.modelsError || null;
   model.model_payload = modelState.payload;
@@ -1430,7 +1447,8 @@ function _v3UnavailableText(reason, model) {
   // scene wording still wins on the reason line.
   if (model && model.is_scene_estimate === true
     && (reason === 'negative_estimate' || reason === 'multi_light_scene'
-      || reason === 'shared_ct_mapping_unconfirmed')) {
+      || reason === 'shared_ct_mapping_unconfirmed'
+      || reason === 'negative_transition_published_as_unknown')) {
     return _V3_REASON_LABELS.multi_light_scene;
   }
   if (reason === 'off_transition_identified') {

@@ -181,6 +181,19 @@ const _refText = (ref) => {
     el('span', { class: `raw-inline${on ? '' : ' raw-id'}`, hidden: !on }, `:${id}`),
   ]);
 };
+
+// Evidence refs are DOM nodes (their raw-id spans hide or show with Raw IDs),
+// so join them as children, never by stringifying the node list.
+const _refsCell = (refs) => {
+  const list = _list(refs).map(_refText);
+  if (!list.length) return '—';
+  const out = [];
+  list.forEach((node, index) => {
+    if (index) out.push(', ');
+    out.push(node);
+  });
+  return out;
+};
 // Quality flags are engine vocabulary an operator greps the logs for, so the
 // debug view shows the stored ids verbatim instead of a friendly label.
 const _flags = (flags) => {
@@ -801,7 +814,7 @@ function _deviceEstimatesTable(estimates, model = null) {
     estimates.map((row) => {
       const est = _obj(row);
       const readers = _list(est.source_reader_ids);
-      const refs = _list(est.evidence_refs).map(_refText);
+      const refs = _list(est.evidence_refs);
       const estReason = String(est.unavailable_reason || '');
       const reason = estReason === 'negative_estimate'
         ? 'Negative stored reading — shown as unknown'
@@ -820,7 +833,7 @@ function _deviceEstimatesTable(estimates, model = null) {
         el('td', {}, _plainGroupText(est.group_id, model)),
         el('td', {}, label(est.method || 'unknown')),
         el('td', {}, _debugLabelList(readers, 'reader', model)),
-        el('td', {}, refs.length ? refs.join(', ') : '—'),
+        el('td', {}, _refsCell(refs)),
         el('td', {}, est.provisional ? badge('Provisional', 'warn') : 'No'),
         el('td', {}, reason),
       ]);
@@ -843,7 +856,7 @@ function _groupEstimatesTable(estimates, model = null) {
       const est = _obj(row);
       const members = _list(est.member_ids);
       const readers = _list(est.source_reader_ids);
-      const refs = _list(est.evidence_refs).map(_refText);
+      const refs = _list(est.evidence_refs);
       return el('tr', {}, [
         el('td', {}, _plainGroupText(est.group_id, model)),
         el('td', {}, _debugLabelList(members, 'device', model)),
@@ -851,7 +864,7 @@ function _groupEstimatesTable(estimates, model = null) {
         el('td', {}, _boundsText(est.bounds)),
         el('td', {}, statusBadge(est.identifiability || 'unknown')),
         el('td', {}, _debugLabelList(readers, 'reader', model)),
-        el('td', {}, refs.length ? refs.join(', ') : '—'),
+        el('td', {}, _refsCell(refs)),
       ]);
     })
   );
