@@ -221,9 +221,8 @@ def test_nested_parent_and_child_both_stepping_do_not_exceed_each_step() -> None
     assert by_scope["child"] is not None
     assert by_scope["Main"] is None
     assert by_scope["child"] == pytest.approx(40.0, abs=0.01)
-    # Dev.38 item 205: l2's own measured delta is 100.0, so its unknown is
-    # reconciled to the measurement rather than the solver's 60 W split.
-    assert by_scope["l2"] == pytest.approx(100.0, abs=1e-6)
+    assert by_scope["l2"] == pytest.approx(60.0, abs=0.01)
+    assert by_scope["l2"] + by_scope["child"] == pytest.approx(100.0, abs=0.01)
     assert by_scope["l2"] <= 100.0 + 1e-6
 
 

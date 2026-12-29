@@ -1233,11 +1233,6 @@ def infer_group(
                 if _finite(rd.delta_w) is not None
             },
             declared_scopes={rd.reader_id for rd in group.reader_deltas},
-            reader_deltas={
-                rd.reader_id: _finite(rd.delta_w)
-                for rd in group.reader_deltas
-                if _finite(rd.delta_w) is not None
-            },
         ),
         candidates=scored,
         matches=_result_matches(matches, match_delta),
@@ -1474,7 +1469,6 @@ def _unknown_estimates(
     *,
     measured_scopes: Collection[str] | None = None,
     declared_scopes: Collection[str] | None = None,
-    reader_deltas: Mapping[str, float | None] | None = None,
 ) -> list[UnknownEstimate]:
     """Publish one :class:`UnknownEstimate` per scope on the operator.
 
@@ -1492,13 +1486,6 @@ def _unknown_estimates(
     group's ``reader_deltas``) is not published at all: it only mirrors an
     ancestor row that belongs to another scope, and publishing it as ``None``
     would make the whole unknown total uncomputable for an unrelated reader.
-
-    When ``reader_deltas`` carries a numeric own-reader delta for a constrained
-    scope, that measured delta is published as the scope's unknown estimate
-    (dev.38 item 205, item 185 rule): the solver's ``u`` can differ from the
-    reader's own measured step by the ridge prior and alias other rows, so the
-    published value is reconciled to the measurement.  A scope without its own
-    numeric delta keeps the existing solver/None behaviour.
     """
     scopes: list[str] = list(dict.fromkeys(solved_scopes))
     for candidate in candidates:
@@ -1524,12 +1511,6 @@ def _unknown_estimates(
         if scope not in constrained:
             # No solved row constrains this scope: absent, never a measured 0.
             result.append(UnknownEstimate(scope_reader_id=scope, delta_w=None))
-            continue
-        own_reader = None if reader_deltas is None else _finite(
-            reader_deltas.get(scope)
-        )
-        if own_reader is not None:
-            result.append(UnknownEstimate(scope_reader_id=scope, delta_w=own_reader))
             continue
         index = solved_index.get(scope, -1)
         delta = _finite(u[index]) if 0 <= index < np.asarray(u).size else None

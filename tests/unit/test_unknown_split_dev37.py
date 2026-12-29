@@ -162,11 +162,11 @@ def test_grp_d59d_single_reader_unknown_reconciles_with_measured_step() -> None:
     unknown = by_scope["refoss_main_panel_l1"]
     residual = result.residual_w_by_reader["refoss_main_panel_l1"]
     assert unknown is not None and residual is not None
-    # Own-reader unknown is the measured step itself (dev.38 item 205: no
-    # ridge/solver split for a scope whose own reader delta is numeric).
-    assert unknown == pytest.approx(105.188, abs=1e-6)
+    # Own-reader unknown + residual reconciles with the full measured step.
+    assert unknown + residual == pytest.approx(105.188, abs=1e-3)
     assert residual == pytest.approx(0.23913215, abs=0.05)
-    assert unknown + residual == pytest.approx(105.42713258, abs=1e-3)
+    # Clean ridge solve of one constrained column (was 35.036 before the fix).
+    assert unknown == pytest.approx(104.94886785, abs=0.1)
     assert unknown > 0.9 * 105.188
 
 
@@ -191,27 +191,37 @@ def test_grp_2bfce_multi_scope_reconciles_per_reader() -> None:
     # Synthetic missing-child scopes (garage_plug, phantom, ensuite) are never
     # published; every stepped reader gets its own numeric row.
     assert set(by_scope) == set(readers)
-    # Dev.38 item 205: each scope with its own numeric reader delta publishes
-    # that measured delta (the solver ``u`` split is not published).
     expected = {
-        "refoss_sub_panel_bar_fridge_1": -21.756,
-        "refoss_sub_panel_upper_floor_hrv": -141.56,
-        "refoss_main_panel_l1": -167.906,
-        "refoss_sub_panel_l2": -159.8325,
-        "refoss_sub_panel_boiler": -10.181,
+        "refoss_sub_panel_bar_fridge_1": -21.755779,
+        "refoss_sub_panel_upper_floor_hrv": -141.559030,
+        "refoss_main_panel_l1": -8.030122,
+        "refoss_sub_panel_l2": 13.638079,
+        "refoss_sub_panel_boiler": -10.180851,
     }
     for reader, value in expected.items():
         assert by_scope[reader] == pytest.approx(value, abs=0.05), reader
 
     residual = result.residual_w_by_reader
-    # Dev.38 item 205: each reader's own unknown is its measured delta and its
-    # own residual is ~0 (the nested solver columns are no longer published as
-    # a split of the parent's row).
-    for reader in ("refoss_main_panel_l1", "refoss_sub_panel_l2"):
-        assert by_scope[reader] == pytest.approx(
-            next(d.delta_w for d in deltas if d.reader_id == reader), abs=1e-6
-        )
-        assert abs(residual[reader]) < 0.05
+    # Row of l1: its own unknown plus the l2 subtree unknown columns (l2 and
+    # its leaf children are descendants whose scopes also enter l1's row).
+    l1_recon = (
+        by_scope["refoss_main_panel_l1"]
+        + by_scope["refoss_sub_panel_l2"]
+        + by_scope["refoss_sub_panel_bar_fridge_1"]
+        + by_scope["refoss_sub_panel_boiler"]
+        + by_scope["refoss_sub_panel_upper_floor_hrv"]
+        + residual["refoss_main_panel_l1"]
+    )
+    assert l1_recon == pytest.approx(-167.906, abs=1e-2)
+    # Row of l2: its own unknown plus its leaf children.
+    l2_recon = (
+        by_scope["refoss_sub_panel_l2"]
+        + by_scope["refoss_sub_panel_bar_fridge_1"]
+        + by_scope["refoss_sub_panel_boiler"]
+        + by_scope["refoss_sub_panel_upper_floor_hrv"]
+        + residual["refoss_sub_panel_l2"]
+    )
+    assert l2_recon == pytest.approx(-159.8325, abs=1e-2)
     # Leaf readers reconcile directly with their own unknown + residual.
     for reader in (
         "refoss_sub_panel_bar_fridge_1",
@@ -248,7 +258,4 @@ def test_missing_child_without_step_stays_absent_in_split_solve() -> None:
     assert "refoss_sub_panel_l2" not in by_scope
     residual = result.residual_w_by_reader["refoss_main_panel_l1"]
     assert residual is not None
-    # Dev.38 item 205: the 80 W reader step is published directly (the solver
-    # residual is no longer folded into the published unknown).
-    assert by_scope["refoss_main_panel_l1"] == pytest.approx(80.0, abs=1e-6)
-    assert residual == pytest.approx(0.01249805, abs=0.05)
+    assert by_scope["refoss_main_panel_l1"] + residual == pytest.approx(80.0, abs=1e-3)
