@@ -247,12 +247,14 @@ class DebugApiMixin:
                 evidence_rows.append(row.model_dump(mode="json"))
 
         ha_rows: list[dict[str, Any]] = []
+        ha_states: dict[str, tuple[Any, Any]] = {}
         for event_id in ha_event_ids:
             if lookup is None:
                 break
             row = lookup(event_id)
             if row is not None:
                 ha_rows.append(row.model_dump(mode="json"))
+                ha_states[str(row.event_id)] = (row.from_state, row.to_state)
 
         return {
             "group_id": latest.group_id,
@@ -261,12 +263,16 @@ class DebugApiMixin:
             "versions": latest.versions.model_dump(mode="json"),
             "latest_group": latest.model_dump(mode="json"),
             "revisions": [group.model_dump(mode="json") for group in revisions],
-            # Item 204: a stored negative device point (pre-dev.37 rows) is
-            # shown as unknown with ``unavailable_reason='negative_estimate'``
-            # in the read-only trace, matching /devices/{id}/records; the
-            # stored record and its signed residual stay untouched.
+            # Item 204/213: a stored negative device point is shown honestly
+            # in the read-only trace, matching /devices/{id}/records: the
+            # level is unknown/non-negative, an identified measured OFF step
+            # keeps its transition fields and ``off_transition_identified``
+            # (unless a resolved HA ON direction makes it a sign conflict);
+            # the stored record and its signed residual stay untouched.
             "records": [
-                reinterpret_record_dict(record.model_dump(mode="json"))
+                reinterpret_record_dict(
+                    record.model_dump(mode="json"), ha_states=ha_states
+                )
                 for record in records
             ],
             "event_evidence": evidence_rows,

@@ -1,4 +1,4 @@
-"""Read-time reinterpretation of stored negative device estimates (item 204).
+"""Read-time reinterpretation of stored negative device estimates (items 204, 213).
 
 Before dev.37 the runtime persisted signed event-inference results, including
 negative consumer device points (e.g. ``-72.104 W``) marked
@@ -9,18 +9,31 @@ points from being published; the rows already stored in
 runtime, learning and history.  When a read surface presents such a row as a
 *power* estimate (``GET /devices/{id}/records`` and ``GET /events/{id}``), a
 negative consumer point is not an honest load level (HB §8.1 sign rules,
-HB §18): it says the load *decreased*, not what it draws.  This module turns
-that read-time view into an honest unknown without touching the stored row:
+HB §18): it says the load *decreased*, not what it draws.
 
-* ``point_w = None`` (never ``0`` and never a negative watt),
-* ``status = unknown``, ``method = none``, ``level = None``,
-  ``allocation_rule = None``,
-* ``bounds = {lower_w: 0.0, upper_w: None, basis: "non_negativity"}``,
-* ``identifiability = insufficient_evidence``,
-* an empty confidence vector,
-* ``unavailable_reason = "negative_estimate"`` (distinct from the live-publish
-  ``negative_transition_published_as_unknown`` reason, which describes an OFF
-  transition; this one names a stored negative reading).
+Two honest read-time outcomes are distinguished without touching the stored
+row (item 204 + item 213):
+
+* **An identified OFF transition** (dev.39, item 213): a measured, signed
+  decrease -- ``status = estimated``, ``identifiability = identifiable``,
+  ``method = joint_delta``, with an ``observation`` evidence ref that matches
+  one of its ``source_reader_ids`` (a real measured reader step, not an
+  unverified guess) and no resolved HA event that contradicts the direction
+  (an ON transition) -- keeps the transition identified while the *level*
+  stays honestly unknown:
+  ``point_w = None``, ``status = unknown``, ``method = none``,
+  ``bounds = {lower_w: 0.0, upper_w: None, basis: "non_negativity"}``,
+  ``identifiability = insufficient_evidence``, an empty level ``confidence``,
+  ``unavailable_reason = "off_transition_identified"``, plus additive
+  transition fields: ``transition = "off"``, ``transition_identifiable =
+  true``, ``decrease_w`` (the positive magnitude), ``transition_delta_w``
+  (the signed stored delta), ``transition_method`` and
+  ``transition_confidence`` (the stored confidence vector).
+* **Any other negative row** (pre-dev.37 unverifiable rows, non-joint-delta
+  or non-identifiable rows, rows without a measured observation ref, or a
+  sign conflict with the resolved HA direction) stays the item 204 unknown
+  with ``unavailable_reason = "negative_estimate"`` (distinct from the live
+  publish ``negative_transition_published_as_unknown`` reason).
 
 Only a stored negative numeric ``point_w`` is reinterpreted: positive and zero
 points, negative bounds around a positive point, and every signed reader
@@ -35,11 +48,17 @@ repository and the core debug read can share one definition.
 from __future__ import annotations
 
 import copy
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 #: ``DeviceEstimate.unavailable_reason`` for a stored negative consumer point
 #: reinterpreted as unknown at read time (item 204).
 NEGATIVE_ESTIMATE_REASON = "negative_estimate"
+
+#: ``DeviceEstimate.unavailable_reason`` for a stored negative consumer point
+#: that is a measured, identified OFF transition (item 213): the level stays
+#: unknown/non-negative, the decrease is reported with its magnitude.
+OFF_TRANSITION_REASON = "off_transition_identified"
 
 #: The non-negativity bound published for a negative consumer point.
 NON_NEGATIVITY_BOUNDS: dict[str, Any] = {
@@ -47,6 +66,45 @@ NON_NEGATIVITY_BOUNDS: dict[str, Any] = {
     "upper_w": None,
     "basis": "non_negativity",
 }
+
+#: HA target states that mean a behavioural load was switched ON/OFF.  These
+#: mirror the clean-toggle vocabulary in ``inference/orchestrator.py``; this
+#: module stays pure (no engine imports), so the small sets are repeated here.
+_HA_POSITIVE_STATES = frozenset(
+    {
+        "on",
+        "open",
+        "opened",
+        "opening",
+        "up",
+        "start",
+        "started",
+        "starting",
+        "enable",
+        "enabled",
+        "activate",
+        "active",
+        "playing",
+        "cleaning",
+    }
+)
+_HA_NEGATIVE_STATES = frozenset(
+    {
+        "off",
+        "close",
+        "closed",
+        "closing",
+        "down",
+        "stop",
+        "stopped",
+        "stopping",
+        "disable",
+        "disabled",
+        "deactivate",
+        "inactive",
+        "idle",
+    }
+)
 
 
 def _is_negative_number(value: Any) -> bool:
@@ -56,19 +114,108 @@ def _is_negative_number(value: Any) -> bool:
     return value < 0.0
 
 
-def reinterpret_estimate_dict(estimate: Any) -> Any:
-    """Return one device-estimate dict as an honest unknown when negative.
+def _plain(value: Any) -> str | None:
+    """Render an enum/string field as its lowercase value, or ``None``."""
+    if value is None:
+        return None
+    raw = getattr(value, "value", value)
+    return str(raw).strip().lower()
+
+
+def _ha_state_direction(states: Sequence[Any] | None) -> int | None:
+    """Signed direction of one resolved HA event (``from_state``, ``to_state``).
+
+    ``+1`` means the state moved to a positive (ON-ish) state, ``-1`` to a
+    negative (OFF-ish) state, ``None`` when unavailable, unchanged or not a
+    behavioural state.
+    """
+    if not states or len(states) < 2:
+        return None
+    from_state, to_state = states[0], states[1]
+    if from_state is None or to_state is None:
+        return None
+    from_text = str(from_state).strip().lower()
+    to_text = str(to_state).strip().lower()
+    if not to_text or to_text in {"none", "unavailable", "unknown"}:
+        return None
+    if from_text == to_text:
+        return None
+    if to_text in _HA_POSITIVE_STATES:
+        return 1
+    if to_text in _HA_NEGATIVE_STATES:
+        return -1
+    return None
+
+
+def _refs_of_kind(estimate: Mapping[str, Any], kind: str) -> list[str]:
+    refs = estimate.get("evidence_refs")
+    if not isinstance(refs, list):
+        return []
+    out: list[str] = []
+    for ref in refs:
+        if isinstance(ref, Mapping) and ref.get("kind") == kind and ref.get("id"):
+            out.append(str(ref["id"]))
+    return out
+
+
+def _is_measured_decrease(
+    estimate: Mapping[str, Any],
+    ha_states: Mapping[str, Sequence[Any]] | None,
+) -> bool:
+    """Whether a stored negative point is a verifiable identified OFF step.
+
+    Requires the stored row itself to claim an identified joint delta
+    (``estimated`` / ``identifiable`` / ``joint_delta``) backed by an
+    ``observation`` evidence ref naming one of its ``source_reader_ids``.  A
+    resolved HA event in ``ha_states`` that indicates an ON direction (with no
+    resolved OFF event) is a sign conflict and refuses identification.
+    """
+    if _plain(estimate.get("status")) != "estimated":
+        return False
+    if _plain(estimate.get("identifiability")) != "identifiable":
+        return False
+    if _plain(estimate.get("method")) != "joint_delta":
+        return False
+    readers = estimate.get("source_reader_ids")
+    observed = _refs_of_kind(estimate, "observation")
+    if not isinstance(readers, list) or not observed:
+        return False
+    if not any(str(reader) in observed for reader in readers if reader):
+        return False
+    if ha_states:
+        directions = [
+            _ha_state_direction(ha_states.get(event_id))
+            for event_id in _refs_of_kind(estimate, "ha_event")
+        ]
+        known = [dir for dir in directions if dir is not None]
+        if known and all(dir > 0 for dir in known):
+            # The HA event says ON while the delta is negative: sign conflict.
+            return False
+    return True
+
+
+def reinterpret_estimate_dict(
+    estimate: Any,
+    *,
+    ha_states: Mapping[str, Sequence[Any]] | None = None,
+) -> Any:
+    """Return one device-estimate dict as an honest view when negative.
 
     Any non-dict or a dict whose ``point_w`` is absent, null, zero or positive
     (or not a finite number) is returned unchanged (the same object).  A
-    negative ``point_w`` yields a shallow copy with the unknown fields updated
-    and every other field (subject, provenance, group, versions, timestamps)
-    preserved.
+    negative ``point_w`` yields a shallow copy with the unknown-level fields
+    updated and every other field (subject, provenance, group, versions,
+    timestamps) preserved.  When the stored row is a measured identified
+    decrease (item 213) the additive transition fields and
+    ``unavailable_reason = "off_transition_identified"`` are added; otherwise
+    the item 204 ``negative_estimate`` view is returned.
     """
     if not isinstance(estimate, dict):
         return estimate
-    if not _is_negative_number(estimate.get("point_w")):
+    point = estimate.get("point_w")
+    if not _is_negative_number(point):
         return estimate
+    assert isinstance(point, (int, float))  # narrowed by _is_negative_number
     out = dict(estimate)
     out.update(
         {
@@ -83,17 +230,45 @@ def reinterpret_estimate_dict(estimate: Any) -> Any:
             "unavailable_reason": NEGATIVE_ESTIMATE_REASON,
         }
     )
+    if _is_measured_decrease(estimate, ha_states):
+        stored_confidence = estimate.get("confidence")
+        out.update(
+            {
+                "unavailable_reason": OFF_TRANSITION_REASON,
+                "transition": "off",
+                "transition_identifiable": True,
+                "decrease_w": -float(point),
+                "transition_delta_w": float(point),
+                "transition_method": _plain(estimate.get("method")),
+                "transition_confidence": (
+                    copy.deepcopy(stored_confidence)
+                    if isinstance(stored_confidence, dict)
+                    else {}
+                ),
+            }
+        )
     return out
 
 
-def reinterpret_device_estimates(estimates: Any) -> Any:
+def reinterpret_device_estimates(
+    estimates: Any,
+    *,
+    ha_states: Mapping[str, Sequence[Any]] | None = None,
+) -> Any:
     """Reinterpret a list of device-estimate dicts; non-lists pass through."""
     if not isinstance(estimates, list):
         return estimates
-    return [reinterpret_estimate_dict(estimate) for estimate in estimates]
+    return [
+        reinterpret_estimate_dict(estimate, ha_states=ha_states)
+        for estimate in estimates
+    ]
 
 
-def reinterpret_result_dict(result: Any) -> Any:
+def reinterpret_result_dict(
+    result: Any,
+    *,
+    ha_states: Mapping[str, Sequence[Any]] | None = None,
+) -> Any:
     """Return a ``JointInferenceResult`` dict with its device estimates fixed.
 
     A result without a negative device point is returned unchanged (the same
@@ -113,12 +288,17 @@ def reinterpret_result_dict(result: Any) -> Any:
         return result
     out = copy.copy(result)
     out["device_estimates"] = [
-        reinterpret_estimate_dict(estimate) for estimate in estimates
+        reinterpret_estimate_dict(estimate, ha_states=ha_states)
+        for estimate in estimates
     ]
     return out
 
 
-def reinterpret_record_dict(record: Any) -> Any:
+def reinterpret_record_dict(
+    record: Any,
+    *,
+    ha_states: Mapping[str, Sequence[Any]] | None = None,
+) -> Any:
     """Return a serialized ``EventInferenceRecord`` dict with the view fixed.
 
     Only ``record["result"]["device_estimates"]`` is reinterpreted; the record
@@ -128,7 +308,7 @@ def reinterpret_record_dict(record: Any) -> Any:
     if not isinstance(record, dict):
         return record
     result = record.get("result")
-    fixed = reinterpret_result_dict(result)
+    fixed = reinterpret_result_dict(result, ha_states=ha_states)
     if fixed is result:
         return record
     out = dict(record)
@@ -138,6 +318,7 @@ def reinterpret_record_dict(record: Any) -> Any:
 
 __all__ = [
     "NEGATIVE_ESTIMATE_REASON",
+    "OFF_TRANSITION_REASON",
     "NON_NEGATIVITY_BOUNDS",
     "reinterpret_estimate_dict",
     "reinterpret_device_estimates",
