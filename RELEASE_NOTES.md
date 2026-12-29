@@ -1474,6 +1474,27 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.38 — 2026-12-29 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs: RELEASE_NOTES entry for dev.38 batch (items 196, 197, 202, 203, 204, 206, 207)
+- revert(inference): drop item 205 solver-override that broke learning gate (reconcile at publish, not in record)
+- Merge branch 'asxzy/dev38-minors': dedupe reader deltas and reconcile unknown delta with own reader delta (items 205, 206, dev.38)
+- fix(inference): dedupe reader deltas and reconcile unknown deltas (items 206, 205)
+- Merge branch 'asxzy/dev38-negrec': reinterpret stored negative device estimates as unknown at read time (item 204, dev.38)
+- Merge branch 'asxzy/dev38-panelrec': newest inference records + panel honesty minors (items 203, 207, dev.38)
+- Merge branch 'asxzy/dev38-rebind': deliver CONFIRMED closes from version rebind to inference (item 202, dev.38)
+- fix(records): reinterpret stored negative device estimates as unknown (item 204, dev.38)
+- fix(panel): show newest inference records and honest quality, buffer and drill copy (items 203, 207, dev.38)
+- fix(runtime): deliver CONFIRMED closes from version rebind to inference (item 202, dev.38)
+- Merge branch 'asxzy/dev38-topochurn': hysteresis + debounce for inferred edge flips (item 197, dev.38)
+- Merge branch 'asxzy/dev38-envelope': step closeness uses P3 onset envelope (item 196, dev.38)
+- fix(topology): debounce/hysteresis for inferred edge flips (dev.38)
+- fix(grouping): step closeness uses P3 onset envelope (dev.38 single-light)
+
 ## v0.3.0-dev.37 — 2026-12-29 (development channel)
 
 Automatic development build.
