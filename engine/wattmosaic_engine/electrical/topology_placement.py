@@ -30,6 +30,7 @@ from datetime import datetime
 from typing import Any
 
 from ..contracts import TopologyEdgeState, TopologyEdgeV3
+from .topology_graph import topology_root_readers
 
 __all__ = [
     "BAND_HIGH",
@@ -44,7 +45,9 @@ __all__ = [
     "PlacementReport",
     "apply_user_placements",
     "exclude_readers",
+    "placed_child_readers",
     "compute_placements",
+    "root_readers_with_placements",
 ]
 
 # Band names (API payload vocabulary).
@@ -514,3 +517,48 @@ def exclude_readers(report: PlacementReport, readers: frozenset[str] | set[str])
             continue
         result.by_child[child] = placement
     return result
+
+
+def placed_child_readers(report: PlacementReport | None) -> frozenset[str]:
+    """Readers the placement tree draws under another reader (item 219).
+
+    A reader with a non-null ``parent`` or a non-empty ``both_legs`` tuple is a
+    child in the active placement hierarchy, even when the structural topology
+    (PROVISIONAL edges are soft) still sees it as a root.  Such a reader
+    observes a branch of its parent, so it must never be added to the
+    whole-home mains total a second time.  Pure; ``None`` -> no children.
+    """
+    if report is None:
+        return frozenset()
+    out: set[str] = set()
+    for child, placement in (getattr(report, "by_child", None) or {}).items():
+        if (
+            getattr(placement, "parent", None) is not None
+            or tuple(getattr(placement, "both_legs", ()) or ())
+        ):
+            out.add(str(child))
+    return frozenset(out)
+
+
+def root_readers_with_placements(
+    topology: object,
+    report: PlacementReport | None = None,
+    *,
+    disabled: frozenset[str] | set[str] = frozenset(),
+) -> tuple[str, ...]:
+    """The whole-home main readers, using one shared root definition (item 219).
+
+    Start from :func:`topology_root_readers` (the structural roots plus
+    verified PAIRED_LEG partners, minus SAME_CONDUCTOR aliases) and drop any
+    reader the active placement tree places as a child of another reader
+    (:func:`placed_child_readers`) or any disabled sensor.  The rule is
+    deliberately one-way: an unplaced or ``user_root`` reader that is not a
+    structural root is never added just because the placement report names it.
+    With no placement report the result is the structural roots unchanged.
+    """
+    roots = topology_root_readers(topology)
+    gone = {str(reader) for reader in disabled}
+    placed = placed_child_readers(report)
+    return tuple(
+        reader for reader in roots if reader not in gone and reader not in placed
+    )
