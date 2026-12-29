@@ -102,6 +102,32 @@ async function fetchCellDetail(rowId, readerId, signal) {
   }
 }
 
+// dev.43: the reader/row drills fetch their own stamped detail endpoints
+// (GET /matrix/readers/{id}, GET /matrix/rows/{id}) which carry fresh totals /
+// cells with generated_at and versions.  Same catch -> null contract as the
+// cell detail: a missing route leaves the local matrix-list card in place.
+async function fetchReaderDetail(readerId, signal) {
+  const id = readerId === null || readerId === undefined ? '' : String(readerId);
+  if (!id) return null;
+  try {
+    const detail = await get(`/matrix/readers/${encodeURIComponent(id)}`, signal);
+    return detail && typeof detail === 'object' ? detail : null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchRowDetail(rowId, signal) {
+  const id = rowId === null || rowId === undefined ? '' : String(rowId);
+  if (!id) return null;
+  try {
+    const detail = await get(`/matrix/rows/${encodeURIComponent(id)}`, signal);
+    return detail && typeof detail === 'object' ? detail : null;
+  } catch {
+    return null;
+  }
+}
+
 // Render one matrix body cell from a v3 cell, wired to the cell drill drawer.
 // A cell computed under older versions than the matrix header carries a small
 // marker (with the versions in its title) so version skew is visible per cell.
@@ -697,6 +723,29 @@ async function renderMatrix(root, signal) {
       })
       .catch(() => {});
   };
+  // dev.43: reader/row drills mount synchronously from the local /matrix data
+  // and then swap in their stamped detail endpoints (fresh totals/cells plus
+  // generated_at/versions) when those arrive, under the same shared token as
+  // the cell detail so a stale response never overwrites another drill or a
+  // closed host.
+  const requestReaderDetail = (host, readerId) => {
+    const token = ++_cellDetailToken;
+    fetchReaderDetail(readerId, signal)
+      .then((detail) => {
+        if (!detail || token !== _cellDetailToken || !host || host.hidden) return;
+        _replaceDrillCard(host, matrixDrillDrawer('reader', { payload, readerId, detail }));
+      })
+      .catch(() => {});
+  };
+  const requestRowDetail = (host, rowId) => {
+    const token = ++_cellDetailToken;
+    fetchRowDetail(rowId, signal)
+      .then((detail) => {
+        if (!detail || token !== _cellDetailToken || !host || host.hidden) return;
+        _replaceDrillCard(host, matrixDrillDrawer('row', { payload, rowId, detail }));
+      })
+      .catch(() => {});
+  };
   // Clicking a cell, reader header or row opens the drill and pushes a hash
   // the router already understands, so Back closes it, refresh reopens it,
   // and Escape returns to #/matrix.  The drawer is mounted immediately; the
@@ -714,10 +763,12 @@ async function renderMatrix(root, signal) {
   const onReader = (readerId, event) => {
     _pushDrillHash('readers', [readerId]);
     _mountDrill(drillHost, matrixReaderDrill(payload, readerId), event);
+    requestReaderDetail(drillHost, readerId);
   };
   const onRow = (rowId, event) => {
     _pushDrillHash('rows', [rowId]);
     _mountDrill(drillHost, matrixRowDrill(payload, rowId), event);
+    requestRowDetail(drillHost, rowId);
   };
 
   root.append(matrixGridCard(v3, onDrill, {
@@ -745,9 +796,11 @@ async function renderMatrix(root, signal) {
   if (pending && pending.kind === 'reader' && pending.readerId) {
     _mountDrill(drillHost, matrixReaderDrill(payload, pending.readerId), null,
       _drillSubjectSelectors.get(`reader:${pending.readerId}`) || null);
+    requestReaderDetail(drillHost, pending.readerId);
   } else if (pending && pending.kind === 'row' && pending.rowId) {
     _mountDrill(drillHost, matrixRowDrill(payload, pending.rowId), null,
       _drillSubjectSelectors.get(`row:${pending.rowId}`) || null);
+    requestRowDetail(drillHost, pending.rowId);
   } else if (pending && pending.kind === 'cell' && pending.rowId && pending.readerId) {
     const hit = (Array.isArray(payload.cells) ? payload.cells : []).find(
       (cell) => cell && String(cell.row_id) === String(pending.rowId)
