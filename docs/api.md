@@ -1361,6 +1361,36 @@ The four declarative write routes (and all routes) require `X-API-Token` when
 a token is configured (**401** otherwise).
 
 
+### 3.28 `GET /mapping`
+
+Read-only, small summary of the active mapping: the active mapping version id,
+the active edges' counts by lifecycle and observability, and up to five recent
+mapping versions newest first. This is not the removed legacy matrix
+projection; use `GET /matrix` for cells, rows and reader totals.
+
+```json
+{
+  "active_version_id": "map-3",
+  "edge_count": 3,
+  "lifecycle_counts": {
+    "candidate": 0, "provisional": 1, "confirmed": 2, "conflicted": 0,
+    "suspected_change": 0, "rejected": 0, "retired": 0
+  },
+  "observability_counts": {
+    "direct": 1, "expected": 1, "inferred": 0, "partial": 1,
+    "unknown": 0, "not_observable": 0, "conflicted": 0
+  },
+  "recent_versions": [
+    {"version_id": "map-3", "number": 3, "status": "active",
+     "created_at": "2026-01-01T00:00:00+00:00", "digest": "…", "edge_count": 3}
+  ]
+}
+```
+
+- **200** — the summary above; one mapping read and one versions read.
+- **401** — missing or invalid `X-API-Token` when a token is configured.
+- **503** — backend not wired yet (`retryable: true`).
+
 ## 4. Versioning
 
 `CONTRACT_VERSION` (`4.3.0`) follows semantic versioning:

@@ -429,7 +429,6 @@ def test_legacy_topology_and_mapping_routes_are_removed() -> None:
 
     async def fn(session, base):
         checks = [
-            ("GET", "/mapping"),
             ("GET", "/topology"),
             ("GET", "/circuits"),
             ("GET", "/isolation"),
@@ -1049,3 +1048,39 @@ def test_every_layer_agrees_on_which_commands_are_slow() -> None:
         assert f'payload.get("command") == "{command}"' in gateway, (
             f"gateway._analysis_request does not treat {command} as an analysis request"
         )
+
+
+def test_mapping_summary_route_stub_shape_and_null_facade() -> None:
+    """GET /mapping: 200 + deterministic shape on the stub, 503 without a backend."""
+
+    async def fn(session, base):
+        async with session.get(f"{base}/mapping", headers=HEADERS) as resp:
+            assert resp.status == 200
+            assert resp.headers["X-WattMosaic-Contract-Version"] == CONTRACT_VERSION
+            body = await resp.json()
+        assert set(body) == {
+            "active_version_id",
+            "edge_count",
+            "lifecycle_counts",
+            "observability_counts",
+            "recent_versions",
+        }
+        assert body["edge_count"] == 0
+        assert body["recent_versions"] == []
+        assert body["lifecycle_counts"]["confirmed"] == 0
+        assert body["observability_counts"]["direct"] == 0
+        async with session.get(f"{base}/mapping") as resp:
+            assert resp.status == 401
+        return True
+
+    assert run(_with_server(StubFacade(), fn))
+
+    async def null_fn(session, base):
+        async with session.get(f"{base}/mapping", headers=HEADERS) as resp:
+            assert resp.status == 503
+            body = await resp.json()
+            ErrorResponse.model_validate(body)
+            assert body["retryable"] is True
+        return True
+
+    assert run(_with_server(NullFacade(), null_fn))

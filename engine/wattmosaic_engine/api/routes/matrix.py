@@ -104,7 +104,19 @@ async def row_detail(request: web.Request) -> web.Response:
     return _ok(await _call(method, row_id))
 
 
+async def mapping_summary(request: web.Request) -> web.Response:
+    """``GET /mapping`` — small read-only summary of the active mapping.
+
+    Active mapping version, counts of its edges by lifecycle and observability,
+    and a bounded newest-first list of recent mapping versions.  This is not
+    the removed legacy matrix projection; ``/matrix`` serves that view.
+    """
+    method = _method(request, "mapping_summary")
+    return _ok(await _call(method))
+
+
 def register(router: web.UrlDispatcher, base: str, deps: object) -> None:
+    router.add_get(f"{base}/mapping", mapping_summary)
     router.add_get(f"{base}/matrix", matrix_view)
     router.add_get(f"{base}/matrix/cells/{{row_id}}/{{reader_id}}", cell_detail)
     router.add_get(f"{base}/matrix/readers/{{id}}", reader_detail)
@@ -113,6 +125,7 @@ def register(router: web.UrlDispatcher, base: str, deps: object) -> None:
 
 __all__ = [
     "cell_detail",
+    "mapping_summary",
     "matrix_view",
     "reader_detail",
     "register",

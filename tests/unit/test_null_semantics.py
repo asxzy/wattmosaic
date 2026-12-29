@@ -171,6 +171,32 @@ def test_silent_reader_is_reported_in_stale_sources_with_reason() -> None:
     assert all("0 W" not in entry for entry in stale)
 
 
+def test_stale_source_does_not_repeat_reader_prefix_from_issue() -> None:
+    """Item 191: the quality issue already starts with the reader id."""
+    from wattmosaic_engine.core.runtime import stale_sources_from_quality
+
+    report = _report({"plug_a": "missing"})
+    report.channels["plug_a"]["issues"] = [
+        "plug_a: missing_sample (no sample in window)"
+    ]
+    assert stale_sources_from_quality(report) == [
+        "plug_a: missing_sample (no sample in window)"
+    ]
+
+
+def test_stale_source_emits_each_reader_once() -> None:
+    from wattmosaic_engine.core.runtime import stale_sources_from_quality
+
+    report = _report({"plug_a": "missing", "plug_b": "stale"})
+    report.channels["plug_a"]["issues"] = [
+        "plug_a: plug_a: missing_sample (no sample in window)"
+    ]
+    stale = stale_sources_from_quality(report)
+    assert len(stale) == len(set(stale)) == 2
+    assert stale[0] == "plug_a: missing_sample (no sample in window)"
+    assert stale[1] == "plug_b: test reason"
+
+
 def test_dependent_estimate_is_unknown_with_null_power_through_db_and_json() -> None:
     """AT-17: a missing reader's dependent estimate carries null power in JSON."""
     import json

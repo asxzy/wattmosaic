@@ -192,7 +192,6 @@ def test_http_parameter_defaults_to_post() -> None:
         ("GET", "/topology"),
         ("GET", "/topology/nesting"),
         ("POST", "/topology/confirm"),
-        ("GET", "/mapping"),
         ("GET", "/confidence_tiers"),
         ("GET", "/isolation"),
     ],

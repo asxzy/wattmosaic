@@ -176,13 +176,40 @@ def _measurement(
 def _stale_and_unresolved(
     inputs: AssembleInputs,
 ) -> tuple[list[str], list[str]]:
-    """Derive stale readers and unresolved event groups from the result."""
-    stale = [str(name) for name in inputs.stale_sources]
+    """Derive stale readers and unresolved event groups from the result.
+
+    Each stale reader is emitted once in the single readable form
+    ``reader: reason`` (item 191): repeated ``reader:`` prefixes are stripped
+    and a bare ``reader`` never sits beside its own reasoned entry.
+    """
+    stale: list[str] = []
+    index_by_reader: dict[str, int] = {}
+
+    def offer(reader: str, text: str) -> None:
+        existing = index_by_reader.get(reader)
+        if existing is None:
+            index_by_reader[reader] = len(stale)
+            stale.append(text)
+        elif stale[existing] == reader and text != reader:
+            # Prefer the reasoned form even if a bare id arrived first.
+            stale[existing] = text
+
+    for name in inputs.stale_sources:
+        raw = str(name).strip()
+        if ":" in raw:
+            reader, reason = raw.split(":", 1)
+            reader, reason = reader.strip(), reason.strip()
+            prefix = f"{reader}:"
+            while reason.startswith(prefix):
+                reason = reason[len(prefix):].strip()
+            offer(reader, f"{reader}: {reason}" if reason else reader)
+        else:
+            offer(raw, raw)
     for reader_id, reading in inputs.held_readings.items():
         state = reading.get("state") if isinstance(reading, Mapping) else getattr(reading, "state", None)
         state = str(getattr(state, "value", state))
-        if state in ("stale", "missing") and reader_id not in stale:
-            stale.append(str(reader_id))
+        if state in ("stale", "missing"):
+            offer(str(reader_id), str(reader_id))
     unresolved = [str(name) for name in inputs.unresolved_events]
     status = str(getattr(inputs.result.status, "value", inputs.result.status))
     group_id = getattr(inputs.result, "event_group_id", None)

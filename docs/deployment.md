@@ -379,8 +379,9 @@ Tag images by version and keep the previous tag for rollback.
 The engine reports `contract_version` `3.0.0` on every response. Contract 3.0 is
 a **breaking** cutover: engine and integration must be upgraded together. An
 integration that refuses a contract mismatch is behaving correctly. Removed at
-the cutover: the legacy contract models, `/mapping` (now `/matrix`), v2 forms,
-and the legacy HA topology-confirm endpoint.
+the cutover: the legacy contract models, the `/mapping` bulk projection (now
+`/matrix`; `/mapping` serves only a small read-only summary), v2 forms, and the
+legacy HA topology-confirm endpoint.
 
 ### Releasing
 
