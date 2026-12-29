@@ -19,9 +19,10 @@ the *structure*, once per settle:
    (:class:`StructureResolution` ``decided``) and the caller keeps it across
    settles.  A decided STRUCTURAL parent stays the direct parent until the
    structure *positively* disagrees on adequate data (capacity violation, a
-   rival with a higher regression r, or its own r below
+   rival clearly ahead in regression r, or its own r below
    :data:`STRUCTURAL_UNCONFIRM_R`): confirm at r >= 0.3 with a 0.1 margin,
-   un-confirm only at margin < 0 or r < 0.2 (hysteresis, no churn).
+   un-confirm only at a rival margin of 0.05 or more, or r < 0.2 (hysteresis,
+   no churn).
 
 Duplicate meters and 240 V leg pairs look alike on raw values (a balanced
 240 V load's two legs carry the same current).
@@ -110,9 +111,11 @@ STRUCTURAL_MIN_R = 0.3
 STRUCTURAL_SLOPE = (0.3, 1.3)
 STRUCTURAL_MARGIN = 0.1
 #: Hysteresis: a decided (sticky) STRUCTURAL parent is only un-confirmed when its
-#: r drops below this, or a rival's r exceeds its own (margin < 0).
+#: r drops below this, or a rival's r exceeds its own by at least
+#: :data:`STRUCTURAL_UNCONFIRM_MARGIN` (half the confirmation margin, so a tiny
+#: r fluctuation between two near-equal fits never flips the edge).
 STRUCTURAL_UNCONFIRM_R = 0.2
-STRUCTURAL_UNCONFIRM_MARGIN = 0.0
+STRUCTURAL_UNCONFIRM_MARGIN = 0.05
 #: Pair completion needs the leg's edge below the ledger's PROVISIONAL conflict
 #: bound (``CONFLICT_RATIO_PROVISIONAL`` of the T5 ledger).
 PAIR_MAX_CONFLICT_RATIO = 0.10
@@ -1280,7 +1283,8 @@ def _disagreement(
     window) or no comparable capacity sample is no evidence either way.
     Hysteresis: confirmation needs r >= :data:`STRUCTURAL_MIN_R` and a margin of
     :data:`STRUCTURAL_MARGIN`; un-confirming needs r <
-    :data:`STRUCTURAL_UNCONFIRM_R` or a rival with a higher r.
+    :data:`STRUCTURAL_UNCONFIRM_R` or a rival clearly ahead by at least
+    :data:`STRUCTURAL_UNCONFIRM_MARGIN` (never a 0.001 r fluctuation).
     """
     if not info.fits_capacity(parent, [child]):
         return "capacity"
@@ -1295,7 +1299,7 @@ def _disagreement(
         return None
     for other in rivals:
         other_fit = info.sfit(other, child)
-        if other_fit is not None and fit.r - other_fit.r < STRUCTURAL_UNCONFIRM_MARGIN:
+        if other_fit is not None and other_fit.r - fit.r >= STRUCTURAL_UNCONFIRM_MARGIN - 1e-9:
             return f"{other} fits better"
     return None
 
