@@ -1447,7 +1447,8 @@ function _v3UnavailableText(reason, model) {
   // scene wording still wins on the reason line.
   if (model && model.is_scene_estimate === true
     && (reason === 'negative_estimate' || reason === 'multi_light_scene'
-      || reason === 'shared_ct_mapping_unconfirmed')) {
+      || reason === 'shared_ct_mapping_unconfirmed'
+      || reason === 'negative_transition_published_as_unknown')) {
     return _V3_REASON_LABELS.multi_light_scene;
   }
   if (reason === 'off_transition_identified') {

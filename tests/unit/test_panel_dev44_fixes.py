@@ -212,6 +212,25 @@ def test_theater_newest_scene_record_beside_off_record_is_scene_everywhere() -> 
     assert "identified OFF — the load switched off" not in visible, visible[:2200]
 
 
+def test_theater_detail_negative_transition_with_scene_newest_stays_scene() -> None:
+    _require_node()
+    row = _row(THEATER, "Basement Theater Pot Lights", "negative_transition_published_as_unknown")
+    records = [
+        _negative_record(THEATER, scene=True, created_at="2026-12-29T18:05:00Z"),
+        _off_record(THEATER, created_at="2026-12-29T18:00:25Z"),
+    ]
+    api = _detail_api(
+        THEATER, "Basement Theater Pot Lights", "refoss_main_panel_lights_ct1", "confirmed",
+        records, row=row,
+    )
+    visible = _render_device(api, THEATER)["visible"]
+    assert SCENE_HERO in visible, visible[:1600]
+    assert SCENE_WHY in visible, visible[:2200]
+    assert SCENE_STEP in visible, visible[:1600]
+    assert "Switched off — this change shows how much power dropped" not in visible, visible[:2200]
+    assert "Stored negative reading" not in visible, visible[:2200]
+
+
 def test_vanity_off_record_hero_and_next_step_agree_on_identified_off() -> None:
     _require_node()
     row = _row(VANITY, "Master Ensuite Bathroom Vanity Lights", "not_yet_estimated")
