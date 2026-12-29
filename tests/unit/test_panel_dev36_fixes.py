@@ -100,7 +100,7 @@ def _diagnostics(quality: dict[str, Any] | None = None) -> dict[str, Any]:
     d: dict[str, Any] = {
         "generated_at": "2026-12-28T16:57:34.510263Z",
         "ok": True,
-        "contract_version": "4.3.0",
+        "contract_version": "4.4.0",
         "last_successful_processing_at": "2026-12-28T16:57:24Z",
         "engine_health": {"status": "ok", "learning_active": True, "engine_version": "0.3.0-dev.35"},
         "home_assistant": {"connected": True, "state": "connected"},

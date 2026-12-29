@@ -388,7 +388,7 @@ def _debug_api() -> dict:
         "/events/grp-row-01": detail("grp-row-01", "middle-group-marker"),
         "/events/grp-row-02": detail("grp-row-02", "linked-group-marker"),
         "/runtime-metrics": {},
-        "/health": {"status": "ok", "engine_version": "0.4.0", "contract_version": "4.3.0", "details": {}},
+        "/health": {"status": "ok", "engine_version": "0.4.0", "contract_version": "4.4.0", "details": {}},
         "/matrix": {"rows": [], "columns": [], "cells": []},
         "/endpoints": {"endpoints": []},
         "/snapshot": {},

@@ -1041,18 +1041,25 @@ class MatrixService:
         root_reader_ids: Sequence[str] = (),
     ) -> ReaderDetail:
         cells = self.source.page({"reader_id": str(reader_id)}, page=1, page_size=MatrixFilters.MAX_PAGE_SIZE)
+        # Resolve the view triple exactly like ``/matrix`` payload(): when this
+        # reader has no cell of its own, a placeholder model id must still be
+        # filled from the view's cells (never a reader-specific placeholder).
+        version_cells = cells or self.source.page({}, page=1, page_size=1)
+        _, versions = self._version_info(version_cells, snapshot)
         if snapshot is not None and cells:
-            _, versions = self._version_info(cells, snapshot)
             cells = self._neutralise_current_cells(cells, versions, snapshot)
         cells = self._neutralise_off_tree(cells)
         if snapshot is not None:
             totals: ReaderColumnSummary = totals_from_snapshot(
-                cells, snapshot, root_reader_ids=root_reader_ids
+                cells,
+                snapshot,
+                root_reader_ids=root_reader_ids,
+                column_reader_ids=self._column_reader_ids,
             )[0].get(str(reader_id), ReaderColumnSummary())
         else:
-            totals = reader_totals_from_cells(cells, None).get(
-                str(reader_id), ReaderColumnSummary()
-            )
+            totals = reader_totals_from_cells(
+                cells, None, column_reader_ids=self._column_reader_ids
+            ).get(str(reader_id), ReaderColumnSummary())
         relations: list[dict[str, Any]] = []
         getter = getattr(self.topology_view, "edges", None) if self.topology_view is not None else None
         if callable(getter):
@@ -1094,6 +1101,7 @@ class MatrixService:
         ):
             residual = totals.measured_w - totals.known_contrib_w - totals.unknown_w
         scope = " / ".join(label for label in _path_labels(self.columns, str(reader_id), reader=True) if label)
+        generated = self._clock()
         return ReaderDetail(
             reader_id=str(reader_id),
             scope=scope or None,
@@ -1103,13 +1111,16 @@ class MatrixService:
             known_contributions=known,
             residual_w=residual,
             unknown_w=totals.unknown_w,
+            generated_at=generated if isinstance(generated, datetime) else _FIXED_ORIGIN,
+            versions=versions,
         )
 
     def row_detail(self, row_id: str, *, snapshot: Any = None) -> RowDetail:
         raw_cells = self.source.page({"row_id": str(row_id)}, page=1, page_size=MatrixFilters.MAX_PAGE_SIZE)
         cells = raw_cells
+        version_cells = cells or self.source.page({}, page=1, page_size=1)
+        _, versions = self._version_info(version_cells, snapshot)
         if snapshot is not None and cells:
-            _, versions = self._version_info(cells, snapshot)
             cells = self._neutralise_current_cells(cells, versions, snapshot)
         cells = self._neutralise_off_tree(cells)
         readers = sorted({cell.reader_id for cell in cells})
@@ -1139,6 +1150,7 @@ class MatrixService:
             ),
             str(row_id),
         )
+        generated = self._clock()
         return RowDetail(
             row_id=str(row_id),
             kind=kind,  # type: ignore[arg-type]
@@ -1148,6 +1160,8 @@ class MatrixService:
             observed_readers=readers,
             mapping_history=history,
             cells=cells,
+            generated_at=generated if isinstance(generated, datetime) else _FIXED_ORIGIN,
+            versions=versions,
         )
 
 

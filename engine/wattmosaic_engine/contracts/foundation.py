@@ -36,8 +36,10 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 #: human label of its physical device.  4.3.0 adds the optional
 #: ``DeviceEstimate.unavailable_reason`` explaining why a subject has no point
 #: estimate despite a visible mapping (e.g. an unconfirmed shared-CT mapping;
-#: never a fabricated watt, HB §18).  Both are additive changes.
-CONTRACT_VERSION = "4.3.0"
+#: never a fabricated watt, HB §18).  4.4.0 adds optional ``generated_at`` and
+#: ``versions`` to ``ReaderDetail`` and ``RowDetail`` so matrix drill-downs carry
+#: the snapshot view stamps ``/matrix`` already publishes.  All are additive.
+CONTRACT_VERSION = "4.4.0"
 
 __all__: list[str] = [
     # Base, clock and version

@@ -1,4 +1,31 @@
 {
+  "$defs": {
+    "VersionTriple": {
+      "additionalProperties": false,
+      "description": "The independent topology/mapping/model version triple (rule 20).",
+      "properties": {
+        "topology_version_id": {
+          "title": "Topology Version Id",
+          "type": "string"
+        },
+        "mapping_version_id": {
+          "title": "Mapping Version Id",
+          "type": "string"
+        },
+        "model_set_id": {
+          "title": "Model Set Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "topology_version_id",
+        "mapping_version_id",
+        "model_set_id"
+      ],
+      "title": "VersionTriple",
+      "type": "object"
+    }
+  },
   "additionalProperties": false,
   "description": "Reader (column) drill-down: scope, relations and totals.",
   "properties": {
@@ -81,6 +108,30 @@
       ],
       "default": null,
       "title": "Unknown W"
+    },
+    "generated_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Generated At"
+    },
+    "versions": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/VersionTriple"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     }
   },
   "required": [
@@ -89,5 +140,5 @@
   "title": "ReaderDetail",
   "type": "object",
   "$id": "https://wattmosaic.local/schemas/reader_detail.json",
-  "x-contract-version": "4.3.0"
+  "x-contract-version": "4.4.0"
 }

@@ -112,7 +112,7 @@ def _health(learning: dict[str, Any] | None = None, **overrides: Any) -> dict[st
         "status": "ok",
         "ha_connected": True,
         "engine_version": "0.3.0-dev.30",
-        "contract_version": "4.3.0",
+        "contract_version": "4.4.0",
         "uptime_seconds": 3600,
         "inference_last_run_at": "2026-12-27T18:00:00Z",
         "details": {
@@ -164,7 +164,7 @@ def _diagnostics() -> dict[str, Any]:
     return {
         "generated_at": "2026-12-27T18:00:00Z",
         "ok": True,
-        "contract_version": "4.3.0",
+        "contract_version": "4.4.0",
         "last_successful_processing_at": "2026-12-27T17:59:00Z",
         "engine_health": {"status": "ok", "learning_active": True, "engine_version": "0.3.0-dev.30"},
         "home_assistant": {"connected": True, "state": "connected"},

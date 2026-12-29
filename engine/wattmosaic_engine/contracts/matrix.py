@@ -408,6 +408,12 @@ class ReaderDetail(Model):
     known_contributions: list[dict[str, Any]] = Field(default_factory=list)
     residual_w: float | None = None
     unknown_w: float | None = None
+    #: Snapshot view stamps (contract 4.4.0, additive): the same
+    #: ``generated_at`` and version triple ``/matrix`` carries for the snapshot
+    #: this drill-down folded, so a slow capture can tell whether the reader
+    #: totals belong to the matrix it compares against.
+    generated_at: datetime | None = None
+    versions: VersionTriple | None = None
 
 
 class RowDetail(Model):
@@ -421,6 +427,9 @@ class RowDetail(Model):
     observed_readers: list[str] = Field(default_factory=list)
     mapping_history: list[dict[str, Any]] = Field(default_factory=list)
     cells: list[MappingCell] = Field(default_factory=list)
+    #: Snapshot view stamps (contract 4.4.0, additive), as on ``ReaderDetail``.
+    generated_at: datetime | None = None
+    versions: VersionTriple | None = None
 
 
 # --------------------------------------------------------------------------- #

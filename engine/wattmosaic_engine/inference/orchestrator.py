@@ -422,8 +422,9 @@ def _clean_single_behavioural_candidate(
     """The clean single-candidate path, or ``None`` when not strictly clean.
 
     Clean means exactly one genuine behavioural HA state change in the whole
-    group (linked, known transition sign, not an own entity) of any behavioural
-    domain (light, humidifier, switch, ...), naming exactly one device subject
+    group (linked, known transition sign, not an own entity) of a load
+    behavioural domain (light, humidifier, switch, ...; never a ``binary_sensor``
+    running-state sensor), naming exactly one device subject
     whose DIRECT mapping edge is unconfirmed and which has a measured,
     sign-consistent, non-zero delta on that mapped reader.  Anything ambiguous
     (multi-device scene, concurrent behavioural change, plug step, unlinked
@@ -449,6 +450,15 @@ def _clean_single_behavioural_candidate(
     if len(behavioural) != 1:
         return None
     sub, event = behavioural[0]
+    # A ``binary_sensor`` is a device running-state / presence sensor, not a
+    # switching load: a lone binary_sensor state change must never enter the
+    # clean single-candidate numeric path on an unconfirmed mapping edge
+    # (dev.42 item 239; live air-handler shape).  It stays honest UNKNOWN with
+    # ``shared_ct_mapping_unconfirmed``.  The check runs only after the single
+    # behavioural event is identified, so a concurrent binary_sensor change
+    # still blocks a clean light toggle by the behavioural-count rule above.
+    if str(getattr(event, "entity_id", "") or "").strip().lower().split(".", 1)[0] == "binary_sensor":
+        return None
     if not bool(getattr(event, "linked", False)):
         return None
     direction = _clean_transition_direction(event)
@@ -1258,8 +1268,9 @@ def infer_group(
     # -- clean single-candidate path (HB §18, item 30; dev.36 item 170) ----- #
     # A single genuine behavioural HA change with a clean, sign-consistent
     # measured step on its own candidate-mapped reader is admitted exactly
-    # like a confirmed direct mapping, for every behavioural domain.  Every
-    # ambiguous shape stays on the item-30 honest UNKNOWN path below.
+    # like a confirmed direct mapping for load domains (light, switch,
+    # humidifier, ...), never for a ``binary_sensor`` running-state sensor.
+    # Every ambiguous shape stays on the item-30 honest UNKNOWN path below.
     clean = _clean_single_behavioural_candidate(
         group,
         operator,

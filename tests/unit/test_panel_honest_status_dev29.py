@@ -99,7 +99,7 @@ def _health() -> dict[str, Any]:
         "status": "ok",
         "ha_connected": True,
         "learning_active": True,
-        "contract_version": "4.3.0",
+        "contract_version": "4.4.0",
         "engine_version": "0.3.0-dev.29",
         "details": {
             "topology": {"configured": True, "devices": 38, "status": "structural", "version": "topo-10"},
