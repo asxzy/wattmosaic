@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import fnmatch
 import math
+import re
 from collections.abc import Iterable
 from datetime import UTC, datetime
 
@@ -135,6 +136,68 @@ OWN_ENTITY_PREFIXES = (
     "binary_sensor.pd_from_ha_",
 )
 
+#: Slug-named per-load diagnostics: Home Assistant derives their entity id from
+#: the friendly name, so they carry no ``dev_auto_`` prefix (e.g.
+#: ``sensor.upper_floor_air_handler_running_estimate_status``).  These suffixes
+#: are WattMosaic-only: a live registry audit (dev.43, 2026-12-29) found zero
+#: non-WattMosaic entities for any of them.  An optional ``_<N>`` numbered
+#: duplicate suffix is allowed (``sensor.plug_sample_count_2``).
+#:
+#: Deliberately NOT matched by pattern alone: ``_power``, ``_energy`` and a bare
+#: ``_running`` (real devices and service monitors use them; e.g.
+#: ``sensor.tesla_power``, ``binary_sensor.mosquitto_broker_running``).  Those
+#: are identified only through the registry ``platform`` field.
+OWN_ENTITY_SAFE_SUFFIXES = (
+    "_estimate_status",
+    "_identifiability",
+    "_measurement_source",
+    "_evidence_tier",
+    "_model_validity",
+    "_data_quality",
+    "_confidence",
+    "_operating_stage",
+    "_last_inference",
+    "_sample_count",
+    "_source",
+    "_tier",
+)
+
+OWN_ENTITY_SAFE_SUFFIX_RE = re.compile(
+    r"^(?:sensor|binary_sensor)\.[a-z0-9_]+(?:"
+    + "|".join(re.escape(suffix) for suffix in OWN_ENTITY_SAFE_SUFFIXES)
+    + r")(?:_\d+)?$"
+)
+
+#: The one behavioural-domain safe suffix: WattMosaic's own ``_running``
+#: binary sensor (``binary_sensor.<slug>_running_running``).  A plain
+#: ``binary_sensor.<slug>_running`` is NOT safe (service monitors use it), and
+#: neither is a numbered ``binary_sensor.<slug>_running_2`` (indistinguishable
+#: from a real monitor's duplicate).
+OWN_ENTITY_SAFE_RUNNING_RE = re.compile(
+    r"^binary_sensor\.[a-z0-9_]+_running_running(?:_\d+)?$"
+)
+
+
+def is_own_output_entity_id(entity_id: str) -> bool:
+    """True when ``entity_id``'s shape alone identifies WattMosaic output.
+
+    This is the pattern-only half of :func:`is_own_entity`: the prefixes the
+    integration gives its own devices plus the slug-named safe suffixes that no
+    other integration uses.  It never matches ``_power``/``_energy``/plain
+    ``_running``; those need the registry ``platform``.  Shared by ingestion and
+    the inference orchestrator so the two lists cannot drift.
+    """
+    name = str(entity_id or "").strip().lower()
+    if not name:
+        return False
+    if name.startswith("wattmosaic."):
+        return True
+    if any(name.startswith(prefix) for prefix in OWN_ENTITY_PREFIXES):
+        return True
+    return bool(
+        OWN_ENTITY_SAFE_SUFFIX_RE.match(name) or OWN_ENTITY_SAFE_RUNNING_RE.match(name)
+    )
+
 
 def is_own_entity(entity_id: str, platform: str | None = None) -> bool:
     """Return True when ``entity_id`` is WattMosaic's own output.
@@ -145,14 +208,14 @@ def is_own_entity(entity_id: str, platform: str | None = None) -> bool:
     measures its own answer.
 
     The entity registry's ``platform`` field is authoritative: Home Assistant
-    sets it to the integration that created the entity.  The id prefix is a
-    fallback for the case where the registry (or its ``platform``) could not be
-    loaded, covering the integration's own global and per-load entity naming.
+    sets it to the integration that created the entity.  The id prefix and the
+    slug-named safe suffixes are a fallback for the case where the registry (or
+    its ``platform``) could not be loaded, covering the integration's own global
+    and per-load entity naming.
     """
     if platform is not None and str(platform).strip().lower() == OWN_DOMAIN:
         return True
-    name = entity_id.lower()
-    return any(name.startswith(prefix) for prefix in OWN_ENTITY_PREFIXES)
+    return is_own_output_entity_id(entity_id)
 
 
 #: Domains whose state change describes a load's control/behavioural state.
@@ -255,6 +318,9 @@ __all__ = [
     "ENERGY_UNITS",
     "OWN_DOMAIN",
     "OWN_ENTITY_PREFIXES",
+    "OWN_ENTITY_SAFE_SUFFIXES",
+    "OWN_ENTITY_SAFE_SUFFIX_RE",
+    "OWN_ENTITY_SAFE_RUNNING_RE",
     "POWER_DEVICE_CLASSES",
     "POWER_UNITS",
     "canonical_unit",
@@ -263,6 +329,7 @@ __all__ = [
     "is_finite_number",
     "is_non_behavioural_entity",
     "is_own_entity",
+    "is_own_output_entity_id",
     "is_unavailable_state",
     "normalize_unit",
     "parse_float",
