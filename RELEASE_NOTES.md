@@ -1787,6 +1787,24 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.44 — 2026-12-29 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- Merge asxzy/dev44-gatefix: dev.44 non-point cell bounds expectation + panel test imports
+- test(panel): sort and prune dev.44 panel test imports
+- test(matrix): dev.44 non-point cell bounds expectation
+- docs: dev.44 release notes + interface contract additive value notes
+- Merge asxzy/dev44-panel: scene-first device hero + Debug evidence refs (item 260, dev.44)
+- fix(panel): keep negative-transition detail scene-first when newest record is a scene (dev.44)
+- Merge asxzy/dev44-autoplace: auto_placement opt-in honored + confirmed estimate visibility (item 259, dev.44)
+- fix(engine): honor auto_placement opt-in and surface confirmed estimates (dev.44)
+- fix(panel): scene-first device hero and Debug evidence refs (dev.44)
+- Merge asxzy/dev44-sharedoff: shared-reader OFF guard + noise floor + concrete published reason (item 258, dev.44)
+- fix(negative-records): shared-reader multi-subject OFF guard + noise floor + concrete published reason (dev.44 items 254/256/257)
+
 ## v0.3.0-dev.43 — 2026-12-29 (development channel)
 
 Automatic development build.
