@@ -1,5 +1,43 @@
 # Release Notes
 
+## Unreleased — dev.39: multi-light scene honesty, identified single-light OFF, observation dedupe, residual topology churn (items 212, 213, 214, 216)
+
+Fix batch from the dev.38 functional-correctness confirmation round and the
+natural light-toggle evidence in the 06:16Z payload. Contract stays 4.3.0.
+
+- **Multi-light scenes never assign a shared-CT step to one toggled light
+  (item 212).** When a group has two or more distinct linked toggled device
+  subjects (`_multi_behavioural_scene`), the clean single-light path is
+  suppressed and the step is not given to one device on the strength of its
+  mapping edge alone; confirmed blocked subjects report
+  `unavailable_reason: multi_light_scene` (point null, unknown,
+  insufficient evidence, method none), candidate subjects keep
+  `shared_ct_mapping_unconfirmed`, group estimates and learning observations
+  are not fabricated. Only a group whose lights each have their own distinct
+  direct reader stays numeric. Panel labels explain `multi_light_scene`.
+- **A clean measured single-light OFF is identified honestly (item 213).**
+  Stored signed OFF steps (e.g. toilet OFF −9.9945 W, `grp-ace019660b4c69e7`)
+  now read with `unavailable_reason: off_transition_identified` plus additive
+  `transition: off`, `transition_identifiable: true`, `decrease_w`
+  (positive magnitude), `transition_method` and stored
+  `transition_confidence`; the power level stays non-negative
+  (`point_w: null`, bounds 0..null, non-negativity, empty level confidence).
+  Unverifiable or sign-conflicting negative rows stay `negative_estimate`.
+  Device, Events, Debug and Help copy explain an identified OFF.
+- **One learning observation per event group and subject (item 214).**
+  `put_observation` enforces at most one runtime row per
+  `(subject_kind, subject_id, event_group_ref.id)`: equivalent content is a
+  no-op, a changed revision replaces the row in place, different groups stay
+  separate; duplicate confirmations no longer re-queue or promote a second
+  model version. Pre-existing duplicates are untouched.
+- **Residual inferred-edge churn stopped (item 216, item 197 residual).**
+  `resolve()` receives rolling health and uses E4 mirror asymmetry as a
+  decisive tie-break in `score_of` / `_disagreement` / `_ambiguous_parent` /
+  `_structural_ok`; structural confirmation is refused when the recent
+  conflict ratio is ≥ 0.10 or health is degraded/broken. The garage_plug
+  main_l1↔sub_l2 flip and the degraded bidet structural addition no longer
+  version with zero configuration events; real changes still version.
+
 ## Unreleased — dev.38: single-light onset envelope, topology hysteresis, rebind-confirmed records, negative-record honesty, panel records (items 196, 197, 202, 203, 204, 206, 207)
 
 Fix batch from the dev.37 functional-correctness review and the live
