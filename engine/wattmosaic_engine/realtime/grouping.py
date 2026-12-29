@@ -881,6 +881,19 @@ class GroupingEngine:
         entry = self._entries.get(group_id)
         return () if entry is None else tuple(entry.ha_events)
 
+    def open_ha_groups(self) -> list[tuple[EventGroup, tuple[HAEvent, ...]]]:
+        """Open groups holding at least one HA change, with their events.
+
+        Read-only intake view used by the runtime's clean single-toggle
+        placement hook before a reader step is offered normally.
+        """
+        out: list[tuple[EventGroup, tuple[HAEvent, ...]]] = []
+        for entry in self._entries.values():
+            if not self._joinable(entry) or not entry.ha_events:
+                continue
+            out.append((entry.group, tuple(entry.ha_events)))
+        return out
+
     @staticmethod
     def _content_key(group: EventGroup) -> tuple[Any, ...]:
         """What a stored revision freezes: its sub-events and reader deltas.
@@ -1952,6 +1965,93 @@ class GroupingEngine:
             # requires an explicit outcome; deliver it once at formation (and
             # once at close) rather than once per joining member.
             self.on_ha_group(entry.group)
+        return entry.group
+
+    def adopt_preformed(
+        self,
+        *,
+        ha_events: Sequence[HAEvent],
+        steps: Sequence[tuple[MeasurementEvent, str | None]],
+        now: datetime,
+    ) -> EventGroup:
+        """Adopt a group formed outside intake under the current versions.
+
+        Used when a runtime auto-placement promotion closes an in-flight group
+        (Z7 rebind): the closed revision stays immutable, and the same HA
+        changes are re-grouped with the promoting step under the new triple so
+        the clean single-toggle inference path sees them together.
+        """
+        now = _aware(now)
+        wrapped_steps = [
+            _Step(step_event, evidence_id or f"evd-{step_event.event_id}")
+            for step_event, evidence_id in steps
+        ]
+        formed = form_groups(
+            ha_events=ha_events,
+            reader_steps=wrapped_steps,
+            topology=self.topology,
+            config=self.config,
+            versions=self.versions,
+        )
+        if not formed:
+            raise ValueError("adopt_preformed needs at least one HA change or reader step")
+        if len(formed) == 1:
+            group = formed[0]
+        else:
+            subs = sorted(
+                (sub for item in formed for sub in item.sub_events),
+                key=lambda sub: (sub.observed_at, sub.sub_event_id),
+            )
+            deltas = sorted(
+                (delta for item in formed for delta in item.reader_deltas),
+                key=lambda delta: (
+                    delta.reader_id,
+                    delta.evidence_ref.id if delta.evidence_ref else "",
+                ),
+            )
+            reasons = sorted({reason for item in formed for reason in item.grouping_reasons})
+            group = EventGroup(
+                group_id=make_group_id(sub.sub_event_id for sub in subs),
+                revision=1,
+                status=EventGroupStatus.DETECTED,
+                opened_at=min(sub.observed_at for sub in subs),
+                sub_events=subs,
+                reader_deltas=deltas,
+                grouping_reasons=reasons,
+                versions=self.versions,
+            )
+        entry = self._merge(group, now=now)
+        entry.terminal = False
+        entry.last_activity = now
+        known_ha = {event.event_id for event in entry.ha_events}
+        for event in ha_events:
+            if event.event_id not in known_ha:
+                self._append_ha(entry, event)
+                known_ha.add(event.event_id)
+        for step_event, evidence_id in steps:
+            eid = evidence_id or f"evd-{step_event.event_id}"
+            if any(
+                known.event is step_event or known.evidence_id == eid
+                for known in entry.steps
+            ):
+                continue
+            journal = self._journal_entry_for(step_event, evidence_id)
+            wrapped = _Step(
+                step_event,
+                eid,
+                journal_evidence_id=None if journal is None else journal.evidence_id,
+            )
+            self._append_step(entry, wrapped)
+            if journal is not None:
+                self._claim_journal(entry, journal, evidence_id)
+        self._update_deltas(entry)
+        entry.group = self._persist(entry.group)
+        if self._has_watts(entry.group):
+            entry.group = self._persist(
+                entry.group.model_copy(update={"status": EventGroupStatus.MATCHING})
+            )
+            if self.on_ready is not None:
+                self.on_ready(entry.group)
         return entry.group
 
     def _journal_entry_for(

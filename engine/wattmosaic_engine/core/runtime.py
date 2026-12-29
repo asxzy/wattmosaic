@@ -1254,7 +1254,213 @@ class RuntimeMixin:
             revised = engine.on_late_reader_step(event, now=now, evidence_id=evidence_id)
             if revised is not None:
                 return revised
+        elif event.delta_w is not None:
+            adopted = self._maybe_adopt_clean_single_toggle_placement(
+                event, now=now, evidence_id=evidence_id
+            )
+            if adopted is not None:
+                return adopted
         return engine.on_reader_step(event, now=now, evidence_id=evidence_id)
+
+    def _maybe_adopt_clean_single_toggle_placement(
+        self,
+        event: MeasurementEvent,
+        *,
+        now: datetime,
+        evidence_id: str | None,
+    ) -> EventGroup | None:
+        """Runtime auto-placement for one clean unmapped single-light toggle.
+
+        A linked but unmapped device toggled alone (exactly one behavioural HA
+        state change in its open group) whose step lands on a unique
+        non-main, non-owned branch CT is placed as a CANDIDATE
+        ``auto_placement`` mapping edge without waiting for the manual
+        discover/apply switch.  The promotion closes the in-flight group under
+        the old mapping triple (Z7), so a fresh group is formed from the same
+        HA change and this step under the promoted triple and adopted by P5,
+        letting the existing clean-single-candidate inference path publish a
+        numeric estimate.
+
+        Refuses everything ambiguous: non-branch readers, excluded/owned rows,
+        multi-light scenes, concurrent behavioral changes, existing non-auto
+        edges, multiple branch readers stepping, sign clashes, and missing
+        links.  Returns the adopted group when it placed and re-grouped;
+        otherwise ``None`` so normal grouping runs unchanged.
+        """
+        engine = self.grouping_engine
+        versions = self.version_service
+        delta = event.delta_w
+        sigma = event.sigma_w
+        if (
+            engine is None
+            or versions is None
+            or delta is None
+            or sigma is None
+            or sigma <= 0.0
+            or abs(delta) <= 1e-9
+        ):
+            return None
+        from ..disaggregation.auto_placement import (  # noqa: PLC0415
+            ROLE_BRANCH,
+            Placement,
+            PlacementPlan,
+            reader_roles,
+        )
+        from ..inference.orchestrator import (  # noqa: PLC0415
+            _clean_transition_direction,
+            _is_behavioural_ha_change,
+        )
+
+        reader = str(event.reader_id)
+        endpoints = self._matrix_endpoints()
+        roles = reader_roles(endpoints)
+        if roles.get(reader) != ROLE_BRANCH:
+            return None
+        if reader in self._excluded_readers():
+            return None
+        for endpoint in endpoints:
+            if str(getattr(endpoint, "endpoint_id", "")) != reader:
+                continue
+            status = str(
+                getattr(
+                    getattr(endpoint, "scope_status", None),
+                    "value",
+                    getattr(endpoint, "scope_status", None),
+                )
+            )
+            if getattr(endpoint, "scope_subject_id", None) and status == "confirmed":
+                # A confirmed single-subject declaration owns this row.
+                return None
+
+        matcher = getattr(engine, "step_matcher", None)
+        candidates: list[tuple[EventGroup, tuple[HAEvent, ...], HAEvent]] = []
+        for group, ha_events in engine.open_ha_groups():
+            if any(
+                str(getattr(sub.kind, "value", sub.kind)) == "plug_step"
+                for sub in group.sub_events
+            ):
+                continue
+            behavioural = [
+                ha
+                for ha in ha_events
+                if bool(getattr(ha, "linked", False)) and _is_behavioural_ha_change(ha)
+            ]
+            if len(behavioural) != 1:
+                continue
+            ha = behavioural[0]
+            if matcher is not None:
+                window = matcher.window_for(reader, ha.observed_at)
+                if not window.contains(event.onset_lo, event.onset_hi):
+                    continue
+            else:
+                spread = abs((event.onset_lo - ha.observed_at).total_seconds())
+                if spread > float(engine.config.context_max_spread_s):
+                    continue
+            candidates.append((group, ha_events, ha))
+        if len(candidates) != 1:
+            return None
+        _group, ha_events, ha = candidates[0]
+        direction = _clean_transition_direction(ha)
+        if direction is None:
+            return None
+        if direction > 0 and delta <= 0.0:
+            return None
+        if direction < 0 and delta >= 0.0:
+            return None
+
+        # The toggling light must be the only branch row that stepped in this
+        # window; a shared step on two branch rows is ambiguous and unplaced.
+        if matcher is not None:
+            branch_readers = [
+                endpoint_id
+                for endpoint_id, role in roles.items()
+                if role == ROLE_BRANCH and endpoint_id not in self._excluded_readers()
+            ]
+            stepped = matcher.candidates_by_reader(ha.observed_at, branch_readers)
+            if list(stepped) != [reader]:
+                return None
+            own_found = matcher.candidates_for(reader, ha.observed_at)
+            if not any(
+                candidate.entry.event is event
+                or candidate.entry.event_id == event.event_id
+                or (evidence_id is not None and candidate.entry.evidence_id == evidence_id)
+                for candidate in own_found
+            ):
+                return None
+
+        entities = getattr(getattr(self.db, "repos", None), "entities", None)
+        if entities is None:
+            return None
+        try:
+            links = entities.links_for_entity(ha.entity_id, ha.observed_at)
+        except Exception:  # noqa: BLE001 - a link read must not kill placement
+            return None
+        subjects = tuple(
+            dict.fromkeys(
+                (str(link.get("target_kind") or "device"), str(link["target_id"]))
+                for link in links
+                if link.get("target_id")
+            )
+        )
+        if len(subjects) != 1:
+            return None
+        subject_kind, subject_id = subjects[0]
+        if subject_kind != "device":
+            return None
+        try:
+            device_row = entities.get_device(subject_id)
+        except Exception:  # noqa: BLE001
+            return None
+        if not device_row or device_row.get("retired_at") is not None:
+            return None
+
+        current = versions.current()
+        mapping = versions.mapping_view(current.mapping_version_id)
+        hidden = {"retired", "rejected"}
+        in_force = [
+            edge
+            for edge in mapping.edges()
+            if str(getattr(edge, "subject_kind", "")) == subject_kind
+            and str(getattr(edge, "subject_id", "")) == subject_id
+            and getattr(edge, "valid_until", None) is None
+            and str(getattr(getattr(edge, "lifecycle", None), "value", getattr(edge, "lifecycle", None)))
+            not in hidden
+        ]
+        if any(
+            str(getattr(edge, "declared_by", None)) != "auto_placement"
+            for edge in in_force
+        ):
+            # A user/confirmed edge always wins; never overwrite or duplicate.
+            return None
+        if any(str(getattr(edge, "endpoint_id", "")) == reader for edge in in_force):
+            # Already placed on this row: normal grouping suffices.
+            return None
+
+        placement = Placement(
+            device_id=subject_id,
+            entity_id=ha.entity_id,
+            reader_id=reader,
+            on_w=abs(float(delta)),
+            evidence=(
+                f"clean single toggle of {ha.entity_id} on branch reader {reader} "
+                f"({float(delta):+.3f} W)",
+            ),
+            name=str(device_row.get("name") or subject_id),
+        )
+        plan = PlacementPlan(accepted=(placement,))
+        version_id = self._apply_auto_placement_mapping(
+            versions,
+            plan,
+            at=now,
+            only_subject=(subject_kind, subject_id),
+        )
+        if version_id is None:
+            return None
+        return engine.adopt_preformed(
+            ha_events=ha_events,
+            steps=[(event, evidence_id)],
+            now=now,
+        )
 
     async def on_reading(self, reading: ReaderMeasurement) -> None:
         """Fast-loop entry for a canonical P1 reading (P1 → P2 → P3 → P4/P5).
