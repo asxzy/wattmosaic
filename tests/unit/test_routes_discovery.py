@@ -28,6 +28,7 @@ ROUTE_SNAPSHOT: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/v1/devices"),
         ("GET", "/api/v1/devices/{device_id}"),
         ("GET", "/api/v1/devices/{device_id}/records"),
+        ("GET", "/api/v1/devices/{device_id}/recent-events"),
         ("GET", "/api/v1/diagnostics"),
         ("GET", "/api/v1/discover/placements/{job_id}"),
         ("GET", "/api/v1/endpoints"),
