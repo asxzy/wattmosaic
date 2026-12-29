@@ -11,6 +11,7 @@ is no N+1 (one bulk query per endpoint).
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from aiohttp import web
@@ -30,7 +31,8 @@ def _method(request: web.Request, name: str) -> Any:
 
 
 async def _call(method: Any, *args: Any, **kwargs: Any) -> Any:
-    return await maybe_await(method(*args, **kwargs))
+    """Run a synchronous facade read off the event loop (dev.45)."""
+    return await maybe_await(await asyncio.to_thread(method, *args, **kwargs))
 
 
 def _etag_from_header(value: str | None) -> set[str]:

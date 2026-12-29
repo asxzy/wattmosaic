@@ -102,6 +102,11 @@ class Database:
         self._latest_results_cache: list[dict[str, Any]] | None = None
         self._cache_generation: int = -1  # never equal to a real generation
         self._write_generation: int = 0
+        # Read-layer evidence cache (dev.45): newest confirmed numeric stored
+        # estimate and newest record reason per subject, computed once per
+        # generation so /devices and /snapshot do not rescan evidence per read.
+        self._estimate_read_cache: dict[str, Any] | None = None
+        self._estimate_read_generation: tuple[int, int] | None = None
         # Pooled read-only connections for ``_reader`` (see READER_POOL_SIZE).
         # ``_reader_lock`` guards the bookkeeping only -- never a query, so a
         # long scan never blocks a probe.
@@ -520,6 +525,8 @@ class Database:
         """
         self._write_generation += 1
         self._latest_results_cache = None
+        self._estimate_read_cache = None
+        self._estimate_read_generation = None
 
     # -- engine state ----------------------------------------------------- #
     def set_state(self, key: str, value: Any) -> None:

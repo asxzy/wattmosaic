@@ -8,6 +8,7 @@ callers that imported it there before Z1c.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from aiohttp import web
@@ -24,8 +25,9 @@ def _method(request: web.Request, name: str) -> Any:
 
 
 async def snapshot(request: web.Request) -> web.Response:
-    """``GET /snapshot`` -> v3 ``InferenceSnapshot``."""
-    return _ok(await maybe_await(_method(request, "snapshot_v3")()))
+    """``GET /snapshot`` -> v3 ``InferenceSnapshot`` (off the event loop)."""
+    method = _method(request, "snapshot_v3")
+    return _ok(await maybe_await(await asyncio.to_thread(method)))
 
 
 def register(router: web.UrlDispatcher, base: str, deps: object) -> None:

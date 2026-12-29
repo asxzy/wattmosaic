@@ -47,14 +47,21 @@ async def _object_body(request: web.Request, what: str) -> Any:
 
 
 async def devices(request: web.Request) -> web.Response:
-    """``GET /devices`` -> v3 ``DeviceEstimate[]``."""
-    return _ok(await maybe_await(_method(request, "devices_v3")()))
+    """``GET /devices`` -> v3 ``DeviceEstimate[]``.
+
+    Dev.45: the facade read is synchronous and, with many placed loads, does
+    evidence work; run it in a worker thread so ``/health`` on the event loop
+    is never blocked behind it.
+    """
+    method = _method(request, "devices_v3")
+    return _ok(await maybe_await(await asyncio.to_thread(method)))
 
 
 async def device(request: web.Request) -> web.Response:
     """``GET /devices/{device_id}`` -> one v3 ``DeviceEstimate``."""
     identifier = request.match_info.get("device_id") or request.match_info.get("id")
-    return _ok(await maybe_await(_method(request, "device_v3")(identifier)))
+    method = _method(request, "device_v3")
+    return _ok(await maybe_await(await asyncio.to_thread(method, identifier)))
 
 
 async def device_recent_events(request: web.Request) -> web.Response:
