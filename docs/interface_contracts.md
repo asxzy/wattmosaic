@@ -37,7 +37,18 @@ evidence, method none) reuse the subject's newest stored record
 read layer sets the additive flat `is_scene_estimate: true` on every
 unknown-level member record of a multi-behavioural scene result (the negative
 strip row and its `shared_ct_mapping_unconfirmed` siblings), while the stored
-estimate dicts stay unchanged.
+estimate dicts stay unchanged. dev.44 (no contract or schema change):
+`unavailable_reason` gains the additive value `negative_transition_published_as_unknown`
+for `/devices` and `/devices/{id}` placeholder rows reusing a newest stored record
+with that runtime reason, and a confirmed stored positive estimate (e.g. the
+shower 21.644 W record) now surfaces as the existing numeric `DeviceEstimate`
+row on `/devices`/`/devices/{id}`/`/snapshot`/matrix instead of a placeholder;
+the read layer's `off_transition_identified` now requires a measured decrease of
+at least 1.0 W, at least 10% of the subject's known/learned ON level when known,
+and at least 3x the reader step sigma when known; two or more distinct subjects
+with negative estimates on the same shared reader are treated as a shared step
+(never identified OFF). The runtime `auto_placement` candidate path honours
+`config.auto_placement: false`.
 
 ## 1. Ownership map
 

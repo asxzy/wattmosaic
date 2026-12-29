@@ -1,6 +1,53 @@
 # Release Notes
 
-## Unreleased — dev.43: own-output leak fix (safe suffix + mid-run registry refresh), concrete /devices reasons + scene siblings, stale matrix drills, panel honesty round 3 (items 224, 242, 243)
+## Unreleased — dev.44: shared-reader OFF guard + noise floor, confirmed estimate visibility, auto_placement opt-in at runtime, panel scene-first hero + Debug refs (items 254–257 findings E1–E5, P1–P3)
+
+Fix batch from the dev.43 functional-correctness confirmation round (amara,
+ben, chloe, dev reports). Contract stays 4.4.0 — additive values/behaviour
+only; no schema change.
+
+- **One noisy shared-CT step can no longer be published as two identified
+  OFFs (amara F1, dev #1, MAJOR).** `negative_records.is_scene_estimates` now
+  also treats a stored result as a shared step when two or more distinct
+  `subject_id`s each carry a negative `point_w` on the same `source_reader_ids`
+  reader, regardless of whether `ha_event` refs exist (the dev.43
+  `grp-a2863878a479759e` −0.116 W vanity/theater case had only `observation`
+  refs). A measured `off_transition_identified` decrease must now also clear
+  `OFF_TRANSITION_MIN_DECREASE_W = 1.0 W`, `OFF_TRANSITION_MIN_LEVEL_FRACTION
+  = 0.10` of the subject's known/learned ON level when known, and
+  `OFF_TRANSITION_MIN_SIGMA_MULTIPLE = 3.0` times the reader step sigma when
+  known (unknown level/sigma skip only their own guard; the absolute floor and
+  shared-reader rule always apply). A single-light OFF like the toilet
+  6.899 W vs learned 9.7 W stays identified; debug event traces pass the same
+  levels/sigmas so records and events agree.
+- **`/devices` reason matches the newest stored record for
+  `negative_transition_published_as_unknown` (amara F2, chloe F2, dev #2).**
+  `snapshot.CONCRETE_RECORD_REASONS` adds that additive string so list and
+  detail rows reuse the newest record reason instead of `not_yet_estimated` /
+  stale `multi_light_scene`.
+- **Confirmed stored estimates are published, not hidden (chloe F1, ben F1,
+  dev S7).** A confirmed positive stored estimate (the shower 21.644 W record
+  `rec-7766efef9d8c`) and zero-watt measured plugs now surface as numeric
+  `DeviceEstimate` rows on `/devices`, `/devices/{id}`, `/snapshot` and matrix
+  current-view cells; `SnapshotAssembler` carries confirmed stored estimates
+  across a restart (`_current = None` no longer drops them); matrix
+  current-view cells clear stale point-only bounds/identifiability when no
+  point exists.
+- **Runtime `auto_placement` honours the stored opt-in (ben F2, MAJOR).**
+  `_maybe_adopt_clean_single_toggle_placement` / `_offer_step_to_grouping`
+  now check `config.auto_placement` (default false) before writing any
+  `auto_placement` candidate mapping edge, and reject noisy multi-reader /
+  automation-attribute groups even when enabled; `map-364`'s pre-install
+  shower→`refoss_sub_panel_bar_fridge_1` candidate edge came from this path.
+- **Panel device hero scene-first + Debug evidence refs (amara F3, ben F5).**
+  Strip scene page hero/Estimate/next-step all read as a scene (no "Stored
+  negative reading" under the scene next-step); `negative_transition_published_as_unknown`
+  with a scene newest record stays scene-first; Debug device/group estimate
+  tables render evidence refs as DOM nodes (no `[object HTMLSpanElement]`).
+  `Older versions` badge already version-conditional; no-matrix-cell copy
+  unchanged.
+
+## dev.43 — own-output leak fix (safe suffix + mid-run registry refresh), concrete /devices reasons + scene siblings, stale matrix drills, panel honesty round 3 (items 224, 242, 243) own-output leak fix (safe suffix + mid-run registry refresh), concrete /devices reasons + scene siblings, stale matrix drills, panel honesty round 3 (items 224, 242, 243)
 
 Fix batch from the dev.42 functional-correctness confirmation round (ben F1–F7,
 amara/ chloe/ dev findings). Contract stays 4.4.0 — only existing additive
