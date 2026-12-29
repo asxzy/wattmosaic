@@ -14,11 +14,11 @@
    ========================================================================== */
 
 import { badge, card, clear, el, emptyState, get, label, render, statCard, state, watts } from './core.js';
-import { applyFilters, cellView, cellProvenanceSkew, leafReaders, matrixObserveVersion, matrixContext, matrixObserveChange, matrixVersions, provenanceSkewSummary, rowTree } from './matrix-model.js';
+import { applyFilters, cellView, cellProvenanceSkew, leafReaders, matrixObserveVersion, matrixContext, matrixObserveChange, matrixVersions, neutraliseOffTreeCells, provenanceSkewSummary, rowTree } from './matrix-model.js';
 import { matrixApplyFilter, matrixCellsCard, matrixCompactCell, matrixHeaderRowEls, matrixHeaderTable, matrixLegend, matrixPivotCard, matrixTraceCard } from './matrix-cell.js';
 import { matrixDrillDrawer, matrixIdentifiabilityCard, matrixReaderDrill, matrixRowDrill, matrixSourceLedgerCard } from './matrix-drill.js';
 import { renderStatusBanner, statusBanner } from './reasons.js';
-import { shortId } from './labels.js';
+import { placedDeviceIds, shortId } from './labels.js';
 
 // The compact default hides the debug trace, raw ids, source ledger and
 // identifiability cards.  They move behind the "Diagnostic" toggle (DEC-29).
@@ -578,12 +578,16 @@ function matrixGridCard(payload, onDrill, context, onRow) {
 async function renderMatrix(root, signal) {
   // A re-render invalidates any per-cell detail fetch from the previous view.
   _cellDetailToken += 1;
-  const [payload, devices, snapshot, status, health] = await Promise.all([
+  const [rawPayload, devices, snapshot, status, health, tree] = await Promise.all([
     fetchMatrix(signal),
     get('/devices', signal).catch(() => []),
     get('/snapshot', signal).catch(() => null),
     get('/status', signal).catch(() => null),
     get('/health', signal).catch(() => null),
+    // Item 190: the active topology tree decides which device/component
+    // rows are placed.  Tolerated as null so an engine without the route
+    // keeps the raw matrix presentation.
+    get('/topology/tree', signal).catch(() => null),
   ]);
   if (signal.aborted) return;
 
@@ -640,10 +644,13 @@ async function renderMatrix(root, signal) {
   const banner = renderStatusBanner(statusBanner(health, status, snapshot, null, null));
   if (banner) root.append(banner);
 
-  if (!payload) {
+  if (!rawPayload) {
     root.append(_matrixIsUnavailable());
     return;
   }
+  // Item 190: off-tree rows are neutralised at read time before filtering,
+  // grid painting, drills and diagnostic cards.  The raw payload is untouched.
+  const payload = neutraliseOffTreeCells(rawPayload, placedDeviceIds(tree));
   if (versionChanged) {
     // The version changed since the last poll: the fetch above is fresh.  A
     // future tick with the same version will not refetch.

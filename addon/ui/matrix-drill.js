@@ -424,10 +424,20 @@ function _publishedDeviceEstimate(devices, snapshot, rowId) {
   return estimates.some(published);
 }
 
+// Item 190: a device/component row that is not placed on the active topology
+// is not current confirmation evidence.  The drill says so plainly beside the
+// neutralised facts and keeps the stored provenance for audit.
+function _offTreeCaveat(c) {
+  if (!c || c.off_tree !== true) return null;
+  return el('p', { class: 'stat-hint matrix-cell-off-tree-note' },
+    'Not in the active topology — this load is not placed on the active topology, so stored confirmation and measurement are not shown here.');
+}
+
 // The published estimate the engine actually produced for a measured load.
 function matrixCellDrill(cell, payload, context = null) {
   const c = cell || {};
   const view = cellView(c);
+  const offTreeCaveat = _offTreeCaveat(c);
   const power = c.power || {};
   const mapping = c.mapping || {};
   const events = c.event_association || {};
@@ -488,9 +498,10 @@ function matrixCellDrill(cell, payload, context = null) {
       reasons.push('A recent configuration change makes this mapping suspect.');
     }
     return _drillShell(_titleWithRaw(title, rawParts), [
+      offTreeCaveat,
       el('div', { class: 'matrix-drill-summary matrix-cat-' + view.category }, [
         el('span', { class: 'matrix-cell-glyph' }, view.glyph),
-        el('span', {}, 'Not yet estimated — cell evidence only'),
+        el('span', {}, offTreeCaveat ? 'Not in the active topology' : 'Not yet estimated — cell evidence only'),
         el('strong', {}, '—'),
         el('span', { class: 'stat-hint' }, '—'),
       ]),
@@ -551,6 +562,7 @@ function matrixCellDrill(cell, payload, context = null) {
     reasons.push('A recent configuration change makes this mapping suspect.');
   }
   return _drillShell(_titleWithRaw(title, rawParts), [
+    offTreeCaveat,
     el('div', { class: 'matrix-drill-summary matrix-cat-' + view.category }, [
       el('span', { class: 'matrix-cell-glyph' }, view.glyph),
       el('span', {}, view.text),
@@ -705,6 +717,15 @@ function matrixRowDrill(payload, rowId) {
     el('p', { class: 'stat-hint' },
       'A row shows its observed readers and mapping history. A group row represents its members; it does not identify them individually. Each reader line is a reader-level measurement; the device-level estimate for this row is published separately on its device page.'),
   ]);
+  const rowLine = (rcells) => {
+    const line = el('div', { class: 'stat-hint' }, rcells.flatMap((c, i) => [
+      i ? ', ' : null,
+      readerText(c.reader_id).node,
+      `: ${cellView(c).text}`,
+    ].filter((x) => x !== null)));
+    if (!rcells.some((c) => c && c.off_tree === true)) return [line];
+    return [_offTreeCaveat({ off_tree: true }), line];
+  };
   if (one) {
     const id = String(rowId);
     const rcells = byRow.get(id) || [];
@@ -716,26 +737,16 @@ function matrixRowDrill(payload, rowId) {
     if (!rcells.length) {
       body.append(el('p', { class: 'stat-hint' }, 'No cells published for this row.'));
     } else {
-      const readerLine = el('div', { class: 'stat-hint' }, rcells.flatMap((c, i) => [
-        i ? ', ' : null,
-        readerText(c.reader_id).node,
-        `: ${cellView(c).text}`,
-      ].filter((x) => x !== null)));
-      body.append(readerLine);
+      body.append(...rowLine(rcells));
     }
   } else {
     [...byRow.entries()].sort((a, b) => a[0].localeCompare(b[0])).forEach(([rid, rcells]) => {
-      const readerLine = el('div', { class: 'stat-hint' }, rcells.flatMap((c, i) => [
-        i ? ', ' : null,
-        readerText(c.reader_id).node,
-        `: ${cellView(c).text}`,
-      ].filter((x) => x !== null)));
       body.append(el('div', { class: 'matrix-row-drill-item' }, [
         el('div', { class: 'matrix-drill-title', title: rawOn && rowName(rid) !== rid ? rid : undefined }, [
           el('span', { class: 'matrix-drill-title-main' }, rowName(rid)),
           rowName(rid) !== rid ? el('span', { class: 'matrix-drill-title-raw', hidden: !rawOn }, rid) : null,
         ]),
-        readerLine,
+        ...rowLine(rcells),
       ]));
     });
   }

@@ -7,7 +7,7 @@
 
 import { absentNextStep, absentReason, estimateCounts, renderStatusBanner, statusBanner } from './reasons.js';
 import { TIER_ORDER, ago, badge, card, clear, clock, copyWithFallback, describeError, duration, el, emptyState, fetchDevice, get, kWh, kv, label, notify, num, percent, post, sourceTone, statCard, state, statusBadge, tierBadge, tierInfo, titleCase, toneFor, watts } from './core.js';
-import { CASE_ONLY_NOTE, boundsText, buildLabelMaps, caseOnlyDuplicates, deviceCellFacts, deviceCellsFor, deviceEntries, deviceEstimate, deviceLabelMap, displayLabel, endpointEntityIds, labelCounts, lookAlikeDuplicates, readerLabelMap, shortId } from './labels.js';
+import { CASE_ONLY_NOTE, boundsText, buildLabelMaps, caseOnlyDuplicates, deviceCellFacts, deviceCellsFor, deviceEntries, deviceEstimate, deviceLabelMap, displayLabel, endpointEntityIds, labelCounts, lookAlikeDuplicates, placedDeviceIds, readerLabelMap, shortId } from './labels.js';
 
 /* --- Devices ---------------------------------------------------------- */
 
@@ -60,7 +60,7 @@ function _lookAlikeNoteText(alikes) {
 // (the load list and its human labels) and the endpoint list.  Every request is
 // tolerant: an older engine without /matrix still shows the estimates it has.
 async function renderDevices(root, signal) {
-  const [devices, matrix, endpoints, health, status, snapshot, diagnostics] = await Promise.all([
+  const [devices, matrix, endpoints, health, status, snapshot, diagnostics, tree] = await Promise.all([
     get('/devices', signal).catch(() => []),
     get('/matrix', signal).catch(() => null),
     get('/endpoints', signal).catch(() => null),
@@ -70,9 +70,15 @@ async function renderDevices(root, signal) {
     // One /diagnostics per Devices render: it names each load's active learned
     // model (version) without a /models/{id} request per card.
     get('/diagnostics', signal).catch(() => null),
+    // Item 190: the active topology tree decides which rows are placed.
+    // Tolerated as null so an engine without the route keeps the raw list.
+    get('/topology/tree', signal).catch(() => null),
   ]);
   if (signal.aborted) return;
-  const entries = deviceEntries(devices, matrix, endpoints);
+  // Item 190: device/component rows not in the active topology tree are
+  // neutralised before cards and counts are built; placed rows are unchanged.
+  const placed = placedDeviceIds(tree);
+  const entries = deviceEntries(devices, matrix, endpoints, placed);
   const caseMaps = buildLabelMaps(matrix, endpoints);
   const entityMap = endpointEntityIds(endpoints);
   const cardOptions = { entityMap, diagnostics };
@@ -84,7 +90,9 @@ async function renderDevices(root, signal) {
       el('div', {}, [
         el('h1', {}, 'Devices'),
         el('p', { class: 'lede' },
-          'Every load in the active topology with its latest estimate, evidence grade and measurement source.'),
+          placed && placed.size
+            ? 'Loads the engine knows, with their latest estimate, evidence grade and measurement source. Rows not placed on the active topology are marked and never shown as confirmed.'
+            : 'Every load in the active topology with its latest estimate, evidence grade and measurement source.'),
       ]),
     ])
   );
@@ -103,7 +111,7 @@ async function renderDevices(root, signal) {
     return;
   }
 
-  const summary = deviceSummary(entries);
+  const summary = deviceSummary(entries, placed);
   root.append(summary);
   root.append(deviceToolbar(entries, cardOptions));
   const noteText = _lookAlikeNoteText(lookAlikeDuplicates(caseMaps)) || _caseOnlyNoteText(
@@ -143,7 +151,7 @@ function _caseOnlyNote(maps) {
   return text ? el('p', { class: 'stat-hint case-only-note' }, text) : null;
 }
 
-function deviceSummary(devices) {
+function deviceSummary(devices, placed = null) {
   const totals = { measured: 0, inferred: 0, modelled: 0, prior: 0, unknown: 0 };
   const list = Array.isArray(devices) ? devices : [];
   for (const raw of list) {
@@ -157,8 +165,18 @@ function deviceSummary(devices) {
       default: totals.unknown += 1;
     }
   }
+  // Item 190: when the active topology tree is available the count matches
+  // the topology placement rather than every known row.
+  const placedSet = placed && typeof placed.has === 'function' && placed.size ? placed : null;
+  const placedCount = placedSet
+    ? list.filter((raw) => placedSet.has(String(raw && raw.id))).length
+    : list.length;
   return el('div', { class: 'grid cols-5', style: 'margin-bottom:16px' }, [
-    statCard('Devices', String(list.length), { hint: 'In the active topology' }),
+    statCard('Devices', String(placedCount), {
+      hint: placedSet
+        ? `${placedCount} of ${list.length} rows placed in the active topology`
+        : 'In the active topology',
+    }),
     statCard('Direct measured', String(totals.measured), {
       hint: 'Own CT',
       tone: totals.measured ? 'ok' : null,
@@ -354,10 +372,11 @@ function deviceCard(device, options = null) {
   const entityIds = opts.entityMap instanceof Map
     ? (opts.entityMap.get(String(d.id)) || [])
     : [];
-  const learnedHint = _diagnosticsLearnedHint(opts.diagnostics, d.id);
-  const hasEstimate = d.has_estimate !== false;
+  const offTree = d.off_tree === true;
+  const learnedHint = offTree ? null : _diagnosticsLearnedHint(opts.diagnostics, d.id);
+  const hasEstimate = d.has_estimate !== false && !offTree;
   const result = hasEstimate ? d : null;
-  const hasPower = d.has_power
+  const hasPower = !offTree && d.has_power
     && d.point_w !== null && d.point_w !== undefined
     && Number.isFinite(Number(d.point_w));
   const source = d.source;
@@ -366,7 +385,8 @@ function deviceCard(device, options = null) {
   const id = d.id;
   const name = d.name || id;
   const point = d.point_w;
-  const reason = hasPower ? null : _estimateAbsentReason(d);
+  const reason = hasPower ? null
+    : (offTree ? 'Not placed on the active topology yet' : _estimateAbsentReason(d));
   // A card shows the human name only.  Duplicate display names (three
   // "Plug" plugs, two "Soffit South" rows) are already disambiguated by
   // deviceEntries() with a short-id suffix; the raw device id stays in the
@@ -450,27 +470,30 @@ function deviceCard(device, options = null) {
   }
 
   const footText = [];
-  if (model) footText.push(`Model v${model.version} · ${label(model.status)}`);
+  if (offTree) footText.push('Not placed on the active topology yet');
+  else if (model) footText.push(`Model v${model.version} · ${label(model.status)}`);
   else if (d.cell_count === 0 || d.cell_count === undefined) footText.push('Not placed on a circuit yet');
   else if (d.cell_count > 0) footText.push(`${d.cell_count} matrix cell${d.cell_count === 1 ? '' : 's'}`);
   if (d.updated_at) footText.push(ago(d.updated_at));
   // P1-8: an unknown / unavailable load spells out the plain next step, while
   // the engine's own reason stays visible above as a secondary hint.
   const nextStep = !hasPower
-    ? absentNextStep({
-        identifiability: d.identifiability,
-        group_id: d.group_id,
-        cell_count: d.cell_count,
-        cell_status: d.cell_status,
-        mapping_status: d.mapping_status,
-        unavailable_reason: d.unavailable_reason,
-      })
+    ? (offTree
+        ? { text: 'What to do: place this load on a circuit in Topology — it is not part of the active topology and has no estimate until then.', href: '#/topology', linkText: 'Topology' }
+        : absentNextStep({
+            identifiability: d.identifiability,
+            group_id: d.group_id,
+            cell_count: d.cell_count,
+            cell_status: d.cell_status,
+            mapping_status: d.mapping_status,
+            unavailable_reason: d.unavailable_reason,
+          }))
     : null;
 
   return el(
     'a',
     {
-      class: 'device-card',
+      class: `device-card${offTree ? ' device-card-off-tree' : ''}`,
       href: `#/device/${encodeURIComponent(id)}`,
       'aria-label': `${name}: ${hasPower ? watts(point) : 'not yet estimated'}`,
     },
@@ -569,7 +592,7 @@ async function renderDevice(root, signal) {
   // Both are fetched only for a known load.  A matrix-row-only load answers
   // 404 on /devices/{id}; it is resolved from the matrix row instead, so the
   // base lookup is only called when the id is listed in /devices.
-  const [base, v3data] = await Promise.all([
+  const [base, v3data, tree] = await Promise.all([
     canLoadDetail
       ? fetchDevice(deviceId, signal, { diagnostics, status, list }).catch((err) => {
           if (err && err.name === 'AbortError') throw err;
@@ -582,8 +605,16 @@ async function renderDevice(root, signal) {
           return { records: [], cells: [], endpoints: _endpointList(endpointsPayload) };
         })
       : Promise.resolve({ records: [], cells: [], endpoints: _endpointList(endpointsPayload) }),
+    // Item 190: only for a known load (the unknown/not-found path stays
+    // exactly the five base requests).  Tolerated as null so an older engine
+    // without /topology/tree keeps the legacy page.
+    canLoadDetail
+      ? get('/topology/tree', signal).catch(() => null)
+      : Promise.resolve(null),
   ]);
   if (signal.aborted) return;
+  const placed = placedDeviceIds(tree);
+  const offTree = Boolean(placed && placed.size && !placed.has(String(deviceId)));
 
   let device = base.device || null;
   let models = base.models || null;
@@ -671,9 +702,23 @@ async function renderDevice(root, signal) {
   // The detail fetches /matrix/rows/{id} for this load's cells.  When that
   // route is absent (404) the row's cells are still in the /matrix payload the
   // view already fetched, so derive the same facts from there.
-  const cells = Array.isArray(v3data.cells) && v3data.cells.length
+  const rawCells = Array.isArray(v3data.cells) && v3data.cells.length
     ? v3data.cells
     : deviceCellsFor(matrix, deviceId);
+  // Item 190: a load not placed on the active topology is neutralised here,
+  // so its page never presents stored confirmed cells or an estimate.
+  const cells = offTree ? [] : rawCells;
+  if (offTree) {
+    // Item 190: never present a stored estimate for a load that is not on the
+    // active topology (the stored device record is left untouched).
+    device = {
+      ...device,
+      estimate: null,
+      latest_result: null,
+      topology: null,
+      history: [],
+    };
+  }
   const model = v3DeviceModel(device, cells, v3data.records, models, endpoints);
   model.models_error = base.modelsError || null;
   model.model_error = base.modelsError || null;
@@ -682,8 +727,8 @@ async function renderDevice(root, signal) {
   const cellFacts = deviceCellFacts(cells);
   const result = device.latest_result || null;
   const topology = device.topology || null;
-  const hasEstimate = Boolean(result) || Boolean(matrixRow && matrixRow.estimate);
-  const entry = matrixRow || null;
+  const hasEstimate = !offTree && (Boolean(result) || Boolean(matrixRow && matrixRow.estimate));
+  const entry = offTree ? null : (matrixRow || null);
 
   root.append(
     el('div', { class: 'page-head' }, [
@@ -709,7 +754,17 @@ async function renderDevice(root, signal) {
     ])
   );
 
-  if (!hasEstimate && !topology) {
+  const placementSentence = offTree
+    ? `This load is not placed on the active topology yet, but it is still known to the engine — no power estimate can be published for it until it is placed on a circuit.`
+    : `The load is in the active topology, but the engine has not published a power estimate for it yet.`;
+
+  if (placed && placed.size && !offTree) {
+    root.append(el('p', { class: 'stat-hint device-placement' }, 'Placement: this load is in the active topology.'));
+  } else if (placed && placed.size && offTree) {
+    root.append(el('p', { class: 'stat-hint device-placement off-tree' }, 'Placement: this load is not placed on the active topology yet.'));
+  }
+
+  if (offTree || (!hasEstimate && !topology)) {
     const reason = _estimateAbsentReason({
       identifiability: cellFacts.identifiability || model.identifiability,
       unavailable_reason: model.unavailable_reason,
@@ -741,18 +796,20 @@ async function renderDevice(root, signal) {
       parts.push('Entry state: unknown.');
     }
     parts.push(cellDetail);
-    const step = absentNextStep({
-      identifiability: cellFacts.identifiability || model.identifiability,
-      group_id: cellFacts.group_id || model.group_id,
-      cell_count: cellFacts.cell_count,
-      cell_status: cellFacts.status,
-      mapping_status: cellFacts.mapping_status,
-      unavailable_reason: model.unavailable_reason,
-    });
+    const step = offTree
+      ? { text: 'What to do: place this load on a circuit in Topology — it is not part of the active topology and has no estimate until then.', href: '#/topology', linkText: 'Topology' }
+      : absentNextStep({
+          identifiability: cellFacts.identifiability || model.identifiability,
+          group_id: cellFacts.group_id || model.group_id,
+          cell_count: cellFacts.cell_count,
+          cell_status: cellFacts.status,
+          mapping_status: cellFacts.mapping_status,
+          unavailable_reason: model.unavailable_reason,
+        });
     root.append(
       emptyState(
         'No estimate yet for this device',
-        `The load is in the active topology, but the engine has not published a power estimate for it yet. ${parts.join(' ')}${learnedLine ? ` ${learnedLine}` : ''}${learnedLine ? '' : ' It appears here once inference produces one.'}`
+        `${placementSentence} ${parts.join(' ')}${learnedLine ? ` ${learnedLine}` : ''}${learnedLine ? '' : ' It appears here once inference produces one.'}`
       )
     );
     root.append(el('div', { class: 'next-step-panel' }, [
