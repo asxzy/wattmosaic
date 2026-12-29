@@ -269,6 +269,20 @@ class StepMatcher:
             key = self._canonical(str(evidence_id))
             self._ambiguous.setdefault(key, set()).add(owner)
 
+    def release_evidence(
+        self, evidence_id: str, group_id: str | None = None
+    ) -> None:
+        """Release one claim (only when owned by ``group_id``, if given)."""
+        key = self._canonical(str(evidence_id))
+        owner = self._claims.get(key)
+        if owner is None or (group_id is not None and owner != group_id):
+            return
+        del self._claims[key]
+        self._journal_keys.discard(key)
+        for alias, canonical in list(self._aliases.items()):
+            if canonical == key or canonical not in self._claims:
+                del self._aliases[alias]
+
     def release(self, group_id: str) -> None:
         """Forget every claim and ambiguity of ``group_id`` (group went away)."""
         for evidence_id, owner in list(self._claims.items()):
