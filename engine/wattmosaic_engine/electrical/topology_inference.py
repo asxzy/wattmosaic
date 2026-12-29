@@ -3194,12 +3194,14 @@ class TopologyInferenceView:
         )
         # A child that the active version held under an inferred parent must not
         # silently disappear from the published topology while that parent edge
-        # is still live evidence.  Live dev.40: a transient fold demoted both
-        # garage parents to PROVISIONAL; another edge's promotion then published
-        # a version built from STRUCTURAL rows alone, dropping the garage parent
-        # entirely (1875 -> 1876 had neither garage edge).  Keep the established
-        # parent only while its ledger edge is live and not conflicted, so a
-        # real move (old parent conflicted or dormant) still moves the child.
+        # is still live, clean, non-conflicted evidence that merely dipped below
+        # the STRUCTURAL evidence floor.  Live dev.40: a transient fold demoted
+        # both garage parents to PROVISIONAL; another edge's promotion then
+        # published a version built from STRUCTURAL rows alone, dropping the
+        # garage parent entirely (1875 -> 1876 had neither garage edge).  An
+        # edge whose ledger evidence is conflicted (above PROVISIONAL bound),
+        # dormant or absent is not retained: a real move still moves the child,
+        # and a genuinely demoted stale edge leaves the next published version.
         structural.extend(self._established_parents(service, structural, ledger_ids))
         current = self._active_edge_ids(service)
         if current is not None and {e.edge_id for e in structural} == current:
