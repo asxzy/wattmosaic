@@ -1628,6 +1628,13 @@ class RuntimeMixin:
         executor = self.background_executor
         if executor is None or getattr(executor, "_closed", False):
             return
+        # A refresh only re-stamps an already-published direct reading with the
+        # active triple.  With nothing published yet (e.g. the seeded
+        # activation firing before the first steady pass) there is nothing to
+        # refresh, and a queued job could otherwise observe a later clock and
+        # publish a reading out from under the steady loop (item 189 race).
+        if not self._last_direct_w:
+            return
         try:
             executor.submit(self._refresh_measured_for_active_triple)
         except RuntimeError:
@@ -1649,7 +1656,11 @@ class RuntimeMixin:
         excluded = self._excluded_readers()
         refreshed = 0
         with self._publish_lock:
-            for reader in self.reader_state.readers():
+            # Only readers with a reading already published under an older
+            # triple are refreshed; a reader never published by the steady loop
+            # stays the steady loop's job (item 189 race).
+            pending = [r for r in self._last_direct_w if r not in excluded]
+            for reader in pending:
                 reading = self.reader_state.held(reader, now)
                 if reading.value is None or reading.state != "held" or reader in excluded:
                     continue
