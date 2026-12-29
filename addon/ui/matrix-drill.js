@@ -166,6 +166,9 @@ function _publishedContradictions(detail) {
   return out;
 }
 
+//: Visible rows for long published reason / contradiction lists.
+const REASON_LIMIT = 5;
+
 function _reasonList(published, localReasons, detail) {
   const reasons = detail
     ? [
@@ -173,9 +176,24 @@ function _reasonList(published, localReasons, detail) {
         ...published.contradictions.map((c) => c.text),
       ]
     : localReasons;
-  return reasons.length
-    ? el('ul', { class: 'matrix-reasons' }, reasons.map((r) => el('li', {}, r)))
-    : el('p', { class: 'stat-hint' }, 'No uncertainty or contradiction reason published.');
+  if (!reasons.length) {
+    return el('p', { class: 'stat-hint' }, 'No uncertainty or contradiction reason published.');
+  }
+  const shown = reasons.slice(0, REASON_LIMIT);
+  const rest = reasons.length - shown.length;
+  const reasonCount = published.reasons.length;
+  const contradictionCount = published.contradictions.length;
+  const publishedSummary = detail
+    ? ` (${reasonCount} uncertainty reason${reasonCount === 1 ? '' : 's'} and `
+      + `${contradictionCount} contradiction${contradictionCount === 1 ? '' : 's'} published in total)`
+    : '';
+  return el('div', { class: 'matrix-reasons-wrap' }, [
+    el('ul', { class: 'matrix-reasons' }, shown.map((r) => el('li', {}, r))),
+    rest > 0
+      ? el('p', { class: 'stat-hint matrix-reasons-more' },
+          `… and ${rest} more${publishedSummary}.`)
+      : null,
+  ]);
 }
 
 const _rawIdsOn = () => Boolean(state && state.matrix && state.matrix.showRawIds);

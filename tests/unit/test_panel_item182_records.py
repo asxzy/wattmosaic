@@ -201,18 +201,20 @@ def test_v3_history_card_renders_chain_status_power_revision_and_group_link() ->
     rows = out["rows"]
     assert len(rows) == 2, rows
     first, second = rows
-    # Record status and estimate status stay separate columns.
+    # The chain is served oldest-first; the panel shows the newest row first.
     assert first[1] == "Late Data", first
-    assert first[2] == "Revised", first
-    assert first[3] == "Estimated", first
-    assert first[4] == "42.5 W", first
-    assert first[5] == "Rev 2", first
-    assert first[6] and first[6] != "—", first
-    assert second[2] == "Confirmed", second
-    assert second[3] == "Unknown", second
+    assert first[2] == "Confirmed", first
+    assert first[3] == "Unknown", first
     # Absent point power stays an em dash, never 0 W.
-    assert second[4] == "—", second
-    assert second[5] == "Rev 3", second
+    assert first[4] == "—", first
+    assert first[5] == "Rev 3", first
+    assert first[6] and first[6] != "—", first
+    # Record status and estimate status stay separate columns.
+    assert second[1] == "Late Data", second
+    assert second[2] == "Revised", second
+    assert second[3] == "Estimated", second
+    assert second[4] == "42.5 W", second
+    assert second[5] == "Rev 2", second
     # Both event groups link to the Debug trace deep link.
     links = out["links"]
     hrefs = [link["href"] for link in links]

@@ -717,7 +717,10 @@ def test_h4_channel_health_empty_quote_is_plain(dev15: dict, dev30: dict) -> Non
         + "console.log(JSON.stringify({ visible: visibleText(root), titles: titleHits(root), data: domAttrs(root).filter(([, k]) => k.startsWith('data-')) }));\n"
     )
     diag = run_esm(program, shim=_SHIM)
-    assert quote in diag["visible"], diag["visible"][:2500]
+    # With audited quality channels the card names the empty aligner buffer
+    # instead of claiming no reading channels exist.
+    audited_quote = "The event aligner holds no reading channels right now."
+    assert audited_quote in diag["visible"], diag["visible"][:2500]
     assert diag["titles"] == [], diag["titles"][:8]
     assert [e for e in diag["data"] if e[1].startswith("data-") and RAW_ID_RE_RE.search(e[2])] == []
 

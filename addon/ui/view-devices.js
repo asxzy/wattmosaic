@@ -963,33 +963,66 @@ function deviceHero(device, result) {
   ]);
 }
 
+//: Rows shown in the Inference records and Recent history tables.
+const RECORD_LIMIT = 12;
+
+const _timeValue = (value) => {
+  if (!value) return null;
+  const t = Date.parse(String(value));
+  return Number.isFinite(t) ? t : null;
+};
+
+// Newest-first order for an append-only chain. Rows with a usable timestamp
+// sort descending; rows without one keep the API's oldest-first chain order
+// reversed, so the last stored row is always shown first.
+function _newestFirst(rows, timeOf) {
+  return rows
+    .map((row, index) => ({ row, index, t: timeOf(row) }))
+    .sort((a, b) => {
+      if (a.t !== null && b.t !== null) {
+        if (a.t !== b.t) return b.t - a.t;
+        return b.index - a.index;
+      }
+      if (a.t === null && b.t === null) return b.index - a.index;
+      return a.t === null ? 1 : -1;
+    })
+    .map((entry) => entry.row);
+}
+
 function deviceHistoryCard(device, context = null) {
-  const history = (device.history || []).slice().reverse();
+  const rawHistory = Array.isArray(device.history) ? device.history : [];
+  const history = _newestFirst(rawHistory, (row) => _timeValue(row && row.timestamp));
   if (!history.length) {
     const latest = device.latest_result && typeof device.latest_result === 'object'
       ? device.latest_result : null;
     const estimate = device.estimate && typeof device.estimate === 'object'
       ? device.estimate : null;
+    const ctx = context && typeof context === 'object' ? context : null;
+    const records = Array.isArray(ctx && ctx.records) ? ctx.records : null;
     const measured = Boolean((latest
       && String(latest.status || '').toLowerCase() === 'measured')
       || (estimate && String(estimate.status || '').toLowerCase() === 'measured'));
     if (measured) {
-      // A directly measured load is read live from its plug/CT; the engine
-      // stores no estimate cycle history for it, so say that plainly.
+      // A directly measured load still has stored records: direct measured
+      // readings, not estimates. With no stored rows, keep the plain note.
       const source = String((latest && latest.source) || (estimate && estimate.source) || '').toLowerCase();
       const isPlug = source === 'direct_measured' || source === 'direct_reading' || source === 'plug';
-      return card('History', [
-        el('p', { class: 'stat-hint measured-history-note' }, isPlug
+      const count = records ? records.length : 0;
+      const note = count > 0
+        ? `Measured directly — ${isPlug ? 'this load is read from a plug' : 'this load is read from its own sensor'}. `
+          + `The engine keeps ${count} stored record${count === 1 ? '' : 's'} for it; `
+          + `${count === 1 ? 'it is a direct measured reading, not an estimate, and is' : 'they are direct measured readings, not estimates, and are'} listed below.`
+        : (isPlug
           ? 'Measured directly — this load is read from a plug, so the engine keeps no estimate history for it.'
-          : 'Measured directly — this load is read from its own sensor, so the engine keeps no estimate history for it.'),
+          : 'Measured directly — this load is read from its own sensor, so the engine keeps no estimate history for it.');
+      return card('History', [
+        el('p', { class: 'stat-hint measured-history-note' }, note),
       ]);
     }
     // Branch on what the engine actually returned: stored records (when the
     // caller passes them) or, for direct 1-arg callers, an update timestamp.
     // The adapted /devices entries always carry ``estimate`` (even status
     // "unknown"), so that field alone cannot mean the engine has run.
-    const ctx = context && typeof context === 'object' ? context : null;
-    const records = Array.isArray(ctx && ctx.records) ? ctx.records : null;
     const hasRecords = records ? records.length > 0 : false;
     // The adapted /devices entries always carry ``estimate`` (even status
     // "unknown"), so only an actual stored row or an engine update timestamp
@@ -997,9 +1030,10 @@ function deviceHistoryCard(device, context = null) {
     const hasRun = Boolean(device.updated_at || (latest && latest.timestamp)
       || (estimate && estimate.updated_at)) || hasRecords;
     if (hasRecords) {
+      const shown = Math.min(records.length, RECORD_LIMIT);
       return card('History', [
         el('p', { class: 'stat-hint' },
-          `No estimate history table is available here; ${records.length} interpretation record${records.length === 1 ? ' is' : 's are'} listed below.`),
+          `The Inference records table below shows the latest ${shown} of ${records.length} interpretation record${records.length === 1 ? '' : 's'}, newest first.`),
       ]);
     }
     const unavailable = estimate && estimate.unavailable_reason
@@ -1015,10 +1049,15 @@ function deviceHistoryCard(device, context = null) {
             'Inference results appear here once the engine has run a few cycles for this device.'),
     ]);
   }
+  const shownHistory = history.slice(0, RECORD_LIMIT);
   return card(
     'Recent history',
     [
       sparkline(history),
+      history.length > shownHistory.length
+        ? el('p', { class: 'stat-hint', style: 'margin-top:8px' },
+            `Showing the latest ${shownHistory.length} of ${history.length} results, newest first.`)
+        : null,
       el('div', { class: 'table-wrap', style: 'margin-top:14px' }, [
         el('table', { class: 'data device-stack' }, [
           el('thead', {}, el('tr', {}, [
@@ -1030,7 +1069,7 @@ function deviceHistoryCard(device, context = null) {
             el('th', {}, 'Stage'),
           ])),
           el('tbody', {},
-            history.slice(0, 12).map((row) =>
+            shownHistory.map((row) =>
               el('tr', {}, [
                 el('td', { 'data-label': 'Time' }, ago(row.timestamp)),
                 el('td', { class: 'num', 'data-label': 'Power' }, watts(row.power_w)),
@@ -2308,7 +2347,18 @@ function v3HistoryCard(model, maps = null) {
       _rawIdSpan(gid),
     ]);
   };
-  const recordRows = (m.records || []).slice(0, 12).map((r) => [
+  // /devices/{id}/records serves the chain oldest first (newest `limit` rows).
+  // Show the newest rows first and cap the table; state the count honestly.
+  const allRecords = Array.isArray(m.records) ? m.records : [];
+  const orderedRecords = _newestFirst(allRecords, (r) => _timeValue(
+    r && (r.created_at ?? r.timestamp ?? r.updated_at)));
+  const shownRecords = orderedRecords.slice(0, RECORD_LIMIT);
+  const recordCount = allRecords.length
+    ? (allRecords.length > shownRecords.length
+      ? `Showing the latest ${shownRecords.length} of ${allRecords.length} interpretation records, newest first.`
+      : `Showing all ${allRecords.length} interpretation record${allRecords.length === 1 ? '' : 's'}, newest first.`)
+    : null;
+  const recordRows = shownRecords.map((r) => [
     recordCell(r),
     label(_str((r && r.reason) || recordStatus(r)) || 'unknown'),
     recordStatus(r) ? statusBadge(recordStatus(r)) : '—',
@@ -2381,6 +2431,7 @@ function v3HistoryCard(model, maps = null) {
     : el('p', { class: 'stat-hint' }, empty);
   return card('Mapping & model history', [
     el('div', { class: 'stat-label' }, 'Inference records'),
+    recordCount ? el('p', { class: 'stat-hint record-count-note' }, recordCount) : null,
     table(
       ['Record', 'Reason', 'Record status', 'Estimate status', 'Power', 'Revision', 'When', 'Event group'],
       recordRows,
