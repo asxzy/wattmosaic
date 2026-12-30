@@ -862,7 +862,13 @@ def test_device_footnote_is_plain_and_learned_sentence_not_duplicated() -> None:
     }
     out = _render_device(THEATER_ID, api)
     text = out["visible"]
-    assert FOOTNOTE in text, text
+    # dev.54 F10: the theater fixture has no numeric device estimate, so its
+    # foot is the no-estimate sentence, not the "latest reading" footnote.
+    assert "No estimate yet — the engine has not published a numeric estimate for this load." in text, text
+    assert FOOTNOTE not in text, text
+    # A device WITH a numeric estimate still gets the plain latest-reading foot.
+    plug = _render_device(PLUG_ID, _plug_api())
+    assert FOOTNOTE in plug["visible"], plug["visible"]
     assert "estimate format" not in text.lower()
     assert "estimate format v3" not in text
     # Learned sentence present once; the redundant trailing sentence is dropped.
