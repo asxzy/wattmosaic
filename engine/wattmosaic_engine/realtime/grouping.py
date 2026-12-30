@@ -1393,11 +1393,22 @@ class GroupingEngine:
             for event in entry.ha_events
         )
 
+    def _all_steps_primed(self, entry: _Entry) -> bool:
+        """Whether every reader step of ``entry`` is a primed seed.
+
+        Applies to a reader-only group or one with HA sub-events: a primed
+        seed beside an HA change is still not a measured switch (dev.54 F4),
+        unless a later real non-primed step also joined the group.
+        """
+        return bool(entry.steps) and all(
+            self._step_primed(step) for step in entry.steps
+        )
+
     def _primed_only(self, entry: _Entry) -> bool:
         """Whether every reader step of a reader-only group is a primed seed."""
         if entry.ha_events or not entry.steps:
             return False
-        return all(self._step_primed(step) for step in entry.steps)
+        return self._all_steps_primed(entry)
 
     def _evidence_row(self, evidence_id: str | None) -> Any | None:
         """Stored evidence row for ``evidence_id`` when the repo supports it."""
@@ -1454,8 +1465,10 @@ class GroupingEngine:
         group = entry.group
         if not self._has_watts(group):
             return False
+        if self._all_steps_primed(entry):
+            return False
         if not entry.ha_events:
-            return not self._primed_only(entry)
+            return True
         return self._has_behavioural_state_change(entry)
 
     @staticmethod
@@ -1515,11 +1528,14 @@ class GroupingEngine:
                 event=step.event,
                 evidence_id=step.journal_evidence_id or step.evidence_id,
             )
-        if journal is not None:
-            return "primed" in journal.quality_flag_values
-        # The bounded journal is empty after a restart; the quality flag is
-        # also on the persisted evidence row, so a journal-less step still
-        # knows it was a primed seed (dev.52 F1).
+        if journal is not None and "primed" in journal.quality_flag_values:
+            return True
+        # The journal can disagree with the persisted evidence row: the window
+        # propagates ``primed`` from a pre-window sample, while P3's journal
+        # reads only the sample at ``onset_hi`` (dev.54 F4).  A primed flag on
+        # the cited evidence row is authoritative even when a journal entry
+        # exists without it, and covers the journal-less restart shape (dev.52
+        # F1).
         row = self._evidence_row(step.evidence_id)
         if row is None:
             return False
@@ -2808,9 +2824,10 @@ class GroupingEngine:
                 # (dev.52 F2); a later tick promotes it once finalized.
                 entry.group = self._persist(self._mark_evidence_not_finalized(entry))
             elif entry.ha_events or self._primed_only(entry):
-                if not entry.ha_events:
-                    # Reader-only primed group: close UNRESOLVED with its plain
-                    # reason instead of confirming a restart seed (dev.51 F5).
+                if self._all_steps_primed(entry):
+                    # Primed-only group (reader-only or beside HA): close
+                    # UNRESOLVED with its plain reason instead of confirming a
+                    # restart seed (dev.51 F5, dev.54 F4).
                     entry.group = entry.group.model_copy(
                         update={
                             "grouping_reasons": sorted(
@@ -3080,15 +3097,7 @@ class GroupingEngine:
             if (
                 status == EventGroupStatus.UNRESOLVED
                 and self._has_watts(entry.group)
-                and entry.ha_events
-                and not self._has_behavioural_state_change(entry)
-            ):
-                self._mark_no_behavioural_change(entry)
-            elif (
-                status == EventGroupStatus.UNRESOLVED
-                and self._has_watts(entry.group)
-                and not entry.ha_events
-                and self._primed_only(entry)
+                and self._all_steps_primed(entry)
             ):
                 entry.group = entry.group.model_copy(
                     update={
@@ -3097,6 +3106,13 @@ class GroupingEngine:
                         )
                     }
                 )
+            elif (
+                status == EventGroupStatus.UNRESOLVED
+                and self._has_watts(entry.group)
+                and entry.ha_events
+                and not self._has_behavioural_state_change(entry)
+            ):
+                self._mark_no_behavioural_change(entry)
             elif (
                 status == EventGroupStatus.UNRESOLVED
                 and self._has_watts(entry.group)
@@ -3207,9 +3223,9 @@ class GroupingEngine:
                 # attribute-only / availability-only churn: no behavioural load
                 # state change, so the delta has no candidate.  Keep the delta
                 # visible as evidence and close UNRESOLVED with the plain
-                # reason (dev.36).  A reader-only group whose steps are all
-                # primed closes UNRESOLVED for its own plain reason (dev.51).
-                if not entry.ha_events and self._primed_only(entry):
+                # reason (dev.36).  A group whose steps are all primed closes
+                # UNRESOLVED for its own plain reason (dev.51, dev.54 F4).
+                if self._all_steps_primed(entry):
                     entry.group = entry.group.model_copy(
                         update={
                             "grouping_reasons": sorted(
