@@ -1960,6 +1960,24 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.49 — 2026-12-30 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- Merge asxzy/dev49-release-tags: keep git tags when pruning old prerelease Releases
+- fix(release): keep git tags when pruning old prereleases
+- Merge asxzy/dev49-engine-cell: dev.49 engine — scoped cell retirement, store hydration, bounded SQL cell_detail
+- Merge asxzy/dev49-panel: dev.49 panel — Debug revision truth, per-row stale cue, reader labels, UTC dates, residual disclosure, cell-vs-history note, topology hidden counts
+- fix(mapping): dev.49 bounded SQL cell_detail, cell-version index, release notes
+- test(mapping): dev.49 failing pins — cell_detail bounded in SQL/decode
+- fix(mapping): dev.49 hydrate MatrixStore current cells read-only on construction
+- fix(mapping): dev.49 scope stale-cell retirement to the update's operator rows
+- test(mapping): dev.49 failing pins — retire scope is the update's operator
+- fix(panel): dev.49 panel fixes — per-row stale cue, reader labels, UTC ago, negative residual and mapping-history disclosure, topology hidden-edge counts
+- fix(panel): dev.49 Debug revision truth — compare record computed-for egr, status-differs hint
+
 ## v0.3.0-dev.48 — 2026-12-30 (development channel)
 
 Automatic development build.
