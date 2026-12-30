@@ -1883,6 +1883,17 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.47 — 2026-12-30 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs: dev.46 follow-up note — snapshot_v3 closes read-view balance in every case
+- Merge asxzy/dev46-recon-a: dev.46 A1 follow-up — snapshot_v3 always closes read-view balance
+- fix(snapshot): close read-view balance even when no hydration merge occurs (dev46 A1 follow-up)
+- test(dev46): failing pin for snapshot_v3 balance close when no hydration merge
+
 ## v0.3.0-dev.46 — 2026-12-30 (development channel)
 
 Automatic development build.
