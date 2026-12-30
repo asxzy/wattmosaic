@@ -696,7 +696,7 @@
     },
     "UnknownEstimate": {
       "additionalProperties": false,
-      "description": "An unmonitored/unknown-scope competitor on a branch row (HB \u00a78).",
+      "description": "An unmonitored/unknown-scope competitor on a branch row (HB \u00a78).\n\n``event_group_id`` and ``versions`` (contract 4.5.0, additive, optional)\nare used by snapshot provenance (`InferenceSnapshot.unknown_estimates`) to\nname the inference result and version triple that produced an unknown\nestimate; they stay ``None`` on solver results.",
       "properties": {
         "scope_reader_id": {
           "title": "Scope Reader Id",
@@ -749,6 +749,29 @@
           ],
           "default": null,
           "title": "Profile Id"
+        },
+        "event_group_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Event Group Id"
+        },
+        "versions": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VersionTriple"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [

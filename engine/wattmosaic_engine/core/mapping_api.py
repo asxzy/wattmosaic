@@ -480,6 +480,7 @@ class MappingApiMixin:
         ``generated_at`` (dev.46 A2).
         """
         import copy
+        from datetime import datetime
 
         service = self._matrix_service()
         try:
@@ -511,12 +512,20 @@ class MappingApiMixin:
             captured = copy.deepcopy(snapshot)
         except Exception:  # noqa: BLE001 - uncopyable double: capture reference
             captured = snapshot
-        service_clock = getattr(service, "_clock", None)
-        if callable(service_clock):
-            now = service_clock()
+        # Dev.51: the frozen service clock is the captured snapshot's
+        # ``computed_at`` when it carries one, so a stable snapshot keeps the
+        # same generated_at across publishes/requests; only a snapshot without
+        # a stamp falls back to the request clock.
+        snapshot_stamp = getattr(captured, "computed_at", None)
+        if isinstance(snapshot_stamp, datetime):
+            now = snapshot_stamp
         else:
-            clock = getattr(self, "_clock", None)
-            now = clock() if callable(clock) else None
+            service_clock = getattr(service, "_clock", None)
+            if callable(service_clock):
+                now = service_clock()
+            else:
+                clock = getattr(self, "_clock", None)
+                now = clock() if callable(clock) else None
         frozen = copy.copy(service)
         frozen._clock = lambda: now  # type: ignore[attr-defined]
         roots: tuple[str, ...] = ()

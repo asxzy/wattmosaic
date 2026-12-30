@@ -224,13 +224,21 @@ class DeviceGroupEstimate(Model):
 
 
 class UnknownEstimate(Model):
-    """An unmonitored/unknown-scope competitor on a branch row (HB §8)."""
+    """An unmonitored/unknown-scope competitor on a branch row (HB §8).
+
+    ``event_group_id`` and ``versions`` (contract 4.5.0, additive, optional)
+    are used by snapshot provenance (`InferenceSnapshot.unknown_estimates`) to
+    name the inference result and version triple that produced an unknown
+    estimate; they stay ``None`` on solver results.
+    """
 
     scope_reader_id: str
     delta_w: float | None = None
     point_w: float | None = None
     sigma_w: float | None = None
     profile_id: str | None = None
+    event_group_id: str | None = None
+    versions: VersionTriple | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -373,6 +381,12 @@ class InferenceSnapshot(Model):
     system_quality: DataQualityReport
     stale_sources: list[str]
     unresolved_events: list[str]
+    #: Bounded provenance for a numeric ``reconciliation.unknown_w``: the
+    #: constrained unknown-scope estimates of the newest result that produced
+    #: it, each with the numeric value used in the sum plus its source group
+    #: and versions.  ``None`` (or empty) when ``unknown_w`` is ``None``; never
+    #: a fabricated entry.  Additive-optional in 4.5.0.
+    unknown_estimates: list[UnknownEstimate] | None = None
 
 
 # --------------------------------------------------------------------------- #

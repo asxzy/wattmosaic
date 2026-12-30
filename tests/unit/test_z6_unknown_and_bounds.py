@@ -3,9 +3,9 @@
 * an unknown scope whose observation row had no sigma is excluded from the
   solve and must be published as ``delta_w=None``, never 0.0;
 * a genuinely constrained scope with a real 0 W solution still reports 0.0;
-* the snapshot assembler sums unknown estimates with the same rule it uses for
-  identified/group power (0.0 over empty, sum when all present, None if any is
-  absent);
+* the snapshot assembler publishes unknown power only from a non-empty set of
+  fully constrained unknown estimates (sum when all present; None over an
+  empty set or if any is absent -- dev.51 decision B, never a fabricated 0.0);
 * ``ReconciliationV3.balance_error_w`` is computable once every term is present;
 * a stored exact-solve ``[p, p]`` estimate bound is restored on read by both the
   event-record reader and the snapshot reader (shared repair helper), rather
@@ -179,8 +179,14 @@ def _assembled_unknown_w(unknowns: list[UnknownEstimate]) -> float | None:
     return snapshot.reconciliation.unknown_w
 
 
-def test_assembler_unknown_w_is_zero_over_an_empty_set() -> None:
-    assert _assembled_unknown_w([]) == 0.0
+def test_assembler_unknown_w_is_none_over_an_empty_set() -> None:
+    """Dev.51 decision B: absent unknown power is None, never a fabricated 0.0.
+
+    ``/snapshot`` fabricated ``unknown_w = 0.0`` when no unknown-scope estimate
+    existed; the sum is only numeric when a non-empty set of constrained
+    unknown estimates produced it (HB §18).
+    """
+    assert _assembled_unknown_w([]) is None
 
 
 def test_assembler_unknown_w_sums_every_present_estimate() -> None:

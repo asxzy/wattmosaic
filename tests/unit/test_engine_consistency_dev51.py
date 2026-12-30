@@ -26,7 +26,7 @@ Four defects surfaced in the dev.49 live capture:
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -52,9 +52,9 @@ from tests.unit.test_devices_inventory_dev41 import (
 )
 from tests.unit.test_matrix_numeric_dev46 import (
     NOW,
-    _Facade,
     _cell,
     _estimate,
+    _Facade,
     _snapshot,
 )
 
@@ -232,6 +232,7 @@ def test_placeholder_stamps_use_the_single_captured_snapshot(tmp_path) -> None:
 
         # Detail and list use the same snapshot instant when the snapshot is
         # stable, even while the clock ticks.
+        core._v3_snapshot = lambda: first  # type: ignore[method-assign]
         ticks = iter(range(1, 100))
         core._clock = lambda: T0 + timedelta(seconds=next(ticks))  # noqa: SLF001
         listed = {row.subject_id: row for row in core.devices_v3()}

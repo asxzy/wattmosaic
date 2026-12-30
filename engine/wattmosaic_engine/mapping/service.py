@@ -1143,6 +1143,20 @@ class MatrixService:
 
     # -- payload ------------------------------------------------------------- #
 
+    def _generated_at(self, snapshot: Any = None) -> datetime:
+        """The snapshot instant when one is published, else the injected clock.
+
+        Dev.51: ``/matrix`` and the reader/row drills render one snapshot; the
+        stamp is that snapshot's ``computed_at`` so grid and drill readings can
+        be matched to the snapshot they folded.  Only a snapshot without a
+        usable ``computed_at`` (or no snapshot) falls back to the service clock.
+        """
+        stamp = getattr(snapshot, "computed_at", None) if snapshot is not None else None
+        if isinstance(stamp, datetime):
+            return stamp
+        generated = self._clock()
+        return generated if isinstance(generated, datetime) else _FIXED_ORIGIN
+
     def fingerprint(self) -> str:
         return self.source.fingerprint()
 
@@ -1210,11 +1224,10 @@ class MatrixService:
                 all_cells, None, column_reader_ids=self._column_reader_ids
             )
             total = physical_total_from_cells(all_cells)
-        generated = self._clock()
         return MatrixPayload(
             mapping_version_id=mapping,
             versions=versions,
-            generated_at=generated if isinstance(generated, datetime) else _FIXED_ORIGIN,
+            generated_at=self._generated_at(snapshot),
             columns=self.columns,
             rows=self.rows,
             cells=cells,
@@ -1499,7 +1512,6 @@ class MatrixService:
         # engine's point.  The drill-down never derives a second time.
         residual = totals.residual_w
         scope = " / ".join(label for label in _path_labels(self.columns, str(reader_id), reader=True) if label)
-        generated = self._clock()
         return ReaderDetail(
             reader_id=str(reader_id),
             scope=scope or None,
@@ -1509,7 +1521,7 @@ class MatrixService:
             known_contributions=known,
             residual_w=residual,
             unknown_w=totals.unknown_w,
-            generated_at=generated if isinstance(generated, datetime) else _FIXED_ORIGIN,
+            generated_at=self._generated_at(snapshot),
             versions=versions,
         )
 
@@ -1551,7 +1563,6 @@ class MatrixService:
             ),
             str(row_id),
         )
-        generated = self._clock()
         return RowDetail(
             row_id=str(row_id),
             kind=kind,  # type: ignore[arg-type]
@@ -1561,7 +1572,7 @@ class MatrixService:
             observed_readers=readers,
             mapping_history=history,
             cells=cells,
-            generated_at=generated if isinstance(generated, datetime) else _FIXED_ORIGIN,
+            generated_at=self._generated_at(snapshot),
             versions=versions,
         )
 

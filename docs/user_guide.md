@@ -421,17 +421,23 @@ ones.
 residual_w = main_w − identified_w − group_w − unknown_w
 ```
 
-`unknown_w` is `null` until an unknown-load model exists; it is never filled
-with a fabricated `0.0`. When it is `null`, the residual still closes against
-mains as `residual_w = main_w − identified_w − group_w`, so the unmodelled gap
-stays visible in the residual. The residual itself is never divided among
-devices, and a large residual usually means a load has no endpoint and no model
-(expected), or topology is wrong. A per-reader residual is the arithmetic
-`measured − known_contrib − unknown`: when that would be negative, the reader
-residual is reported as absent (`null`), never as a negative load and never as
-a fabricated 0 W (HB §18). A measured `0 W` is still published as `0`. Use
-`GET /api/v1/snapshot`, `/residuals` and the per-estimate evidence to see what
-supported each value.
+`unknown_w` is the sum of the newest inference result's constrained
+unknown-scope estimates; it is `null` when there are none or when any scope is
+unconstrained, and it is never filled with a fabricated `0.0`. A residual on
+its own is not split into unknown loads. When `unknown_w` is `null`, the
+residual still closes against mains as
+`residual_w = main_w − identified_w − group_w`, so the unmodelled gap stays
+visible in the residual. When `unknown_w` is numeric, `snapshot
+.unknown_estimates` carries the same scopes/values plus the source event group
+and versions, so the figure is reproducible from the payload; a `null`
+`unknown_w` has no provenance entries. The residual itself is never divided
+among devices, and a large residual usually means a load has no endpoint and
+no model (expected), or topology is wrong. A per-reader residual is the
+arithmetic `measured − known_contrib − unknown`: when that would be negative,
+the reader residual is reported as absent (`null`), never as a negative load
+and never as a fabricated 0 W (HB §18). A measured `0 W` is still published as
+`0`. Use `GET /api/v1/snapshot`, `/residuals` and the per-estimate evidence to
+see what supported each value.
 
 ## 10. Using the services
 

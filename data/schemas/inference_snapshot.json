@@ -881,6 +881,92 @@
       "title": "ReconciliationV3",
       "type": "object"
     },
+    "UnknownEstimate": {
+      "additionalProperties": false,
+      "description": "An unmonitored/unknown-scope competitor on a branch row (HB \u00a78).\n\n``event_group_id`` and ``versions`` (contract 4.5.0, additive, optional)\nare used by snapshot provenance (`InferenceSnapshot.unknown_estimates`) to\nname the inference result and version triple that produced an unknown\nestimate; they stay ``None`` on solver results.",
+      "properties": {
+        "scope_reader_id": {
+          "title": "Scope Reader Id",
+          "type": "string"
+        },
+        "delta_w": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Delta W"
+        },
+        "point_w": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Point W"
+        },
+        "sigma_w": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sigma W"
+        },
+        "profile_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Profile Id"
+        },
+        "event_group_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Event Group Id"
+        },
+        "versions": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VersionTriple"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "scope_reader_id"
+      ],
+      "title": "UnknownEstimate",
+      "type": "object"
+    },
     "VersionTriple": {
       "additionalProperties": false,
       "description": "The independent topology/mapping/model version triple (rule 20).",
@@ -974,6 +1060,21 @@
       },
       "title": "Unresolved Events",
       "type": "array"
+    },
+    "unknown_estimates": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/UnknownEstimate"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Unknown Estimates"
     }
   },
   "required": [

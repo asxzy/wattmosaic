@@ -84,6 +84,26 @@ detail, cell detail) use `measured - known_contrib - unknown`, reported as
 
 dev.48 (contract **4.5.0**, additive): `CellDetail` gains optional integer `mapping_history_total` and `contradictions_total` (both default `0`), and the serialized `GET /matrix/cells/{row}/{reader}` now carries only the newest 50 `mapping_history` rows (chronological order) and the newest 200 `contradictions` entries while the additive totals report the full counts; the stored history (`MatrixStore.history` / `matrix_cell_versions`) is unchanged. Placeholder `DeviceEstimate` rows on `/devices` and `/devices/{id}` take `updated_at` from the published snapshot's `computed_at` (clock only when no snapshot timestamp exists), so list and detail agree per snapshot. An unchanged cell mapping block (status, observability, relation type, group) keeps its previous `mapping.valid_from` / `valid_until` across `MatrixUpdater.apply` and `MatrixStore.apply_cells`; a changed mapping block or new cell takes the new observation time, and `timestamps.updated_at` still moves with every write.
 
+dev.51 (no contract version bump; additive-optional fields in **4.5.0**):
+`InferenceSnapshot` gains optional `unknown_estimates: list[UnknownEstimate] | None`
+(default `null`); `UnknownEstimate` gains optional `event_group_id` and
+`versions` (both default `null`). `reconciliation.unknown_w` is the sum of the
+newest inference result's constrained unknown-scope estimates and is `null`
+when the set is empty or any estimate is unconstrained (never a fabricated
+`0.0`; a known-constrained `0.0` and a tiny negative rounding sum clamped to
+`0.0` remain numeric). When `unknown_w` is numeric, `snapshot.unknown_estimates`
+lists the same scopes/values (float-equal sum) plus source group/versions; when
+`unknown_w` is `null`, provenance is `null` and never fabricated. The balance
+stays `main_w = identified_w + group_w + unknown_w + residual_w`, with the
+read view closing `residual_w` against mains when all terms are present;
+`reconciliation_from_estimates` follows the same empty/unconstrained/negative
+rules as the assembler. One captured snapshot is used per `/devices` read so
+placeholder rows on `/devices` and `/devices/{id}` share its `computed_at`
+(clock fallback only when the snapshot has no usable timestamp). `/matrix` and
+the reader/row drills render the captured snapshot with `generated_at =
+snapshot.computed_at` when present (clock fallback otherwise), keeping the grid
+and drill totals and instant stamp consistent.
+
 ## 1. Ownership map
 
 | Module | Owner | Files |

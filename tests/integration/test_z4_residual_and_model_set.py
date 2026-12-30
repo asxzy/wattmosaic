@@ -212,15 +212,15 @@ def test_event_publish_refreshes_residuals_against_the_event_estimates(tmp_path:
     points = {p.reader_id: p.residual_w for p in snapshot.residual_estimates}
     assert points[KITCHEN] == pytest.approx(2150.0 - 1750.0)
     assert points[FEED] == pytest.approx(2400.0 - 2150.0)
-    # Dev.46/48 read-view balance: residual closes against mains
-    # (2400 - 1750 identified - 0 group - 0 unknown); raw per-reader residuals
-    # stay 400 and 250.  The assembler published ``unknown_w = 0.0`` over the
-    # result's known empty unknown set (dev.48 read view keeps the persisted
-    # value; the live null case is pinned in test_engine_balance_dev48).
+    # Dev.46/48/51 read-view balance: residual closes against mains
+    # (2400 - 1750 identified - 0 group); raw per-reader residuals stay 400
+    # and 250.  Dev.51 decision B: the result has an empty unknown set, so
+    # ``unknown_w`` is absent (None), never a fabricated 0.0, and
+    # ``balance_error_w`` stays None while a term is absent.
     assert snapshot.reconciliation.residual_w == pytest.approx(650.0)
     assert snapshot.reconciliation.identified_w == pytest.approx(1750.0)
-    assert snapshot.reconciliation.unknown_w == pytest.approx(0.0)
-    assert snapshot.reconciliation.balance_error_w == pytest.approx(0.0)
+    assert snapshot.reconciliation.unknown_w is None
+    assert snapshot.reconciliation.balance_error_w is None
 
 
 def test_a_missing_root_residual_publishes_none(tmp_path: Path) -> None:
@@ -270,11 +270,19 @@ def test_balance_error_is_computable_once_every_term_exists() -> None:
     assert recon.unknown_w == pytest.approx(150.0)
     assert recon.residual_w == pytest.approx(250.0)
     assert recon.balance_error_w == pytest.approx(2400.0 - 0.0 - 0.0 - 150.0 - 250.0)
-    # Z6/HB §18: a known, empty set of unknown estimates is a real 0 W (just
-    # like identified_w/group_w); absence of any estimate is not "unknown".
-    # Unknown is None only when an estimate itself is unconstrained.
-    assert _assemble([]).unknown_w == 0.0
-    assert _assemble([]).balance_error_w == pytest.approx(2400.0 - 0.0 - 0.0 - 0.0 - 250.0)
+    # Dev.51 decision B: an empty unknown set is absent (None), never a
+    # fabricated 0.0, and one unconstrained estimate also makes the sum None
+    # (HB §18).  A constrained 0.0 stays numeric (assembler rule).
+    assert _assemble([]).unknown_w is None
+    assert _assemble([]).balance_error_w is None
+    assert (
+        _assemble([UnknownEstimate(scope_reader_id=FEED, delta_w=None)]).unknown_w
+        is None
+    )
+    assert (
+        _assemble([UnknownEstimate(scope_reader_id=FEED, delta_w=0.0)]).unknown_w
+        == pytest.approx(0.0)
+    )
 
 
 # --------------------------------------------------------------------------- #

@@ -560,12 +560,22 @@ def reconciliation_from_estimates(
         for group in groups
         if group.point_w is not None
     ]
-    unknown_parts = [
-        float(value)
+    # Dev.51 decision B: unknown power is numeric only when every estimate in
+    # the set is constrained (the solver emits ``delta_w=None`` for a scope no
+    # solved row constrains, and one absent term makes the whole sum unknown,
+    # HB §18).  A known-constrained 0.0 stays 0.0, a tiny negative sum is
+    # floating-point noise around a real zero, and an empty set is absent
+    # (None, never a fabricated 0.0).  Mirrors the snapshot assembler.
+    unknown_values = [
+        _finite(estimate.delta_w if estimate.delta_w is not None else estimate.point_w)
         for estimate in unknowns
-        if (value := _finite(estimate.delta_w if estimate.delta_w is not None else estimate.point_w))
-        is not None
     ]
+    if not unknown_values or any(value is None for value in unknown_values):
+        unknown_w: float | None = None
+    else:
+        unknown_w = float(sum(value for value in unknown_values if value is not None))
+        if unknown_w < 0:
+            unknown_w = 0.0 if unknown_w > -1e-9 else None
     # The root residual: summed over the topology's root reader(s); no root,
     # or a root without a residual, is None -- never another reader's value.
     residual_w: float | None = None
@@ -588,6 +598,6 @@ def reconciliation_from_estimates(
         main_w=main_w,
         identified_w=total(identified_parts),
         group_w=total(group_parts),
-        unknown_w=total(unknown_parts),
+        unknown_w=unknown_w,
         residual_w=residual_w,
     )
