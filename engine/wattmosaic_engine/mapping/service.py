@@ -1270,18 +1270,13 @@ class MatrixService:
             if cell.power.estimated_power_w is not None
             and cell.row_kind not in ("reader_residual", "unknown_profile")
         ]
-        # HB §19.4: residual = measured − Σ known − unknown.  An explicitly
-        # published residual cell is authoritative; otherwise derive it from
-        # the three measured components, but only when all are present — an
-        # absent component stays None rather than becoming a fabricated 0.0.
+        # HB §19.4 (dev.48): the reader residual rule lives in one function,
+        # ``reader_residual_from_components`` (mapping/projection.py), already
+        # applied by ``totals_from_snapshot`` / ``reader_totals_from_cells``:
+        # measured − known − unknown when the reader has a measured reading
+        # and local contributions (negative -> None), else the residual
+        # engine's point.  The drill-down never derives a second time.
         residual = totals.residual_w
-        if (
-            residual is None
-            and totals.measured_w is not None
-            and totals.known_contrib_w is not None
-            and totals.unknown_w is not None
-        ):
-            residual = totals.measured_w - totals.known_contrib_w - totals.unknown_w
         scope = " / ".join(label for label in _path_labels(self.columns, str(reader_id), reader=True) if label)
         generated = self._clock()
         return ReaderDetail(

@@ -867,6 +867,37 @@ def materialise_cells(
 # --------------------------------------------------------------------------- #
 
 
+def reader_residual_from_components(
+    measured_w: float | None,
+    known_contrib_w: float | None,
+    unknown_w: float | None,
+    snapshot_residual_w: float | None,
+) -> float | None:
+    """The one displayed reader residual rule (dev.48, HB §19.4).
+
+    When the reader has a measured value and at least one local known/unknown
+    contribution, its displayed residual is arithmetic:
+    ``measured_w - known_contrib_w - unknown_w``, with an absent known or
+    unknown term counting as 0 for this derivation only.  A negative result is
+    never published as a negative load: return ``None`` (honest absence; the
+    known watts stay visible).  With no measured value, or with neither a
+    known nor an unknown contribution (a pass-through parent like a main
+    panel's L2 column, a stale column, or no cells at all), keep the residual
+    point published by the residual engine.  Grid, reader drill and cell drill
+    all go through this function.
+    """
+    if measured_w is not None and (
+        known_contrib_w is not None or unknown_w is not None
+    ):
+        derived = (
+            float(measured_w)
+            - float(known_contrib_w or 0.0)
+            - float(unknown_w or 0.0)
+        )
+        return derived if derived >= 0.0 else None
+    return snapshot_residual_w
+
+
 def reader_totals_from_cells(
     cells: Sequence[MappingCell],
     result_or_snapshot: Any = None,
@@ -877,7 +908,8 @@ def reader_totals_from_cells(
 
     Every column leaf reader is present in the result even when it has no cell,
     so the matrix columns and the reader drill-downs agree on the reader set
-    (item 190: four null ``vec_*`` readers had no total).
+    (item 190: four null ``vec_*`` readers had no total).  The displayed
+    residual follows :func:`reader_residual_from_components` (dev.48).
     """
     totals: dict[str, ReaderColumnSummary] = {}
     residual_by_reader = _residual_by_reader(result_or_snapshot) if result_or_snapshot is not None else {}
@@ -916,15 +948,18 @@ def reader_totals_from_cells(
             known = sum(known_parts)
         if unknown_parts:
             unknown = sum(unknown_parts)
+        raw_residual = residual
         res_raw = residual_by_reader.get(reader_id)
-        if residual is None and res_raw is not None:
-            residual = finite_or_none(res_raw)
-            if residual is None and not isinstance(res_raw, (int, float)):
-                residual = finite_or_none(_resolve(res_raw, "residual_w", "point_w"))
+        if raw_residual is None and res_raw is not None:
+            raw_residual = finite_or_none(res_raw)
+            if raw_residual is None and not isinstance(res_raw, (int, float)):
+                raw_residual = finite_or_none(_resolve(res_raw, "residual_w", "point_w"))
         totals[reader_id] = ReaderColumnSummary(
             measured_w=measured,
             known_contrib_w=known,
-            residual_w=residual,
+            residual_w=reader_residual_from_components(
+                measured, known, unknown, raw_residual
+            ),
             unknown_w=unknown,
         )
     return totals
@@ -1040,11 +1075,22 @@ def totals_from_snapshot(
     folds in the published snapshot (HB §12.1, HB §19.4):
 
     * ``measured_w`` is the reader's own normalised reading;
-    * ``residual_w`` is the reader's residual point (a residual cell wins);
     * ``known_contrib_w`` sums the estimated and directly measured device
       cells; ``unknown_w`` stays the unknown-profile cell sum;
+    * ``residual_w`` follows :func:`reader_residual_from_components`: when the
+      reader has a measured reading and at least one known/unknown
+      contribution it is ``measured_w - known_contrib_w - unknown_w``
+      (negative results publish ``None``, never a negative load); otherwise
+      the residual point from the snapshot (a residual cell wins) is kept;
     * the physical total counts each estimate once, each group sum once and
-      the residual of the topology's root reader(s) once (design §8).
+      the residual of the topology's root reader(s) once (design §8).  With a
+      published ``reconciliation`` the physical total is the authoritative
+      balance: ``total_w = measured_w + identified_w + group_w + unknown_w +
+      residual_w`` over the non-null terms, split so ``measured_w +
+      identified_w == reconciliation.identified_w`` (measured is the sum of
+      published MEASURED estimates, identified the remaining ESTIMATED part)
+      and ``unknown_w`` stays ``None`` when the reconciliation has no
+      unknown-load estimate (never a fabricated 0.0, dev.48).
 
     A stale reader keeps null measured and residual totals -- its reason lives
     in ``stale_sources`` -- never a held or fabricated 0 W (HB §18, AT-17).
@@ -1065,21 +1111,39 @@ def totals_from_snapshot(
         residuals[reader] = None
 
     base = reader_totals_from_cells(cells, None)
+    # The raw residual point per reader: an explicit residual cell wins over
+    # the snapshot's point.  Kept separate from the cell-only derived residual
+    # in ``base`` so the snapshot path never treats measured device cells as a
+    # reader reading for the residual derivation.
+    residual_cells: dict[str, float] = {}
+    for cell in cells:
+        if cell.row_kind == "reader_residual" and cell.power.estimated_power_w is not None:
+            residual_cells[cell.reader_id] = float(cell.power.estimated_power_w)
     totals: dict[str, ReaderColumnSummary] = {}
     column_readers = {str(r) for r in column_reader_ids if r}
     for reader in sorted(set(base) | set(readings) | set(residuals) | column_readers):
         cell_totals = base.get(reader) or ReaderColumnSummary()
-        residual = None if reader in stale else (
-            cell_totals.residual_w if cell_totals.residual_w is not None else residuals.get(reader)
-        )
         # The cell-only ``measured_w`` is the sum of directly measured device
         # cells: with the reader's own reading in its place, those are known
         # contributions too (a plug's device is known, not residual).
-        known_parts = [v for v in (cell_totals.known_contrib_w, cell_totals.measured_w) if v is not None]
+        known_parts = [
+            v for v in (cell_totals.known_contrib_w, cell_totals.measured_w) if v is not None
+        ]
+        known = sum(known_parts) if known_parts else None
+        measured = readings.get(reader)
+        # The raw residual point: a residual cell wins, else the snapshot
+        # residual point; a stale reader has none.
+        raw_residual = None if reader in stale else (
+            residual_cells.get(reader)
+            if residual_cells.get(reader) is not None
+            else residuals.get(reader)
+        )
         totals[reader] = ReaderColumnSummary(
-            measured_w=readings.get(reader),
-            known_contrib_w=sum(known_parts) if known_parts else None,
-            residual_w=residual,
+            measured_w=measured,
+            known_contrib_w=known,
+            residual_w=reader_residual_from_components(
+                measured, known, cell_totals.unknown_w, raw_residual
+            ),
             unknown_w=cell_totals.unknown_w,
         )
 

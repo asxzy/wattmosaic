@@ -468,8 +468,12 @@ class MappingApiMixin:
         """One captured current view shared by the grid and all drill-downs.
 
         Keyed on the published snapshot identity, the active version triple and
-        the cell/reset generations (worker B's counters), so a cell write, a
-        reset or a new snapshot publish invalidates it.  The captured snapshot
+        the cell/write/reset generations (worker B's counters), so a cell write,
+        a new stored inference record (which can hydrate the ``/snapshot`` read
+        view), a reset or a new snapshot publish invalidates it.  Dev.48: the
+        snapshotted view is the same read view ``/snapshot`` serves
+        (:meth:`snapshot_v3`), so matrix ``physical_total`` and
+        ``/snapshot.reconciliation`` agree.  The captured snapshot
         is a deep copy and the service clock is frozen to one instant: held or
         mutated readings under the same snapshot can never change a drill
         rendered from the same view, and grid and drill carry the same
@@ -488,6 +492,7 @@ class MappingApiMixin:
         db = getattr(self, "db", None)
         holder: Any = db if db is not None else self
         cell_generation = int(getattr(db, "_matrix_cell_generation", 0)) if db is not None else 0
+        write_generation = int(getattr(db, "_write_generation", 0)) if db is not None else 0
         reset_generation = int(getattr(db, "_reset_generation", 0)) if db is not None else 0
         cache_key = (
             str(getattr(snapshot, "snapshot_id", "") or ""),
@@ -496,6 +501,7 @@ class MappingApiMixin:
             str(versions.get("mapping_version_id") or ""),
             str(versions.get("model_set_id") or ""),
             cell_generation,
+            write_generation,
             reset_generation,
         )
         cached = getattr(holder, "_matrix_view_cache", None)
@@ -605,6 +611,22 @@ class MappingApiMixin:
         return self._matrix_service().source.cells_as_of(stamp)
 
     def _current_snapshot_or_none(self) -> Any:
+        """The ``/snapshot`` read view when available, else the persisted one.
+
+        Dev.48: the matrix current view must fold the same read view that
+        ``GET /snapshot`` serves (``snapshot_v3``), including its read-view
+        reconciliation (unknown_w null, residual closed against mains).  A
+        test double or partial composition that only provides the persisted
+        lookup (``_v3_snapshot``) keeps working through the fallback.
+        """
+        read_view = getattr(self, "snapshot_v3", None)
+        if callable(read_view):
+            try:
+                snapshot = read_view()
+            except Exception:  # noqa: BLE001 - fall back to persisted lookup
+                snapshot = None
+            if snapshot is not None:
+                return snapshot
         getter = getattr(self, "_v3_snapshot", None)
         if not callable(getter):
             return None
