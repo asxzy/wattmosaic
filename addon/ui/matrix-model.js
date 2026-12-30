@@ -62,11 +62,17 @@ function negativeResidualNote(row) {
   const m = Number(measured);
   const k = Number(known);
   if (!Number.isFinite(m) || !Number.isFinite(k) || k <= m) return null;
-  // dev.53 P4: when every known contribution is an estimated (not measured)
-  // value, say so: the stored estimate is what exceeds the measured reading.
+  // dev.53 P4 + dev.54 F4: when every known contribution is an estimated (not
+  // measured) value, say so: the stored estimate is what exceeds the measured
+  // reading.  /matrix reader_totals now carries the same additive
+  // known_contributions list and known_contributions_estimated bool as the
+  // reader drill detail; prefer them when present, fall back to the generic
+  // wording when absent (older payloads).
   const contribs = Array.isArray(t.known_contributions) ? t.known_contributions : [];
-  const estimatedOnly = contribs.length > 0 && contribs.every((c) =>
-    c && typeof c === 'object' && String(c.measurement_status || '').toLowerCase() === 'estimated');
+  const estimatedOnly = (contribs.length > 0 && contribs.every((c) =>
+    c && typeof c === 'object' && String(c.measurement_status || '').toLowerCase() === 'estimated'))
+    || (t.known_contributions_estimated === true && !contribs.some((c) =>
+      c && typeof c === 'object' && String(c.measurement_status || '').toLowerCase() !== 'estimated'));
   if (estimatedOnly) {
     const stamp = contribs.map((c) => c.updated_at || c.created_at)
       .filter(Boolean).sort().pop() || null;

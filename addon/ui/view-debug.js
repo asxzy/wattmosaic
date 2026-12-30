@@ -625,7 +625,26 @@ function _debugConfirmationState(model) {
   else stateUnfinalized = basisUnfinalized;
   const unfinalized = !primedOnly && storedStatus.toLowerCase() === 'confirmed'
     && stateUnfinalized;
-  return { primedOnly, reasonPrimed, evidencePrimed, confirmed, storedStatus, evidence, finalizedRows, unfinalized };
+  // dev.54 F3: a primed-only group's evidence may itself be finalized (its
+  // window closed); the primed seed is still not a measured switch.  Track
+  // whether every primed row is finalized so the copy never claims "no
+  // finalized evidence" beside a row labelled Finalized.  Also record what
+  // the newest stored record wrote, which can differ from the read-layer
+  // status (the engine re-presents legacy stored CONFIRMED primed groups as
+  // UNRESOLVED without rewriting the stored record).
+  const primedRows = evidence.filter((row) => flagsOf(row).includes('primed'));
+  const primedRowList = primedRows.length ? primedRows : evidence;
+  const primedUnfinalized = primedRowList.some((row) => _obj(row).finalized !== true);
+  const newest = _debugLatestRecord(model.records);
+  const storedRecordStatusRaw = newest && newest.result && newest.result.status
+    ? String(newest.result.status) : null;
+  const storedRecordStatus = storedRecordStatusRaw ? label(storedRecordStatusRaw) : null;
+  const storedRecordDiffers = Boolean(storedRecordStatusRaw)
+    && storedRecordStatusRaw.toLowerCase() !== String(storedStatus).toLowerCase();
+  return {
+    primedOnly, reasonPrimed, evidencePrimed, confirmed, storedStatus, evidence,
+    finalizedRows, unfinalized, primedUnfinalized, storedRecordStatus, storedRecordDiffers,
+  };
 }
 
 const _preciseW = (value) => (value === null || value === undefined || value === ''
@@ -812,12 +831,17 @@ function debugSelectedEventCard(model) {
   const versions = model.versions;
   const revisionState = _debugRevisionState(model);
   const confirmation = _debugConfirmationState(model);
+  // dev.54 F3: name the read-layer status, and the stored record only when it
+  // differs (legacy stored CONFIRMED primed groups read UNRESOLVED).  The
+  // wording "stored record:" keeps the old "stored confirmed" mislabel out.
+  const primedStatus = confirmation.storedRecordDiffers
+    ? `primed evidence only — read-layer status ${label(confirmation.storedStatus)} (stored record: ${confirmation.storedRecordStatus})`
+    : `primed evidence only — read-layer status ${label(confirmation.storedStatus)}`;
   const statusCell = confirmation.primedOnly
     ? el('span', {}, [
         badge('Not confirmed', 'warn', { dot: true }),
         ' ',
-        el('span', { class: 'stat-hint debug-primed-status' },
-          `primed evidence only — stored status ${label(confirmation.storedStatus)}`),
+        el('span', { class: 'stat-hint debug-primed-status' }, primedStatus),
       ])
     : (confirmation.unfinalized
       ? el('span', { class: 'debug-status-unfinalized' }, [
@@ -842,8 +866,11 @@ function debugSelectedEventCard(model) {
     ]),
   ];
   if (confirmation.primedOnly) {
+    const primedWindow = confirmation.primedUnfinalized
+      ? 'its evidence window is not finalized yet'
+      : 'its evidence window is finalized, but a primed seed is not a measured switch';
     body.push(el('p', { class: 'stat-hint debug-primed-note' },
-      'Primed only — this group has primed evidence with no finalized evidence and no Home Assistant events, so it is not confirmed.'));
+      `Primed evidence only — this group's evidence is a primed seed, not a measured switch (${primedWindow}), and it has no Home Assistant events, so it is not confirmed.`));
   } else if (confirmation.confirmed) {
     if (confirmation.unfinalized) {
       body.push(el('p', { class: 'stat-hint debug-unfinalized-note' },
@@ -1285,16 +1312,36 @@ function _recordBlock(record, index, model = null) {
     const unknownCandidates = candidates.filter((c) => String(c.subject_kind || '').toLowerCase() === 'unknown_scope');
     const recBasis = result.confirmed_basis && typeof result.confirmed_basis === 'object'
       && !Array.isArray(result.confirmed_basis) ? result.confirmed_basis : null;
+    const recMatches = _obj(result.matches);
+    const matchState = (c) => {
+      const key = c && (c.candidate_id ?? c.id);
+      const direct = c && c.match ? String(c.match).toLowerCase() : '';
+      const byMap = key !== undefined && key !== null ? String(recMatches[key] || '').toLowerCase() : '';
+      return direct || byMap;
+    };
+    const deviceStates = deviceCandidates.map(matchState);
+    // dev.54 F8: an earlier revision without confirmed_basis can still say a
+    // device candidate matched `ambiguous`.  Never claim "no mapped candidate
+    // matched" when the record itself says the candidate match was ambiguous.
+    const ambiguousDevices = deviceStates.filter((s) => s === 'ambiguous').length;
     const basisReason = recBasis ? _basisReasonText(recBasis.reason) : null;
     const unknownCount = unknowns.length || unknownCandidates.length;
-    const why = basisReason
-      ? ` ${basisReason[0].toUpperCase()}${basisReason.slice(1)}`
-        + `${unknownCount ? `; ${unknownCount} unknown-scope estimate${unknownCount === 1 ? '' : 's'} published instead` : ''}.`
-      : (unknownCount
-        ? ` No mapped candidate device matched this step; ${unknownCount} unknown-scope estimate${unknownCount === 1 ? '' : 's'} published instead.`
-        : (candidates.length
-          ? ` ${candidates.length} candidate${candidates.length === 1 ? '' : 's'} were evaluated (${deviceCandidates.length} device) with no device estimate.`
-          : ''));
+    let why;
+    if (basisReason) {
+      why = ` ${basisReason[0].toUpperCase()}${basisReason.slice(1)}`
+        + `${unknownCount ? `; ${unknownCount} unknown-scope estimate${unknownCount === 1 ? '' : 's'} published instead` : ''}.`;
+    } else if (ambiguousDevices) {
+      why = ` ${ambiguousDevices === deviceCandidates.length && ambiguousDevices > 0
+        ? `Candidate device match is ambiguous (${deviceCandidates.map((c) => _debugDevice(c.subject_id, model)).join(', ')})`
+        : `Candidate device match is mixed — ${ambiguousDevices} of ${deviceCandidates.length} candidate device${deviceCandidates.length === 1 ? '' : 's'} matched ambiguous`}`
+        + `${unknownCount ? `; ${unknownCount} unknown-scope estimate${unknownCount === 1 ? '' : 's'} published instead` : ''}.`;
+    } else if (unknownCount) {
+      why = ` No mapped candidate device matched this step; ${unknownCount} unknown-scope estimate${unknownCount === 1 ? '' : 's'} published instead.`;
+    } else if (candidates.length) {
+      why = ` ${candidates.length} candidate${candidates.length === 1 ? '' : 's'} were evaluated (${deviceCandidates.length} device) with no device estimate.`;
+    } else {
+      why = '';
+    }
     body.push(el('p', { class: 'stat-hint debug-record-attribution' },
       `No device estimate was produced in this revision.${why}`));
   } else {

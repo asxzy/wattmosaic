@@ -334,7 +334,10 @@ def test_quality_score_card_uses_additive_endpoint_counts() -> None:
     out = run_esm(program, shim=_SHIM)
     assert "37 of 45 enabled endpoints have a current reading" in out["text"], out["text"]
     assert "8 enabled endpoints have no current reading" in out["text"], out["text"]
-    assert "40 channels audited (37 measured this cycle)" in out["text"], out["text"]
+    # dev.54 F9: the 7 stale-with-value channels are no longer called
+    # "measured this cycle"; current readings and stored values are separate.
+    assert "40 channels audited (30 with a current reading, 37 with a stored value)" in out["text"], out["text"]
+    assert "measured this cycle" not in out["text"], out["text"]
     # dev.51 score = mean of ALL audited channels, including the 3 missing.
     assert "mean of all 40 audited channels" in out["text"], out["text"]
     assert "including 3 channels with no value" in out["text"], out["text"]

@@ -935,7 +935,10 @@ def test_j5_device_detail_no_estimate_keeps_help_link_and_what_to_do() -> None:
     text = out["text"]
     assert "No estimate yet for this device" in text, text
     assert "What to do" in text, text
-    assert J5_FOOTNOTE in text, text
+    # dev.54 F10: a page with no estimate must not claim a "latest reading
+    # for this load"; the plain footnote now says no estimate was published.
+    assert "No estimate yet — the engine has not published a numeric estimate for this load." in text, text
+    assert "latest reading for this load" not in text.lower(), text
     assert "latest estimate for this load" not in text.lower(), text
     help_links = [link for link in out["links"] if link["href"] == "#/help"]
     assert help_links, out["links"]

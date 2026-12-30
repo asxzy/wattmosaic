@@ -169,8 +169,8 @@ function _terms() {
     ],
     primedEvidence: [
       'Primed evidence only',
-      'A group whose evidence is primed evidence only — the first reading of a scope before any confirmed change — is not confirmed. It is shown as Not confirmed even when a stored status says Confirmed; it becomes an estimate only once finalized evidence exists.',
-      'Published as grouping_reasons=primed_only_evidence; evidence rows carry quality_flags=primed with finalized=false.',
+      'A group whose evidence is primed evidence only — a primed seed, the first reading of a scope before any confirmed change, not a measured switch — is not confirmed. Its evidence window may be finalized in its own right; it still becomes an estimate only once non-primed measured evidence exists. The read layer shows such a group as Not confirmed and reports the read-layer status separately from any stored record that still says Confirmed.',
+      'Published as grouping_reasons=primed_only_evidence; evidence rows carry quality_flags=primed (and may carry finalized=true once the window closed).',
     ],
     unfinalizedEvidence: [
       'Unfinalized evidence',

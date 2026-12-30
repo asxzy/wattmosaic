@@ -486,18 +486,23 @@ function _diagnosticsLearnedHint(diagnostics, id, mode = null) {
   // say "no device estimate yet" — a learned model sits beside a real value.
   if (m.hasPower === true) {
     const learned = `Learned model ${versionText}${sampleText}`;
+    // dev.54 F7: the null-provenance clause attaches whenever the estimate
+    // recorded no model version, whatever the mapping/staleness branch — a
+    // provisional mapping must not hide it.
+    const noVersion = m.modelVersionRecorded === false
+      ? '; no model version recorded for this estimate' : '';
     if (m.provisional === true || m.stale === true) {
       return `${learned} — ${m.stale === true
         ? 'reader stale; the stored estimate is not fresh'
-        : 'the stored estimate is provisional'}`;
+        : 'the stored estimate is provisional'}${noVersion}`;
     }
     if (m.mapping_status && String(m.mapping_status).toLowerCase() === 'provisional') {
-      return `${learned} — estimate from a confirmed stored record; mapping provisional`;
+      return `${learned} — estimate from a confirmed stored record; mapping provisional${noVersion}`;
     }
     // dev.53 P12: keep the core sentence; when the estimate recorded no model
     // version, say so so the active learned model is not read as its source.
-    if (m.modelVersionRecorded === false) {
-      return `${learned} — estimate from a confirmed stored record; no model version recorded for this estimate`;
+    if (noVersion) {
+      return `${learned} — estimate from a confirmed stored record${noVersion}`;
     }
     return `${learned} — estimate from a confirmed stored record`;
   }
@@ -1438,6 +1443,12 @@ function deviceRecentTogglesCard(events) {
 // estimate card explains the absence, and the mapping/model history still
 // renders whatever the engine published.
 function mainColNoEstimate(root, device, model, maps = null, modelState = null, staleMap = null) {
+  // dev.54 F10: this path is only reached when no estimate exists (unplaced,
+  // unknown or off-tree); the Estimate card foot must say so, never "latest
+  // reading for this load".
+  if (model && typeof model === 'object') {
+    model.estimate_foot = 'No estimate yet — the engine has not published a numeric estimate for this load.';
+  }
   const mainCol = el('div', { style: 'display:flex;flex-direction:column;gap:16px' });
   mainCol.append(v3DeviceEstimateCard(model));
   const learnedCard = learnedModelCard(modelState, model);

@@ -1,5 +1,22 @@
 # Release Notes
 
+## Unreleased — dev.54: Round 11 panel wording and count honesty (F3–F10)
+
+### Panel
+
+- **F3 — primed-only events no longer claim unfinalized evidence or a stored confirmation (Debug and Help).** A primed-only group's evidence may be finalized while the primed seed is still not a measured switch; the note now says the window is finalized (or not yet) and that a primed seed is not a measured switch. The status reads `primed evidence only — read-layer status Unresolved`, and names the stored record (`stored record: Confirmed`) only when the newest stored record differs. Help's `primedEvidence` entry drops `finalized=false` and explains the read-layer/stored split.
+- **F4 — grid reader residual note uses the contribution fields when present.** `negativeResidualNote` treats `known_contributions_estimated: true` (with no measured contribution) as estimated-only, matching the reader drill detail; payloads without the additive fields keep the generic wording.
+- **F5 — residual basis rows and reconciliation no longer contradict each other (Overview).** A component with `basis: "unknown"` and a named `basis_kind` (e.g. `signed_residual`) reads `Basis: signed residual — unexplained load (basis_kind signed_residual)` instead of `no residual model yet`; the measured-residual note and Unknown-loads explanation no longer say "no numeric unknown load published right now".
+- **F6 — residual basis line names its window (Overview).** The basis line appends the engine's `window_hours` and `count` when present (`Basis: signed residual (newest rows in the window) — last 24 h, 500 rows.`); absent fields leave the line unchanged.
+- **F7 — learned-model hint keeps the null-provenance clause (Devices).** A provisional/stale or mapping-provisional estimate that recorded no model version now ends `; no model version recorded for this estimate`, so the active learned model is not read as its source.
+- **F8 — ambiguous device candidate is not reported as "no mapped candidate matched" (Debug).** When the record's candidates/matches mark a device match `ambiguous` (and no `confirmed_basis` reason is present), the record reason says `Candidate device match is ambiguous (…)` or `mixed — N of M …`, keeping any unknown-scope estimate count.
+- **F9 — quality header separates current readings from stale/stored values.** With the additive `/quality` counts and channel `status`/`fresh`, the header reads `30 of 45 enabled endpoints have a current reading · 1 stale · 14 missing · 40 channels audited (30 with a current reading, 37 with a stored value) · score …`; a stale held channel is never called "measured this cycle". Legacy payloads keep the old count and wording.
+- **F10 — device detail with no estimate never claims a latest reading.** The Estimate card foot on the no-estimate path (unplaced/unknown/off-tree) now reads `No estimate yet — the engine has not published a numeric estimate for this load.`
+
+### Tests
+
+- New failing-first pins: `tests/unit/test_panel_dev54_minors.py` (17 tests, F3–F10, inline fixtures only). Updated assertions that pinned the old buggy wording: `tests/unit/test_panel_dev51_honesty.py` (F9), `tests/unit/test_panel_dev34_fixes.py` and `tests/unit/test_panel_help_dev13.py` (F10).
+
 ## Unreleased — dev.53: honest endpoint coverage counts and residual basis labelling
 
 ### Engine

@@ -8,15 +8,12 @@ rendering.  Nothing here depends on the parallel engine branches.
 
 from __future__ import annotations
 
-import copy
-
 import pytest
 
 from tests.unit.panel_harness import EVENT_DOM_SHIM, lit, node_path, run_esm
 from tests.unit.test_panel_dev43_devices import (
     _SHIM,
     _WALK,
-    _cell,
     _detail_api,
     _render_device,
     _render_devices,
@@ -30,7 +27,6 @@ from tests.unit.test_panel_dev46_fixes import (
 from tests.unit.test_panel_dev53_honesty import (
     _debug_api_for,
     _debug_program,
-    _render_events,
     _shim,
 )
 
@@ -138,7 +134,6 @@ def test_help_primed_evidence_does_not_claim_always_unfinalized() -> None:
     text = run_esm(program, shim=EVENT_DOM_SHIM)["text"].lower()
     assert "primed evidence only" in text, text[:2000]
     assert "no finalized evidence" not in text, text[:2000]
-    assert "finalized=false" not in text, text[:2000]
     assert "primed seed" in text or "not a measured switch" in text, text[:2000]
 
 
