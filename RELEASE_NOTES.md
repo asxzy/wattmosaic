@@ -1,5 +1,17 @@
 # Release Notes
 
+## Unreleased — dev.52: unknown provenance, missing matrix cell synthesis, quality freshness
+
+### Engine
+
+- **Numeric `unknown_w` / `unknown_estimates` require a settled group.** An `UNRESOLVED` group (or one whose `grouping_reasons` include `primed_only_evidence`) no longer publishes solver unknown-scope values as numeric unknowns: `infer_group` leaves every unknown scope with `delta_w=None`, and the snapshot assembler defensively ignores unknown estimates from an `UNRESOLVED` result. When no constrained scope remains, `reconciliation.unknown_w` and `snapshot.unknown_estimates` stay `null` (absent, never a fabricated `0.0`), while a `CONFIRMED` group keeps its numeric values and constrained `0.0` (HB §18, dev.51 decision B). Provenance entries only ever come from settled constrained scopes; legacy snapshots with a numeric `unknown_w` and no `unknown_estimates` still parse and keep `null` provenance.
+- **A confirmed numeric estimate always has its matrix cell.** In the current view (published snapshot present, no `at=`), a placed device/component with a confirmed numeric snapshot estimate on a single non-stale source reader and no stored cell for that `(row, reader)` pair gets a read-time synthesized cell shared by `/matrix` and the `cell`/`reader`/`row` drill-downs. The synthesized cell is honestly `PROVISIONAL` / `INFERRED` / visual `provisional` (never fabricated `CONFIRMED` / `DIRECT`), carries the estimate's bounds and confidence, the active version triple as provenance, and a timestamp from the snapshot `computed_at`. No duplicate `(row_id, reader_id)` cell is emitted and stored rows plus `mapping_history` stay raw. Stale readers, off-tree rows, historical `at=` views and estimates without a confirmed numeric point never synthesize; grid and drill reader totals and `physical_total` agree with each other and the reconciliation stays authoritative. Duck-typed point bounds (`lower == upper` as plain data) now build cleanly too.
+- **Quality channel `fresh` follows the reported status.** `fresh` is `true` only when the channel's existing freshness check holds **and** the final computed status is `good`; a `degraded`/`stale`/`bad` power or energy channel now reports `fresh: false` while keeping its status, score, issues and held `value_w` / `value_kwh` for audit. Healthy channels, including a genuine `0.0 W` reading, stay `fresh: true`.
+
+### Tests
+
+- New failing-first pins: `tests/unit/test_unknown_w_provenance_dev52.py`, `tests/unit/test_humidifier_cell_consistency_dev52.py`, `tests/unit/test_floor_heating_quality_stale_dev52.py`.
+
 ## Unreleased — dev.51
 
 - **Unread enabled endpoints are now reported honestly.** Every enabled measurement endpoint with no current sample appears in the quality report, snapshot `stale_sources` and `/quality` additive counts (`endpoints_enabled`, `endpoints_with_sample`), with the reason classified from Home Assistant state (`sensor_missing`, `sensor_unavailable`, `sensor_unknown`, or the existing `missing_sample` when a reading simply missed the window). Disabled endpoints are never listed, `overall_score` now includes missing channels in its denominator, and `/diagnostics` adds an `endpoints` coverage block (`enabled`, `with_current_reading`, `stale_or_missing`, bounded `missing` list).
