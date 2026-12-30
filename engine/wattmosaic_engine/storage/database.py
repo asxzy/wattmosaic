@@ -115,6 +115,9 @@ class Database:
         self._matrix_cell_generation: int = 0
         self._matrix_service_cache: dict[str, Any] | None = None
         self._matrix_history_cache: dict[tuple[Any, ...], list[Any]] | None = None
+        # Shared current-view cache (A2): grid and drills keyed on snapshot id
+        # + active versions + cell/reset generations.
+        self._matrix_view_cache: dict[str, Any] | None = None
         # Pooled read-only connections for ``_reader`` (see READER_POOL_SIZE).
         # ``_reader_lock`` guards the bookkeeping only -- never a query, so a
         # long scan never blocks a probe.
@@ -515,6 +518,7 @@ class Database:
             self._matrix_cell_generation += 1
             self._matrix_service_cache = None
             self._matrix_history_cache = None
+            self._matrix_view_cache = None
             self.invalidate_latest_results()
 
         return {

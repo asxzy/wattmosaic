@@ -272,6 +272,43 @@ def _estimate_point(est: Any) -> float | None:
     return point
 
 
+def _estimate_is_confirmed_numeric(est: Any) -> bool:
+    """A confirmed numeric estimate a matrix cell may publish (dev.46 A2).
+
+    Point present and finite, status ESTIMATED/MEASURED, identifiability
+    IDENTIFIABLE, no unavailable reason, not provisional, and not a group
+    member (a group row carries the sum).  Mapping status is independent:
+    an unconfirmed mapping keeps its honest PROVISIONAL/UNKNOWN status.
+    """
+    if est is None:
+        return False
+    point = finite_or_none(_resolve(est, "point_w", "estimated_power_w", "value_w"))
+    if point is None:
+        return False
+    status = _estimate_status(est)
+    if status not in (EstimateStatus.ESTIMATED, EstimateStatus.MEASURED):
+        return False
+    if status is EstimateStatus.MEASURED:
+        method = _value(_resolve(est, "method")) if _resolve(est, "method") is not None else ""
+        if method != "direct_reading":
+            return False
+    if _estimate_identifiability(est) is not IdentifiabilityStatus.IDENTIFIABLE:
+        return False
+    if bool(_resolve(est, "provisional")):
+        return False
+    reason = _resolve(est, "unavailable_reason")
+    if isinstance(reason, str) and reason:
+        return False
+    if _resolve(est, "group_id"):
+        return False
+    return True
+
+
+def _estimate_source_reader(est: Any) -> str | None:
+    readers = [str(r) for r in (_resolve(est, "source_reader_ids") or ()) if r]
+    return readers[0] if len(readers) == 1 else None
+
+
 def _estimate_status(est: Any) -> EstimateStatus:
     status = _resolve(est, "status")
     if status is None:
@@ -572,21 +609,49 @@ def materialise_cells(
             group_id=group_id,
             identifiability=ident,
         )
-        # An unconfirmed mapping never fabricates a number (item 30, HB §18).
+        # An unconfirmed mapping never fabricates CONFIRMED/DIRECT (item 30),
+        # but a confirmed numeric estimate is still the current watts for its
+        # source reader cell (dev.46 A2).  Mapping block stays honest: status
+        # unchanged (provisional stays provisional), observability non-direct
+        # (INFERRED) and visual non-unknown.  Ancestor propagation stays only
+        # for the existing CONFIRMED mapping rule.
         unconfirmed = mapping_status is not MappingStatus.CONFIRMED
-        emitted_point = None if (is_group_member or unconfirmed) else point
-        emitted_status = (
-            EstimateStatus.UNKNOWN if (is_group_member or unconfirmed) else estimate_status
+        confirmed_numeric = _estimate_is_confirmed_numeric(est) and group_id is None
+        source_reader = _estimate_source_reader(est) or most_specific
+        if unconfirmed:
+            allow_unconfirmed = confirmed_numeric and (
+                str(source_reader) == reader_id if source_reader else False
+            )
+        else:
+            allow_unconfirmed = False
+        suppress = (
+            is_group_member
+            or group_id is not None
+            or (unconfirmed and not allow_unconfirmed)
         )
+        emitted_point = None if suppress else point
+        emitted_status = EstimateStatus.UNKNOWN if suppress else estimate_status
         # Dev.44 E3: suppressing the point on an unconfirmed mapping must also
         # suppress the point-only bounds and identifiability claim.  Leaving
         # ``bounds=[21.644, 21.644]`` and ``identifiability=identifiable`` on
         # an UNKNOWN/null cell was a stale contradiction in /matrix.
-        emitted_bounds = None if unconfirmed else bounds
-        if is_group_member or unconfirmed:
-            emitted_ident = IdentifiabilityStatus.INSUFFICIENT_EVIDENCE
-        else:
-            emitted_ident = ident
+        emitted_bounds = None if suppress else bounds
+        emitted_ident = IdentifiabilityStatus.INSUFFICIENT_EVIDENCE if suppress else ident
+        cell_obs = obs
+        if unconfirmed and not suppress:
+            # MappingCell forbids a point under UNKNOWN/NOT_OBSERVABLE, and an
+            # unconfirmed mapping is never DIRECT: publish it as INFERRED.
+            if cell_obs in (Observability.UNKNOWN, Observability.NOT_OBSERVABLE):
+                cell_obs = Observability.INFERRED
+            relation_type = None
+        if unconfirmed and not suppress:
+            visual = visual_category(
+                measurement_status=emitted_status,
+                mapping_status=mapping_status,
+                observability=cell_obs,
+                group_id=group_id,
+                identifiability=emitted_ident,
+            )
 
         power = _cell_power(
             measurement_status=emitted_status,
@@ -601,7 +666,7 @@ def materialise_cells(
             load_component_id=subject_id if kind_text == "component" else None,
             reader_id=reader_id,
             mapping=CellMapping(
-                observability=obs,
+                observability=cell_obs,
                 relation_type=relation_type,
                 mapping_status=mapping_status,
                 mapping_confidence=None,
