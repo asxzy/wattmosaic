@@ -976,6 +976,7 @@ class RuntimeMixin:
             on_revised=self.on_group_ready,
             on_ha_group=self.on_ha_group,
             step_matcher=self.step_matcher,
+            finalize_evidence=self._finalize_group_evidence,
         )
         self._wire_self_healing()
         # Composition only: every D1 topology/mapping promotion now fires the
@@ -2824,6 +2825,24 @@ class RuntimeMixin:
         )
         store.heads[group_id] = record_id
 
+    def _finalize_group_evidence(self, group: EventGroup, at: datetime) -> None:
+        """Finalize the windows a group cites just before it closes (dev.52).
+
+        Preserves the dev.51 F3 clamp: a window never claims evidence past
+        ``closed_at``.  Best-effort bookkeeping; a failure leaves the group
+        PROVISIONAL rather than confirming unfinalized evidence.
+        """
+        reader_ids = [
+            str(getattr(d.reader_id, "value", d.reader_id))
+            for d in group.reader_deltas
+            if d.delta_w is not None
+        ]
+        for reader_id in dict.fromkeys(reader_ids):
+            try:
+                self.window_collector.close(reader_id, close_at=at)
+            except Exception:  # noqa: BLE001 - bookkeeping must not stop close
+                log.debug("evidence finalize on group close failed", exc_info=True)
+
     def _persist_group_evidence(self, group: EventGroup, bundle: Mapping[str, Any]) -> None:
         """Persist a published group's HA events; record a CONFIRMED group's subjects.
 
@@ -3939,7 +3958,13 @@ class RuntimeMixin:
         # its one live evidence row is marked finalized.  Without this tick the
         # evidence row stayed PROVISIONAL forever (finalized=0 on every row).
         try:
-            self.window_collector.tick(tick_at)
+            engine = self.grouping_engine
+            is_open = (
+                engine.is_evidence_open
+                if engine is not None and hasattr(engine, "is_evidence_open")
+                else None
+            )
+            self.window_collector.tick(tick_at, is_open=is_open)
         except Exception:  # noqa: BLE001 - window bookkeeping must not stop groups
             log.debug("window close tick failed", exc_info=True)
         if self.grouping_engine is None:

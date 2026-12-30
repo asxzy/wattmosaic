@@ -12,6 +12,13 @@
 
 - New failing-first pins: `tests/unit/test_unknown_w_provenance_dev52.py`, `tests/unit/test_humidifier_cell_consistency_dev52.py`, `tests/unit/test_floor_heating_quality_stale_dev52.py`.
 
+## Unreleased — dev.52
+
+- **Primed-only groups are never persisted CONFIRMED.** A P3 step is recognised as primed from the stored evidence row's `primed` quality flag when the bounded step journal has no entry (the normal state after a restart), so a journal-less reader-only primed group closes UNRESOLVED with `primed_only_evidence`. Stored legacy CONFIRMED rows whose evidence rows carry the `primed` flag (finalized or not) read as UNRESOLVED with `primed_only_evidence` and no `confirmed_basis`.
+- **Confirmation requires finalized numeric evidence.** A quiet numeric group whose cited evidence rows are not yet finalized stays PROVISIONAL with the additive reason `evidence_not_finalized` and is promoted to CONFIRMED on a later tick once the evidence is finalized (the runtime finalizes a group's windows at close first, preserving the `window_end <= closed_at` clamp). Read layer: additive `confirmation_state` (`"confirmed"` or `"confirmed_unfinalized"`) on `/events` rows and `/events/{id}`, `confirmed_basis.finalized` (bool, whether every numeric basis reader is finalized) and per-reader `confirmed_basis.readers[].finalized`.
+- **`window_end` never sits past `closed_at`.** `EvidenceRepository.upsert_evidence` clamps `window_end` to the earliest `closed_at` of a closed group citing that evidence id on every write (finalized or not), `finalize_evidence` never pushes a clamped row later, and `/events/{id}` serializes clamped rows with additive `window_end_clamped` (per evidence row and top-level).
+- **Still-open groups keep unfinalized evidence.** `WindowCollector.tick` skips windows whose evidence is still cited by an open/non-terminal group, so a provisional group's evidence finalizes when the group closes rather than at the end of the post-window.
+
 ## Unreleased — dev.51
 
 - **Unread enabled endpoints are now reported honestly.** Every enabled measurement endpoint with no current sample appears in the quality report, snapshot `stale_sources` and `/quality` additive counts (`endpoints_enabled`, `endpoints_with_sample`), with the reason classified from Home Assistant state (`sensor_missing`, `sensor_unavailable`, `sensor_unknown`, or the existing `missing_sample` when a reading simply missed the window). Disabled endpoints are never listed, `overall_score` now includes missing channels in its denominator, and `/diagnostics` adds an `endpoints` coverage block (`enabled`, `with_current_reading`, `stale_or_missing`, bounded `missing` list).
