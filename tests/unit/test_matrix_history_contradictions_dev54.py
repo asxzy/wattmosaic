@@ -14,29 +14,19 @@ raw SQLite history rows stay unchanged.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-import pytest
 from wattmosaic_engine.contracts import (
-    CellEvents,
-    CellMapping,
-    CellPower,
-    CellProvenance,
     CellTimestamps,
     CellVisual,
-    ConfidenceVectorV3,
-    EstimateStatus,
-    IdentifiabilityStatus,
     MappingCell,
     MappingStatus,
     Observability,
-    ReconciliationV3,
     VersionTriple,
 )
 from wattmosaic_engine.mapping.service import (
-    MAPPING_HISTORY_LIMIT,
     MatrixService,
     SqliteCellSource,
     StoreCellSource,
@@ -48,13 +38,13 @@ from wattmosaic_engine.storage.repositories.mapping import _CELL_COLUMNS, _cell_
 from tests.unit.test_matrix_cell_detail_stale_honesty_dev53 import (
     HUMIDIFIER,
     HUMIDIFIER_READER,
+    HUMIDIFIER_W,
     OTHER_DEVICE,
     OTHER_READER,
-    HUMIDIFIER_W,
     OTHER_W,
-    _HistorySource,
     _estimate,
     _history_rows,
+    _HistorySource,
     _snapshot_with,
 )
 from tests.unit.test_matrix_numeric_dev46 import (
@@ -127,7 +117,7 @@ def test_non_retired_history_churn_is_not_a_current_contradiction() -> None:
             "dev_laundry",
             "refoss_sub_panel_main_floor_plug",
             status=MappingStatus.CONFIRMED,
-            updated_at=VALID_FROM + timedelta(microseconds=i),
+            updated_at=VALID_FROM - timedelta(hours=2) + timedelta(seconds=i),
         )
         for i in range(5)
     ] + [current]
