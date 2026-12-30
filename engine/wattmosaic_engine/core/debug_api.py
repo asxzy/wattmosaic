@@ -20,10 +20,18 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
-from ..contracts import EventGroup, EventGroupStatus, EventInferenceRecord, HAEvent
+from ..contracts import (
+    EventEvidence,
+    EventGroup,
+    EventGroupStatus,
+    EventInferenceRecord,
+    EvidenceRef,
+    HAEvent,
+    ReaderDelta,
+)
 from ..ingestion.normalize import is_behavioural_state_change
 from ..negative_records import reinterpret_record_dict
-from ..realtime.grouping import NO_BEHAVIOURAL_CHANGE_REASON
+from ..realtime.grouping import NO_BEHAVIOURAL_CHANGE_REASON, PRIMED_ONLY_REASON
 
 
 def _plain(value: Any) -> Any:
@@ -68,6 +76,194 @@ def _reinterpret_legacy_churn(
             "grouping_reasons": sorted(reasons),
         }
     )
+
+
+def _is_primed_only(group: EventGroup, lookup: Callable[[str], EventEvidence | None] | None) -> bool:
+    """Present a legacy stored CONFIRMED primed-only reader group honestly.
+
+    A reader-only group (no HA sub-event) whose referenced ``event_evidence``
+    rows are all unfinalized and carry the ``primed`` flag is not a measured
+    load change: ``primed`` seeds P2 after a restart (dev.51 F5).  In memory
+    only, the row reads UNRESOLVED with ``primed_only_evidence``; an
+    unresolvable evidence row means primed cannot be proven and the stored
+    status stands.
+    """
+    if group.status != EventGroupStatus.CONFIRMED or lookup is None:
+        return group
+    if any(sub.ref.kind == "ha_event" for sub in group.sub_events):
+        return group
+    evidence_ids = [sub.ref.id for sub in group.sub_events if sub.ref.kind == "event_evidence"]
+    if not evidence_ids:
+        return group
+    for evidence_id in evidence_ids:
+        row = lookup(evidence_id)
+        if row is None:
+            return group
+        flags = {str(getattr(f, "value", f)) for f in (row.quality_flags or ())}
+        if row.finalized or "primed" not in flags:
+            return group
+    reasons = set(group.grouping_reasons)
+    reasons.add(PRIMED_ONLY_REASON)
+    return group.model_copy(
+        update={"status": EventGroupStatus.UNRESOLVED, "grouping_reasons": sorted(reasons)}
+    )
+
+
+def _reconcile_finalized_deltas(
+    group: EventGroup,
+    lookup: Callable[[str], EventEvidence | None] | None,
+) -> EventGroup:
+    """Make ``reader_deltas`` agree with the group's finalized numeric evidence.
+
+    A reader whose published delta is ``None``/missing (ambiguity collapse, a
+    superseded primed row) but whose evidence row for this group is
+    ``finalized`` and numeric must show that finalized delta (``delta_w``,
+    ``sigma_w``, completeness ``complete``, evidence ref) -- latest finalized
+    row per reader when duplicates exist (dev.51 F2).  Already-complete deltas
+    are never changed, and a reader with no finalized numeric row stays None.
+    In memory only; stored revisions are untouched.
+    """
+    if lookup is None:
+        return group
+    cited = [sub.ref.id for sub in group.sub_events if sub.ref.kind == "event_evidence"]
+    finalized: dict[str, EventEvidence] = {}
+    for evidence_id in cited:
+        row = lookup(evidence_id)
+        if row is None or not row.finalized or row.delta_w is None:
+            continue
+        current = finalized.get(row.reader_id)
+        key = (row.window_start, row.window_end, row.evidence_id)
+        if current is None or key > (current.window_start, current.window_end, current.evidence_id):
+            finalized[row.reader_id] = row
+    if not finalized:
+        return group
+    deltas: list[ReaderDelta] = []
+    seen: set[str] = set()
+    changed = False
+    for delta in group.reader_deltas:
+        seen.add(delta.reader_id)
+        row = finalized.get(delta.reader_id)
+        if delta.delta_w is None and row is not None:
+            deltas.append(
+                ReaderDelta(
+                    reader_id=delta.reader_id,
+                    delta_w=float(row.delta_w),
+                    sigma_w=row.sigma_w,
+                    completeness="complete",
+                    evidence_ref=EvidenceRef(kind="event_evidence", id=row.evidence_id),
+                )
+            )
+            changed = True
+        else:
+            deltas.append(delta)
+    for reader, row in sorted(finalized.items()):
+        if reader in seen:
+            continue
+        deltas.append(
+            ReaderDelta(
+                reader_id=reader,
+                delta_w=float(row.delta_w),
+                sigma_w=row.sigma_w,
+                completeness="complete",
+                evidence_ref=EvidenceRef(kind="event_evidence", id=row.evidence_id),
+            )
+        )
+        changed = True
+    if not changed:
+        return group
+    deltas.sort(key=lambda d: (d.reader_id, d.evidence_ref.id if d.evidence_ref else ""))
+    return group.model_copy(update={"reader_deltas": deltas})
+
+
+def _evidence_lookup(evidence: Any) -> Callable[[str], EventEvidence | None]:
+    cache: dict[str, EventEvidence | None] = {}
+
+    def lookup(evidence_id: str) -> EventEvidence | None:
+        if evidence_id not in cache:
+            cache[evidence_id] = evidence.evidence(evidence_id)
+        return cache[evidence_id]
+
+    return lookup
+
+
+def _confirmed_basis(
+    group: EventGroup,
+    evidence_lookup: Callable[[str], EventEvidence | None],
+    result: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """What a CONFIRMED group is confirmed on, and why it has no estimate.
+
+    Read-only summary for the detail payload: the stepped readers with the
+    finalized delta each carries, candidate devices/subjects actually
+    considered, and the reason no numeric estimate was produced when there is
+    none (never invented watts).  ``None`` for a non-CONFIRMED group.
+    """
+    if group.status != EventGroupStatus.CONFIRMED:
+        return None
+    readers: list[dict[str, Any]] = []
+    for delta in group.reader_deltas:
+        evidence_id = delta.evidence_ref.id if delta.evidence_ref is not None else None
+        row = evidence_lookup(evidence_id) if evidence_id else None
+        readers.append(
+            {
+                "reader_id": delta.reader_id,
+                "delta_w": delta.delta_w,
+                "sigma_w": delta.sigma_w,
+                "completeness": str(getattr(delta.completeness, "value", delta.completeness)),
+                "finalized": bool(row.finalized) if row is not None else False,
+                "evidence_ref": (
+                    {"kind": delta.evidence_ref.kind, "id": delta.evidence_ref.id}
+                    if delta.evidence_ref is not None
+                    else None
+                ),
+            }
+        )
+    numeric_steps = [d["delta_w"] for d in readers if isinstance(d["delta_w"], (int, float))]
+    result = result or {}
+    device_estimates = result.get("device_estimates") or []
+    group_estimates = result.get("group_estimates") or []
+    numeric_estimate = any(
+        isinstance(estimate, dict) and isinstance(estimate.get("point_w"), (int, float))
+        for estimate in [*device_estimates, *group_estimates]
+    )
+    candidate_devices: list[dict[str, Any]] = []
+    for candidate in result.get("candidates") or []:
+        if not isinstance(candidate, dict):
+            continue
+        kind = str(candidate.get("subject_kind") or "")
+        if kind == "unknown_scope":
+            continue
+        candidate_devices.append(
+            {
+                "subject_kind": kind,
+                "subject_id": str(candidate.get("subject_id") or ""),
+                "sources": list(candidate.get("sources") or ()),
+                "filtered": bool(candidate.get("filtered", False)),
+                "filter_reason": candidate.get("filter_reason"),
+                "match": (result.get("matches") or {}).get(candidate.get("candidate_id")),
+            }
+        )
+    reason: str | None = None
+    if not numeric_estimate:
+        if not candidate_devices:
+            reason = "no_mapped_candidate"
+        elif any(c.get("match") == "ambiguous" for c in candidate_devices):
+            reason = "ambiguous_candidate"
+        else:
+            reason = "no_numeric_estimate"
+    return {
+        "readers": readers,
+        "step_w": sum(float(v) for v in numeric_steps) if numeric_steps else None,
+        "candidate_devices": candidate_devices,
+        "reason": reason,
+    }
+
+
+def _reconcile_views(
+    group: EventGroup,
+    evidence_lookup: Callable[[str], EventEvidence | None],
+) -> EventGroup:
+    return _reconcile_finalized_deltas(_is_primed_only(group, evidence_lookup), evidence_lookup)
 
 
 class DebugApiMixin:
@@ -147,13 +343,14 @@ class DebugApiMixin:
         else:  # pragma: no cover - a facade without the per-group read
             groups = evidence.groups(since=since, limit=1000)
         lookup = self._ha_event_lookup()
+        evidence_lookup = _evidence_lookup(evidence)
         out: list[dict[str, Any]] = []
         seen: set[str] = set()
         for group in groups:
             if group.group_id in seen:
                 continue
             seen.add(group.group_id)
-            group = _reinterpret_legacy_churn(group, lookup)
+            group = _reconcile_views(_reinterpret_legacy_churn(group, lookup), evidence_lookup)
             if wanted is not None and _plain(group.status) != stored_wanted:
                 continue
             out.append(group.model_dump(mode="json"))
@@ -195,9 +392,10 @@ class DebugApiMixin:
             return None
 
         lookup = self._ha_event_lookup()
-        latest = _reinterpret_legacy_churn(latest, lookup)
+        evidence_lookup = _evidence_lookup(evidence)
+        latest = _reconcile_views(_reinterpret_legacy_churn(latest, lookup), evidence_lookup)
         revisions = [
-            _reinterpret_legacy_churn(revision, lookup)
+            _reconcile_views(_reinterpret_legacy_churn(revision, lookup), evidence_lookup)
             if revision.revision == latest.revision
             else revision
             for revision in evidence.group_revisions(group_id)
@@ -290,6 +488,22 @@ class DebugApiMixin:
                     levels[subject] = float(value)
             return levels
 
+        record_dicts = [
+            reinterpret_record_dict(
+                record.model_dump(mode="json"),
+                ha_states=ha_states,
+                known_levels_w=_known_levels(record),
+                step_sigmas_w=member_sigmas,
+            )
+            for record in records
+        ]
+        latest_result = record_dicts[-1].get("result") if record_dicts else None
+        basis = _confirmed_basis(latest, evidence_lookup, latest_result)
+        if basis is not None:
+            for record_dict in record_dicts:
+                result = record_dict.get("result")
+                if isinstance(result, dict):
+                    result["confirmed_basis"] = basis
         return {
             "group_id": latest.group_id,
             "group_revision": latest.revision,
@@ -305,15 +519,8 @@ class DebugApiMixin:
             # multi-light scene stays ``negative_estimate``, never identified
             # OFF, and a resolved HA ON direction is a sign conflict); the
             # stored record and its signed residual stay untouched.
-            "records": [
-                reinterpret_record_dict(
-                    record.model_dump(mode="json"),
-                    ha_states=ha_states,
-                    known_levels_w=_known_levels(record),
-                    step_sigmas_w=member_sigmas,
-                )
-                for record in records
-            ],
+            "records": record_dicts,
+            "confirmed_basis": basis,
             "event_evidence": evidence_rows,
             "ha_events": ha_rows,
             "members": members,

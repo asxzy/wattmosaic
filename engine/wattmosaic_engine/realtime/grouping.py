@@ -92,6 +92,7 @@ __all__ = [
     "AMBIGUOUS_REASON",
     "CADENCE_LAG_REASON",
     "NO_BEHAVIOURAL_CHANGE_REASON",
+    "PRIMED_ONLY_REASON",
     "GroupConfig",
     "GroupPersistence",
     "GroupSink",
@@ -143,6 +144,10 @@ DEFAULT_PERSIST_MAX_INTERVAL_S = 60.0
 #: Plain grouping reason recorded when a group holds HA sub-events but none is
 #: a behavioural load state change (attribute-only / availability-only churn).
 NO_BEHAVIOURAL_CHANGE_REASON = "no_behavioural_state_change"
+#: Plain grouping reason recorded when a reader-only group's steps are all
+#: primed (post-restart seed) readings: a primed sample seeds P2 and is not a
+#: measured switch, so the group closes UNRESOLVED (dev.51 F5).
+PRIMED_ONLY_REASON = "primed_only_evidence"
 
 GroupSink = Callable[[EventGroup], None]
 GroupPersistence = Callable[[EventGroup], None]
@@ -1360,8 +1365,13 @@ class GroupingEngine:
             for event in entry.ha_events
         )
 
-    @classmethod
-    def _confirms(cls, entry: _Entry) -> bool:
+    def _primed_only(self, entry: _Entry) -> bool:
+        """Whether every reader step of a reader-only group is a primed seed."""
+        if entry.ha_events or not entry.steps:
+            return False
+        return all(self._step_primed(step) for step in entry.steps)
+
+    def _confirms(self, entry: _Entry) -> bool:
         """Whether ``entry`` may close CONFIRMED (numeric delta + real trigger).
 
         A numeric reader delta confirms only when the same group also carries a
@@ -1369,14 +1379,16 @@ class GroupingEngine:
         (a reader-only step group such as a fridge compressor).  A group whose
         only HA sub-events are attribute-only / availability-only churn stays
         UNRESOLVED even if a delta arrived: the delta came from an unrelated
-        load and has no candidate (dev.36).
+        load and has no candidate (dev.36).  A reader-only group built solely
+        from primed (post-restart seed) steps is not confirmed either (dev.51
+        F5): a primed reading seeds P2, it is not a measured switch.
         """
         group = entry.group
-        if not cls._has_watts(group):
+        if not self._has_watts(group):
             return False
         if not entry.ha_events:
-            return True
-        return cls._has_behavioural_state_change(entry)
+            return not self._primed_only(entry)
+        return self._has_behavioural_state_change(entry)
 
     @staticmethod
     def _mark_no_behavioural_change(entry: _Entry) -> EventGroup:
@@ -2708,9 +2720,21 @@ class GroupingEngine:
                         update={"status": EventGroupStatus.CONFIRMED, "closed_at": now}
                     )
                 )
-            elif entry.ha_events:
+            elif entry.ha_events or self._primed_only(entry):
+                if not entry.ha_events:
+                    # Reader-only primed group: close UNRESOLVED with its plain
+                    # reason instead of confirming a restart seed (dev.51 F5).
+                    entry.group = entry.group.model_copy(
+                        update={
+                            "grouping_reasons": sorted(
+                                set(entry.group.grouping_reasons) | {PRIMED_ONLY_REASON}
+                            )
+                        }
+                    )
+                else:
+                    self._mark_no_behavioural_change(entry)
                 entry.group = self._persist(
-                    self._mark_no_behavioural_change(entry).model_copy(
+                    entry.group.model_copy(
                         update={"status": EventGroupStatus.UNRESOLVED, "closed_at": now}
                     )
                 )
@@ -2972,6 +2996,19 @@ class GroupingEngine:
                 and not self._has_behavioural_state_change(entry)
             ):
                 self._mark_no_behavioural_change(entry)
+            elif (
+                status == EventGroupStatus.UNRESOLVED
+                and self._has_watts(entry.group)
+                and not entry.ha_events
+                and self._primed_only(entry)
+            ):
+                entry.group = entry.group.model_copy(
+                    update={
+                        "grouping_reasons": sorted(
+                            set(entry.group.grouping_reasons) | {PRIMED_ONLY_REASON}
+                        )
+                    }
+                )
             entry.group = self._persist(
                 entry.group.model_copy(update={"status": status, "closed_at": now})
             )
@@ -3048,9 +3085,20 @@ class GroupingEngine:
                 # attribute-only / availability-only churn: no behavioural load
                 # state change, so the delta has no candidate.  Keep the delta
                 # visible as evidence and close UNRESOLVED with the plain
-                # reason (dev.36).
+                # reason (dev.36).  A reader-only group whose steps are all
+                # primed closes UNRESOLVED for its own plain reason (dev.51).
+                if not entry.ha_events and self._primed_only(entry):
+                    entry.group = entry.group.model_copy(
+                        update={
+                            "grouping_reasons": sorted(
+                                set(entry.group.grouping_reasons) | {PRIMED_ONLY_REASON}
+                            )
+                        }
+                    )
+                else:
+                    self._mark_no_behavioural_change(entry)
                 entry.group = self._persist(
-                    self._mark_no_behavioural_change(entry).model_copy(
+                    entry.group.model_copy(
                         update={"status": EventGroupStatus.UNRESOLVED, "closed_at": now}
                     )
                 )

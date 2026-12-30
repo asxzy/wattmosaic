@@ -524,21 +524,35 @@ class WindowCollector:
                     finalized.append(evidence)
         return finalized
 
-    def close(self, reader_id: str) -> EventEvidence | None:
-        """Close one window immediately (caller-driven, e.g. group quiet period)."""
-        return self._finalize(reader_id)
+    def close(
+        self, reader_id: str, *, close_at: datetime | None = None
+    ) -> EventEvidence | None:
+        """Close one window immediately (caller-driven, e.g. group quiet period).
 
-    def _finalize(self, reader_id: str) -> EventEvidence | None:
+        ``close_at`` is the closing group's ``closed_at``: a window may never
+        claim evidence past the instant its group closed, so the persisted
+        ``window_end`` is clamped to it (dev.51 F3).
+        """
+        return self._finalize(reader_id, close_at=close_at)
+
+    def _finalize(
+        self, reader_id: str, *, close_at: datetime | None = None
+    ) -> EventEvidence | None:
         window = self._windows.pop(reader_id, None)
         if window is None:
             return None
         # FINAL sets ``finalized`` on the SAME live row (Z8): no new row is
         # created just because the window closed.  The id stays stable so P4's
         # sub-events and every evidence ref keep resolving.
+        end = window.close_at
+        if close_at is not None:
+            cap = _aware(close_at)
+            if end > cap:
+                end = cap
         evidence = window.evidence.model_copy(
             update={
                 "finalized": True,
-                "window_end": window.close_at,
+                "window_end": end,
             }
         )
         metadata = dict(window.metadata)
