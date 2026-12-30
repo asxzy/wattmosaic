@@ -791,29 +791,35 @@ class EvidenceRepository(Repository):
         """
         row = self._record_row(record)
         subjects = _record_subjects(record.result)
-        has_subjects = bool(_table_exists(self._conn, "event_inference_record_subjects"))
-        self._conn.execute("BEGIN IMMEDIATE")
-        try:
-            self._conn.execute(
-                """INSERT INTO event_inference_records(record_id, event_group_id,
-                interpretation_revision, previous_record_id, result_json, reason, created_at)
-                VALUES(?,?,?,?,?,?,?)""",
-                row,
-            )
-            if has_subjects:
-                self._conn.executemany(
-                    "INSERT OR IGNORE INTO event_inference_record_subjects"
-                    "(record_id, subject_id, created_at) VALUES(?,?,?)",
-                    [
-                        (record.record_id, subject, row[6])
-                        for subject in subjects
-                    ],
+        # dev.54 gate fix: the BEGIN IMMEDIATE ... COMMIT below runs on the
+        # shared connection, so it must hold the same lock as every other
+        # repository transaction; otherwise a concurrent user of the
+        # connection yields "cannot start a transaction within a transaction"
+        # (or sqlite3.DatabaseError: no more rows available).
+        with self._lock:
+            has_subjects = bool(_table_exists(self._conn, "event_inference_record_subjects"))
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute(
+                    """INSERT INTO event_inference_records(record_id, event_group_id,
+                    interpretation_revision, previous_record_id, result_json, reason, created_at)
+                    VALUES(?,?,?,?,?,?,?)""",
+                    row,
                 )
-            self._conn.execute("COMMIT")
-        except Exception:
-            if self._conn.in_transaction:
-                self._conn.execute("ROLLBACK")
-            raise
+                if has_subjects:
+                    self._conn.executemany(
+                        "INSERT OR IGNORE INTO event_inference_record_subjects"
+                        "(record_id, subject_id, created_at) VALUES(?,?,?)",
+                        [
+                            (record.record_id, subject, row[6])
+                            for subject in subjects
+                        ],
+                    )
+                self._conn.execute("COMMIT")
+            except Exception:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise
         invalidate = getattr(self.db, "invalidate_latest_results", None)
         if callable(invalidate):
             invalidate()
