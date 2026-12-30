@@ -2052,6 +2052,31 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.54 — 2026-12-30 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- Merge asxzy/dev54-gate-fixes (dev.54 gate fixes)
+- test(panel): dev.54 update device-footnote pin for the no-estimate foot (F10)
+- fix(engine): dev.54 hold the shared DB lock across put_record transaction
+- test(engine): dev.54 failing-first pin for put_record shared-connection lock race
+- Merge asxzy/dev54-engine-primed-write-b (dev.54 F4)
+- fix(engine): dev.54 F4 primed evidence row never stores confirmed or numeric unknown
+- test(engine): dev.54 F4 failing-first pins for primed-only write path
+- Merge asxzy/dev54-engine-stale-honesty (dev.54)
+- feat(engine): dev.54 F3 additive known-contribution detail on reader totals
+- fix(engine): dev.54 F2 cell-drill contradictions describe current mapping generation only
+- fix(engine): dev.54 F1 decay stale freshness in snapshot/device read views
+- test(engine): fix dev.54 F2 pin fixtures (UNKNOWN cell has no point; 8 seeded rows)
+- test(engine): dev.54 failing-first pins for stale freshness, history contradictions, known contributions
+- Merge asxzy/dev54-panel-minors (dev.54)
+- fix(panel): dev.54 follow-up non-numeric loss caveat, device residual basis_kind, singular candidate
+- test(panel): dev.54 follow-up failing-first pins (non-numeric loss caveat, device residual basis, candidate grammar)
+- fix(panel): dev.54 Round 11 wording and count honesty (F3-F10)
+- test(panel): dev.54 failing-first pins for Round 11 panel minors (F3-F10)
+
 ## v0.3.0-dev.53 — 2026-12-30 (development channel)
 
 Automatic development build.
