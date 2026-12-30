@@ -295,6 +295,7 @@ class InferenceRepository(Repository):
         {
             "observed_at",
             "received_at",
+            "at",
             "computed_at",
             "updated_at",
             "timestamp",
