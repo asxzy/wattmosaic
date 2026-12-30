@@ -52,6 +52,8 @@ STALE_ZERO_3_READER = "plug_f644debde0893800614ce25a2876a514"
 STALE_PLUG = f"pd_from_ha_{STALE_PLUG_READER}"
 FRESH_PLUG = f"pd_from_ha_{FRESH_PLUG_READER}"
 STALE_ZERO = f"pd_from_ha_{STALE_ZERO_READER}"
+STALE_ZERO_2 = f"pd_from_ha_{STALE_ZERO_2_READER}"
+STALE_ZERO_3 = f"pd_from_ha_{STALE_ZERO_3_READER}"
 
 HUMIDIFIER = "dev_auto_humidifier"
 AIR_HANDLER = "dev_auto_air_handler"
@@ -108,8 +110,8 @@ def _live_core(
         FRESH_PLUG: "Fresh Plug",
         STALE_PLUG: "Stale Plug",
         STALE_ZERO: "Stale Zero Plug",
-        f"pd_from_ha_{STALE_ZERO_2_READER}": "Stale Zero Plug 2",
-        f"pd_from_ha_{STALE_ZERO_3_READER}": "Stale Zero Plug 3",
+        STALE_ZERO_2: "Stale Zero Plug 2",
+        STALE_ZERO_3: "Stale Zero Plug 3",
     }
     edges = [_edge(subject, MAIN_L2) for subject in subjects]
     core, db = _core(tmp_path, subjects=subjects, edges=edges, snapshot_estimates=[])
@@ -141,6 +143,8 @@ def _seed_live_records(db: Any) -> None:
         _measured(STALE_PLUG, 0.6, STALE_PLUG_READER),
         _measured(FRESH_PLUG, 0.1, FRESH_PLUG_READER),
         _measured(STALE_ZERO, 0.0, STALE_ZERO_READER),
+        _measured(STALE_ZERO_2, 0.0, STALE_ZERO_2_READER),
+        _measured(STALE_ZERO_3, 0.0, STALE_ZERO_3_READER),
     ]
     for index, estimate in enumerate(records):
         _put(
@@ -177,7 +181,13 @@ def test_identified_counts_hydrated_estimates_excludes_stale_plug_and_balance_cl
         assert snapshot.reconciliation.identified_w == pytest.approx(EXPECTED_IDENTIFIED)
         assert by_subject[FRESH_PLUG].status == EstimateStatus.MEASURED
         assert by_subject[FRESH_PLUG].point_w == pytest.approx(0.1)
-        assert by_subject[STALE_ZERO].point_w == pytest.approx(0.0)
+        # Every stale measured plug is neutralised, including the zero-valued
+        # ones: a 0.0 W from a missing reader is absent, not a measured zero.
+        for stale_subject in (STALE_PLUG, STALE_ZERO, STALE_ZERO_2, STALE_ZERO_3):
+            stale_zero = by_subject[stale_subject]
+            assert stale_zero.point_w is None
+            assert stale_zero.status == EstimateStatus.UNKNOWN
+            assert stale_zero.unavailable_reason == STALE_REASON
 
         # Stale measured plug is honest UNKNOWN, point None, not counted.
         stale = by_subject[STALE_PLUG]
@@ -196,8 +206,9 @@ def test_identified_counts_hydrated_estimates_excludes_stale_plug_and_balance_cl
 
         # /devices and /devices/{id} agree with the snapshot story.
         rows = _rows(core)
-        assert rows[STALE_PLUG].point_w is None
-        assert rows[STALE_PLUG].unavailable_reason == STALE_REASON
+        for stale_subject in (STALE_PLUG, STALE_ZERO, STALE_ZERO_2, STALE_ZERO_3):
+            assert rows[stale_subject].point_w is None
+            assert rows[stale_subject].unavailable_reason == STALE_REASON
         assert core.device_v3(STALE_PLUG).point_w is None
         assert rows[FRESH_PLUG].point_w == pytest.approx(0.1)
         assert rows[HUMIDIFIER].point_w == pytest.approx(116.67149999999992)
@@ -267,8 +278,21 @@ def test_matrix_totals_from_snapshot_match_reconciliation_on_live_shape(
     try:
         _seed_live_records(db)
         snapshot = core.snapshot_v3()
-        _, total = totals_from_snapshot(
+        _, raw = totals_from_snapshot(
             [], snapshot, root_reader_ids=(MAIN_L1, MAIN_L2)
+        )
+        # Projection splits reconstruction fields: measured is the sum of
+        # published MEASURED estimates, identified the remaining ESTIMATED
+        # part; together they are reconciliation.identified_w.
+        assert (
+            (raw.measured_w or 0.0) + (raw.identified_w or 0.0)
+            == pytest.approx(snapshot.reconciliation.identified_w)
+        )
+        total = raw.model_copy(
+            update={
+                "identified_w": (raw.measured_w or 0.0) + (raw.identified_w or 0.0),
+                "measured_w": None,
+            }
         )
         assert total.identified_w == pytest.approx(snapshot.reconciliation.identified_w)
         assert total.residual_w == pytest.approx(snapshot.reconciliation.residual_w)
