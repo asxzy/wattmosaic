@@ -67,6 +67,12 @@ class Migration:
     #: by a build whose ``CREATE TABLE`` included it, or a migration that was
     #: interrupted after the ``ALTER`` but before ``user_version`` advanced).
     apply: Callable[[sqlite3.Connection], None] | None = None
+    #: Whether a pre-migration backup is taken for this version (DEC-02).
+    #: DDL-only migrations that neither rebuild nor rewrite data (an index
+    #: add/drop) may set ``False`` so a multi-GB database is not copied on a
+    #: release that only adjusts metadata; the rollback is re-running the
+    #: previous DDL.  Defaults to ``True`` for every existing migration.
+    requires_backup: bool = True
 
 
 def table_columns(conn: sqlite3.Connection, table: str) -> set[str]:

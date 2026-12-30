@@ -77,8 +77,11 @@ def test_v034_adds_the_derived_retention_indexes_idempotently(tmp_path: Path) ->
             "idx_event_records_created",
             "idx_inference_snapshots_time",
             "idx_ha_events_v3_entity_time",
-            "idx_reader_residual_at",
         } <= after
+        # Migration 38 later drops the redundant (reader_id, at) duplicate of
+        # the primary-key auto-index.
+        assert "idx_reader_residual_at" not in after
+        assert "idx_reader_residual_series_at" in after
 
         # A second application is a no-op (IF NOT EXISTS).
         assert apply_migrations(conn) == LATEST_VERSION

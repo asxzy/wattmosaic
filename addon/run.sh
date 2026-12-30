@@ -13,8 +13,8 @@
 #      else an explicit ha_token/ha_url.
 #   5. Prepare /data and drop privileges when started as root.
 #   6. Start the root-run Supervisor socket bridge (if any), the small
-#      auth/ingress gateway on the ingress port, and then exec the engine in
-#      the foreground so it is PID 1 and receives SIGTERM directly.
+#      auth/ingress gateway on the ingress port, and then supervise the engine
+#      as PID 1 (restart on crash, forward SIGTERM/SIGINT to the engine).
 #
 # Secrets are never echoed. The only place a token may appear is the process
 # environment, which the engine reads and never logs (EngineConfig.redacted()).
@@ -515,10 +515,67 @@ else
 fi
 
 if [[ "${DROP_PRIVS}" -eq 1 ]]; then
-  # exec: the engine becomes PID 1 and receives SIGTERM/SIGINT directly, so the
-  # SQLite WAL is checkpointed and the API closes cleanly on `docker stop`.
-  exec setpriv --reuid="${SERVICE_UID}" --regid="${SERVICE_GID}" --clear-groups \
-               --inh-caps=-all --ambient-caps=-all --no-new-privs -- "${ENGINE_CMD[@]}"
+  ENGINE_RUN=(setpriv --reuid="${SERVICE_UID}" --regid="${SERVICE_GID}" --clear-groups \
+               --inh-caps=-all --ambient-caps=-all --no-new-privs -- "${ENGINE_CMD[@]}")
 else
-  exec "${ENGINE_CMD[@]}"
+  ENGINE_RUN=("${ENGINE_CMD[@]}")
 fi
+
+# Supervise the engine as PID 1 instead of exec'ing it.  The Supervisor's own
+# watchdog only restarts the App when the "Watchdog" switch is enabled in the
+# UI/API (its user record defaults to false on install, even though
+# config.yaml declares a watchdog URL), so a silent engine death (e.g. SIGBUS)
+# otherwise leaves the container stopped until someone restarts it by hand.
+# `run.sh` stays PID 1, forwards SIGTERM/SIGINT to the engine so the WAL is
+# checkpointed and the API closes cleanly on `docker stop`, and restarts the
+# engine after a crash with a small capped backoff.
+CHILD_PID=""
+STOPPING=0
+stop_engine() {
+  STOPPING=1
+  if [[ -n "${CHILD_PID}" ]] && kill -0 "${CHILD_PID}" 2>/dev/null; then
+    kill -TERM "${CHILD_PID}" 2>/dev/null || true
+  fi
+}
+trap stop_engine TERM INT
+
+if [[ "${WM_ENGINE_SUPERVISE:-true}" == "false" ]]; then
+  # Escape hatch: behave like the old exec entrypoint (engine is PID 1).
+  exec "${ENGINE_RUN[@]}"
+fi
+
+RESTART_DELAY="${WM_ENGINE_RESTART_DELAY_S:-2}"
+while [[ "${STOPPING}" -eq 0 ]]; do
+  # Run the engine in the background so the shell can trap and forward signals.
+  "${ENGINE_RUN[@]}" &
+  CHILD_PID=$!
+  while :; do
+    set +e
+    wait "${CHILD_PID}"
+    ENGINE_RC=$?
+    set -e
+    # `wait` returns >128 when a trapped signal interrupts it; loop until the
+    # child itself is reaped so a stop signal is never mistaken for a crash.
+    if [[ "${ENGINE_RC}" -gt 128 ]] && kill -0 "${CHILD_PID}" 2>/dev/null; then
+      continue
+    fi
+    break
+  done
+  CHILD_PID=""
+  if [[ "${STOPPING}" -eq 1 || "${ENGINE_RC}" -eq 0 ]]; then
+    break
+  fi
+  log "engine exited with code ${ENGINE_RC}; restarting in ${RESTART_DELAY}s" error
+  # Sleep in short chunks so SIGTERM during backoff still stops promptly.
+  SLEPT=0
+  while [[ "${STOPPING}" -eq 0 ]]; do
+    if ! awk -v s="${SLEPT}" -v d="${RESTART_DELAY}" 'BEGIN { exit !(s < d) }'; then
+      break
+    fi
+    sleep 0.2
+    SLEPT=$(awk -v s="${SLEPT}" 'BEGIN { printf "%.1f", s + 0.2 }')
+  done
+  # Exponential backoff, capped at 30s, so a crash loop does not hammer disk.
+  RESTART_DELAY=$(awk -v d="${RESTART_DELAY}" 'BEGIN { v = d * 2; if (v > 30) v = 30; printf "%.1f", v }')
+done
+exit 0

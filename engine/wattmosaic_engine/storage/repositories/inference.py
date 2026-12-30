@@ -287,24 +287,68 @@ class InferenceRepository(Repository):
         return out
 
     # -- v3 snapshots (sparse) -------------------------------------------- #
-    @staticmethod
-    def _snapshot_content(snapshot: InferenceSnapshot) -> dict[str, Any]:
+    #: Per-publish fields that carry only the instant/cadence of a reading, not
+    #: a change of state.  ``age_seconds``/``fresh``/``interval_*`` are derived
+    #: from the wall clock and the sample sequence; leaving them in the hash
+    #: made almost every steady-state publish look new (dev.50 write growth).
+    _VOLATILE_SNAPSHOT_KEYS = frozenset(
+        {
+            "observed_at",
+            "received_at",
+            "at",
+            "computed_at",
+            "updated_at",
+            "timestamp",
+            "state_timestamp",
+            "age_seconds",
+            "fresh",
+            "interval_median_s",
+            "interval_p95_s",
+            "sequence",
+        }
+    )
+
+    @classmethod
+    def _strip_volatile(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            return {
+                key: cls._strip_volatile(item)
+                for key, item in value.items()
+                if key not in cls._VOLATILE_SNAPSHOT_KEYS
+            }
+        if isinstance(value, (list, tuple)):
+            return [cls._strip_volatile(item) for item in value]
+        return value
+
+    @classmethod
+    def _snapshot_content(cls, snapshot: InferenceSnapshot) -> dict[str, Any]:
         """The change-sensitive part of a snapshot.
 
-        Timestamps and the snapshot id are deliberately excluded: a re-publish
-        of identical content at a later instant must not write a new row.
+        Timestamps, cadence/age fields, the snapshot id and residual ``at`` are
+        deliberately excluded: a re-publish of identical content at a later
+        instant must not write a new row.
         """
-        return {
-            "versions": snapshot.versions.model_dump(mode="json"),
-            "reader_measurements": [str(m) for m in snapshot.reader_measurements],
-            "device_estimates": [e.model_dump(mode="json") for e in snapshot.device_estimates],
-            "group_estimates": [g.model_dump(mode="json") for g in snapshot.group_estimates],
-            "residual_estimates": [str(r) for r in snapshot.residual_estimates],
-            "reconciliation": snapshot.reconciliation.model_dump(mode="json"),
-            "system_quality": snapshot.system_quality.model_dump(mode="json"),
-            "stale_sources": list(snapshot.stale_sources),
-            "unresolved_events": list(snapshot.unresolved_events),
-        }
+        return cls._strip_volatile(
+            {
+                "versions": snapshot.versions.model_dump(mode="json"),
+                "reader_measurements": [
+                    m.model_dump(mode="json") for m in snapshot.reader_measurements
+                ],
+                "device_estimates": [
+                    e.model_dump(mode="json") for e in snapshot.device_estimates
+                ],
+                "group_estimates": [
+                    g.model_dump(mode="json") for g in snapshot.group_estimates
+                ],
+                "residual_estimates": [
+                    r.model_dump(mode="json") for r in snapshot.residual_estimates
+                ],
+                "reconciliation": snapshot.reconciliation.model_dump(mode="json"),
+                "system_quality": snapshot.system_quality.model_dump(mode="json"),
+                "stale_sources": list(snapshot.stale_sources),
+                "unresolved_events": list(snapshot.unresolved_events),
+            }
+        )
 
     def put_snapshot(self, snapshot: InferenceSnapshot) -> bool:
         """Persist a snapshot only when its content changes.
