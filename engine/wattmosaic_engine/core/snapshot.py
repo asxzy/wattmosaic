@@ -721,6 +721,82 @@ ASSEMBLER_SEQUENCE: tuple[str, ...] = (
 class SnapshotMixin:
     """Behaviour for one responsibility of :class:`EngineCore`."""
 
+    #: Freshness decay constant (seconds) for the read-layer presentation
+    #: views.  Matches the inference confidence vector and matrix synthesis.
+    _READ_FRESH_TAU_S = 300.0
+
+    @staticmethod
+    def _read_as_utc(value: datetime) -> datetime:
+        from datetime import UTC
+
+        if value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
+
+    def _read_freshness_instant(self, snapshot: InferenceSnapshot | None) -> datetime | None:
+        """The instant stale estimate freshness is measured against.
+
+        The snapshot's own ``computed_at`` is the reference for a published
+        snapshot; only when absent does the core clock stand in.
+        """
+        stamp = getattr(snapshot, "computed_at", None) if snapshot is not None else None
+        if isinstance(stamp, datetime):
+            return stamp
+        clock = getattr(self, "_clock", None)
+        if callable(clock):
+            try:
+                now = clock()
+            except Exception:  # noqa: BLE001 - presentation fallback only
+                now = None
+            if isinstance(now, datetime):
+                return now
+        return None
+
+    def _decay_read_freshness(
+        self,
+        estimates: Sequence[DeviceEstimate],
+        snapshot: InferenceSnapshot | None,
+    ) -> list[DeviceEstimate]:
+        """Decay stale estimate freshness in the read view (dev.54 F1).
+
+        A stored estimate keeps the freshness it had when it was computed; the
+        presentation views (``/snapshot``, ``/devices``, ``/devices/{id}``)
+        must not serve that stale value as current.  Freshness decays by the
+        estimate's real age against the snapshot instant using
+        ``exp(-age_s / 300.0)``, capped by the stored value (never increased),
+        and never changes any other field.  Persisted rows and the stored
+        estimate cache stay raw.
+        """
+        instant = self._read_freshness_instant(snapshot)
+        if not isinstance(instant, datetime):
+            return list(estimates)
+        anchor = self._read_as_utc(instant)
+        out: list[DeviceEstimate] = []
+        for estimate in estimates:
+            updated = getattr(estimate, "updated_at", None)
+            confidence = getattr(estimate, "confidence", None)
+            stored = getattr(confidence, "freshness", None) if confidence is not None else None
+            if (
+                isinstance(updated, datetime)
+                and isinstance(stored, (int, float))
+                and not isinstance(stored, bool)
+            ):
+                age_s = max(0.0, (anchor - self._read_as_utc(updated)).total_seconds())
+                decayed = math.exp(-age_s / self._READ_FRESH_TAU_S)
+                if decayed < stored:
+                    out.append(
+                        estimate.model_copy(
+                            update={
+                                "confidence": confidence.model_copy(
+                                    update={"freshness": decayed}
+                                )
+                            }
+                        )
+                    )
+                    continue
+            out.append(estimate)
+        return out
+
     def _v3_snapshot(self) -> InferenceSnapshot | None:
         """The latest published v3 snapshot, with no hidden in-memory state.
 
@@ -781,6 +857,9 @@ class SnapshotMixin:
             (),
             close_residual=True,
         )
+        # Dev.54 F1: presentation freshness decays by real age against the
+        # snapshot instant; the stored snapshot row and estimate cache stay raw.
+        merged = self._decay_read_freshness(merged, snapshot)
         merged_unchanged = len(merged) == len(base) and all(
             new is old for new, old in zip(merged, base, strict=False)
         )
@@ -1631,7 +1710,9 @@ class SnapshotMixin:
                 estimates.append(estimate)
                 present.add(estimate.subject_id)
                 seen.add(key)
-        return estimates
+        # Dev.54 F1: /devices and /devices/{id} agree with /snapshot on the
+        # decayed presentation freshness; the published snapshot is untouched.
+        return self._decay_read_freshness(estimates, snapshot)
 
     def device_v3(self, device_id: str) -> DeviceEstimate:
         """One device estimate, or 404 when the snapshot has no such subject."""

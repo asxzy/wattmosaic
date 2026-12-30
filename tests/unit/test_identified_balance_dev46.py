@@ -397,14 +397,26 @@ def test_snapshot_v3_closes_residual_when_persisted_snapshot_already_hydrated(
         assert snapshot.snapshot_id == persisted.snapshot_id
 
         # Already-closed persisted reconciliation returns the original object.
-        closed = persisted.model_copy(
+        # Dev.54 F1: the identity assertion only holds while the persisted
+        # estimates are fresh at the snapshot instant; the closed snapshot
+        # here carries T0-sized estimates at the core clock, so a genuinely
+        # stale estimate decays in the read view (a copy).  This case pins the
+        # no-decay identity instead: with estimates fresh at the snapshot
+        # instant the read view returns the persisted object unchanged.
+        fresh = _snapshot([]).model_copy(
             update={
+                "stale_sources": [],
+                "residual_estimates": residuals,
+                "device_estimates": [
+                    est.model_copy(update={"updated_at": _snapshot([]).computed_at})
+                    for est in persisted.device_estimates
+                ],
                 "reconciliation": persisted.reconciliation.model_copy(
                     update={"residual_w": pytest.approx(2297.412)}
-                )
+                ),
             }
         )
-        core.snapshot_assembler.restore(closed)
+        core.snapshot_assembler.restore(fresh)
         assert core.snapshot_v3() is core._v3_snapshot()  # noqa: SLF001
     finally:
         db.close()
