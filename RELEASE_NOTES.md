@@ -1,5 +1,13 @@
 # Release Notes
 
+## Unreleased — dev.49: engine mapping fixes — scoped cell retirement, hydrated restarts, bounded cell drills in SQL
+
+Three engine correctness/performance fixes (no contract or payload change):
+
+- **A group-scoped mapping update no longer retires cells of uncovered readers.** `MatrixUpdater.apply` retired every stored cell for a subject that the current projection no longer produced, even when the update's observation operator did not cover that reader; a humidifier cell dropped from `/matrix` after an unrelated group-scoped update. Retirement now requires the cell's reader to be a row of the update's operator, the subject to appear in the result, and the current projection to no longer produce the cell; genuine lifecycle retirement (retired/rejected edge, relocation) is unchanged.
+- **A restarted engine keeps a cell's `mapping.valid_from` / `valid_until`.** `MatrixStore` now hydrates its current cells read-only from the persisted `matrix_cells` rows on construction (never the full `matrix_cell_versions` history, no writes), so the first write after restart compares against the previous mapping block instead of stamping a fresh `mapping.valid_from`. Changed mapping blocks (status, observability, relation, group) still take the new timestamp.
+- **Bounded SQL for cell drill-downs.** `GET /matrix/cells/{row_id}/{reader_id}` no longer reads and decodes the entire append-only history of a cell before slicing the newest 50 `mapping_history` rows and 200 `contradictions`. It now fetches the newest rows with `LIMIT`, counts totals with `COUNT(*)`, scans only narrow contradiction rows, and caches the window (migration 37 adds `idx_cell_versions_cell_id` for the cell's append-order tail and contradiction count). Payload shape, values and totals are identical; heavy cells (8k+ history rows) return in milliseconds instead of seconds.
+
 ## Unreleased — dev.48: balance honesty, bounded cell drills, stable placeholder stamps, mapping windows, Events tab and UTC panel copy
 
 Contract **4.5.0** (additive: `CellDetail` gains `mapping_history_total` and `contradictions_total`).

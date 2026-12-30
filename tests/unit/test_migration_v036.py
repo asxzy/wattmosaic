@@ -37,7 +37,7 @@ def _db_at_v35(path: Path) -> sqlite3.Connection:
 
 
 def test_migration_is_discovered_at_36_and_classified() -> None:
-    assert LATEST_VERSION == 36
+    assert LATEST_VERSION >= 36
     assert MIGRATION.version == 36
     assert TIERS == {"event_inference_record_subjects": "L2"}
 
@@ -59,8 +59,8 @@ def test_backfill_indexes_text_subjects_and_ignores_malformed_rows(tmp_path: Pat
             )
         conn.commit()
 
-        assert apply_migrations(conn) == 36
-        assert apply_migrations(conn) == 36  # idempotent
+        assert apply_migrations(conn) == LATEST_VERSION
+        assert apply_migrations(conn) == LATEST_VERSION  # idempotent
         rows = conn.execute(
             "SELECT record_id, subject_id FROM event_inference_record_subjects ORDER BY record_id"
         ).fetchall()

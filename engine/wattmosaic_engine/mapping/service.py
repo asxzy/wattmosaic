@@ -260,6 +260,24 @@ class CellSource(Protocol):
     def history(self, row_id: str, reader_id: str, row_kind: str | None = None) -> list[MappingCell]: ...
 
 
+@dataclass(frozen=True)
+class CellDetailWindow:
+    """The bounded slices ``cell_detail`` needs from one cell's history (dev.49).
+
+    ``mapping_history`` is the newest ``MAPPING_HISTORY_LIMIT`` rows in
+    chronological order; ``contradictions`` is the newest
+    ``CONTRADICTIONS_LIMIT`` entries whose stored status differs from
+    ``latest_status``; the totals are full counts over the history.
+    """
+
+    history: list[MappingCell]
+    history_total: int
+    contradictions: list[dict[str, Any]]
+    contradictions_total: int
+    latest: MappingCell | None
+    latest_status: str
+
+
 #: Field names of the nested matrix cell blocks.  Cached once at import: the
 #: strict contract models forbid extra keys, so each stored block is filtered
 #: to its model's fields; iterating a fresh ``model_fields`` mapping per block
@@ -551,17 +569,38 @@ class SqliteCellSource:
         except Exception:  # noqa: BLE001 - a cache key is best-effort
             return None
 
+    def _cache_history_get(self, key: tuple[Any, ...] | None) -> Any:
+        if key is None:
+            return None
+        cache = getattr(self.db, "_matrix_history_cache", None)
+        if isinstance(cache, dict):
+            return cache.get(key)
+        return None
+
+    def _cache_history_put(self, key: tuple[Any, ...] | None, value: Any) -> None:
+        if key is None:
+            return
+        try:
+            bucket = getattr(self.db, "_matrix_history_cache", None)
+            if not isinstance(bucket, dict):
+                bucket = {}
+                self.db._matrix_history_cache = bucket
+            # Bound memory: keep the most recent cell reads only.
+            if len(bucket) > 64:
+                bucket.clear()
+            bucket[key] = value
+        except Exception:  # noqa: BLE001
+            pass
+
     def history(
         self, row_id: str, reader_id: str, row_kind: str | None = None
     ) -> list[MappingCell]:
         key = self._matrix_cache_key(
             "history", str(row_id), str(reader_id), row_kind
         )
-        cache = getattr(self.db, "_matrix_history_cache", None)
-        if key is not None and isinstance(cache, dict):
-            cached = cache.get(key)
-            if cached is not None:
-                return list(cached)
+        cached = self._cache_history_get(key)
+        if cached is not None:
+            return list(cached)
         query = "SELECT * FROM matrix_cell_versions WHERE row_id = ? AND reader_id = ?"
         params: list[Any] = [str(row_id), str(reader_id)]
         if row_kind is not None:
@@ -571,19 +610,111 @@ class SqliteCellSource:
         with self.db._reader() as conn:
             rows = conn.execute(query, params).fetchall()
         cells = [decode_cell(row) for row in rows]
-        if key is not None:
-            try:
-                bucket = getattr(self.db, "_matrix_history_cache", None)
-                if not isinstance(bucket, dict):
-                    bucket = {}
-                    self.db._matrix_history_cache = bucket
-                # Bound memory: keep the most recent cell histories only.
-                if len(bucket) > 64:
-                    bucket.clear()
-                bucket[key] = cells
-            except Exception:  # noqa: BLE001
-                pass
+        self._cache_history_put(key, cells)
         return list(cells)
+
+    def detail_window(
+        self,
+        row_id: str,
+        reader_id: str,
+        row_kind: str | None = None,
+        *,
+        target_status: str | None = None,
+    ) -> CellDetailWindow:
+        """Bounded drill-down read (dev.49): never fetch the whole history.
+
+        The newest ``MAPPING_HISTORY_LIMIT`` rows are fetched in append order,
+        the full history and contradiction counts are ``COUNT(*)`` aggregates
+        on the cell's index, and only the newest ``CONTRADICTIONS_LIMIT``
+        contradiction rows (narrow ``timestamps_json``/``mapping_status``)
+        are read and parsed.  ``target_status`` lets the service evaluate the
+        contradictions against the *rendered* latest status when a read-time
+        overlay/neutralisation changed it.
+        """
+        key = self._matrix_cache_key(
+            "detail",
+            str(row_id),
+            str(reader_id),
+            row_kind,
+            target_status,
+        )
+        cached = self._cache_history_get(key)
+        if isinstance(cached, CellDetailWindow):
+            return cached
+        where = "row_id = ? AND reader_id = ?"
+        params: list[Any] = [str(row_id), str(reader_id)]
+        if row_kind is not None:
+            where += " AND row_kind = ?"
+            params.append(str(row_kind))
+        with self.db._reader() as conn:
+            tail_rows = conn.execute(
+                "SELECT * FROM matrix_cell_versions WHERE "
+                + where
+                + " ORDER BY valid_from DESC, cell_version_id DESC LIMIT ?",
+                (*params, MAPPING_HISTORY_LIMIT),
+            ).fetchall()
+            if not tail_rows:
+                window = CellDetailWindow(
+                    history=[],
+                    history_total=0,
+                    contradictions=[],
+                    contradictions_total=0,
+                    latest=None,
+                    latest_status="unknown",
+                )
+                self._cache_history_put(key, window)
+                return window
+            tail = [decode_cell(row) for row in tail_rows]
+            latest = tail[0]
+            latest_status = str(latest.mapping.mapping_status)
+            status = latest_status if target_status is None else target_status
+            latest_id = int(tail_rows[0]["cell_version_id"])
+            total = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM matrix_cell_versions WHERE " + where,
+                    params,
+                ).fetchone()[0]
+            )
+            contradiction_where = (
+                " AND cell_version_id != ? AND mapping_status != ?"
+            )
+            contradictions_total = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM matrix_cell_versions WHERE "
+                    + where
+                    + contradiction_where,
+                    (*params, latest_id, status),
+                ).fetchone()[0]
+            )
+            contradiction_rows = conn.execute(
+                "SELECT timestamps_json, mapping_status FROM matrix_cell_versions WHERE "
+                + where
+                + contradiction_where
+                + " ORDER BY valid_from DESC, cell_version_id DESC LIMIT ?",
+                (*params, latest_id, status, CONTRADICTIONS_LIMIT),
+            ).fetchall()
+        contradictions: list[dict[str, Any]] = []
+        for row in reversed(contradiction_rows):
+            stamps = CellTimestamps.model_validate(
+                json.loads(row["timestamps_json"] or "{}")
+            )
+            contradictions.append(
+                {
+                    "at": stamps.updated_at.isoformat(),
+                    "from": str(row["mapping_status"]),
+                    "to": status,
+                }
+            )
+        window = CellDetailWindow(
+            history=list(reversed(tail)),
+            history_total=total,
+            contradictions=contradictions,
+            contradictions_total=contradictions_total,
+            latest=latest,
+            latest_status=latest_status,
+        )
+        self._cache_history_put(key, window)
+        return window
 
 
 class StoreCellSource:
@@ -633,6 +764,48 @@ class StoreCellSource:
     ) -> list[MappingCell]:
         kind = row_kind or "device"
         return list(self.store.history((kind, str(row_id), str(reader_id))))
+
+    def detail_window(
+        self,
+        row_id: str,
+        reader_id: str,
+        row_kind: str | None = None,
+        *,
+        target_status: str | None = None,
+    ) -> CellDetailWindow:
+        history = self.history(row_id, reader_id, row_kind)
+        if not history:
+            return CellDetailWindow(
+                history=[],
+                history_total=0,
+                contradictions=[],
+                contradictions_total=0,
+                latest=None,
+                latest_status="unknown",
+            )
+        latest = history[-1]
+        latest_status = str(latest.mapping.mapping_status)
+        status = latest_status if target_status is None else target_status
+        recent: deque[dict[str, Any]] = deque(maxlen=CONTRADICTIONS_LIMIT)
+        total = 0
+        for previous in history[:-1]:
+            if str(previous.mapping.mapping_status) != status:
+                recent.append(
+                    {
+                        "at": previous.timestamps.updated_at.isoformat(),
+                        "from": str(previous.mapping.mapping_status),
+                        "to": status,
+                    }
+                )
+                total += 1
+        return CellDetailWindow(
+            history=list(history[-MAPPING_HISTORY_LIMIT:]),
+            history_total=len(history),
+            contradictions=list(recent),
+            contradictions_total=total,
+            latest=latest,
+            latest_status=latest_status,
+        )
 
 
 def _cell_matches(cell: MappingCell, key: str, value: Any) -> bool:
@@ -1125,7 +1298,13 @@ class MatrixService:
         snapshot: Any = None,
     ) -> CellDetail:
         kind = row_kind or "device"
-        history = self.source.history(str(row_id), str(reader_id), kind)
+        detail_window = getattr(self.source, "detail_window", None)
+        window: CellDetailWindow | None = None
+        if callable(detail_window):
+            window = detail_window(str(row_id), str(reader_id), kind)
+            history = list(window.history)
+        else:
+            history = self.source.history(str(row_id), str(reader_id), kind)
         cells = history
         if not cells:
             page = self.source.page(
@@ -1200,6 +1379,35 @@ class MatrixService:
             uncertainty.append("no point estimate (absent, not zero)")
         if cell.power.bounds is None:
             uncertainty.append("no justified bounds")
+        if window is not None:
+            contradictions = list(window.contradictions)
+            contradictions_total = window.contradictions_total
+            if window.latest is not None:
+                status_now = str(cell.mapping.mapping_status)
+                # A read-time neutralisation/overlay changes the rendered
+                # status: contradictions are reported against the rendered
+                # cell (same as the full-history loop over ``cells``).  The
+                # bounded read recomputes the window for that status.
+                if status_now != window.latest_status:
+                    window = self.source.detail_window(  # type: ignore[attr-defined]
+                        str(row_id),
+                        str(reader_id),
+                        kind,
+                        target_status=status_now,
+                    )
+                    contradictions = list(window.contradictions)
+                    contradictions_total = window.contradictions_total
+            return CellDetail(
+                cell=cell,
+                mapping_history=history[-MAPPING_HISTORY_LIMIT:],
+                mapping_history_total=window.history_total,
+                event_groups=event_groups,
+                evidence_refs=list(cell.provenance.evidence_refs),
+                confidence_components=cell.confidence,
+                uncertainty_reasons=uncertainty,
+                contradictions=contradictions,
+                contradictions_total=contradictions_total,
+            )
         contradictions_total = 0
         recent_contradictions: deque[dict[str, Any]] = deque(maxlen=CONTRADICTIONS_LIMIT)
         for previous in cells[:-1]:

@@ -11,10 +11,9 @@ retirement (retired/rejected edge) keeps working.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
-import numpy as np
 from wattmosaic_engine.contracts import (
     Bounds,
     CandidateHypothesis,
@@ -29,7 +28,6 @@ from wattmosaic_engine.contracts import (
     InferenceMethod,
     JointInferenceResult,
     MappingStatus,
-    Observability,
     VersionTriple,
 )
 from wattmosaic_engine.mapping import MatrixStore, MatrixUpdater

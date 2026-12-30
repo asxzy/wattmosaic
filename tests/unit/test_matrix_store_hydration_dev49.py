@@ -10,12 +10,11 @@ read-only, without writing anything or bumping a version/generation.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from wattmosaic_engine.contracts import (
-    CellEvents,
     CellMapping,
     CellPower,
     CellProvenance,

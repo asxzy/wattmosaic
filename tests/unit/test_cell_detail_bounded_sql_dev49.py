@@ -309,3 +309,43 @@ def test_sqlite_cell_detail_falls_back_to_current_cell_without_history(tmp_path:
         assert detail.contradictions_total == 0
     finally:
         db.close()
+
+
+def test_store_source_detail_window_matches_full_history() -> None:
+    """The in-memory StoreCellSource offers the same bounded window."""
+    from wattmosaic_engine.mapping.service import StoreCellSource
+    from wattmosaic_engine.mapping.store import MatrixStore
+
+    class _Repo:
+        def __init__(self) -> None:
+            self.rows: dict[Any, Any] = {}
+
+        def bulk_cells(self) -> list[Any]:
+            return []
+
+        def upsert_cells(self, cells: Any, *, mapping_version_id: str = "map-1", at: Any = None) -> int:
+            return 0
+
+        def remove_cells(self, keys: Any) -> int:
+            return 0
+
+    store = MatrixStore(repo=_Repo())
+    cells = [
+        _cell(i, status=MappingStatus.CONFIRMED if i < 60 else MappingStatus.PROVISIONAL)
+        for i in range(120)
+    ]
+    for cell in cells:
+        store.apply_cells([cell], at=cell.timestamps.updated_at)
+    assert len(store.history((str(ROW) and "device", ROW, READER))) == 120
+    service = MatrixService(StoreCellSource(store), versions=VT)
+    detail = service.cell_detail(ROW, READER)
+    assert len(detail.mapping_history) == MAPPING_HISTORY_LIMIT
+    assert detail.mapping_history_total == 120
+    assert [c.power.estimated_power_w for c in detail.mapping_history] == [
+        float(i) for i in range(70, 120)
+    ]
+    assert detail.cell.mapping.mapping_status == MappingStatus.PROVISIONAL
+    assert detail.contradictions_total == 60
+    assert len(detail.contradictions) == 60
+    assert detail.contradictions[0]["at"] == cells[0].timestamps.updated_at.isoformat()
+    assert detail.contradictions[-1]["at"] == cells[59].timestamps.updated_at.isoformat()
