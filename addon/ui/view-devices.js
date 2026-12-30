@@ -993,8 +993,27 @@ async function renderDevice(root, signal) {
       ? device.latest_result.extra_reader_ids : []),
   ].filter(Boolean).map(String))];
   const modelLoss = reporting ? reporting.lossFor(modelReaderIds, readerLabelOf) : null;
+  // dev.54 F5 follow-up: a load with no numeric estimate never claims a
+  // "Stored estimate"; it says its source reader has no current reading — the
+  // same sentence deviceEntries() uses on the /devices list.  Numeric
+  // estimates keep the "Stored estimate ... not live" caveat.
+  let modelLossMessage = modelLoss ? modelLoss.message : null;
+  if (modelLoss && !_numericModel(model) && !modelLoss.not_reporting) {
+    const names = Array.isArray(modelLoss.reader_labels) ? modelLoss.reader_labels : [];
+    if (!names.length) {
+      modelLossMessage = 'No current reading — the source reader has no current reading.';
+    } else {
+      const joined = names.length === 1
+        ? names[0]
+        : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+      const subject = names.length === 1
+        ? `its source reader ${joined}`
+        : `its source readers ${joined}`;
+      modelLossMessage = `No current reading — ${subject} ${names.length === 1 ? 'has' : 'have'} no current reading.`;
+    }
+  }
   model.reader_loss = Boolean(modelLoss);
-  model.reader_loss_message = modelLoss ? modelLoss.message : null;
+  model.reader_loss_message = modelLossMessage;
   model.reader_not_reporting = Boolean(modelLoss && modelLoss.not_reporting);
   model.reader_states = {};
   if (reporting) {
@@ -2300,9 +2319,22 @@ function residualDecompositionCard(payload, maps = null) {
     // behind Raw IDs (and in the title).
     return el('span', { title: _rawTitle(shortId(raw) || '—', raw) }, [shortId(raw) || '— ', _rawIdSpan(raw)]);
   };
-  const basisText = (basis) => {
-    const b = String(basis || 'unknown');
-    if (b === 'unknown') return 'Basis: unknown — no residual model yet';
+  // dev.54 F5 follow-up (F6 MINOR): same basis_kind-aware row wording as the
+  // Overview decomposition.  A component's `basis: "unknown"` is unexplained
+  // load, not "no residual model yet", when the payload names a basis kind;
+  // legacy payloads without basis_kind keep the old wording.
+  const basisText = (component) => {
+    const c = component && typeof component === 'object' ? component : {};
+    const b = String(c.basis || 'unknown');
+    const kindRaw = _absent(c.basis_kind)
+      ? (_absent(data.basis_kind) ? null : String(data.basis_kind))
+      : String(c.basis_kind);
+    if (b === 'unknown') {
+      if (kindRaw && kindRaw !== 'unknown') {
+        return `Basis: ${kindRaw.replace(/_/g, ' ')} — unexplained load (basis_kind ${kindRaw})`;
+      }
+      return 'Basis: unknown — no residual model yet';
+    }
     return `Basis: ${label(b)}`;
   };
   const rows = components.slice(0, 25).map((c) => {
@@ -2315,7 +2347,7 @@ function residualDecompositionCard(payload, maps = null) {
         watts(c && c.baseline_w),
         watts(c && c.dynamic_w),
         watts(c && c.noise_sigma_w),
-        basisText(c && c.basis),
+        basisText(c),
       ];
     }
     const estimator = c && (c.baseline_estimator || c.estimator);

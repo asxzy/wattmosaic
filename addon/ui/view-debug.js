@@ -1338,7 +1338,7 @@ function _recordBlock(record, index, model = null) {
     } else if (unknownCount) {
       why = ` No mapped candidate device matched this step; ${unknownCount} unknown-scope estimate${unknownCount === 1 ? '' : 's'} published instead.`;
     } else if (candidates.length) {
-      why = ` ${candidates.length} candidate${candidates.length === 1 ? '' : 's'} were evaluated (${deviceCandidates.length} device) with no device estimate.`;
+      why = ` ${candidates.length} candidate${candidates.length === 1 ? '' : 's'} ${candidates.length === 1 ? 'was' : 'were'} evaluated (${deviceCandidates.length} device${deviceCandidates.length === 1 ? '' : 's'}) with no device estimate.`;
     } else {
       why = '';
     }
