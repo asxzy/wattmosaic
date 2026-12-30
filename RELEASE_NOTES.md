@@ -2019,6 +2019,22 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.53 — 2026-12-30 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- Merge asxzy/dev53-panel (dev.53)
+- fix(panel): dev.53 honesty for events/debug, devices foot, overview unknown copy, diagnostics, learned model wording
+- Merge asxzy/dev53-engine-matrix (dev.53)
+- Merge asxzy/dev53-engine-events (dev.53)
+- Merge asxzy/dev53-engine-coverage (dev.53)
+- fix(matrix): honest age/freshness and retired-cell detail for synthesized cells
+- test(matrix): pin dev.53 synthesized-cell age and retired-detail honesty
+- fix(events): honest primed-only HA groups, list basis agreement, per-record confirmed_basis (dev.53 E3/E4/E5)
+- fix(diagnostics): dev.53 E6/E7 honest endpoint coverage counts and residual basis labelling
+
 ## v0.3.0-dev.52 — 2026-12-30 (development channel)
 
 Automatic development build.
