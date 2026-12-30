@@ -579,9 +579,10 @@ def test_help_has_one_plain_entry_for_every_term_the_panel_points_to() -> None:
         "The engine’s latest published power estimate for a load: status, bounds, identifiability and confidence. "
         "Older technical notes call this the v3 estimate format."
     ) in primary, primary
-    # Unknown residual now says Measured residual and the no-unknown-load-model fact.
+    # Unknown residual now says Measured residual and explains unknown_w honestly.
     assert "Measured residual" in primary and "not yet attributed to any device" in primary, primary
-    assert "with no unknown-load model it is not split into unknown loads" in primary, primary
+    assert "not split into unknown loads" not in primary, primary
+    assert "publishes unknown_w when its unknown-load scopes are constrained" in primary, primary
     # New plain entries.
     assert "loose CT clamp" in primary and "electrical noise" in primary, primary
     assert "same wire" in primary.lower() and "same conductor" in primary.lower(), primary

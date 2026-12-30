@@ -571,7 +571,8 @@ def test_quality_score_explains_itself_against_open_issues(dev15: dict) -> None:
     assert "score 98%" in text, text
     assert "41 open issues" in text, text
     assert "Overall channel health" in text, text
-    assert "readers with no sample in the window" in text, text
+    assert "Audits every configured reader" not in text, text
+    assert "channels with a sample or a reported issue" in text, text
     # The score is the mean of the channels that reported a value; the 10
     # missing channels are open issues but not part of the average.
     assert "mean of the 31 channels that reported a value" in text, text

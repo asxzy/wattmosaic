@@ -472,7 +472,8 @@ def test_overview_top_consumers_and_devices_are_placement_aware(dev15: dict) -> 
     )
     out = run_esm(program, shim=_SHIM)
     assert out["placedSize"] == 20, out
-    assert "All devices (20)" in out["withTree"], out["withTree"][:800]
+    assert "All devices (38)" in out["withTree"], out["withTree"][:800]
+    assert "20 placed · 18 unplaced" in out["withTree"], out["withTree"][:800]
     assert "All devices (38)" in out["noTree"], out["noTree"][:800]
     # Off-tree rows never appear as a top consumer with a value.
     assert "Strip Lights 0.00 W" not in out["withTree"], out["withTree"][:800]
@@ -503,7 +504,8 @@ def test_overview_render_fetches_tree_and_neutralises(dev15: dict) -> None:
     out = run_esm(program, shim=_SHIM)
     assert "/topology/tree" in out["requests"], out["requests"]
     assert "/mapping" not in out["requests"], out["requests"]
-    assert "All devices (20)" in out["visible"], out["visible"][:1500]
+    assert "All devices (38)" in out["visible"], out["visible"][:1500]
+    assert "20 placed · 18 unplaced" in out["visible"], out["visible"][:1500]
 
 
 # --------------------------------------------------------------------------- #

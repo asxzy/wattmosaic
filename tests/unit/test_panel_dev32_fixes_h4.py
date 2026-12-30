@@ -124,6 +124,7 @@ def _dev15_api() -> dict:
         "/endpoints": d["endpoints"],
         "/health": d["health"],
         "/status": d["status"],
+        "/snapshot": {},
         # Item 190: the device page reads the active topology tree for placement.
         "/topology/tree": json.loads((DEV15_DIR / "topology_tree.json").read_text(encoding="utf-8")),
         # Live dev.31 /diagnostics publishes the model listing (subjects/devices);

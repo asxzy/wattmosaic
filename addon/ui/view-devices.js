@@ -7,7 +7,7 @@
 
 import { absentNextStep, absentReason, estimateCounts, identifiedOffReason, renderStatusBanner, statusBanner } from './reasons.js';
 import { TIER_ORDER, ago, badge, card, clear, clock, copyWithFallback, describeError, duration, el, emptyState, fetchDevice, get, kWh, kv, label, notify, num, percent, post, sourceTone, statCard, state, statusBadge, tierBadge, tierInfo, titleCase, toneFor, watts } from './core.js';
-import { CASE_ONLY_NOTE, boundsText, buildLabelMaps, caseOnlyDuplicates, deviceCellFacts, deviceCellsFor, deviceEntries, deviceEstimate, deviceLabelMap, displayLabel, endpointEntityIds, labelCounts, lookAlikeDuplicates, parseStaleSources, placedDeviceIds, readerLabelMap, shortId, staleForReaders } from './labels.js';
+import { CASE_ONLY_NOTE, NOT_REPORTING_TEXT, boundsText, buildLabelMaps, caseOnlyDuplicates, deviceCellFacts, deviceCellsFor, deviceEntries, deviceEstimate, deviceLabelMap, displayLabel, endpointEntityIds, labelCounts, lookAlikeDuplicates, parseStaleSources, placedDeviceIds, readerFreshness, readerLabelMap, readerLossMessage, readerReporting, shortId, staleForReaders } from './labels.js';
 
 /* --- Devices ---------------------------------------------------------- */
 
@@ -84,7 +84,7 @@ async function renderDevices(root, signal) {
     ...(snapshot && Array.isArray(snapshot.stale_sources) ? snapshot.stale_sources : []),
     ...(matrix && Array.isArray(matrix.stale_sources) ? matrix.stale_sources : []),
   ]);
-  const entries = deviceEntries(devices, matrix, endpoints, placed, staleMap);
+  const entries = deviceEntries(devices, matrix, endpoints, placed, staleMap, snapshot);
   const caseMaps = buildLabelMaps(matrix, endpoints);
   const entityMap = endpointEntityIds(endpoints);
   const cardOptions = { entityMap, diagnostics };
@@ -569,6 +569,9 @@ function deviceCard(device, options = null) {
   const identLabel = ident && ident !== 'unknown' ? label(ident) : null;
   const stale = d.stale === true;
   const staleReason = stale ? String(d.stale_reason || 'stale') : null;
+  const readerLossMessage = typeof d.reader_loss_message === 'string' && d.reader_loss_message
+    ? d.reader_loss_message : null;
+  const notReporting = d.reader_not_reporting === true;
   const mappingRaw = String(d.mapping_status || '').toLowerCase();
   // Dev.46: never a bare grey "Provisional" beside a confirmed number, and a
   // stale reader never reads as a confirmed fresh reading.
@@ -584,14 +587,16 @@ function deviceCard(device, options = null) {
   // visible as the cell-evidence reason.
   const absenceGrade = identLabel && ident !== 'identifiable';
   const tags = el('div', { class: 'dc-tags' }, [
-    hasPower
-      ? badge(label(source), sourceTone(source))
-      : (absenceGrade ? badge(identLabel, 'warn') : null),
+    notReporting
+      ? badge('Reader not reporting', 'warn')
+      : (hasPower
+          ? badge(label(source), sourceTone(source))
+          : (absenceGrade ? badge(identLabel, 'warn') : null)),
     hasPower && tier ? tierBadge(tier) : null,
     hasPower && identLabel && ident !== 'identifiable'
       ? badge(identLabel, 'warn')
       : null,
-    hasPower && !stale && mapping
+    hasPower && !stale && !notReporting && mapping
       ? badge(mapping, mappingTone)
       : null,
     stale ? badge('Stale reader', 'warn') : null,
@@ -708,6 +713,10 @@ function deviceCard(device, options = null) {
           ? el('div', { class: 'dc-reason absent-reason stat-hint stale-reason' },
               `Reader stale — ${staleReason}; the last stored value is not fresh`)
           : null,
+        readerLossMessage
+          ? el('div', { class: 'dc-reason absent-reason stat-hint reader-loss-caveat' },
+              readerLossMessage)
+          : null,
         nextStep
           ? el('div', { class: 'next-step stat-hint' }, nextStep.text)
           : null,
@@ -811,6 +820,10 @@ async function renderDevice(root, signal) {
       ? get(`/devices/${encodeURIComponent(deviceId)}/recent-events`, signal).catch(() => [])
       : Promise.resolve([]),
   ]);
+  if (signal.aborted) return;
+  // dev.51: reader state for the freshness/loss caveat, fetched only for a
+  // known load (the unknown-id path keeps its exact five base requests).
+  const snapshot = canLoadDetail ? await get('/snapshot', signal).catch(() => null) : null;
   if (signal.aborted) return;
   const placed = placedDeviceIds(tree);
   const offTree = Boolean(placed && placed.size && !placed.has(String(deviceId)));
@@ -926,8 +939,15 @@ async function renderDevice(root, signal) {
     };
   }
   const staleMap = parseStaleSources([
+    ...(snapshot && Array.isArray(snapshot.stale_sources) ? snapshot.stale_sources : []),
     ...(matrix && Array.isArray(matrix.stale_sources) ? matrix.stale_sources : []),
   ]);
+  const reporting = readerReporting(snapshot, staleMap, endpoints);
+  const readerLabelOf = (rid) => {
+    const raw = String(rid);
+    const text = displayLabel('reader', raw, maps, { duplicates: maps.counts || labelCounts(maps) });
+    return text && text !== raw ? text : raw;
+  };
   const model = v3DeviceModel(device, cells, v3data.records, models, endpoints);
   const deviceStale = staleForReaders(staleMap, [
     ...(model.observed_by || []).map((r) => r.reader_id),
@@ -945,6 +965,26 @@ async function renderDevice(root, signal) {
           ? device.estimate.source_reader_ids : []),
       ].filter((rid) => staleMap.has(String(rid))))]
     : [];
+  // dev.51: reader-loss / reader-not-reporting caveat from payload reader
+  // state, never from wall-clock age.  Carried on the model and the adapted
+  // result so hero, Estimate, Why, history and observed-by rows agree.
+  const modelReaderIds = [...new Set([
+    ...(model.observed_by || []).map((r) => r.reader_id),
+    ...(device && device.estimate && Array.isArray(device.estimate.source_reader_ids)
+      ? device.estimate.source_reader_ids : []),
+    ...(device && device.latest_result && Array.isArray(device.latest_result.source_reader_ids)
+      ? device.latest_result.source_reader_ids : []),
+    ...(device && device.latest_result && Array.isArray(device.latest_result.extra_reader_ids)
+      ? device.latest_result.extra_reader_ids : []),
+  ].filter(Boolean).map(String))];
+  const modelLoss = reporting ? reporting.lossFor(modelReaderIds, readerLabelOf) : null;
+  model.reader_loss = Boolean(modelLoss);
+  model.reader_loss_message = modelLoss ? modelLoss.message : null;
+  model.reader_not_reporting = Boolean(modelLoss && modelLoss.not_reporting);
+  model.reader_states = {};
+  if (reporting) {
+    for (const rid of modelReaderIds) model.reader_states[String(rid)] = reporting.stateOf(rid);
+  }
   // Dev.46: carry the stale flag onto the adapted result and the model so the
   // hero, Why card and Estimate card all say the same thing.
   if (device && device.latest_result && typeof device.latest_result === 'object') {
@@ -952,8 +992,18 @@ async function renderDevice(root, signal) {
       ...device.latest_result,
       stale: Boolean(deviceStale),
       stale_reason: model.stale_reason,
+      reader_loss_message: model.reader_loss_message,
+      reader_not_reporting: model.reader_not_reporting,
     };
   }
+  if (device && device.estimate && typeof device.estimate === 'object') {
+    device.estimate = {
+      ...device.estimate,
+      reader_loss_message: model.reader_loss_message,
+      reader_not_reporting: model.reader_not_reporting,
+    };
+  }
+  model.reader_loss_readers = modelLoss ? modelLoss.reader_ids : [];
   if (knownUnplaced) model.unavailable_reason = 'unplaced_no_mapping_edge';
   // Dev.41 item 1 + dev.42: when the current estimate carries no unavailable
   // reason, the newest stored interpretation record still names the real
@@ -1457,6 +1507,9 @@ function deviceHero(device, result, model = null) {
   const estimate = (device && device.estimate) || {};
   const stale = Boolean(result && result.stale === true);
   const staleReason = (result && result.stale_reason) || (model && model.stale_reason) || null;
+  const readerLoss = (result && result.reader_loss_message) || (model && model.reader_loss_message) || null;
+  const notReporting = Boolean((result && result.reader_not_reporting === true)
+    || (model && model.reader_not_reporting === true));
   const decrease = (result && result.decrease_w !== null && result.decrease_w !== undefined)
     ? result.decrease_w : estimate.decrease_w;
   const reason = hasPower ? null : absentReason('card', {
@@ -1489,11 +1542,15 @@ function deviceHero(device, result, model = null) {
           reason
             ? el('p', { class: 'stat-hint absent-reason', style: 'margin-top:4px;max-width:40ch' }, reason)
             : null,
-          hasPower && model && model.confirmed_at
+          hasPower && model && model.confirmed_at && !notReporting
             ? el('p', { class: 'stat-hint estimate-confirmed-note', style: 'margin-top:4px;max-width:52ch' },
                 `Confirmed numeric estimate — from the confirmed stored record at ${_stamp(model.confirmed_at)}`
                 + `${_v3MethodText(model.method) ? `, ${_v3MethodText(model.method)}` : ''}`
                 + `${numericFreshness(model.confirmed_at)}.`)
+            : null,
+          hasPower && readerLoss
+            ? el('p', { class: 'stat-hint absent-reason reader-loss-caveat', style: 'margin-top:4px;max-width:52ch' },
+                readerLoss)
             : null,
           stale
             ? el('p', { class: 'stat-hint absent-reason stale-reason', style: 'margin-top:4px;max-width:52ch' },
@@ -1504,10 +1561,12 @@ function deviceHero(device, result, model = null) {
             : null,
         ]),
         el('div', { class: 'meta' }, [
-          stale
-            ? badge('Stale reader', 'warn', { dot: true })
-            : (result ? badge(label(result.source), sourceTone(result.source), { dot: true }) : null),
-          !stale && result && result.confidence_tier ? tierBadge(result.confidence_tier) : null,
+          notReporting
+            ? badge('Reader not reporting', 'warn', { dot: true })
+            : stale
+              ? badge('Stale reader', 'warn', { dot: true })
+              : (result ? badge(label(result.source), sourceTone(result.source), { dot: true }) : null),
+          !stale && !notReporting && result && result.confidence_tier ? tierBadge(result.confidence_tier) : null,
           result && result.energy_kwh !== null && result.energy_kwh !== undefined
             ? el('span', { class: 'chip' }, kWh(result.energy_kwh))
             : null,
@@ -1779,8 +1838,14 @@ function deviceEvidenceCard(result, model = null) {
     if (model && model.stale === true) {
       v3Lines.push(`Reader stale — ${model.stale_reason || 'no recent sample'}. The last stored value is not fresh.`);
     }
+    const lossLine = (model && model.reader_loss_message) || m.reader_loss_message || null;
+    const notReporting = Boolean((model && model.reader_not_reporting === true)
+      || m.reader_not_reporting === true);
+    if (lossLine) v3Lines.push(lossLine);
     if (m.unavailable_reason) {
       v3Lines.push(_v3UnavailableText(m.unavailable_reason, model));
+    } else if (notReporting) {
+      // dev.51: an absent/unknown entity reader never claims plain measurement.
     } else if (String(m.status || '').toLowerCase() === 'measured') {
       v3Lines.push('Directly measured — one reader sees this load alone, so the reading is the estimate.');
     } else if (numeric) {
@@ -1909,9 +1974,15 @@ function deviceSourceCard(result, model = null) {
     const a = (model.model_payload && model.model_payload.model_set_id) || null;
     rows.push(['Versions', `Estimate computed under topology ${_versionPlainLabel(t.topology_version_id || '—')} / mapping ${_versionPlainLabel(t.mapping_version_id || '—')} (older topology/mapping than the active versions)`]);
   }
-  return card('Estimate', rows.length ? [kv(rows)] : [
-    el('p', { class: 'stat-hint' }, 'The engine has not published an estimate for this load yet.'),
-  ], {
+  const lossMsg = (model && model.reader_loss_message) || (result && m && m.reader_loss_message) || null;
+  return card('Estimate', [
+    ...(rows.length ? [kv(rows)] : [
+      el('p', { class: 'stat-hint' }, 'The engine has not published an estimate for this load yet.'),
+    ]),
+    lossMsg
+      ? el('p', { class: 'stat-hint absent-reason reader-loss-caveat', style: 'margin-top:10px' }, lossMsg)
+      : null,
+  ].filter(Boolean), {
     foot: 'Confidence is an engineering score, not a probability.',
   });
 }
@@ -2846,6 +2917,9 @@ function _endpointScope(endpoints, deviceId = null) {
 // names the reader and links to the cell evidence, never a fabricated watt.
 function observedByReadersCard(model, maps = null, staleMap = null) {
   const rows = (model && model.observed_by) || [];
+  const notReportingOf = (id) => Boolean(model && model.reader_not_reporting === true
+    && (model.reader_loss_readers || []).map(String).includes(String(id))
+    && (!model.reader_states || model.reader_states[String(id)] === 'not_reporting'));
   const staleOf = (id) => {
     if (staleMap && typeof staleMap.get === 'function') {
       const hit = staleMap.get(String(id));
@@ -2868,14 +2942,19 @@ function observedByReadersCard(model, maps = null, staleMap = null) {
   };
   return card('Observed by readers', rows.length ? rows.map((r) => {
     const hit = staleOf(r.reader_id);
+    const absent = notReportingOf(r.reader_id);
+    const hidden = Boolean(hit) || absent;
     return el('div', { class: 'device-observer-row' }, [
       el('span', { class: 'chip chip-ct' }, readerCell(r.reader_id)),
-      hit ? badge('Stale reader', 'warn') : null,
+      absent ? badge('Reader not reporting', 'warn') : (hit ? badge('Stale reader', 'warn') : null),
       // Dev.46 finding 5: a stale reader must not sit beside a bare
       // Confirmed/Direct badge as if the cell were fresh evidence.
-      !hit && r.status ? badge(label(r.status), 'info') : null,
-      !hit && r.observability ? badge(label(r.observability), 'mute') : null,
+      !hidden && r.status ? badge(label(r.status), 'info') : null,
+      !hidden && r.observability ? badge(label(r.observability), 'mute') : null,
       el('a', { class: 'v3-provenance', href: `#${r.drill}` }, 'Evidence'),
+      absent
+        ? el('p', { class: 'stat-hint absent-reason reader-not-reporting' }, NOT_REPORTING_TEXT)
+        : null,
       hit
         ? el('p', { class: 'stat-hint stale-reader-reason' },
             `Stale reader — ${hit.reason || 'no recent sample'}; its last stored value is not fresh.`)
@@ -3103,6 +3182,9 @@ function v3DeviceEstimateCard(model) {
       ? el('p', { class: 'stat-hint absent-reason stale-reason' },
           `Reader stale — ${m.stale_reason || 'no recent sample'}. The stored value is not a fresh reading.`)
       : null,
+    m.reader_loss_message
+      ? el('p', { class: 'stat-hint absent-reason reader-loss-caveat' }, m.reader_loss_message)
+      : null,
     m.estimate_model_version && m.active_model_version
       && m.estimate_model_version !== m.active_model_version
       ? el('p', { class: 'stat-hint estimate-model-note' },
@@ -3285,8 +3367,9 @@ function v3HistoryCard(model, maps = null) {
   // table.  The rows are stored history and stay visible, never removed.  A
   // fresh cue node is created per row: one DOM node inserted into several rows
   // is moved by the DOM and only the last row keeps it.
-  const staleCue = () => (m.stale === true
-    ? badge('Stored record — reader stale', 'warn', { dot: true }) : null);
+  const staleCue = () => (m.reader_not_reporting === true
+    ? badge(NOT_REPORTING_TEXT, 'warn', { dot: true })
+    : (m.stale === true ? badge('Stored record — reader stale', 'warn', { dot: true }) : null));
   const recordStatusCell = (r) => {
     const status = recordStatus(r) ? statusBadge(recordStatus(r)) : '—';
     const cue = staleCue();
@@ -3304,8 +3387,16 @@ function v3HistoryCard(model, maps = null) {
     groupCell(r),
   ]);
   const cellRows = (m.observed_by || []).map((r) => {
+    const state = m.reader_states ? m.reader_states[String(r.reader_id)] : null;
     const hit = (m.stale === true && (m.stale_readers || []).map(String).includes(String(r.reader_id)))
       ? { reason: m.stale_reason || 'stale' } : null;
+    if (state === 'not_reporting') {
+      return [
+        el('span', {}, [readerCell(r.reader_id), ' ', badge('Reader not reporting', 'warn')]),
+        NOT_REPORTING_TEXT,
+        '—',
+      ];
+    }
     return [
       hit
         ? el('span', {}, [readerCell(r.reader_id), ' ', badge('Stale reader', 'warn')])
@@ -3377,7 +3468,10 @@ function v3HistoryCard(model, maps = null) {
   return card('Mapping & model history', [
     el('div', { class: 'stat-label' }, 'Inference records'),
     recordCount ? el('p', { class: 'stat-hint record-count-note' }, recordCount) : null,
-    m.stale === true
+    m.reader_loss_message
+      ? el('p', { class: 'stat-hint stale-records-note reader-loss-note' }, m.reader_loss_message)
+      : null,
+    m.stale === true && m.reader_not_reporting !== true
       ? el('p', { class: 'stat-hint stale-records-note' },
           'Stored record — reader stale: these saved records are history, not a fresh reading.')
       : null,

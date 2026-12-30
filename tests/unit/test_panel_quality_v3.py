@@ -154,7 +154,8 @@ def test_score_card_count_line_and_footnote(report: dict) -> None:
     assert measured == 29, "fixture should publish 29 channels with a value in the window"
     assert f"{total} channels audited ({measured} measured this cycle)" in text, text
     assert "score 33%" in text
-    assert "readers with no sample in the window" in text
+    assert "Audits every configured reader" not in text, text
+    assert "channels with a sample or a reported issue" in text, text
     assert "Overall channel health" in text
 
 

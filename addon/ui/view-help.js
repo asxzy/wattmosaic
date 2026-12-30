@@ -94,8 +94,8 @@ function _terms() {
     ],
     residual: [
       'Measured residual (Unknown residual)',
-      'Measured residual — power measured at the mains that is not yet attributed to any device; with no unknown-load model it is not split into unknown loads. It is reported as its own total, never spread across devices, and can include unmapped or not-yet-learned loads.',
-      'Published as unknown_w (with residual_w at the main reader) in the reconciliation payload.',
+      'Measured residual — power measured at the mains that is not yet attributed to any device. It is reported as its own total, never spread across devices, and can include unmapped or not-yet-learned loads. The engine also publishes unknown_w when its unknown-load scopes are constrained; when it cannot split unknown load it reports unknown_w as not yet known rather than guessing.',
+      'Published as unknown_w (with residual_w at the main reader) in the reconciliation payload; when every unknown scope has a numeric estimate the panel names the per-reader provenance from unknown_estimates.',
     ],
     mapping: [
       'Mapping and placement',

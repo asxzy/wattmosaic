@@ -669,13 +669,14 @@ def test_quality13_groups_real_issue_types_and_hides_raw_codes_from_titles(live1
         + "console.log(JSON.stringify({ rows: issueRows.length, labels, qcIssues, foot, text: root.textContent, allTitles }));\n"
     )
     out = run_esm(program, shim=EVENT_DOM_SHIM)
-    # 41 issues collapse into 3 groups, computed from the payload.
+    # 45 issues (41 reported plus 4 enabled endpoints with no current
+    # reading) collapse into 3 groups, computed from the payload.
     assert out["rows"] == 3, out["labels"]
     texts = [lbl["text"] for lbl in out["labels"]]
     assert any(t.startswith("Phase could not be determined") for t in texts), texts
     assert any(t.startswith("No sample in the window") for t in texts), texts
     assert any(t.startswith("Sensor unavailable") for t in texts), texts
-    assert "41 reported issues grouped into 3 types" in (out["foot"] or ""), out["foot"]
+    assert "45 reported issues grouped into 3 types" in (out["foot"] or ""), out["foot"]
     # Raw codes never live in a title attribute; they stay behind Show codes.
     assert all((lbl["title"] or "") == "" for lbl in out["labels"]), out["labels"]
     assert all((q["title"] or "") == "" for q in out["qcIssues"]), out["qcIssues"]

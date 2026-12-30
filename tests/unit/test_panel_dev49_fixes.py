@@ -467,14 +467,17 @@ def test_cell_drill_shows_mapping_history_hint_only_when_mapping_differs() -> No
     # Estimated branch: differing observability -> one hint.
     assert out["estDiffNotes"] == [HISTORY_NOTE], out["estDiffNotes"]
     assert HISTORY_NOTE in out["estDiffText"], out["estDiffText"]
-    # Equal mapping blocks -> no hint at all.
-    assert out["estSameNotes"] == [], out["estSameNotes"]
-    assert "read-time view" not in out["estSameText"], out["estSameText"]
+    # Equal mapping blocks with no newest history numeric value: the current
+    # numeric cell still differs from the newest (absent) history numeric, so
+    # dev.51 item 8 keeps the read-time overlay note.
+    assert out["estSameNotes"] == [HISTORY_NOTE], out["estSameNotes"]
+    assert HISTORY_NOTE in out["estSameText"], out["estSameText"]
     # No stored history rows -> no hint.
     assert out["estNoHistoryNotes"] == [], out["estNoHistoryNotes"]
-    # No-estimate branch: same hint when they differ.
-    assert out["noEstDiffNotes"] == [HISTORY_NOTE], out["noEstDiffNotes"]
-    assert HISTORY_NOTE in out["noEstDiffText"], out["noEstDiffText"]
+    # No-estimate branch: the current cell has no numeric estimate, so the
+    # read-time-vs-history hint never appears.
+    assert out["noEstDiffNotes"] == [], out["noEstDiffNotes"]
+    assert HISTORY_NOTE not in out["noEstDiffText"], out["noEstDiffText"]
 
 
 # --------------------------------------------------------------------------- #
