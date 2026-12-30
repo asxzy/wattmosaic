@@ -450,3 +450,124 @@ def test_unplaced_device_estimate_foot_is_no_estimate_yet() -> None:
     assert "No estimate yet for this device" in visible, visible[:1500]
     assert "No estimate yet — the engine has not published a numeric estimate for this load." in visible, visible[-1800:]
     assert "latest reading for this load" not in visible, visible[-1800:]
+
+
+# --------------------------------------------------------------------------- #
+# F5 MINOR (Round 11 follow-up): device page non-numeric rows use the
+# non-numeric loss caveat, never "Stored estimate ... not live"
+# --------------------------------------------------------------------------- #
+
+
+def _loss_snapshot(reader_id: str, power: float | None = None) -> dict:
+    return {
+        "computed_at": "2026-12-30T13:38:40Z",
+        "observed_at": "2026-12-30T13:38:40Z",
+        "reader_measurements": [{"reader_id": reader_id, "active_power_w": power}],
+        "stale_sources": [f"{reader_id}: missing_sample (no sample in window)"],
+    }
+
+
+def test_non_numeric_device_page_never_calls_reader_loss_a_stored_estimate() -> None:
+    _require_node()
+    row = _row("dev_auto_boiler_burner_flame", "Boiler Burner flame",
+               "shared_ct_mapping_unconfirmed")
+    api = _detail_api("dev_auto_boiler_burner_flame", "Boiler Burner flame",
+                      LIGHTS_READER, "provisional", [], row=row)
+    api["/endpoints"] = [{"endpoint_id": LIGHTS_READER, "display_name": "Lights"}]
+    api["/snapshot"] = _loss_snapshot(LIGHTS_READER, None)
+    out = _render_device(api, "dev_auto_boiler_burner_flame")
+    visible = out["visible"]
+    assert "No estimate yet — the engine has not published a numeric estimate for this load." in visible
+    assert "Stored estimate" not in visible, visible[:2500]
+    assert "not live" not in visible, visible[:2500]
+    assert "No current reading — its source reader" in visible, visible[:2500]
+    assert "has no current reading." in visible, visible[:2500]
+
+
+# --------------------------------------------------------------------------- #
+# F6 MINOR (Round 11 follow-up): device-page residual decomposition uses the
+# basis_kind-aware row wording too
+# --------------------------------------------------------------------------- #
+
+
+def _device_decomp_text(payload: dict) -> str:
+    program = (
+        _WALK
+        + "import { residualDecompositionCard } from './view-devices.js';\n"
+        + f"const payload = {lit(payload)};\n"
+        + "const card = residualDecompositionCard(payload, null);\n"
+        + "console.log(JSON.stringify({ text: card.textContent }));\n"
+    )
+    return run_esm(program, shim=_SHIM)["text"]
+
+
+def test_device_decomposition_row_says_signed_residual_when_basis_kind_present() -> None:
+    _require_node()
+    payload = {
+        "window_hours": 24.0, "count": 500,
+        "basis_kind": "signed_residual",
+        "aggregation": "newest_rows_in_window",
+        "components": [{
+            "reader_id": "r1", "at": "2026-12-30T11:44:20Z", "residual_w": 726.07,
+            "baseline_w": 726.07, "dynamic_w": 0.0, "noise_sigma_w": 22.75,
+            "basis": "unknown", "basis_kind": "signed_residual",
+        }],
+    }
+    text = _device_decomp_text(payload)
+    assert "no residual model yet" not in text.lower(), text[:2500]
+    assert "Basis: signed residual — unexplained load (basis_kind signed_residual)" in text, text[:2500]
+
+
+def test_device_decomposition_legacy_payload_keeps_unknown_basis() -> None:
+    _require_node()
+    payload = {
+        "window_hours": 24.0, "count": 1,
+        "components": [{
+            "reader_id": "r1", "at": "2026-12-27T20:09:52Z", "residual_w": 0.0,
+            "baseline_w": 0.0, "dynamic_w": 0.0, "noise_sigma_w": 1.0,
+            "basis": "unknown",
+        }],
+    }
+    text = _device_decomp_text(payload)
+    assert "Basis: unknown — no residual model yet" in text, text[:2500]
+
+
+# --------------------------------------------------------------------------- #
+# F9 NIT: singular "1 candidate was evaluated", plural "2 candidates were"
+# --------------------------------------------------------------------------- #
+
+
+def _one_candidate_detail(match: str) -> dict:
+    detail = _ambiguous_earlier_record_detail()
+    detail["records"][0]["result"]["candidates"] = [
+        {"candidate_id": "cand::device::humid",
+         "subject_kind": "device", "subject_id": "dev_humid"},
+    ]
+    detail["records"][0]["result"]["matches"] = {"cand::device::humid": match}
+    detail["records"][0]["result"]["unknown_estimates"] = []
+    return detail
+
+
+def test_debug_singular_candidate_evaluated_uses_was() -> None:
+    _require_node()
+    detail = _one_candidate_detail("unmatched")
+    out = run_esm(_debug_program(_debug_api_for(detail), "grp-hist"), shim=_shim())
+    visible = out["visible"]
+    block = visible[visible.index("Device estimates"):]
+    assert "1 candidate was evaluated (1 device) with no device estimate." in block, block[:800]
+    assert "1 candidate were evaluated" not in visible, block[:800]
+
+
+def test_debug_plural_candidates_evaluated_still_uses_were() -> None:
+    _require_node()
+    detail = _one_candidate_detail("unmatched")
+    detail["records"][0]["result"]["candidates"].append(
+        {"candidate_id": "cand::device::boiler",
+         "subject_kind": "device", "subject_id": "dev_boiler"},
+    )
+    detail["records"][0]["result"]["matches"] = {
+        "cand::device::humid": "unmatched", "cand::device::boiler": "unmatched"}
+    out = run_esm(_debug_program(_debug_api_for(detail), "grp-hist"), shim=_shim())
+    visible = out["visible"]
+    block = visible[visible.index("Device estimates"):]
+    assert "2 candidates were evaluated (2 devices) with no device estimate." in block, block[:800]
