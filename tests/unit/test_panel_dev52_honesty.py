@@ -30,11 +30,9 @@ from tests.unit.test_panel_dev46_fixes import (
     LIGHTS_READER,
     PLUG,
     PLUG_READER,
-    _numeric_record,
     _numeric_row,
 )
 from tests.unit.test_panel_dev51_honesty import (
-    NOT_REPORTING,
     READER_LOSS,
     _recon_snapshot,
 )
@@ -188,12 +186,24 @@ def test_debug_window_bounds_render_utc_text_not_object_htmlspan() -> None:
             "console.log(JSON.stringify({ visible: visibleText(root), text: root.textContent, all: allText(root) }));",
         )
         out = run_esm(program, shim=_shim())
-        assert "[object HTML" not in out["text"], (gid, out["text"][:1500])
+        assert "[object " not in out["text"], (gid, out["text"][:1500])
+        assert "object Object" not in " ".join(out["all"]), (gid, )
         assert "object HTML" not in " ".join(out["all"]), (gid, )
         ev = detail["event_evidence"][0]
         start = ev["window_start"]
+        end = ev["window_end"]
         hhmmss = start[11:19]
+        closed = detail["latest_group"]["closed_at"]
+        # The window end never renders past the group's closed_at: when the
+        # stored window_end runs past closed_at it is shown clamped, otherwise
+        # the stored (in-bounds) end renders as recorded.
+        assert closed[11:19] in out["visible"], (gid, closed, out["visible"][:2000])
         assert hhmmss in out["visible"], (gid, out["visible"][:2000])
+        if end > closed:
+            assert end[11:19] not in out["visible"], (gid, end, out["visible"][:2000])
+            assert "clamp" in out["visible"].lower(), (gid, out["visible"][:2000])
+        else:
+            assert end[11:19] in out["visible"], (gid, end, out["visible"][:2000])
         # The raw timestamp stays in a title attribute / hidden raw span.
         assert start in " ".join(out["all"]), (gid, start)
 
@@ -209,6 +219,10 @@ def test_debug_attribution_line_is_clean_with_sigma_na_and_reader_labels() -> No
     detail["status"] = "confirmed"
     detail["latest_group"]["status"] = "confirmed"
     detail["latest_group"]["grouping_reasons"] = []
+    # A finalized evidence row keeps this fixture about attribution strings;
+    # the primed/unfinalized branches have their own tests below.
+    detail["event_evidence"][0]["quality_flags"] = []
+    detail["event_evidence"][0]["finalized"] = True
     detail["latest_group"]["reader_deltas"] = [
         {"reader_id": "refoss_main_panel_l1", "delta_w": -94.704, "sigma_w": 12.83,
          "completeness": "complete"},
@@ -236,13 +250,12 @@ def test_debug_attribution_line_is_clean_with_sigma_na_and_reader_labels() -> No
     })
     out = run_esm(_debug_program(api, "grp-08e31bea4c954818"), shim=_shim())
     visible = out["visible"]
-    line = next((part.strip() for part in visible.split("Attribution") if "Confirmed on reader deltas" in part), "")
     expected = (
         "Confirmed on reader deltas: Main panel L1 -94.70 W (σ 12.83 W, finalized evidence); "
         "Main panel L2 -3.74 W (σ n/a, evidence not finalized)."
     )
     assert expected in visible, (expected, visible[:2500])
-    assert "refoss_main_panel_l1" not in line, line
+    assert "refoss_main_panel_l1" not in visible, visible[:2500]
     assert ", ," not in visible and ": ," not in visible, visible[:2500]
     assert "n/a" in visible, visible[:2500]
 
@@ -262,7 +275,7 @@ def test_diagnostics_channel_health_tally_includes_degraded_and_bad() -> None:
         + "import { channelHealthCard } from './view-diagnostics.js';\n"
         + f"const q = {lit({**good, **missing, **degraded})};\n"
         + "const node = channelHealthCard({}, {channels: 0, samples: 0}, q);\n"
-        + f"const q2 = {lit({**good, **missing, **degraded, 'x0': {{'status': 'weird'}}})};\n"
+        + f"const q2 = {lit({**good, **missing, **degraded, 'x0': {'status': 'weird'}})};\n"
         + "const node2 = channelHealthCard({}, {channels: 0, samples: 0}, q2);\n"
         + "console.log(JSON.stringify({ a: node.textContent, b: node2.textContent }));\n"
     )
@@ -353,9 +366,9 @@ def test_live_dev51_not_yet_estimated_cards_have_no_stored_estimate_claim() -> N
         + f"const d = {lit(api)};\n"
         + "const stale = parseStaleSources([...(d.snapshot.stale_sources || []), ...(d.matrix.stale_sources || [])]);\n"
         + "const entries = deviceEntries(d.devices, d.matrix, d.endpoints, null, stale, d.snapshot);\n"
-        + "console.log(JSON.stringify(entries.map((e) => ({ id: e.id, has_power: e.has_power, msg: e.reader_loss_message, loss: e.reader_loss }))));\n"
+        + "console.log(JSON.stringify({ entries: entries.map((e) => ({ id: e.id, has_power: e.has_power, msg: e.reader_loss_message, loss: e.reader_loss })) }));\n"
     )
-    entries = run_esm(program, shim=_shim())
+    entries = run_esm(program, shim=_shim())["entries"]
     by_id = {e["id"]: e for e in entries}
     for did in ("dev_auto_boiler_burner_flame", "dev_auto_fan_socket_1",
                 "pd_from_ha_95991fc7989093c54989dd47fa48f549",
@@ -364,9 +377,13 @@ def test_live_dev51_not_yet_estimated_cards_have_no_stored_estimate_claim() -> N
         e = by_id[did]
         assert e["has_power"] is False, e
         assert "Stored estimate" not in (e["msg"] or ""), (did, e)
-    numeric_lost = [e for e in entries if e["has_power"] and e["loss"]]
-    assert numeric_lost, "numeric stale-source cards must keep the caveat"
-    assert all("Stored estimate" in (e["msg"] or "") for e in numeric_lost), numeric_lost[:2]
+    # none of the dev.51 unknown rows claims "Stored estimate"; the
+    # caveat-on-numeric-rows contract is pinned by the synthetic tests above
+    assert any("No current reading" in (by_id[did]["msg"] or "") for did in (
+        "dev_auto_boiler_burner_flame", "dev_auto_fan_socket_1",
+        "pd_from_ha_95991fc7989093c54989dd47fa48f549",
+        "pd_from_ha_8ccaa2b1f8ee3875fe3a48c3ff222030",
+        "pd_from_ha_f644debde0893800614ce25a2876a514"))
 
 
 # --------------------------------------------------------------------------- #
@@ -521,9 +538,10 @@ def test_live_dev51_master_bedroom_is_stored_and_plug_is_live() -> None:
 
     master = _device_foot(api_for(MASTER), MASTER)
     assert "latest stored record for this load (updated 02:42:06 UTC); it is not a live reading." in master, master[:1500]
-    plug_api = api_for(PLUG)
-    # The live /devices row and /matrix/rows shape.
-    plug_foot = _device_foot(plug_api, PLUG)
+    # The fresh numeric smart plug (plug_2b1a…) is refreshed in the snapshot.
+    fresh_plug = "pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf"
+    plug_api = api_for(fresh_plug)
+    plug_foot = _device_foot(plug_api, fresh_plug)
     assert "latest reading for this load" in plug_foot, plug_foot[:1500]
 
 

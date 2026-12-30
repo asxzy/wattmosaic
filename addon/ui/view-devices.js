@@ -1330,6 +1330,37 @@ async function renderDevice(root, signal) {
   // U2 v3: status / identifiability / bounds / group / provisional, the
   // "Observed by readers" row drill, and mapping/model history.
   const cardMaps = { devices: maps.devices, readers: maps.readers };
+  // dev.52 item 6: the Estimate foot must say "latest stored record" when the
+  // estimate was not refreshed in the current snapshot (source reader stale/
+  // unread, or updated_at much older than the snapshot's computed_at).  With
+  // no snapshot/freshness payload the legacy "latest reading" wording stays
+  // so older payloads render unchanged.
+  {
+    const snapObj = snapshot && typeof snapshot === 'object' ? snapshot : null;
+    const computedAt = snapObj ? (snapObj.computed_at || snapObj.observed_at || null) : null;
+    const updatedAt = model.updated_at || model.confirmed_at || null;
+    const srcReaders = [...new Set([
+      ...(model.observed_by || []).map((r) => r && r.reader_id),
+      ...((device && device.estimate && Array.isArray(device.estimate.source_reader_ids))
+        ? device.estimate.source_reader_ids : []),
+      ...((device && device.latest_result && Array.isArray(device.latest_result.source_reader_ids))
+        ? device.latest_result.source_reader_ids : []),
+    ].filter(Boolean).map(String))];
+    const lossStale = Boolean(model.stale)
+      || (reporting && srcReaders.some((rid) => reporting.stateOf(rid) !== 'fresh'));
+    const updMs = updatedAt ? Date.parse(String(updatedAt)) : NaN;
+    const compMs = computedAt ? Date.parse(String(computedAt)) : NaN;
+    // 15 minutes: a live estimate can lag the snapshot by seconds or a few
+    // minutes of inference cadence; a stored record is hours old.
+    const olderThanSnapshot = Number.isFinite(updMs) && Number.isFinite(compMs)
+      && (compMs - updMs) > 15 * 60 * 1000;
+    const staleBySnapshot = lossStale || olderThanSnapshot;
+    model.estimate_foot = !snapObj || !computedAt
+      ? 'Status and bounds come from the engine’s latest reading for this load.'
+      : (staleBySnapshot && updatedAt
+        ? `Status and bounds come from the engine’s latest stored record for this load (updated ${clock(updatedAt)}); it is not a live reading.`
+        : 'Status and bounds come from the engine’s latest reading for this load.');
+  }
   mainCol.append(v3DeviceEstimateCard(model));
   const learnedCard = learnedModelCard(modelState, model);
   if (learnedCard) mainCol.append(learnedCard);
@@ -2847,6 +2878,9 @@ function v3DeviceModel(device, cells, records, models, endpoints) {
     name: _str(d.name) || _str(v3 && (v3.display_name || v3.subject_id)) || deviceId,
     status,
     has_estimate: hasEstimate,
+    // dev.52 item 6: the record's own updated_at (never invented) so the
+    // Estimate foot can say stored vs live.
+    updated_at: _str(estimate.updated_at) || _str(d.updated_at) || _str(v3 && v3.updated_at) || null,
     identifiability: ident,
     unavailable_reason: _str(estimate.unavailable_reason),
     // Item 213: an identified OFF keeps its measured decrease magnitude; the
@@ -3219,7 +3253,7 @@ function v3DeviceEstimateCard(model) {
       ? el('p', { class: 'stat-hint absent-reason' },
           _v3UnavailableText(m.unavailable_reason, m))
       : null,
-  ], { foot: 'Status and bounds come from the engine’s latest reading for this load.' });
+  ], { foot: m.estimate_foot || 'Status and bounds come from the engine’s latest reading for this load.' });
 }
 
 // Mapping/model history from /devices/{id}/records and /matrix/rows/{id}, plus

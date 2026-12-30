@@ -524,6 +524,17 @@ function matrixGridCard(payload, onDrill, context, onRow) {
 
   const total = data.physical_total || {};
   const fmt = (v) => (v !== undefined && v !== null ? watts(v) : '—');
+  // dev.52 item 10: an identified estimate with no matrix cell is disclosed in
+  // one plain line when the additive field is present and non-zero; absent ->
+  // silent (older payloads render unchanged).
+  const uncelledRaw = total.identified_uncelled_w !== undefined
+    ? total.identified_uncelled_w : data.identified_uncelled_w;
+  const uncelledW = uncelledRaw !== null && uncelledRaw !== undefined
+    && Number.isFinite(Number(uncelledRaw)) ? Number(uncelledRaw) : null;
+  const offGridNote = uncelledW !== null && uncelledW > 0
+    ? el('p', { class: 'stat-hint matrix-offgrid-note' },
+        `${uncelledW.toFixed(2).replace(/\.?0+$/, '')} W identified estimate has no matrix cell (off-grid)`)
+    : null;
   const notice = loadRows === 0
     ? el('p', { class: 'matrix-notice' },
         'No devices are registered with the engine yet, so the matrix has no load rows. Accept placements in Discover (or add devices) and they appear here as rows.')
@@ -595,6 +606,7 @@ function matrixGridCard(payload, onDrill, context, onRow) {
           ' explains stale.',
         ])
       : null,
+    offGridNote,
     notice,
     matrixLegend(),
     el('div', { class: 'table-wrap matrix-grid-wrap' }, [

@@ -192,6 +192,13 @@ function v3ViewModel(payload) {
   summary.group_w = _absent(total.group_w) ? null : total.group_w;
   summary.unknown_w = _absent(total.unknown_w) ? null : total.unknown_w;
   summary.residual_w = _absent(total.residual_w) ? null : total.residual_w;
+  // dev.52 item 10: additive off-grid identified estimate; absent -> null
+  // so older payloads render unchanged.
+  const uncelled = total.identified_uncelled_w !== undefined
+    ? total.identified_uncelled_w
+    : (data.identified_uncelled_w !== undefined ? data.identified_uncelled_w : null);
+  summary.identified_uncelled_w = _absent(uncelled) || !Number.isFinite(Number(uncelled))
+    ? null : Number(uncelled);
 
   const readerTotals = data.reader_totals || {};
   const readerRows = Object.keys(readerTotals).sort().map((reader) => {
@@ -354,6 +361,13 @@ function matrixSummaryCard(model, { fromMatrix = true, snapshot = null } = {}) {
         + 'Each keeps its own values and stamp; the cell drill-down shows per-cell provenance.';
     }
   }
+  // dev.52 item 10: disclose an identified estimate with no matrix cell only
+  // when the additive field is present and non-zero; absent -> silent.
+  const uncelled = s.identified_uncelled_w;
+  const offGridNote = uncelled !== null && uncelled !== undefined && Number(uncelled) > 0
+    ? el('p', { class: 'stat-hint matrix-offgrid-note', style: 'margin-top:10px' },
+        `${_offGridWatts(uncelled)} identified estimate has no matrix cell (off-grid)`)
+    : null;
   return card('Matrix summary', [
     kv([
       ['Identified', watts(identified)],
@@ -362,6 +376,7 @@ function matrixSummaryCard(model, { fromMatrix = true, snapshot = null } = {}) {
       ['Measured residual', watts(residual)],
       ['Mapping version', _versionValue(s.mapping_version_id)],
     ]),
+    offGridNote,
     el('div', { class: 'stat-hint', style: 'margin-top:10px' }, compareText),
   ], { foot });
 }
@@ -640,8 +655,9 @@ function overviewMatrixCards(root, payload, snapshot = null, matrix = null) {
   root.append(_numberCard(
     'Unknown loads',
     model.unknown,
-    (provenance ? `Published provenance: ${provenance}. ` : '')
-      + 'An unknown load carries a provisional status and bounds; it is never shown as a confirmed measured device.',
+    provenance
+      ? `Published provenance: ${provenance}. ${_unknownProvenanceNote(snapshot)}`
+      : _unknownProvenanceNote(snapshot),
     unknownEmpty
   ));
 }
@@ -1247,8 +1263,18 @@ function _nestedReaders(matrix, tree = null) {
   return out.sort((a, b) => b.measured_w - a.measured_w);
 }
 
-// dev.51 item 7: unknown_w provenance when the engine publishes the per-scope
-// unknown estimates.  Absent additive field keeps the old honest line.
+// dev.52 item 10: two decimal watts (116.67 W) for the off-grid disclosure.
+function _offGridWatts(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '—';
+  return `${n.toFixed(2).replace(/\.?0+$/, '')} W`;
+}
+
+// dev.51 item 7 / dev.52 item 5: unknown_w provenance when the engine
+// publishes the per-scope unknown estimates.  Each entry names its scope and
+// watts, and (when the payload carries them) the event group and the
+// topology/mapping/model-set versions that produced it.  Additive status /
+// finalized are shown only when present; absent -> no invented claim.
 function _unknownProvenanceText(snapshot) {
   const snap = snapshot && typeof snapshot === 'object' ? snapshot : null;
   if (!snap) return null;
@@ -1258,13 +1284,60 @@ function _unknownProvenanceText(snapshot) {
     const scope = o.scope_reader_id || o.reader_id || o.scope || null;
     const w = o.delta_w !== null && o.delta_w !== undefined ? Number(o.delta_w)
       : (o.point_w !== null && o.point_w !== undefined ? Number(o.point_w) : null);
-    return { scope, w: w !== null && Number.isFinite(w) ? w : null };
+    const group = o.event_group_id || o.group_id || null;
+    const versions = o.versions && typeof o.versions === 'object' ? o.versions : null;
+    const hasStatus = o.status !== undefined && o.status !== null && o.status !== '';
+    const hasFinalized = o.finalized === true || o.finalized === false;
+    return {
+      scope,
+      w: w !== null && Number.isFinite(w) ? w : null,
+      group: group ? String(group) : null,
+      topo: versions && versions.topology_version_id ? String(versions.topology_version_id) : null,
+      map: versions && versions.mapping_version_id ? String(versions.mapping_version_id) : null,
+      mset: versions && (versions.model_set_id || versions.model_set_version_id)
+        ? String(versions.model_set_id || versions.model_set_version_id) : null,
+      status: hasStatus ? String(o.status) : null,
+      finalized: hasFinalized ? o.finalized : null,
+      bounds: o.bounds && typeof o.bounds === 'object'
+        ? o.bounds : (o.sigma_w !== null && o.sigma_w !== undefined ? { sigma_w: o.sigma_w } : null),
+    };
   }).filter((r) => r.scope && r.w !== null);
   if (!rows.length) return null;
   const total = rows.reduce((acc, r) => acc + r.w, 0);
   const precise = (w) => `${Number(w).toFixed(2).replace(/\.?0+$/, '')} W`;
-  const parts = rows.map((r) => `${String(r.scope)} ${precise(r.w)}`);
-  return `${watts(total)} from ${rows.length} reader scope${rows.length === 1 ? '' : 's'}: ${parts.join(', ')}`;
+  const parts = rows.map((r) => {
+    let text = `${String(r.scope)} ${precise(r.w)}`;
+    if (r.group) text += ` from group ${r.group}`;
+    const versions = [r.topo, r.map, r.mset].filter(Boolean);
+    if (versions.length) text += `, versions ${versions.join(' / ')}`;
+    // Show status/finalized only when the payload actually carries them.
+    const qualifiers = [];
+    if (r.status) qualifiers.push(r.status);
+    if (r.finalized === false) qualifiers.push('unfinalized');
+    else if (r.finalized === true) qualifiers.push('finalized');
+    if (qualifiers.length) text += ` (${qualifiers.join(', ')})`;
+    return text;
+  });
+  // Single scope: show the precise two-decimal total (231.41 W).  Several
+  // scopes keep the whole-watt total the panel uses everywhere (176 W) and
+  // list each precise scope after it.
+  const totalText = rows.length === 1 ? precise(total) : watts(total);
+  return `${totalText} from ${rows.length} reader scope${rows.length === 1 ? '' : 's'}: ${parts.join(', ')}`;
+}
+
+// dev.52 item 5: one honest sentence about how to read an unknown_w entry,
+// without claiming bounds or a provisional status when those are absent.
+function _unknownProvenanceNote(snapshot) {
+  const snap = snapshot && typeof snapshot === 'object' ? snapshot : null;
+  const list = snap && Array.isArray(snap.unknown_estimates) ? snap.unknown_estimates : [];
+  const withBounds = list.some((e) => e && typeof e === 'object'
+    && ((e.bounds && typeof e.bounds === 'object'
+        && (e.bounds.lower_w !== null && e.bounds.lower_w !== undefined
+            || e.bounds.upper_w !== null && e.bounds.upper_w !== undefined))
+      || (e.sigma_w !== null && e.sigma_w !== undefined)));
+  return withBounds
+    ? 'An unknown load is a point estimate with the published bounds; it is never shown as a confirmed measured device.'
+    : 'An unknown load is a point estimate only (no bounds/sigma published); it is never shown as a confirmed measured device.';
 }
 
 function reconciliationCard(recon, snapshot = null, matrix = null, tree = null) {
