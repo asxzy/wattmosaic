@@ -130,6 +130,23 @@ function _primedOnly(row) {
   return false;
 }
 
+// dev.52 item 8: a stored Confirmed group whose basis includes unfinalized
+// evidence (or the additive confirmation_state says so) carries a warning
+// beside Confirmed instead of reading as a clean confirmation.
+function _unfinalizedConfirmed(row) {
+  const g = row && typeof row === 'object' ? row : {};
+  if (_eventStatus(g) !== 'confirmed' || _primedOnly(g)) return false;
+  const state = String(g.confirmation_state || '').toLowerCase();
+  if (state === 'confirmed_unfinalized' || /unfinal/i.test(state)) return true;
+  if (g.confirmed_basis && typeof g.confirmed_basis === 'object') {
+    const basis = g.confirmed_basis;
+    const readers = Array.isArray(basis.readers) ? basis.readers : [];
+    if (readers.some((r) => !(r && typeof r === 'object') || r.finalized !== true)) return true;
+    if (basis.finalized === false) return true;
+  }
+  return false;
+}
+
 function _rowKey(row) {
   return row && row.group_id !== undefined && row.group_id !== null
     ? String(row.group_id) : '';
@@ -255,7 +272,14 @@ function eventsTableCard(rows, filter) {
               el('span', { class: 'stat-hint events-primed-note' },
                 `primed evidence only — stored status ${label(group.status || 'unknown')}`),
             ]))
-        : statusBadge(group.status || 'unknown')),
+        : (_unfinalizedConfirmed(group)
+          ? el('span', {}, [
+              statusBadge(group.status || 'unknown'),
+              ' ',
+              el('span', { class: 'stat-hint events-unfinalized-note' },
+                'Confirmed on unfinalized evidence'),
+            ])
+          : statusBadge(group.status || 'unknown'))),
       el('td', {}, opened),
       el('td', {}, closed),
       el('td', { class: 'num' }, String(_list(group.sub_events).length)),

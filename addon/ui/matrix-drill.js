@@ -943,11 +943,39 @@ function matrixRowDrill(payload, rowId, detail = null) {
     el('p', { class: 'stat-hint' },
       'A row shows its observed readers and mapping history. A group row represents its members; it does not identify them individually. Each reader line is a reader-level measurement; the device-level estimate for this row is published separately on its device page.'),
   ]);
+  // dev.52 item 7: a row drill line describes the mapping cell, not the
+  // device-level identifiability: say "mapping provisional" and "cell
+  // unmeasured" separately so it never reads as "Provisional — non-identifiable"
+  // beside a row that has an identifiable estimate.  A directly measured cell
+  // keeps its existing wording.
+  const cellLineText = (c) => {
+    const view = cellView(c);
+    const mappingStatus = String(view.mappingStatus || '').toLowerCase();
+    const obs = String(view.observability || '').toLowerCase();
+    const hasNumber = view.value && view.value !== '—';
+    const base = String(view.text || '').replace(/\s+—\s+non-identifiable$/, '');
+    if (view.category === 'directly_measured') return view.text;
+    if (mappingStatus === 'provisional' || obs === 'unknown') {
+      const parts = [];
+      if (mappingStatus === 'provisional') parts.push('mapping provisional');
+      if (hasNumber) {
+        parts.push(`${view.value}${/confirmed|estimated/i.test(base) ? '' : ' estimated'}`);
+      } else {
+        parts.push('cell unmeasured');
+      }
+      return parts.join(', ');
+    }
+    if (!hasNumber && view.category !== 'group_only') {
+      const prefix = mappingStatus ? `mapping ${mappingStatus}, ` : '';
+      return `${prefix}cell unmeasured`;
+    }
+    return view.text;
+  };
   const rowLine = (rcells) => {
     const line = el('div', { class: 'stat-hint' }, rcells.flatMap((c, i) => [
       i ? ', ' : null,
       readerText(c.reader_id).node,
-      `: ${cellView(c).text}`,
+      `: ${cellLineText(c)}`,
     ].filter((x) => x !== null)));
     if (!rcells.some((c) => c && c.off_tree === true)) return [line];
     return [_offTreeCaveat({ off_tree: true }), line];

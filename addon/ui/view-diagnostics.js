@@ -688,8 +688,14 @@ function channelHealthCard(channels, aligner, qualityChannels = null, runtime = 
     const st = String((item && typeof item === 'object' ? item.status : '') || 'unknown');
     tally[st] = (tally[st] || 0) + 1;
   }
-  const auditedParts = ['good', 'missing', 'stale'].filter((k) => tally[k])
+  // dev.52 item 3: every status the audit can carry is tallied, and anything
+  // left over is stated as "N other" so the parts always sum to the audited
+  // count (30 good + 14 missing + 1 degraded = 45, never 44 of 45).
+  const auditedParts = ['good', 'missing', 'stale', 'degraded', 'bad'].filter((k) => tally[k])
     .map((k) => `${tally[k]} ${k}`);
+  const shown = auditedParts.reduce((acc, part) => acc + Number(part.split(' ')[0]), 0);
+  const other = audited.length - shown;
+  if (other > 0) auditedParts.push(`${other} other`);
   const auditedText = audited.length
     ? ` ${audited.length} channel${audited.length === 1 ? ' is' : 's are'} audited on the Data quality tab`
       + `${auditedParts.length ? `: ${auditedParts.join(', ')}` : ''}.`

@@ -95,7 +95,7 @@ function _terms() {
     residual: [
       'Measured residual (Unknown residual)',
       'Measured residual — power measured at the mains that is not yet attributed to any device. It is reported as its own total, never spread across devices, and can include unmapped or not-yet-learned loads. The engine also publishes unknown_w when its unknown-load scopes are constrained; when it cannot split unknown load it reports unknown_w as not yet known rather than guessing.',
-      'Published as unknown_w (with residual_w at the main reader) in the reconciliation payload; when every unknown scope has a numeric estimate the panel names the per-reader provenance from unknown_estimates.',
+      'Published as unknown_w (with residual_w at the main reader) in the reconciliation payload; unknown_w excludes unresolved primed-only scopes under contract B. When every unknown scope has a numeric estimate the panel names each scope, its event_group_id and versions from unknown_estimates.',
     ],
     mapping: [
       'Mapping and placement',
@@ -166,6 +166,31 @@ function _terms() {
       'Excessive noise',
       'A reader’s readings jump around more than expected, often because of a loose CT clamp or electrical noise. The engine still reads its power but confidence is lower; check the reader’s clamp and connection in Topology.',
       'Published in Data quality as the excessive_noise issue code, with noise_mad_w above the channel threshold.',
+    ],
+    primedEvidence: [
+      'Primed evidence only',
+      'A group whose evidence is primed evidence only — the first reading of a scope before any confirmed change — is not confirmed. It is shown as Not confirmed even when a stored status says Confirmed; it becomes an estimate only once finalized evidence exists.',
+      'Published as grouping_reasons=primed_only_evidence; evidence rows carry quality_flags=primed with finalized=false.',
+    ],
+    unfinalizedEvidence: [
+      'Unfinalized evidence',
+      'Evidence whose observation window has not settled yet. A group may carry a stored status of Confirmed while its confirmed basis still includes unfinalized evidence; the panel flags Confirmed on unfinalized evidence and treats it as unconfirmed until the evidence finalizes.',
+      'Published as confirmed_basis.readers[].finalized=false, confirmed_basis.finalized=false, and the additive confirmation_state.',
+    ],
+    unknownProvenance: [
+      'Unknown load provenance',
+      'Unknown load (unknown_w) is the engine’s estimate of power it cannot attribute to a modelled load yet. When it publishes per-reader unknown estimates, the panel names each reader scope, its watts, the event group and the topology/mapping/model-set versions behind it. Without published bounds or sigma it is a point estimate only (no bounds/sigma published), never shown as a confirmed measured device.',
+      'Published in snapshot.unknown_estimates[] with scope_reader_id, delta_w, event_group_id, versions (topology_version_id, mapping_version_id, model_set_id), and optional status/finalized. unknown_w excludes unresolved primed-only scopes since contract B.',
+    ],
+    windowClamp: [
+      'Window end clamped to closed_at',
+      'An evidence window should close with its event group. When a stored window_end is later than the group’s closed_at, the panel shows window_end ≤ closed_at (clamped to closed_at) and says so instead of drawing a window that runs past the group close.',
+      'Published as the additive window_end_clamped flag (detail or evidence row); older payloads are clamped locally when window_end > closed_at. windows_end in the runtime metrics is clamped the same way.',
+    ],
+    sensorReasons: [
+      'Reader not reporting (sensor missing, unknown or unavailable)',
+      'A reader whose Home Assistant entity is missing, unknown or unavailable cannot provide a current reading. The panel says Reader not reporting — stored record, not current instead of presenting an old value as live.',
+      'Published as stale_sources codes sensor_missing, sensor_unknown and sensor_unavailable, and as endpoint reasons.',
     ],
   };
 }

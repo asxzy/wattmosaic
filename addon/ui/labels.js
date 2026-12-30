@@ -770,12 +770,28 @@ function deviceEntries(devices, matrix, endpoints, placed = null, staleArg = nul
     return text && text !== String(rid) ? text : _humanReaderFallback(rid);
   };
   const reporting = readerReporting(snapshotArg, staleMap, endpoints);
-  const lossFields = (readerIds) => {
+  // dev.52 item 4: the "Stored estimate" / "not live" caveat only describes
+  // a numeric estimate.  A row with no numeric value (unknown /
+  // not_yet_estimated) says it has no current reading instead.
+  const lossFields = (readerIds, numeric = true) => {
     const loss = reporting ? reporting.lossFor(readerIds, readerLabelFor)
       : readerLossFor(freshness, readerIds, readerLabelFor);
+    let message = loss ? loss.message : null;
+    if (loss && !numeric && !loss.not_reporting) {
+      const names = Array.isArray(loss.reader_labels) ? loss.reader_labels : [];
+      const joined = names.length === 1
+        ? names[0]
+        : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+      const subject = names.length === 1
+        ? `its source reader ${joined}`
+        : `its source readers ${joined}`;
+      message = names.length
+        ? `No current reading — ${subject} ${names.length === 1 ? 'has' : 'have'} no current reading.`
+        : 'No current reading — the source reader has no current reading.';
+    }
     return {
       reader_loss: Boolean(loss),
-      reader_loss_message: loss ? loss.message : null,
+      reader_loss_message: message,
       reader_loss_readers: loss ? loss.reader_ids : [],
       reader_not_reporting: Boolean(loss && loss.not_reporting),
     };
@@ -806,7 +822,7 @@ function deviceEntries(devices, matrix, endpoints, placed = null, staleArg = nul
         stale_reason: staleHit ? (staleHit.reason || staleHit.detail || 'stale') : null,
         stale_readers: staleHit
           ? (estimate.source_reader_ids || []).filter((rid) => staleMap.has(String(rid))) : [],
-        ...lossFields(estimate.source_reader_ids),
+        ...lossFields(estimate.source_reader_ids, estimate.has_power === true),
       };
       return offTree(estimate.id)
         ? _offTreeEntry(withStale, estimate.id, withStale.name, withStale.kind)
@@ -861,7 +877,7 @@ function deviceEntries(devices, matrix, endpoints, placed = null, staleArg = nul
           ? estimate.identifiability
           : (facts.identifiability || estimate.identifiability),
         mapped: isMapped(id),
-        ...lossFields(readers),
+        ...lossFields(readers, estimate.has_power === true),
       });
     } else {
       const adapted = deviceEstimate({
@@ -898,7 +914,7 @@ function deviceEntries(devices, matrix, endpoints, placed = null, staleArg = nul
         updated_at: facts.updated_at || null,
         timestamp: facts.updated_at || null,
         mapped: isMapped(id),
-        ...lossFields(facts.reader_ids),
+        ...lossFields(facts.reader_ids, false),
       });
     }
     seen.add(id);
@@ -907,7 +923,7 @@ function deviceEntries(devices, matrix, endpoints, placed = null, staleArg = nul
     if (!seen.has(id)) {
       const mapped = typeof maps.devices.get === 'function' ? maps.devices.get(id) : null;
       const shaped = mapped ? { ...estimate, name: nameFor(id, estimate.name) } : estimate;
-      const loss = lossFields(estimate.source_reader_ids);
+      const loss = lossFields(estimate.source_reader_ids, estimate.has_power === true);
       entries.push(offTree(id)
         ? _offTreeEntry(shaped, id, shaped.name, shaped.kind)
         : { ...shaped, mapped: isMapped(id), ...loss });

@@ -301,6 +301,9 @@ function debugTraceModel({ events, detail, samples, runtime, health, labels } = 
     // each record's result.  Older payloads omit it and keep the DOM-derived
     // fallback in _debugAttributionBlock.
     confirmedBasis: _confirmedBasis(d, _list(d.records)),
+    // dev.52: additive read-layer flag; also read per evidence row when present.
+    windowEndClamped: d.window_end_clamped === true || latest.window_end_clamped === true,
+    confirmationState: d.confirmation_state ?? null,
     evidence: _list(d.event_evidence),
     haEvents: _list(d.ha_events),
     members: _list(d.members),
@@ -596,11 +599,52 @@ function _debugConfirmationState(model) {
   const primedOnly = reasonPrimed || evidencePrimed;
   const storedStatus = String(model.status || 'unknown');
   const confirmed = storedStatus.toLowerCase() === 'confirmed' && !primedOnly;
-  return { primedOnly, reasonPrimed, evidencePrimed, confirmed, storedStatus, evidence, finalizedRows };
+  // dev.52 item 8: a confirmed group whose basis includes unfinalized rows
+  // (confirmed_basis.readers[].finalized false, confirmed_basis.finalized
+  // false, or the additive confirmation_state) must say so beside Confirmed.
+  const basis = model.confirmedBasis && typeof model.confirmedBasis === 'object'
+    ? model.confirmedBasis : null;
+  const basisReaders = basis && Array.isArray(basis.readers) ? basis.readers : [];
+  const basisUnfinalized = basisReaders.some((row) => _obj(row).finalized !== true)
+    || (basis && basis.finalized === false);
+  const stateRaw = String(model.confirmationState || '').toLowerCase();
+  const stateUnfinalized = /unfinal/.test(stateRaw) || stateRaw === 'confirmed_unfinalized';
+  const unfinalized = !primedOnly && storedStatus.toLowerCase() === 'confirmed'
+    && (basisUnfinalized || stateUnfinalized);
+  return { primedOnly, reasonPrimed, evidencePrimed, confirmed, storedStatus, evidence, finalizedRows, unfinalized };
 }
 
 const _preciseW = (value) => (value === null || value === undefined || value === ''
   || !Number.isFinite(Number(value)) ? '—' : `${Number(value).toFixed(2)} W`);
+
+// dev.52 item 8: window_end must never render past the group's closed_at.
+// Read the additive read-layer flag when the engine sends it, and otherwise
+// clamp an older payload's stored window_end that runs past closed_at.
+function _debugWindowBounds(model, row) {
+  const ev = _obj(row);
+  const raw = ev.window_end ?? null;
+  const closed = _obj(model && model.latest).closed_at ?? null;
+  const rawMs = raw ? Date.parse(String(raw)) : NaN;
+  const closedMs = closed ? Date.parse(String(closed)) : NaN;
+  const additive = ev.window_end_clamped === true || (model && model.windowEndClamped === true);
+  const over = Number.isFinite(rawMs) && Number.isFinite(closedMs) && rawMs > closedMs;
+  const clamped = Boolean(additive || (over && closed));
+  const end = clamped && Number.isFinite(closedMs) ? closed : raw;
+  return { start: ev.window_start ?? null, end, rawEnd: raw, clamped, closed };
+}
+
+function _windowEndNode(model, row) {
+  const w = _debugWindowBounds(model, row);
+  if (!w.end) return '—';
+  const node = _instant(w.end);
+  if (!w.clamped) return node;
+  return el('span', { class: 'debug-window-clamped' }, [
+    node,
+    ' ',
+    el('span', { class: 'stat-hint', title: w.rawEnd ? `Stored window_end ${String(w.rawEnd)} clamped to closed_at ${String(w.closed)}` : undefined },
+      '(window_end clamped to closed_at)'),
+  ]);
+}
 
 function _evidenceForDelta(delta, model) {
   const ref = _obj(_obj(delta).evidence_ref);
@@ -665,17 +709,16 @@ function _debugAttributionBlock(model, confirmation) {
 
   const lines = [];
   if (stepped.length) {
-    const parts = stepped.map((row) => [
-      row.reader,
-      ` ${_preciseW(row.value)}`,
-      row.sigma !== null && Number.isFinite(row.sigma) ? ` (σ ${_preciseW(row.sigma)}` : ' (',
-      row.finalized ? ', finalized evidence)' : ', evidence not finalized)',
-    ]);
-    lines.push(el('p', { class: 'stat-hint debug-attribution-readers' }, [
-      `Confirmed on reader deltas: `,
-      ...parts.map((p, i) => [i ? '; ' : '', ...p]),
-      '.',
-    ]));
+    // dev.52 item 2: clean plain strings, no comma artifacts; sigma n/a when
+    // absent; reader labels resolved through the shared label maps.
+    const parts = stepped.map((row) => {
+      const sigmaText = row.sigma !== null && Number.isFinite(row.sigma)
+        ? _preciseW(row.sigma) : 'n/a';
+      const finalText = row.finalized ? 'finalized evidence' : 'evidence not finalized';
+      return `${row.reader} ${_preciseW(row.value)} (σ ${sigmaText}, ${finalText})`;
+    });
+    lines.push(el('p', { class: 'stat-hint debug-attribution-readers' },
+      `Confirmed on reader deltas: ${parts.join('; ')}.`));
     const stepW = basis ? basis.step_w : null;
     if (stepW !== null && stepW !== undefined && Number.isFinite(Number(stepW))) {
       lines.push(el('p', { class: 'stat-hint debug-attribution-step' },
@@ -709,18 +752,12 @@ function _debugAttributionBlock(model, confirmation) {
     lines.push(el('p', { class: 'stat-hint debug-attribution-candidates' }, why));
   }
 
-  // window_end later than the group's closed_at is a fact the stored rows
-  // carry; say it rather than implying the window closed with the group.
-  const closedMs = latest.closed_at ? new Date(String(latest.closed_at)).getTime() : NaN;
-  const late = model.evidence.filter((row) => {
-    const end = _obj(row).window_end;
-    if (!end || !Number.isFinite(closedMs)) return false;
-    const t = new Date(String(end)).getTime();
-    return Number.isFinite(t) && t > closedMs;
-  });
-  if (late.length) {
+  // dev.52 item 8: window_end is never displayed past the group's closed_at.
+  const clampedRows = model.evidence.filter((row) => _debugWindowBounds(model, row).clamped);
+  if (clampedRows.length) {
+    const first = _debugWindowBounds(model, clampedRows[0]);
     lines.push(el('p', { class: 'stat-hint debug-attribution-window-note' },
-      `${late.length} evidence window${late.length === 1 ? ' ends' : 's end'} after the group closed (window_end later than closed_at); the stored window bounds are shown as recorded.`));
+      `${clampedRows.length} evidence window${clampedRows.length === 1 ? ' ends' : 's end'} after the group closed (window_end later than closed_at); shown clamped to closed_at ${clock(first.closed)} (${_text(first.closed)}).`));
   }
   return el('div', { class: 'debug-attribution' }, [
     _heading('Attribution'),
@@ -743,7 +780,13 @@ function debugSelectedEventCard(model) {
         el('span', { class: 'stat-hint debug-primed-status' },
           `primed evidence only — stored status ${label(confirmation.storedStatus)}`),
       ])
-    : statusBadge(model.status || 'unknown');
+    : (confirmation.unfinalized
+      ? el('span', { class: 'debug-status-unfinalized' }, [
+          statusBadge(model.status || 'unknown'),
+          ' ',
+          badge('Confirmed on unfinalized evidence', 'warn', { dot: true }),
+        ])
+      : statusBadge(model.status || 'unknown'));
   const body = [
     kv([
       ['Group id', _plainGroupText(model.groupId, model)],
@@ -763,7 +806,17 @@ function debugSelectedEventCard(model) {
     body.push(el('p', { class: 'stat-hint debug-primed-note' },
       'Primed only — this group has primed evidence with no finalized evidence and no Home Assistant events, so it is not confirmed.'));
   } else if (confirmation.confirmed) {
+    if (confirmation.unfinalized) {
+      body.push(el('p', { class: 'stat-hint debug-unfinalized-note' },
+        'Confirmed on unfinalized evidence — the stored status is Confirmed, but its confirmed basis includes evidence that is not finalized; treat it as unconfirmed until the evidence finalizes.'));
+    }
     body.push(_debugAttributionBlock(model, confirmation));
+  }
+  const clampedWindows = model.evidence.filter((row) => _debugWindowBounds(model, row).clamped);
+  if (clampedWindows.length) {
+    const first = _debugWindowBounds(model, clampedWindows[0]);
+    body.push(el('p', { class: 'stat-hint debug-window-clamped-note' },
+      `${clampedWindows.length} evidence window_end is later than the group closed_at; shown clamped to closed_at ${clock(first.closed)} (${_text(first.closed)}).`));
   }
   if (revisionState.note) {
     body.push(el('p', { class: 'stat-hint revision-drift-note' }, revisionState.note));
@@ -858,10 +911,17 @@ function debugSelectedEventCard(model) {
         if (hasEv) {
           const finalized = ev.finalized === true;
           const flags = _list(ev.quality_flags);
+          // dev.52 item 1: never interpolate the _instant() DOM node into a
+          // template string (it rendered as "[object HTMLSpanElement]").
+          const bounds = _debugWindowBounds(model, ev);
           detail = el('span', {}, [
             finalized ? badge('Finalized', 'ok', { dot: true }) : badge('Not finalized', 'warn', { dot: true }),
             ` ${_preciseW(ev.delta_w)}`,
-            ` · ${_instant(ev.window_start)} → ${_instant(ev.window_end)}`,
+            ' · ',
+            _instant(ev.window_start),
+            ' → ',
+            bounds.end ? _instant(bounds.end) : '—',
+            bounds.clamped ? ' (window_end clamped to closed_at)' : '',
             flags.length ? ` · ${flags.join(', ')}` : '',
           ]);
         }
@@ -1027,7 +1087,7 @@ function debugEvidenceCard(model) {
           ['Window', el('span', {}, [
             _instant(evidence.window_start),
             ' → ',
-            _instant(evidence.window_end),
+            _windowEndNode(model, evidence),
           ])],
           ['Measurement event', _rawText(evidence.measurement_event_id)],
           ['Baseline', _watts(evidence.baseline_w)],
