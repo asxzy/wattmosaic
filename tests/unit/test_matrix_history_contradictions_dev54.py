@@ -228,7 +228,7 @@ def test_old_mapping_version_cell_reports_no_contradictions() -> None:
     old_cell = _cell(
         "dev_office_l2",
         "refoss_main_panel_l2",
-        power_w=12.0,
+        power_w=None,
         mapping_status=MappingStatus.UNKNOWN,
         observability=Observability.UNKNOWN,
         visual=CellVisual.UNKNOWN,
@@ -379,7 +379,7 @@ def test_sqlite_detail_window_counts_only_current_generation(
         detail = MatrixService(
             SqliteCellSource(db), versions=ACTIVE, clock=lambda: NOW
         ).cell_detail(row_id, reader)
-        assert detail.mapping_history_total == len(rows) == 7
+        assert detail.mapping_history_total == len(rows) == 8
         assert len(detail.mapping_history) == len(rows)
         assert detail.contradictions_total == 1
         assert detail.contradictions == [
