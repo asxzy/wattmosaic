@@ -735,10 +735,12 @@ class SnapshotMixin:
         stale = self._stale_readers_in(snapshot)
         if stale:
             merged = [_neutralise_stale_measured(e, stale) for e in merged]
-        if len(merged) == len(base) and all(
-            new is old for new, old in zip(merged, base, strict=False)
-        ):
-            return snapshot
+        # Dev.46 A1 follow-up: the read view always closes the balance against
+        # mains, even when the persisted snapshot already carries every
+        # estimate and therefore needed no hydration merge above.  The root
+        # residual alone misses nested child residuals, so a live multi-level
+        # snapshot returned with balance_error > 0 (main 2670.587, identified
+        # 373.175, root residual 2073.523).  ``residual_estimates`` stay raw.
         reconciliation = _reconcile_published(
             snapshot.reconciliation,
             merged,
@@ -748,12 +750,15 @@ class SnapshotMixin:
             unknown_may_be_zero=True,
             close_residual=True,
         )
-        return snapshot.model_copy(
-            update={
-                "device_estimates": merged,
-                "reconciliation": reconciliation,
-            }
+        merged_unchanged = len(merged) == len(base) and all(
+            new is old for new, old in zip(merged, base, strict=False)
         )
+        if merged_unchanged and reconciliation == snapshot.reconciliation:
+            return snapshot
+        updates: dict[str, Any] = {"reconciliation": reconciliation}
+        if not merged_unchanged:
+            updates["device_estimates"] = merged
+        return snapshot.model_copy(update=updates)
 
     def _device_display_names(self) -> dict[str, str]:
         """Human device names from ``physical_devices``, for read-time enrichment.
