@@ -72,7 +72,9 @@ plugs (including 0.0 W) are unchanged, and estimated (model/delta) lights whose
 reader is stale stay estimated. The read view's `reconciliation` counts every
 published non-stale ESTIMATED/MEASURED device point once and closes
 `residual_w = main_w - identified_w - group_w - unknown_w` when `unknown_w` is
-known.
+known; this close runs in every case, including when the persisted snapshot
+already carries every estimate (no hydration merge), while the raw per-reader
+`residual_estimates` points are left untouched.
 
 ## 1. Ownership map
 

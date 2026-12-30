@@ -28,6 +28,8 @@ from wattmosaic_engine.contracts import (
     EstimateStatus,
     IdentifiabilityStatus,
     InferenceMethod,
+    MeasurementBasis,
+    ReaderResidualPoint,
     ReconciliationV3,
 )
 from wattmosaic_engine.core.snapshot import SnapshotMixin
@@ -300,5 +302,105 @@ def test_matrix_totals_from_snapshot_match_reconciliation_on_live_shape(
             snapshot.reconciliation.main_w
             - (snapshot.reconciliation.unknown_w or 0.0)
         )
+    finally:
+        db.close()
+
+
+def test_snapshot_v3_closes_residual_when_persisted_snapshot_already_hydrated(
+    tmp_path: Path,
+) -> None:
+    """Live multi-level shape: root residual excludes the child reader residual.
+
+    The persisted snapshot already carries every published estimate, so the
+    read view has no hydration merge to trigger its old close path.  Root
+    residuals sum to 2073.523 W while the child reader holds 223.89 W, so the
+    stored reconciliation (main 2670.587, identified 373.175, residual
+    2073.523) is out of balance by the child residual.  The read view must
+    close ``residual_w = main - identified - group - unknown`` (balance_error
+    0.0) without rewriting the raw ``residual_estimates`` points.
+    """
+    values = {
+        HUMIDIFIER: 116.6715,
+        AIR_HANDLER: 137.141,
+        TOILET: 6.8875,
+        VANITY: 80.9315,
+        THEATER: 9.8995,
+        STRIP: 0.0,
+        FRESH_PLUG: 0.1,
+        "dev_auto_patio": 21.544,
+    }
+    estimates = [_estimated(subject, point, MAIN_L2) for subject, point in values.items()]
+    edges = [_edge(subject, MAIN_L2) for subject in values]
+    core, db = _core(
+        tmp_path,
+        subjects={subject: subject for subject in values},
+        edges=edges,
+        snapshot_estimates=[],
+    )
+    try:
+        residuals = [
+            ReaderResidualPoint(
+                reader_id=MAIN_L1,
+                at=T0,
+                residual_w=1200.0,
+                topology_version_id="topo-dev46",
+                basis=MeasurementBasis.CT_MEASURED,
+            ),
+            ReaderResidualPoint(
+                reader_id=MAIN_L2,
+                at=T0,
+                residual_w=873.523,
+                topology_version_id="topo-dev46",
+                basis=MeasurementBasis.CT_MEASURED,
+            ),
+            ReaderResidualPoint(
+                reader_id="refoss_sub_panel_main_floor_humidifier",
+                at=T0,
+                residual_w=223.89,
+                topology_version_id="topo-dev46",
+                basis=MeasurementBasis.CT_MEASURED,
+            ),
+        ]
+        persisted = _snapshot(estimates).model_copy(
+            update={
+                "stale_sources": [],
+                "residual_estimates": residuals,
+                "reconciliation": ReconciliationV3(
+                    main_w=2670.587,
+                    identified_w=373.175,
+                    group_w=0.0,
+                    unknown_w=0.0,
+                    residual_w=2073.523,
+                ),
+            }
+        )
+        core.snapshot_assembler.restore(persisted)
+
+        snapshot = core.snapshot_v3()
+        rec = snapshot.reconciliation
+        assert rec.main_w == pytest.approx(2670.587)
+        assert rec.identified_w == pytest.approx(373.175)
+        assert rec.group_w == pytest.approx(0.0)
+        assert rec.unknown_w == pytest.approx(0.0)
+        assert rec.residual_w == pytest.approx(2670.587 - 373.175)
+        assert rec.balance_error_w == pytest.approx(0.0)
+        # The per-reader points remain raw: root residuals and the excluded
+        # child residual are not rewritten by the read-view close.
+        raw = {p.reader_id: p.residual_w for p in snapshot.residual_estimates}
+        assert raw[MAIN_L1] == pytest.approx(1200.0)
+        assert raw[MAIN_L2] == pytest.approx(873.523)
+        assert raw["refoss_sub_panel_main_floor_humidifier"] == pytest.approx(223.89)
+        assert snapshot.snapshot_id == persisted.snapshot_id
+
+        # Already-closed persisted reconciliation returns the original object.
+        closed = persisted.model_copy(
+            update={
+                "reconciliation": persisted.reconciliation.model_copy(
+                    update={"residual_w": pytest.approx(2297.412)}
+                )
+            }
+        )
+        core.snapshot_assembler.restore(closed)
+        assert core.snapshot_v3() is core._v3_snapshot()  # noqa: SLF001
     finally:
         db.close()

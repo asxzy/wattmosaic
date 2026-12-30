@@ -1,8 +1,12 @@
 """Z4: live reader residuals reach the snapshot; model activation advances the set.
 
 * After a steady pass the published snapshot carries the T3 per-reader residual
-  points, and ``reconciliation.residual_w`` is the topology root's residual
-  (HB §12.1).  A missing root residual publishes ``None``, never 0 W (HB §18).
+  points.  The assembler publish keeps the topology root's residual in the
+  persisted reconciliation (HB §12.1); the dev.46 read view (``snapshot_v3``)
+  closes ``residual_w = main - identified - group - unknown`` in every case
+  while leaving the raw per-reader ``residual_estimates`` points untouched.
+  A missing root value (``main_w None``) still publishes ``residual_w None``,
+  never 0 W (HB §18).
 * An event-path publish refreshes the same points against the event estimates.
 * Activating a power model advances ``VersionTriple.model_set_id`` (HB §13) for
   the next snapshot and for event groups formed afterwards, and a restart on the
@@ -167,7 +171,11 @@ def test_steady_pass_publishes_the_root_residual_and_per_reader_points(tmp_path:
     assert points[KITCHEN].residual_w == pytest.approx(2150.0)
     triple = core.version_service.current()
     assert {p.topology_version_id for p in points.values()} == {triple.topology_version_id}
-    assert snapshot.reconciliation.residual_w == pytest.approx(points[FEED].residual_w)
+    # Dev.46 read-view balance: residual closes against mains
+    # (2400 - 0 identified), while the raw per-reader points stay 250/2150.
+    assert snapshot.reconciliation.residual_w == pytest.approx(2400.0)
+    assert snapshot.reconciliation.identified_w == pytest.approx(0.0)
+    assert snapshot.reconciliation.balance_error_w == pytest.approx(0.0)
     assert snapshot.reconciliation.main_w == pytest.approx(2400.0)
 
 
@@ -201,8 +209,11 @@ def test_event_publish_refreshes_residuals_against_the_event_estimates(tmp_path:
     points = {p.reader_id: p.residual_w for p in snapshot.residual_estimates}
     assert points[KITCHEN] == pytest.approx(2150.0 - 1750.0)
     assert points[FEED] == pytest.approx(2400.0 - 2150.0)
-    assert snapshot.reconciliation.residual_w == pytest.approx(250.0)
+    # Dev.46 read-view balance: residual closes against mains
+    # (2400 - 1750 identified); raw per-reader residuals stay 400 and 250.
+    assert snapshot.reconciliation.residual_w == pytest.approx(650.0)
     assert snapshot.reconciliation.identified_w == pytest.approx(1750.0)
+    assert snapshot.reconciliation.balance_error_w == pytest.approx(0.0)
 
 
 def test_a_missing_root_residual_publishes_none(tmp_path: Path) -> None:
@@ -288,7 +299,10 @@ def test_activation_advances_the_model_set_and_survives_a_restart(tmp_path: Path
     snapshot = core.snapshot_v3()
     assert snapshot.versions.model_set_id == expected != before
     assert snapshot.reconciliation.main_w == pytest.approx(3000.0)
-    assert snapshot.reconciliation.residual_w == pytest.approx(300.0)
+    # Dev.46 read-view balance: residual closes against mains (3000 - 0
+    # identified); raw per-reader points remain the 300 W root residual.
+    assert snapshot.reconciliation.residual_w == pytest.approx(3000.0)
+    assert snapshot.reconciliation.balance_error_w == pytest.approx(0.0)
     stored = core.db.repos.inference.latest_snapshot()
     assert stored is not None and stored["model_set_id"] == expected
 
