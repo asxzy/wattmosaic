@@ -1879,6 +1879,29 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.46 — 2026-12-30 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- test: relax dev.46 dock-mop wall-clock bounds for loaded full-suite runs
+- docs: dev.46 release notes unified (A1 + A2 + panel + perf)
+- chore: dev.46 lint fixes + accept numeric cells under provisional/candidate mapping in remaining pins
+- test: dev.46 acceptance for source-reader numeric cells under provisional mapping + ruff import tidy
+- Merge asxzy/dev46-recon-b: dev.46 matrix numeric cells + shared grid/drill view + current-version provenance
+- fix(matrix): publish confirmed numeric estimates on unconfirmed cells and share one current view (dev.46 A2)
+- Merge branch 'main' into asxzy/dev46-recon-b
+- Merge asxzy/dev46-engine-perf: dev.46 read-path perf (diagnostics, device detail, matrix caches)
+- Merge asxzy/dev46-panel: dev.46 panel numeric story coherence + honesty
+- Merge asxzy/dev46-recon-a: dev.46 identified_w/residual identity + stale measured plug honesty
+- fix(snapshot): count hydrated estimates in identified_w and neutralise stale measured plugs (dev46 A1)
+- test(dev46): failing pins for identified_w hydration and stale measured plugs
+- fix(panel): dev.46 numeric story coherence and honesty
+- test(matrix): dev.46 A2 failing pins for confirmed numeric matrix cells and shared view
+- perf(engine): cache MatrixService build and bound cell history copies (dev.46)
+- perf(engine): cache read paths for diagnostics, device detail and matrix drills (dev.46)
+
 ## v0.3.0-dev.45 — 2026-12-29 (development channel)
 
 Automatic development build.
