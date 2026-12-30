@@ -1987,6 +1987,26 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.52 — 2026-12-30 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- Merge asxzy/dev52-gate-fix (dev.52 gate: window supersede finalize, harness hook, rebind guard)
+- test(simulation): update accuracy_v3 HB17 unknown-load floor to dev.52 measured 0.007290 kWh; pin CONFIRMED-only unknown
+- fix(events): finalize superseded windows, wire harness finalize hook, require finalized evidence on rebind (dev.52 gate)
+- test(events): dev.52 gate fix failing-first checks for window supersede finalize, harness hook and rebind honesty
+- Merge asxzy/dev52-engine-events (dev.52)
+- fix(events): dev.52 primed-only never confirmed, confirm on finalized evidence, window_end clamp on every row (dev.52 F1/F2/F3/F5)
+- Merge asxzy/dev52-panel (dev.52)
+- Merge asxzy/dev52-engine-state (dev.52)
+- fix(engine): gate unknown provenance, synthesize missing numeric cells, tie quality freshness to status
+- test(events): dev.52 failing-first confirmation/finalization/window clamp checks
+- test(engine): pin dev.52 unknown provenance, cell consistency and quality freshness
+- fix(panel): dev.52 honesty rendering fixes across debug, diagnostics, devices, overview, matrix, events and help
+- test(panel): failing-first dev.52 honesty checks
+
 ## v0.3.0-dev.51 — 2026-12-30 (development channel)
 
 Automatic development build.
