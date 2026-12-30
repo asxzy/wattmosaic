@@ -38,9 +38,8 @@ import pytest
 
 from tests.unit.panel_harness import EVENT_DOM_SHIM, lit, node_path, run_esm
 from tests.unit.test_panel_copy_fallback import _program as _export_program
-from tests.unit.test_panel_debug import _FETCH_STUB, _group, _health
+from tests.unit.test_panel_debug import _group, _health
 from tests.unit.test_panel_dev43_devices import (
-    _FETCH,
     _SHIM,
     _WALK,
     _cell,
@@ -54,9 +53,9 @@ from tests.unit.test_panel_dev43_devices import (
 from tests.unit.test_panel_dev44_fixes import (
     THEATER,
     VANITY,
+    _negative_record,
     _off_record,
     _render_debug,
-    _negative_record,
 )
 
 SHOWER = "dev_auto_master_ensuite_bathroom_master_ensuite_bathroom_shower_lights"

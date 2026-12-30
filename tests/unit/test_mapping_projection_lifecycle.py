@@ -210,7 +210,9 @@ def test_non_confirmed_mapping_never_yields_a_confirmed_cell(
     cell = next(c for c in cells if c.row_id == "lamp-a" and c.reader_id == "lights_ct1")
     assert cell.mapping.mapping_status != MappingStatus.CONFIRMED
     assert cell.mapping.observability != Observability.DIRECT
-    assert cell.power.estimated_power_w is None
+    # dev.46: a confirmed numeric estimate is published on its source-reader cell
+    # even under a provisional/candidate mapping (mapping stays honest/provisional).
+    assert cell.power.estimated_power_w == 45.0
     assert cell.visual in (CellVisual.PROVISIONAL, CellVisual.UNKNOWN)
 
 
@@ -309,7 +311,7 @@ def test_updater_refreshes_cell_when_candidate_becomes_confirmed() -> None:
     key = ("device", "lamp-a", "lights_ct1")
     first = store.cell(key)
     assert first.mapping.mapping_status != MappingStatus.CONFIRMED
-    assert first.power.estimated_power_w is None
+    assert first.power.estimated_power_w == 45.0
 
     confirmed_edges = [_edge("lamp-a", "lights_ct1", EdgeLifecycleV3.CONFIRMED)]
     updater.apply(_result([_estimate("lamp-a")]), _operator(confirmed_edges))
