@@ -1,5 +1,14 @@
 # Release Notes
 
+## Unreleased — dev.48: balance honesty — `unknown_w` null, `/matrix` folds the snapshot read view, reader residual arithmetic
+
+Fix batch from the dev.47 functional-correctness review (Engine A).
+
+- **The `/snapshot` read view no longer fabricates `unknown_w: 0.0`.** When no unknown-load model/estimate exists, `reconciliation.unknown_w` stays `null`; the read view closes `residual_w = main_w - identified_w - group_w` when `unknown_w` is `null` (or `- unknown_w` when present), so the unmodelled gap stays visible in the residual. `balance_error_w` stays `null` while any term is `null`. Raw per-reader `residual_estimates` are untouched.
+- **`/matrix.physical_total` folds the same read view as `/snapshot`.** `MappingApiMixin._matrix_current_view` prefers `snapshot_v3()` (falling back to the persisted `_v3_snapshot()`), and its cache key includes `db._write_generation`; the grid total agrees with `/snapshot.reconciliation` (measured + identified + group + unknown (null) + residual).
+- **Per-reader residual totals are arithmetic: `measured - known - unknown`.** New shared `reader_residual_from_components` (`mapping/projection.py`) is used by `totals_from_snapshot`, `reader_totals_from_cells`, the reader detail and cell detail, replacing the duplicated derivation in `mapping/service.py`. A negative result (or stale reader) is `null`, never a negative load or fabricated `0.0`; `known_contrib_w` remains the sum of device/component cells (including measured cells).
+- **Tests and docs.** Added `tests/unit/test_engine_balance_dev48.py` (failing-first pins for the read-view null unknown, matrix/snapshot total agreement at live-shaped numbers, and the reader residual arithmetic); updated dev.46 balance pins (`test_identified_balance_dev46.py`, `test_z4_residual_and_model_set.py`, `test_matrix_numeric_dev46.py`); documented in `docs/api.md` §3.3, `docs/user_guide.md` §9 and `docs/interface_contracts.md`.
+
 ## Unreleased — dev.47: read-view balance closes even when no hydration merge occurs (dev.46 follow-up)
 
 - **`snapshot_v3` always reconciles the read view against mains.** dev.46 closed `residual_w = main_w - identified_w - group_w - unknown_w` only on the hydration path, so the live read still published `main 2712.28 - identified 373.175 - residual 2114.953 = 224.15 W` (root residuals excluding a nested child residual). The read view now closes in every case while leaving raw per-reader `residual_estimates` untouched and the assembler publish semantics (root residual) unchanged; `tests/integration/test_z4_residual_and_model_set.py` read-view pins updated to the closed value (`balance_error_w 0.0`).

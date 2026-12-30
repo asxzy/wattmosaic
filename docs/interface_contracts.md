@@ -69,12 +69,18 @@ non-live `system_quality.channels` status). Such a row is published as UNKNOWN
 with `point_w: null`, non-negativity bounds, `insufficient_evidence`, method
 `none`, and is not counted in `reconciliation.identified_w`; fresh measured
 plugs (including 0.0 W) are unchanged, and estimated (model/delta) lights whose
-reader is stale stay estimated. The read view's `reconciliation` counts every
-published non-stale ESTIMATED/MEASURED device point once and closes
-`residual_w = main_w - identified_w - group_w - unknown_w` when `unknown_w` is
-known; this close runs in every case, including when the persisted snapshot
+reader is stale stay estimated. The read view's `reconciliation` keeps
+`unknown_w` `null` when no unknown-load model exists (never a fabricated
+`0.0`), counts every published non-stale ESTIMATED/MEASURED device point once,
+and closes `residual_w = main_w - identified_w - group_w` when `unknown_w` is
+`null` (or `residual_w = main_w - identified_w - group_w - unknown_w` when an
+unknown estimate is present). `balance_error_w` stays `null` while any term is
+`null`. This close runs in every case, including when the persisted snapshot
 already carries every estimate (no hydration merge), while the raw per-reader
-`residual_estimates` points are left untouched.
+`residual_estimates` points are left untouched. `/matrix` folds the same read
+view as `/snapshot` for `physical_total`, and per-reader residuals (grid, reader
+detail, cell detail) use `measured - known_contrib - unknown`, reported as
+`null` when negative or when the reader is stale.
 
 ## 1. Ownership map
 

@@ -247,10 +247,25 @@ term is nullable; absent stays `null`, never `0` (HB §18).
 `reconciliation` is the `ReconciliationV3` balance:
 `main = identified + group + unknown + residual`. Each term is `null` when the
 engine has no value for it (`unknown_w` stays `null` until an unknown-load model
-exists); the balance is **never** filled with a fabricated zero. The residual is
-reported per reader, never redistributed across devices. Snapshot schemas are
-`data/schemas/inference_snapshot.json`, `reconciliation_v3.json` and
-`device_estimate_v3.json`.
+exists); the balance is **never** filled with a fabricated zero. The read view
+counts every published non-stale ESTIMATED/MEASURED device point once in
+`identified_w` (group sums in `group_w`) and closes the residual against mains:
+`residual_w = main_w − identified_w − group_w` when `unknown_w` is `null`, or
+`residual_w = main_w − identified_w − group_w − unknown_w` when an unknown-load
+estimate is present. `balance_error_w` stays `null` while any term is `null`.
+The close runs in every case, including when the persisted snapshot already
+carries every estimate, and the raw per-reader `residual_estimates` points stay
+untouched. The residual is reported per reader, never redistributed across
+devices. Snapshot schemas are `data/schemas/inference_snapshot.json`,
+`reconciliation_v3.json` and `device_estimate_v3.json`.
+
+`GET /matrix` takes the same read view as `/snapshot`: `physical_total` folds
+the current snapshot's published points (each load once: measured devices in
+`measured_w`, estimated devices in `identified_w`, group sums in `group_w`,
+root residual in `residual_w`, with `unknown_w` `null` when no unknown-load
+model exists) and a reader total's residual is the arithmetic
+`measured − known_contrib − unknown` (`null` when that would be negative or
+when the reader is stale).
 
 ### 3.4 `GET /devices`
 

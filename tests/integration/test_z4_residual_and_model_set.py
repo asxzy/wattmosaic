@@ -171,11 +171,14 @@ def test_steady_pass_publishes_the_root_residual_and_per_reader_points(tmp_path:
     assert points[KITCHEN].residual_w == pytest.approx(2150.0)
     triple = core.version_service.current()
     assert {p.topology_version_id for p in points.values()} == {triple.topology_version_id}
-    # Dev.46 read-view balance: residual closes against mains
-    # (2400 - 0 identified), while the raw per-reader points stay 250/2150.
+    # Dev.46/48 read-view balance: residual closes against mains
+    # (2400 - 0 identified - 0 group; unknown_w stays None without an
+    # unknown-load estimate), while the raw per-reader points stay 250/2150.
     assert snapshot.reconciliation.residual_w == pytest.approx(2400.0)
     assert snapshot.reconciliation.identified_w == pytest.approx(0.0)
-    assert snapshot.reconciliation.balance_error_w == pytest.approx(0.0)
+    assert snapshot.reconciliation.unknown_w is None
+    # balance_error_w needs every term; an absent unknown_w keeps it None.
+    assert snapshot.reconciliation.balance_error_w is None
     assert snapshot.reconciliation.main_w == pytest.approx(2400.0)
 
 
@@ -209,10 +212,14 @@ def test_event_publish_refreshes_residuals_against_the_event_estimates(tmp_path:
     points = {p.reader_id: p.residual_w for p in snapshot.residual_estimates}
     assert points[KITCHEN] == pytest.approx(2150.0 - 1750.0)
     assert points[FEED] == pytest.approx(2400.0 - 2150.0)
-    # Dev.46 read-view balance: residual closes against mains
-    # (2400 - 1750 identified); raw per-reader residuals stay 400 and 250.
+    # Dev.46/48 read-view balance: residual closes against mains
+    # (2400 - 1750 identified - 0 group - 0 unknown); raw per-reader residuals
+    # stay 400 and 250.  The assembler published ``unknown_w = 0.0`` over the
+    # result's known empty unknown set (dev.48 read view keeps the persisted
+    # value; the live null case is pinned in test_engine_balance_dev48).
     assert snapshot.reconciliation.residual_w == pytest.approx(650.0)
     assert snapshot.reconciliation.identified_w == pytest.approx(1750.0)
+    assert snapshot.reconciliation.unknown_w == pytest.approx(0.0)
     assert snapshot.reconciliation.balance_error_w == pytest.approx(0.0)
 
 
@@ -299,10 +306,12 @@ def test_activation_advances_the_model_set_and_survives_a_restart(tmp_path: Path
     snapshot = core.snapshot_v3()
     assert snapshot.versions.model_set_id == expected != before
     assert snapshot.reconciliation.main_w == pytest.approx(3000.0)
-    # Dev.46 read-view balance: residual closes against mains (3000 - 0
-    # identified); raw per-reader points remain the 300 W root residual.
+    # Dev.46/48 read-view balance: residual closes against mains (3000 - 0
+    # identified; unknown_w stays None); raw per-reader points remain the
+    # 300 W root residual.
     assert snapshot.reconciliation.residual_w == pytest.approx(3000.0)
-    assert snapshot.reconciliation.balance_error_w == pytest.approx(0.0)
+    assert snapshot.reconciliation.unknown_w is None
+    assert snapshot.reconciliation.balance_error_w is None
     stored = core.db.repos.inference.latest_snapshot()
     assert stored is not None and stored["model_set_id"] == expected
 

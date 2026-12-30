@@ -693,7 +693,10 @@ def test_grid_and_reader_drill_share_one_snapshot_generation() -> None:
     ]
     drill = facade.matrix_reader_detail("refoss_main_panel_l1")
     assert drill.measured_w == pytest.approx(2820.772)
-    assert drill.residual_w == pytest.approx(2820.772)
+    # dev.48: the reader has a measured value and a local known contribution
+    # (the 80 W cell), so displayed residual = measured - known.
+    assert drill.known_contrib_w == pytest.approx(80.0)
+    assert drill.residual_w == pytest.approx(2820.772 - 80.0)
     assert drill.generated_at == grid.generated_at
 
     # A new snapshot publish updates both grid and drill together.
@@ -707,7 +710,7 @@ def test_grid_and_reader_drill_share_one_snapshot_generation() -> None:
     drill2 = facade.matrix_reader_detail("refoss_main_panel_l1")
     assert grid2.reader_totals["refoss_main_panel_l1"].measured_w == pytest.approx(3454.303)
     assert drill2.measured_w == pytest.approx(3454.303)
-    assert drill2.residual_w == pytest.approx(3454.303)
+    assert drill2.residual_w == pytest.approx(3454.303 - 80.0)
     assert drill2.generated_at == grid2.generated_at
     assert grid2.generated_at > grid.generated_at
 

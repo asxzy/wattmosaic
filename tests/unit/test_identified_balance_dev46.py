@@ -125,7 +125,7 @@ def _live_core(
                 main_w=5173.716,
                 identified_w=120.0625,
                 group_w=0.0,
-                unknown_w=0.0,
+                unknown_w=None,
                 residual_w=5164.074,
             ),
         }
@@ -201,10 +201,13 @@ def test_identified_counts_hydrated_estimates_excludes_stale_plug_and_balance_cl
 
         rec = snapshot.reconciliation
         assert rec.main_w is not None and rec.identified_w is not None
+        # dev.48: no unknown estimate -> unknown_w stays None (never 0.0) and
+        # the residual still closes against mains (the gap is in residual).
+        assert rec.unknown_w is None
         assert rec.residual_w == pytest.approx(
-            rec.main_w - rec.identified_w - (rec.group_w or 0.0) - (rec.unknown_w or 0.0)
+            rec.main_w - rec.identified_w - (rec.group_w or 0.0)
         )
-        assert rec.balance_error_w == pytest.approx(0.0)
+        assert rec.balance_error_w is None
 
         # /devices and /devices/{id} agree with the snapshot story.
         rows = _rows(core)
@@ -369,7 +372,7 @@ def test_snapshot_v3_closes_residual_when_persisted_snapshot_already_hydrated(
                     main_w=2670.587,
                     identified_w=373.175,
                     group_w=0.0,
-                    unknown_w=0.0,
+                    unknown_w=None,
                     residual_w=2073.523,
                 ),
             }
@@ -381,9 +384,10 @@ def test_snapshot_v3_closes_residual_when_persisted_snapshot_already_hydrated(
         assert rec.main_w == pytest.approx(2670.587)
         assert rec.identified_w == pytest.approx(373.175)
         assert rec.group_w == pytest.approx(0.0)
-        assert rec.unknown_w == pytest.approx(0.0)
+        # dev.48: no unknown estimate -> null, never a fabricated 0.0.
+        assert rec.unknown_w is None
         assert rec.residual_w == pytest.approx(2670.587 - 373.175)
-        assert rec.balance_error_w == pytest.approx(0.0)
+        assert rec.balance_error_w is None
         # The per-reader points remain raw: root residuals and the excluded
         # child residual are not rewritten by the read-view close.
         raw = {p.reader_id: p.residual_w for p in snapshot.residual_estimates}

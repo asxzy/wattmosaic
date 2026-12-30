@@ -273,7 +273,6 @@ def _reconcile_published(
     residual_points: Sequence[ReaderResidualPoint],
     root_reader_ids: Sequence[str],
     *,
-    unknown_may_be_zero: bool = False,
     close_residual: bool = False,
 ) -> ReconciliationV3:
     """Recompute the balance from the final published device/group sets.
@@ -284,7 +283,9 @@ def _reconcile_published(
     the root residual published by the assembler is kept (pinned balance
     tests expect ``residual_w`` to be the root residual, not a plug figure).
     With ``close_residual`` the residual closes against mains:
-    ``main - identified - group - unknown``.
+    ``main - identified - group - unknown``, where ``unknown_w`` stays ``null``
+    when no unknown-load estimate exists (dev.48: never a fabricated 0.0) and
+    contributes 0 to this close only; the unmodelled gap lives in the residual.
     """
     seen: set[tuple[str, str]] = set()
     identified_parts: list[float] = []
@@ -312,19 +313,26 @@ def _reconcile_published(
         "group_w": group_value,
     }
     if close_residual:
+        # Dev.48: keep ``unknown_w`` exactly as published -- null when no
+        # unknown-load model exists -- never a fabricated 0.0.  The residual
+        # still closes against mains; an absent unknown term contributes 0 to
+        # the close only, so the unmodelled gap stays in the residual.  When an
+        # unknown estimate is present the read view also honours the
+        # assembler's rule that an unknown load is non-negative: a negative
+        # estimate is never published as a negative unknown load (None), and
+        # the whole estimate then stays in the residual.
         unknown_w = reconciliation.unknown_w
-        if unknown_w is None and unknown_may_be_zero:
-            unknown_w = 0.0
+        if unknown_w is not None and unknown_w < 0.0:
+            unknown_w = 0.0 if unknown_w > -1e-9 else None
         updates["unknown_w"] = unknown_w
         main_w = reconciliation.main_w
         if (
             main_w is not None
             and identified_value is not None
             and group_value is not None
-            and unknown_w is not None
         ):
             updates["residual_w"] = float(
-                main_w - identified_value - group_value - unknown_w
+                main_w - identified_value - group_value - (unknown_w or 0.0)
             )
     elif root_reader_ids and residual_points:
         roots = tuple(str(r) for r in root_reader_ids)
@@ -747,7 +755,6 @@ class SnapshotMixin:
             snapshot.group_estimates,
             snapshot.residual_estimates,
             (),
-            unknown_may_be_zero=True,
             close_residual=True,
         )
         merged_unchanged = len(merged) == len(base) and all(

@@ -29,25 +29,20 @@ from typing import Any
 import pytest
 from wattmosaic_engine.contracts import (
     ReconciliationV3,
-    VersionTriple,
 )
 from wattmosaic_engine.mapping.projection import totals_from_snapshot
 from wattmosaic_engine.mapping.service import MatrixService
 
-from tests.unit.test_estimate_visibility_dev44 import _snapshot
 from tests.unit.test_identified_balance_dev46 import (
-    AIR_HANDLER,
     EXPECTED_IDENTIFIED,
-    HUMIDIFIER,
-    MAIN_L2,
     _live_core,
     _seed_live_records,
 )
 from tests.unit.test_matrix_numeric_dev46 import (
     ACTIVE,
     NOW,
-    _Source,
     _cell,
+    _Source,
 )
 
 T0 = datetime(2026, 12, 29, 22, 55, 47, tzinfo=UTC)
@@ -65,11 +60,22 @@ EV_CHARGER = "refoss_main_panel_ev_charger"
 # --------------------------------------------------------------------------- #
 
 
+def _persisted_no_unknown() -> ReconciliationV3:
+    """Persisted reconciliation: root residual only, unknown_w absent (null)."""
+    return ReconciliationV3(
+        main_w=5173.716,
+        identified_w=0.0,
+        group_w=0.0,
+        unknown_w=None,
+        residual_w=4822.085,
+    )
+
+
 def test_read_view_keeps_unknown_w_null_and_closes_residual_against_mains(
     tmp_path: Path,
 ) -> None:
     """Persisted snapshot with no unknown estimates -> read view stays null."""
-    core, db = _live_core(tmp_path)
+    core, db = _live_core(tmp_path, reconciliation=_persisted_no_unknown())
     try:
         _seed_live_records(db)
         snapshot = core.snapshot_v3()
@@ -123,7 +129,7 @@ def test_read_view_subtracts_a_real_unknown_estimate(
 def test_matrix_physical_total_agrees_with_snapshot_read_view_live_shape(
     tmp_path: Path,
 ) -> None:
-    core, db = _live_core(tmp_path)
+    core, db = _live_core(tmp_path, reconciliation=_persisted_no_unknown())
     try:
         _seed_live_records(db)
         snapshot = core.snapshot_v3()
@@ -242,7 +248,6 @@ def _reader_cells() -> list[Any]:
         _cell("dev_lights", LIGHTS_CT1, power_w=97.71853257852442),
         _cell("dev_plug", PLUG, power_w=0.1),
         _cell("dev_positive", "positive_reader", power_w=21.644),
-        _cell("dev_stale", "stale_reader", power_w=10.0),
     ]
 
 
