@@ -1,5 +1,9 @@
 # Release Notes
 
+## Unreleased — dev.51
+
+- **Unread enabled endpoints are now reported honestly.** Every enabled measurement endpoint with no current sample appears in the quality report, snapshot `stale_sources` and `/quality` additive counts (`endpoints_enabled`, `endpoints_with_sample`), with the reason classified from Home Assistant state (`sensor_missing`, `sensor_unavailable`, `sensor_unknown`, or the existing `missing_sample` when a reading simply missed the window). Disabled endpoints are never listed, `overall_score` now includes missing channels in its denominator, and `/diagnostics` adds an `endpoints` coverage block (`enabled`, `with_current_reading`, `stale_or_missing`, bounded `missing` list).
+
 ## Unreleased — dev.49: functional-correctness fixes from the dev.48 confirm round + release-tag safety
 
 ### Engine — mapping correctness and latency

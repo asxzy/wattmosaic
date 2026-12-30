@@ -586,6 +586,10 @@ class HASource:
         self._sequence = 0
         self._last_numeric: dict[str, float] = {}
         self._unavailable: set[str] = set()
+        #: dev.51: enabled measurement entities the source has positively
+        #: classified (present / unavailable / unknown / missing).  Unlisted
+        #: entities are unknown to the classifier until a state is seen.
+        self._entity_state_kind: dict[str, str] = {}
 
         self._states_cache: list[dict[str, Any]] = []
         self._registries_cache: dict[str, Any] = {}
@@ -742,6 +746,33 @@ class HASource:
     @property
     def unavailable_entities(self) -> frozenset[str]:
         return frozenset(self._unavailable)
+
+    @property
+    def unknown_entities(self) -> frozenset[str]:
+        return frozenset(
+            entity for entity, kind in self._entity_state_kind.items() if kind == "unknown"
+        )
+
+    def entity_state_kind(self, entity_id: str) -> str | None:
+        """Classify one entity: present / unavailable / unknown / missing.
+
+        ``None`` means the source has no evidence yet (not primed / never saw
+        the entity), so callers do not call an endpoint absent prematurely.
+        A removed entity (``new_state is None``) is ``missing``.  Once a state
+        snapshot exists, an entity absent from it (and not seen as a removed
+        event) is ``missing``.
+        """
+        kind = self._entity_state_kind.get(entity_id)
+        if kind is not None:
+            return kind
+        if self._states_cache:
+            known = any(
+                isinstance(row, Mapping) and row.get("entity_id") == entity_id
+                for row in self._states_cache
+            )
+            if not known:
+                return "missing"
+        return None
 
     # -- lifecycle -------------------------------------------------------- #
     async def start(
@@ -1230,6 +1261,11 @@ class HASource:
         if isinstance(states, list):
             self._states_cache = states
             for raw_state in states:
+                if isinstance(raw_state, Mapping) and raw_state.get("entity_id"):
+                    self._entity_state_kind.setdefault(
+                        str(raw_state["entity_id"]), "present"
+                    )
+            for raw_state in states:
                 try:
                     await self._handle_state(raw_state, initial=True)
                 except Exception as exc:  # noqa: BLE001 - one bad state never hurts
@@ -1462,6 +1498,7 @@ class HASource:
         if new_state is None:
             # Entity removed; surface availability loss as an event.
             self._unavailable.add(entity_id)
+            self._entity_state_kind[entity_id] = "missing"
             return
         if not isinstance(new_state, dict):
             self.stats["malformed_skipped"] += 1
@@ -1545,8 +1582,13 @@ class HASource:
         value_text = raw_value.strip().lower() if isinstance(raw_value, str) else ""
         if value_text in ("unavailable", "unknown", "none", ""):
             self._unavailable.add(entity_id)
+            if value_text == "unknown":
+                self._entity_state_kind[entity_id] = "unknown"
+            else:
+                self._entity_state_kind[entity_id] = "unavailable"
             return
         self._unavailable.discard(entity_id)
+        self._entity_state_kind[entity_id] = "present"
 
         unit = canonical_unit(attributes.get("unit_of_measurement"))
         device_class = attributes.get("device_class")
