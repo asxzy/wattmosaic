@@ -20,7 +20,9 @@ HB §17 houses (EngineCore runtime): the TV is MEASURED from its plug every
 record (156 points, 3 W standby, MAE 0.228 W); both lights are published as
 UNKNOWN (``point_w=None``) from step 3 on — one co-switched event is not
 enough history to separate or group them; the fridge's +150 W (no HA) is
-published once as unknown load (0.00833 kWh).  ``solo_switches`` grades
+published once as unknown load (0.00729 kWh in dev.52, where numeric unknown
+publishes only from the CONFIRMED group; dev.51 measured 0.00833 by
+publishing it from a PROVISIONAL group).  ``solo_switches`` grades
 identically: in the simulator its solo cycles fall while both lights are
 already on (or after the horizon), so they add HA messages but no physics.
 
@@ -110,9 +112,13 @@ def test_hb17_runtime_publishes_real_estimates(report: V3Report) -> None:
         # 11.76 % = the TV's 3 W out of all device energy; floor 10, ceiling 13.
         assert 10.0 <= stratum.attributed_pct <= 13.0, (label, stratum.attributed_pct)
         # The fridge's +150 W (no HA) is published once as unknown load:
-        # 0.00833 kWh measured; floor 0.0075 (10 % headroom), ceiling 0.0125
-        # (a triple count over Circuit B/Subpanel/Main would be ~0.025).
-        assert 0.0075 <= stratum.unknown_energy_kwh <= 0.0125, (label, stratum.unknown_energy_kwh)
+        # 0.007290 kWh measured (dev.52: numeric unknown publishes only from
+        # the CONFIRMED fridge group, which confirms at record 156 after the
+        # 60 s quiet period instead of from PROVISIONAL at 151; dev.51
+        # measured 0.008332 by publishing unknown from a PROVISIONAL group),
+        # floor 0.0065 (10 % headroom), ceiling 0.0125 (a triple count over
+        # Circuit B/Subpanel/Main would be ~0.0219).
+        assert 0.0065 <= stratum.unknown_energy_kwh <= 0.0125, (label, stratum.unknown_energy_kwh)
         assert stratum.residual_checked == stratum.n_records
         assert stratum.residual_preservation_ratio == 1.0, label
 
