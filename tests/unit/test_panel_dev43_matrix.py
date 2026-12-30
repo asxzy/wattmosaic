@@ -518,7 +518,7 @@ def test_debug_stored_revision_ahead_is_neutral_timing_notice() -> None:
     )
     out = _run(program)
     text = out["visible"]
-    assert "The newest stored record is for revision 4 (Confirmed) — revision 3 is the current live group revision" in text, text[:2500]
-    assert "the group projection has not yet caught up with the stored interpretation." in text, text[:2500]
+    assert "The newest stored record was computed for group revision 4 (Confirmed) — the current live group revision is 3." in text, text[:2500]
+    assert "the group projection has not yet caught up with the stored interpretation." not in text, text[:2500]
     assert "ahead" not in text.lower(), text[:2500]
     assert "a stored record can lag the live group revision" in text, text[:2500]

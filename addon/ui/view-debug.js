@@ -510,28 +510,38 @@ function _debugRevisionState(model) {
     && Number.isFinite(liveRev);
   const stored = _debugLatestRecord(model.records);
   const storedRev = stored ? Number(stored.interpretation_revision) : NaN;
-  const hasStored = stored !== null && Number.isFinite(storedRev);
   const storedStatusRaw = stored && stored.result && stored.result.status
     ? String(stored.result.status) : null;
   const storedStatus = storedStatusRaw ? label(storedStatusRaw) : null;
-  const storedEgr = stored && stored.result && stored.result.event_group_revision !== undefined
-    && stored.result.event_group_revision !== null
-    ? Number(stored.result.event_group_revision) : null;
-  const drift = hasLive && (!hasStored || storedRev !== liveRev
-    || (Number.isFinite(storedEgr) && storedEgr !== liveRev));
+  // dev.49: the revision a record was computed FOR is the result's
+  // event_group_revision; the record counter (interpretation_revision) can be
+  // ahead of it.  Fall back to the counter only when the result omits it.
+  const egrRaw = stored && stored.result ? stored.result.event_group_revision : null;
+  const storedEgr = egrRaw !== undefined && egrRaw !== null ? Number(egrRaw) : NaN;
+  const computedFor = Number.isFinite(storedEgr) ? storedEgr
+    : (Number.isFinite(storedRev) ? storedRev : NaN);
+  const hasStored = stored !== null && Number.isFinite(computedFor);
+  const drift = hasLive && (!hasStored || computedFor !== liveRev);
   const note = hasLive && !hasStored
     ? `No interpretation is stored for any revision yet (live group revision is ${liveRev}).`
-    : (hasLive && hasStored && storedRev < liveRev
-      ? `No interpretation stored for revision ${liveRev} yet (latest stored: revision ${storedRev}${storedStatus ? `, ${storedStatus}` : ''}).`
-      : (hasLive && hasStored && storedRev > liveRev
-        ? `The newest stored record is for revision ${storedRev}${storedStatus ? ` (${storedStatus})` : ''} — revision ${liveRev} is the current live group revision; the group projection has not yet caught up with the stored interpretation.`
-        : (hasLive && hasStored && Number.isFinite(storedEgr) && storedEgr !== liveRev
-          ? `The newest stored record is revision ${storedRev} but was computed for group revision ${storedEgr}; the live group revision is ${liveRev}.`
-          : null)));
+    : (hasLive && hasStored && computedFor < liveRev
+      ? `No interpretation stored for group revision ${liveRev} yet (latest stored record: revision ${storedRev}, computed for group revision ${computedFor}${storedStatus ? `, ${storedStatus}` : ''}).`
+      : (hasLive && hasStored && computedFor > liveRev
+        ? `The newest stored record was computed for group revision ${computedFor}${storedStatus ? ` (${storedStatus})` : ''} — the current live group revision is ${liveRev}.`
+        : null));
   const foot = drift
     ? 'Revisions are immutable; a stored record can lag the live group revision until inference writes the next interpretation.'
-    : 'Revisions are immutable; the latest stored revision is the live group state.';
-  return { drift, note, foot };
+    : 'Revisions are immutable; the latest stored record is for the live group revision.';
+  // dev.49: the group can advance status (promotion) without a new record;
+  // say so beside the Stored revisions heading without rewriting the rows.
+  const currentStatusRaw = model.status !== null && model.status !== undefined
+    ? String(model.status) : null;
+  const currentStatusLabel = currentStatusRaw ? label(currentStatusRaw) : null;
+  const statusNote = hasStored && storedStatusRaw && currentStatusRaw
+    && storedStatusRaw.toLowerCase() !== currentStatusRaw.toLowerCase()
+    ? `The newest stored record wrote status ${storedStatus}; the group is now ${currentStatusLabel}.`
+    : null;
+  return { drift, note, foot, statusNote };
 }
 
 function _debugRevisionFoot(model) {
@@ -565,6 +575,9 @@ function debugSelectedEventCard(model) {
   }
 
   body.push(_heading('Stored revisions'));
+  if (revisionState.statusNote) {
+    body.push(el('p', { class: 'stat-hint revision-status-note' }, revisionState.statusNote));
+  }
   if (!model.revisions.length) {
     body.push(el('p', { class: 'stat-hint' }, 'No stored revision rows were returned for this group.'));
   } else {
