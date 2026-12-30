@@ -391,5 +391,6 @@ def test_overview_all_devices_count_stays_placement_aware_with_full_api_list() -
     )
     out = run_esm(program, shim=_SHIM)
     assert out["placed"] == 20, out
-    assert "All devices (20)" in out["withTree"], out["withTree"][:800]
+    assert "All devices (38)" in out["withTree"], out["withTree"][:800]
+    assert "20 placed · 18 unplaced" in out["withTree"], out["withTree"][:800]
     assert "All devices (38)" in out["noTree"], out["noTree"][:800]

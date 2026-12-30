@@ -15,10 +15,9 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit.panel_harness import EVENT_DOM_SHIM, lit, node_path, run_esm
+from tests.unit.panel_harness import lit, node_path, run_esm
 from tests.unit.test_panel_dev43_devices import (
     _FETCH,
-    _SHIM as _BASE_SHIM,
     _WALK,
     _cell,
     _detail_api,
@@ -26,6 +25,9 @@ from tests.unit.test_panel_dev43_devices import (
     _render_devices,
     _row,
     _tree,
+)
+from tests.unit.test_panel_dev43_devices import (
+    _SHIM as _BASE_SHIM,
 )
 from tests.unit.test_panel_dev46_fixes import (
     LIGHTS_READER,
@@ -162,7 +164,7 @@ def test_reader_absent_from_snapshot_shows_caveat_on_list_card() -> None:
     }
     card = _render_devices(api)["cards"][TOILET]
     assert READER_LOSS in card, card
-    assert "116.7 W" in card, card
+    assert "117 W" in card, card
 
 
 def test_reader_loss_caveat_absent_when_source_reader_is_fresh() -> None:
@@ -194,17 +196,18 @@ def test_reader_loss_caveat_shows_on_hero_estimate_and_why() -> None:
 def test_reader_loss_caveat_shows_in_matrix_cell_drill() -> None:
     _require_node()
     payload = _matrix_payload()
-    record = {"reader_id": "ct_main", "active_power_w": 100.0, "observed_at": "2026-12-30T06:31:11Z"}
+    cell = next(c for c in payload["cells"] if c.get("row_kind") == "device")
+    rid = cell["reader_id"]
+    record = {"reader_id": rid, "active_power_w": 100.0, "observed_at": "2026-12-30T06:31:11Z"}
     snapshot_absent = {"computed_at": "2026-12-30T06:31:11Z", "reader_measurements": [], "stale_sources": []}
     snapshot_null = {"computed_at": "2026-12-30T06:31:11Z",
-                     "reader_measurements": [{"reader_id": "ct_main", "active_power_w": None}],
+                     "reader_measurements": [{"reader_id": rid, "active_power_w": None}],
                      "stale_sources": []}
     snapshot_stale = {"computed_at": "2026-12-30T06:31:11Z",
                       "reader_measurements": [record],
-                      "stale_sources": ["ct_main: missing_sample (no sample in window)"]}
+                      "stale_sources": [f"{rid}: missing_sample (no sample in window)"]}
     snapshot_fresh = {"computed_at": "2026-12-30T06:31:11Z",
                       "reader_measurements": [record], "stale_sources": []}
-    cell = next(c for c in payload["cells"] if c.get("row_kind") == "device")
     program = (
         _WALK
         + "import { matrixCellDrill } from './matrix-drill.js';\n"
@@ -275,7 +278,7 @@ def _render_quality_program(live: dict) -> str:
 
 def test_quality_never_claims_all_configured_readers_are_audited() -> None:
     _require_node()
-    for version, readers, total in (("dev49", 10, 45), ("dev50", 40, 45)):
+    for version, _readers, total in (("dev49", 10, 45), ("dev50", 40, 45)):
         live = _live_api(version)
         out = run_esm(_render_quality_program(live), shim=_SHIM)
         visible = out["visible"]
@@ -430,9 +433,10 @@ def test_diagnostics_shows_engine_contract_and_honest_integration_version() -> N
     assert "4.5.0" in out, out[:2500]
     assert "Integration version: not reported by Home Assistant to the engine" in out, out[:2500]
     # With an additive field present the panel shows both and a mismatch notice.
+    old_lit = lit(api)
     api["/diagnostics"]["integration_version"] = "0.2.9"
     api["/health"]["integration_version"] = "0.2.9"
-    program2 = program.replace(lit(api), lit(api))
+    program2 = program.replace(old_lit, lit(api))
     out2 = run_esm(program2, shim=_SHIM)["visible"]
     assert "Integration 0.2.9 · Engine 0.3.0-dev.50" in out2, out2[:2500]
     assert "mismatch" in out2.lower(), out2[:2500]
@@ -523,7 +527,7 @@ def test_overview_all_devices_matches_devices_total_with_placement_split() -> No
         devices.append(row)
         if i < 23:
             tree_entries.append((did, f"Load {i:02d}", "r1"))
-    matrix["rows"] = [{"kind": "device", "row_id": d["subject_id"], "label": d["label"], "children": []}
+    matrix["rows"] = [{"kind": "device", "row_id": d["subject_id"], "label": d["display_name"], "children": []}
                       for d in devices]
     tree = _tree(tree_entries)
     program = (
@@ -635,7 +639,7 @@ def _debug_render(api: dict, selected: str | None = None) -> dict:
         + "import { renderDebug } from './view-debug.js';\n"
         + f"Object.assign(__api, {lit(api)});\n"
         + "state.matrix.showRawIds = false;\n"
-        + (f"window.location.hash = '#/debug?group={selected}';\n" if selected else "")
+        + (f"location.hash = '#/debug?group={selected}';\n" if selected else "")
         + "const root = document.createElement('div'); document.body.append(root);\n"
         + "await renderDebug(root, new AbortController().signal);\n"
         + "console.log(JSON.stringify({ visible: visibleText(root), text: root.textContent }));\n"

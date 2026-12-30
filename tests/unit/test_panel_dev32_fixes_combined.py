@@ -525,7 +525,7 @@ def _dev15_api(d: dict, **overrides) -> dict:
     tree = _json.loads((_Path(__file__).resolve().parents[1] / "fixtures" / "v3_live_dev15_2026-12-25" / "topology_tree.json").read_text(encoding="utf-8"))
     api = {
         "/devices": d["devices"], "/matrix": d["matrix"], "/endpoints": d["endpoints"],
-        "/health": d["health"], "/status": d["status"],
+        "/health": d["health"], "/status": d["status"], "/snapshot": {},
         "/topology/tree": tree,
         "/diagnostics": {"models": {"available": True, "devices": {}, "subjects": []}},
     }
@@ -656,6 +656,7 @@ def test_h4_cybertruck_reader_ceiling_bounds_and_next_step(dev15: dict) -> None:
     }
     api = {
         "/devices": [device], "/matrix": matrix, "/endpoints": {"endpoints": []},
+        "/snapshot": {},
         "/diagnostics": {"models": {"available": True, "devices": {}, "subjects": []}},
         "/status": {"learning": {"promotion_readiness": {"subjects": []}}},
         "/topology/tree": None,
@@ -717,10 +718,12 @@ def test_h4_channel_health_empty_quote_is_plain(dev15: dict, dev30: dict) -> Non
         + "console.log(JSON.stringify({ visible: visibleText(root), titles: titleHits(root), data: domAttrs(root).filter(([, k]) => k.startsWith('data-')) }));\n"
     )
     diag = run_esm(program, shim=_SHIM)
-    # With audited quality channels the card names the empty aligner buffer
-    # instead of claiming no reading channels exist.
-    audited_quote = "The event aligner holds no reading channels right now."
+    # With samples flowing and an empty aligner buffer, the card says the
+    # aligner stats are not being fed rather than claiming no channels exist.
+    audited_quote = ("The event aligner stats are not being fed on this install path: "
+                     "the aligner holds 0 channels while 1158 samples have been ingested.")
     assert audited_quote in diag["visible"], diag["visible"][:2500]
+    assert "The event aligner holds no reading channels right now." not in diag["visible"], diag["visible"][:2500]
     assert diag["titles"] == [], diag["titles"][:8]
     assert [e for e in diag["data"] if e[1].startswith("data-") and RAW_ID_RE_RE.search(e[2])] == []
 

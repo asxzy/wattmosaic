@@ -50,6 +50,8 @@ function _issueLabel(parts) {
   // P1-13: plain words instead of the terse jargon code label.
   if (code === 'phase_unknown') return 'Phase could not be determined';
   if (code === 'sensor_unavailable') return 'Sensor unavailable';
+  if (code === 'sensor_missing') return 'Sensor entity missing from Home Assistant';
+  if (code === 'sensor_unknown') return 'Sensor state unknown in Home Assistant';
   // Live engine code for a channel whose readings jump around (quality/engine.py
   // penalises health.noise_mad_w above the threshold as excessive_noise).
   if (code === 'excessive_noise') return 'Excessive noise';
@@ -223,6 +225,13 @@ function _issueNextStep(code) {
       linkText: 'Open Topology',
     };
   }
+  if (c === 'sensor_missing' || c === 'sensor_unknown') {
+    return {
+      text: 'What to do: the endpoint’s Home Assistant entity is missing or unknown — check the entity name in the WattMosaic integration, then open Topology to confirm the reader.',
+      href: '#/topology',
+      linkText: 'Open Topology',
+    };
+  }
   if (c === 'stale_sample') {
     return {
       text: 'What to do: check the reader is online in Topology so it sends a fresh reading.',
@@ -310,8 +319,9 @@ function _issueRow(group, showCodes, nameOf) {
   ]);
 }
 
-function qualityIssuesCard(issues, showCodes, maps = null) {
+function qualityIssuesCard(issues, showCodes, maps = null, options = null) {
   const list = Array.isArray(issues) ? issues : [];
+  const coverageNote = options && options.coverageNote ? String(options.coverageNote) : null;
   const show = showCodes === undefined ? Boolean(state.qualityShowCodes) : Boolean(showCodes);
   const groups = issueGroups(list);
   // Callers that only pass the report's issue strings (or mount the card
@@ -329,6 +339,9 @@ function qualityIssuesCard(issues, showCodes, maps = null) {
   return card(
     'Issues',
     [
+      coverageNote
+        ? el('p', { class: 'stat-hint quality-coverage-note' }, coverageNote)
+        : null,
       !show
         ? el('p', { class: 'stat-hint' }, 'Raw channel ids are behind Show codes; channel names stay beside their measured value.')
         : null,
@@ -352,6 +365,7 @@ function qualityIssuesCard(issues, showCodes, maps = null) {
 function qualityScoreCard(report, options = null) {
   const data = report || {};
   const haDown = Boolean(options && options.haDown);
+  const endpointCounts = (options && options.endpointCounts) || _qualityEndpointCounts(data, options);
   const score = Number(data.overall_score);
   const tone = score >= 0.85 ? 'ok' : score >= 0.6 ? 'warn' : 'bad';
   const channels = Object.values(data.channels || {});
@@ -360,7 +374,21 @@ function qualityScoreCard(report, options = null) {
     ch && ((ch.value_w !== null && ch.value_w !== undefined)
       || (ch.value_kwh !== null && ch.value_kwh !== undefined))).length;
   const missing = Math.max(0, channels.length - measured);
-  const line = `${channels.length} channels audited (${measured} measured this cycle) · score ${percent(score, 0)} · ${ago(data.timestamp)}`;
+  let line = `${channels.length} channels audited (${measured} measured this cycle) · score ${percent(score, 0)} · ${ago(data.timestamp)}`;
+  if (endpointCounts && endpointCounts.enabled > 0) {
+    const unread = Math.max(0, endpointCounts.enabled - endpointCounts.withReading);
+    if (endpointCounts.additive === true) {
+      line = `${endpointCounts.withReading} of ${endpointCounts.enabled} enabled endpoints have a current reading`
+        + `${unread ? ` · ${unread} enabled endpoint${unread === 1 ? '' : 's'} have no current reading` : ''}`
+        + ` · ${line}`;
+    } else {
+      const unaudited = Math.max(0, endpointCounts.enabled - endpointCounts.audited);
+      line = `${endpointCounts.audited} of ${endpointCounts.enabled} enabled endpoints are covered by the audit`
+        + ` (${endpointCounts.withReading} have a current reading)`
+        + `${unaudited ? ` · ${unaudited} enabled endpoint${unaudited === 1 ? '' : 's'} have no current reading in this audit` : ''}`
+        + ` · ${line}`;
+    }
+  }
   // With Home Assistant disconnected the audit is the last reading, not live
   // data: say so beside the score so it never reads as the current state.
   const staleLine = haDown
@@ -373,6 +401,16 @@ function qualityScoreCard(report, options = null) {
   const explain = measured > 0
     ? `The score is the mean of the ${measured} channels that reported a value this cycle; ${missing} channel${missing === 1 ? '' : 's'} with no value ${missing === 1 ? 'is' : 'are'} listed as open issues but ${missing === 1 ? 'is' : 'are'} not part of the score.`
     : 'No channel reported a value this cycle, so the score is 0%; every channel is listed as an open issue below.';
+  const coverage = endpointCounts && endpointCounts.enabled > 0
+    ? (endpointCounts.additive === true
+      ? `Coverage: ${endpointCounts.withReading} of ${endpointCounts.enabled} enabled endpoints have a current reading`
+        + `${endpointCounts.enabled - endpointCounts.withReading > 0
+          ? `; ${endpointCounts.enabled - endpointCounts.withReading} enabled endpoint${endpointCounts.enabled - endpointCounts.withReading === 1 ? '' : 's'} have no current reading and are listed below.`
+          : '.'}`
+      : `Coverage: ${endpointCounts.audited} of ${endpointCounts.enabled} enabled endpoints appear in this audit`
+        + `${endpointCounts.withReading < endpointCounts.audited ? `; ${endpointCounts.audited - endpointCounts.withReading} audited channels have no current reading` : ''}`
+        + `${endpointCounts.enabled > endpointCounts.audited ? `; ${endpointCounts.enabled - endpointCounts.audited} enabled endpoint${endpointCounts.enabled - endpointCounts.audited === 1 ? '' : 's'} have no current reading and are listed below.` : '.'}`)
+    : '';
   return el('section', { class: 'card', style: 'margin-bottom:16px' }, [
     el('div', { class: 'card-body' }, [
       el('div', { class: 'score-dial' }, [
@@ -395,8 +433,72 @@ function qualityScoreCard(report, options = null) {
       ]),
     ]),
     el('div', { class: 'card-foot' },
-      'Audits every configured reader, including readers with no sample in the window. The Overview stat is the latest snapshot score; the channel audit here counts stale and missing readers. Values here are the raw reader readings the engine audited, not the engine’s published device estimate: a plug channel reading and its device estimate are two different published facts, not disagreeing views of one value.'),
+      `${coverage ? `${coverage} ` : ''}The Overview stat is the latest snapshot score; the channel audit here counts only channels with a sample or a reported issue. Values here are the raw reader readings the engine audited, not the engine’s published device estimate: a plug channel reading and its device estimate are two different published facts, not disagreeing views of one value.`),
   ]);
+}
+
+// dev.51: endpoint coverage counts from the payload when present, otherwise
+// derived from /endpoints (enabled endpoints) and the channels that carry a
+// reading.  Never claims all configured readers were audited.
+function _qualityEndpointCounts(report, options = null) {
+  const data = report || {};
+  const opts = options && typeof options === 'object' ? options : {};
+  const channelList = Object.values(data.channels || {});
+  const hasValue = (ch) => Boolean(ch) && ((ch.value_w !== null && ch.value_w !== undefined)
+    || (ch.value_kwh !== null && ch.value_kwh !== undefined));
+  const isCurrent = (ch) => hasValue(ch)
+    && (ch.fresh === true || (ch.fresh !== false && (ch.status === 'good' || ch.status === undefined)));
+  const audited = channelList.length;
+  const withReading = channelList.filter(isCurrent).length;
+  const additive = Number.isFinite(Number(data.endpoints_with_sample))
+    || Number.isFinite(Number(data.endpoints_enabled));
+  let enabled = Number.isFinite(Number(data.endpoints_enabled))
+    ? Number(data.endpoints_enabled)
+    : (opts.endpointIds && opts.endpointIds.size ? opts.endpointIds.size
+      : (Array.isArray(opts.endpointList) ? opts.endpointList.filter((e) => !e || e.enabled !== false).length : 0));
+  if (!enabled) return null;
+  if (additive) {
+    return {
+      enabled,
+      audited,
+      withReading: Number.isFinite(Number(data.endpoints_with_sample))
+        ? Number(data.endpoints_with_sample) : withReading,
+      additive: true,
+    };
+  }
+  return { enabled, audited, withReading, additive: false };
+}
+
+// dev.51: enabled endpoints with no current reading that the audit channels
+// do not already name: produced as ordinary issue strings with a reason
+// derived from the endpoint payload (sensor_missing / sensor_unavailable /
+// sensor_unknown / missing_sample), so the Issues card names them.
+function _endpointCoverageIssues(report, options = null) {
+  const data = report || {};
+  const opts = options && typeof options === 'object' ? options : {};
+  const list = Array.isArray(opts.endpointList) ? opts.endpointList : [];
+  if (!list.length) return [];
+  const channels = data.channels || {};
+  const covered = new Set(Object.keys(channels).map(String));
+  const issues = new Set((Array.isArray(data.issues) ? data.issues : []).map(String));
+  const extra = [];
+  for (const ep of list) {
+    if (!ep || typeof ep !== 'object' || ep.enabled === false) continue;
+    const id = String(ep.endpoint_id || ep.id || '');
+    if (!id || covered.has(id)) continue;
+    const ch = channels[id];
+    if (ch && ((ch.value_w !== null && ch.value_w !== undefined)
+      || (ch.value_kwh !== null && ch.value_kwh !== undefined))) continue;
+    const rawReason = String(ep.unavailable_reason || ep.reason || ep.sensor_status || '').toLowerCase();
+    let code = 'missing_sample';
+    if (rawReason === 'sensor_missing' || rawReason === 'entity_missing' || rawReason === 'absent') code = 'sensor_missing';
+    else if (rawReason === 'sensor_unknown' || rawReason === 'unknown') code = 'sensor_unknown';
+    else if (rawReason === 'sensor_unavailable' || rawReason === 'unavailable') code = 'sensor_unavailable';
+    else if (ep.entity_id && opts.entityReason && opts.entityReason(id)) code = opts.entityReason(id);
+    const line = `${id}: ${code} (enabled endpoint has no current reading)`;
+    if (!issues.has(line)) extra.push(line);
+  }
+  return extra;
 }
 
 async function renderQuality(root, signal) {
@@ -443,7 +545,13 @@ async function renderQuality(root, signal) {
   if (banner) root.append(banner);
 
   const channels = Object.entries(report.channels || {});
-  const issues = report.issues || [];
+  const endpointList = Array.isArray(endpoints) ? endpoints
+    : (endpoints && Array.isArray(endpoints.endpoints) ? endpoints.endpoints : []);
+  const endpointIds = new Set(endpointList.filter((e) => e && e.enabled !== false)
+    .map((e) => String(e.endpoint_id || e.id || '')).filter(Boolean));
+  const endpointCounts = _qualityEndpointCounts(report, { endpointList, endpointIds });
+  const coverageIssues = _endpointCoverageIssues(report, { endpointList });
+  const issues = [...(Array.isArray(report.issues) ? report.issues : []), ...coverageIssues];
 
   // Home Assistant down: health.ha_connected:false or a degraded status with
   // a disconnected HA state.  No extra request is made for this.
@@ -453,11 +561,18 @@ async function renderQuality(root, signal) {
       && String(health.details && health.details.ha_state || '').toLowerCase() === 'disconnected')
     || (health.details && health.details.ha_connected === false)
   ));
-  root.append(qualityScoreCard(report, { haDown }));
+  root.append(qualityScoreCard(report, { haDown, endpointCounts }));
 
+  const missingCount = !endpointCounts ? 0
+    : (endpointCounts.additive === true
+      ? Math.max(0, endpointCounts.enabled - endpointCounts.withReading)
+      : Math.max(0, endpointCounts.enabled - Math.max(endpointCounts.audited, endpointCounts.withReading)));
+  const coverageNote = endpointCounts && missingCount > 0
+    ? `${missingCount} enabled endpoint${missingCount === 1 ? '' : 's'} have no current reading; they are listed as issues below.`
+    : null;
   root.append(
     el('div', { class: 'grid cols-2' }, [
-      qualityIssuesCard(issues, undefined, maps),
+      qualityIssuesCard(issues, undefined, maps, { coverageNote }),
       qualityChannelsCard(channels, maps),
     ])
   );

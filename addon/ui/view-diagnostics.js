@@ -332,6 +332,21 @@ async function renderDiagnostics(root, signal) {
     : (reportHaConnected === false && cachedHa.state && cachedHa.state !== 'connected'
       ? cachedHa.state : 'disconnected');
 
+  // dev.51 item 4: the engine and contract versions come from /health; the
+  // integration version is only known when the engine receives an additive
+  // report from the integration.  Never fabricate one, and name a mismatch.
+  const engineVersion = engineHealth.engine_version || (health && health.engine_version) || null;
+  const integrationVersion = report.integration_version
+    || (liveHealth && liveHealth.integration_version)
+    || (bundleHealth && bundleHealth.integration_version) || null;
+  const integrationNote = integrationVersion
+    ? el('p', { class: 'stat-hint integration-version-note' },
+        `Integration ${integrationVersion} · Engine ${engineVersion || 'unknown'}`
+        + (engineVersion && String(integrationVersion) !== String(engineVersion)
+          ? ` — mismatch: integration version ${integrationVersion} differs from engine version ${engineVersion}.`
+          : ''))
+    : el('p', { class: 'stat-hint integration-version-note' },
+        'Integration version: not reported by Home Assistant to the engine');
   root.append(
     el('div', { class: 'grid cols-2', style: 'margin-bottom:16px' }, [
       card('Engine', [
@@ -347,6 +362,7 @@ async function renderDiagnostics(root, signal) {
           ['Generated', ago(report.generated_at)],
           ['Report generated', report.ok ? badge('Yes', 'ok') : badge('No', 'bad')],
         ]),
+        integrationNote,
       ]),
       card('Home Assistant and storage', [
         kv([
@@ -371,7 +387,9 @@ async function renderDiagnostics(root, signal) {
   root.append(modelsTable(models, { maps }));
   const qualityChannels = (report.inference_quality && report.inference_quality.report
     && report.inference_quality.report.channels) || null;
-  root.append(channelHealthCard(report.channels || {}, report.aligner || {}, qualityChannels));
+  root.append(channelHealthCard(report.channels || {}, report.aligner || {}, qualityChannels, runtime));
+  const coverage = endpointCoverageCard(report.endpoints);
+  if (coverage) root.append(coverage);
   root.append(errorsCard(report.errors || {}));
 
   // Additive B4-UIb: suspected changes (from the status audit bundle and the
@@ -603,7 +621,59 @@ function modelsTable(models, options = null) {
   );
 }
 
-function channelHealthCard(channels, aligner, qualityChannels = null) {
+// dev.51 item 3: additive endpoint coverage summary from /diagnostics
+// (``endpoints: {enabled, with_current_reading, stale_or_missing, missing}``).
+// The older payloads do not carry it; the card is omitted rather than
+// inventing counts from a different source.
+const _ENDPOINT_REASON_TEXT = {
+  sensor_missing: 'entity missing from Home Assistant',
+  sensor_unavailable: 'entity unavailable in Home Assistant',
+  sensor_unknown: 'entity unknown in Home Assistant',
+  missing_sample: 'no sample in the interval',
+};
+
+function endpointCoverageCard(endpoints) {
+  if (!endpoints || typeof endpoints !== 'object') return null;
+  const enabled = Number(endpoints.enabled);
+  if (!Number.isFinite(enabled) || enabled <= 0) return null;
+  const withReading = Number.isFinite(Number(endpoints.with_current_reading))
+    ? Number(endpoints.with_current_reading) : null;
+  const staleOrMissing = Number.isFinite(Number(endpoints.stale_or_missing))
+    ? Number(endpoints.stale_or_missing) : null;
+  const missing = Array.isArray(endpoints.missing) ? endpoints.missing : [];
+  const parts = [`${enabled} enabled endpoints`];
+  if (withReading !== null) parts.push(`${withReading} have a current reading`);
+  if (staleOrMissing !== null) parts.push(`${staleOrMissing} stale or missing`);
+  const summary = parts.join(' · ');
+  const rows = missing.slice(0, 60).map((item) => {
+    const ep = item && typeof item === 'object' ? item : {};
+    const id = ep.endpoint_id || ep.reader_id || ep.id || '';
+    const name = ep.display_name || ep.label || id || 'endpoint';
+    const reason = String(ep.reason || ep.code || '').trim();
+    const reasonText = _ENDPOINT_REASON_TEXT[reason]
+      || (reason ? reason.replace(/_/g, ' ') : 'no current reading');
+    return el('tr', {}, [
+      el('td', {}, [name, id ? el('span', {}, ' ', _rawIdSpan(id)) : null]),
+      el('td', {}, reasonText),
+    ]);
+  });
+  return card('Endpoint coverage', [
+    el('p', { class: 'stat-hint', style: 'margin-bottom:10px' }, summary),
+    rows.length
+      ? el('div', { class: 'table-wrap' }, [
+          el('table', { class: 'data' }, [
+            el('thead', {}, el('tr', {}, [
+              el('th', {}, 'Endpoint'),
+              el('th', {}, 'Why there is no current reading'),
+            ])),
+            el('tbody', {}, rows),
+          ]),
+        ])
+      : el('p', { class: 'stat-hint' }, 'Every enabled endpoint has a current reading.'),
+  ], { flush: true });
+}
+
+function channelHealthCard(channels, aligner, qualityChannels = null, runtime = null) {
   const entries = Object.entries(channels || {});
   const a = aligner && typeof aligner === 'object' ? aligner : {};
   const count = a.channels ?? entries.length;
@@ -624,13 +694,22 @@ function channelHealthCard(channels, aligner, qualityChannels = null) {
     ? ` ${audited.length} channel${audited.length === 1 ? ' is' : 's are'} audited on the Data quality tab`
       + `${auditedParts.length ? `: ${auditedParts.join(', ')}` : ''}.`
     : '';
+  // dev.51 item 3: an empty aligner buffer with samples flowing through the
+  // runtime is not "no readings" — the aligner stats are simply not being fed
+  // on this install path.  Say so instead of implying the channels are absent.
+  const samplesIngested = runtime && typeof runtime === 'object'
+    ? Number(runtime.samples_ingested) : NaN;
+  const alignerUnfed = count === 0 && entries.length === 0
+    && Number.isFinite(samplesIngested) && samplesIngested > 0;
   const plainBuffer = count > 0 || entries.length > 0
     ? `Reading channels buffered: ${count}${hasSamples ? ` · ${a.samples} samples held.` : '.'}`
-    : (audited.length
-      ? 'The event aligner holds no reading channels right now.'
-      : 'No reading channels have been buffered yet. Channel readings and their quality are on the Data quality tab.');
+    : (alignerUnfed
+      ? `The event aligner stats are not being fed on this install path: the aligner holds 0 channels while ${samplesIngested} samples have been ingested.`
+      : (audited.length
+        ? 'The event aligner holds no reading channels right now.'
+        : 'No reading channels have been buffered yet. Channel readings and their quality are on the Data quality tab.'));
   const plain = `${plainBuffer}${auditedText}`;
-  const engineDetail = count > 0 || entries.length > 0 || (hasSamples && Number(a.samples) > 0)
+  const engineDetail = count > 0 || entries.length > 0 || alignerUnfed || (hasSamples && Number(a.samples) > 0)
     ? el('details', { class: 'panel' }, [
         el('summary', {}, 'Engine detail'),
         el('p', { class: 'stat-hint' },
@@ -742,6 +821,7 @@ export {
   promotionReadinessSentence,
   modelsTable,
   channelHealthCard,
+  endpointCoverageCard,
   errorsCard,
   detailsPanel,
   downloadDiagnostics,

@@ -548,6 +548,112 @@ function _debugRevisionFoot(model) {
   return _debugRevisionState(model).foot;
 }
 
+// dev.51 item 8: a group whose stored evidence is primed-only (no finalized
+// row, no Home Assistant events) is not confirmed even when the stored status
+// says so.  Read purely from the stored rows.
+function _debugConfirmationState(model) {
+  const evidence = model.evidence;
+  const ha = model.haEvents;
+  const flagsOf = (row) => _list(_obj(row).quality_flags).map(String);
+  const finalizedRows = evidence.filter((row) => _obj(row).finalized === true);
+  const primedOnly = evidence.length > 0 && ha.length === 0
+    && finalizedRows.length === 0
+    && evidence.every((row) => flagsOf(row).includes('primed'));
+  const storedStatus = String(model.status || 'unknown');
+  const confirmed = storedStatus.toLowerCase() === 'confirmed' && !primedOnly;
+  return { primedOnly, confirmed, storedStatus, evidence, finalizedRows };
+}
+
+const _preciseW = (value) => (value === null || value === undefined || value === ''
+  || !Number.isFinite(Number(value)) ? '—' : `${Number(value).toFixed(2)} W`);
+
+function _evidenceForDelta(delta, model) {
+  const ref = _obj(_obj(delta).evidence_ref);
+  const byId = ref.id ? model.evidence.find((row) => _obj(row).evidence_id === ref.id) : null;
+  if (byId) return byId;
+  const readerId = delta && delta.reader_id ? String(delta.reader_id) : null;
+  if (!readerId) return null;
+  const sameReader = model.evidence.filter((row) => String(_obj(row).reader_id || '') === readerId);
+  if (!sameReader.length) return null;
+  return sameReader.find((row) => _obj(row).finalized === true) || sameReader[sameReader.length - 1];
+}
+
+function _debugAttributionBlock(model, confirmation) {
+  const latest = model.latest;
+  const record = _debugLatestRecord(model.records);
+  const result = _obj(record && record.result);
+  const deltas = model.readerDeltas;
+  const stepped = deltas.map((row) => {
+    const delta = _obj(row);
+    const ev = _evidenceForDelta(delta, model);
+    const evObj = _obj(ev);
+    const value = delta.delta_w !== null && delta.delta_w !== undefined
+      ? Number(delta.delta_w)
+      : (evObj.delta_w !== null && evObj.delta_w !== undefined ? Number(evObj.delta_w) : null);
+    const sigma = delta.sigma_w !== null && delta.sigma_w !== undefined ? Number(delta.sigma_w)
+      : (evObj.sigma_w !== null && evObj.sigma_w !== undefined ? Number(evObj.sigma_w) : null);
+    const finalized = evObj.finalized === true;
+    const reader = _debugReader(delta.reader_id, model);
+    return { reader, value, sigma, finalized };
+  }).filter((row) => row.value !== null && Number.isFinite(row.value));
+
+  const deviceEstimates = _list(result.device_estimates);
+  const groupEstimates = _list(result.group_estimates);
+  const candidates = _list(result.candidates).map((row) => _obj(row));
+  const deviceCandidates = candidates.filter((c) => String(c.subject_kind || '').toLowerCase() === 'device');
+  const unknownCandidates = candidates.filter((c) => String(c.subject_kind || '').toLowerCase() === 'unknown_scope');
+
+  const lines = [];
+  if (stepped.length) {
+    const parts = stepped.map((row) => [
+      row.reader,
+      ` ${_preciseW(row.value)}`,
+      row.sigma !== null && Number.isFinite(row.sigma) ? ` (σ ${_preciseW(row.sigma)}` : ' (',
+      row.finalized ? ', finalized evidence)' : ', evidence not finalized)',
+    ]);
+    lines.push(el('p', { class: 'stat-hint debug-attribution-readers' }, [
+      `Confirmed on reader deltas: `,
+      ...parts.map((p, i) => [i ? '; ' : '', ...p]),
+      '.',
+    ]));
+  } else {
+    lines.push(el('p', { class: 'stat-hint debug-attribution-readers' },
+      'No reader delta was published for this group, so no step is attributed.'));
+  }
+
+  if (deviceEstimates.length || groupEstimates.length) {
+    lines.push(el('p', { class: 'stat-hint debug-attribution-candidates' },
+      `Attributed to ${deviceEstimates.length} device estimate${deviceEstimates.length === 1 ? '' : 's'}`
+      + `${groupEstimates.length ? ` and ${groupEstimates.length} group estimate${groupEstimates.length === 1 ? '' : 's'}` : ''}`
+      + `${deviceCandidates.length ? ` from ${deviceCandidates.length} candidate device${deviceCandidates.length === 1 ? '' : 's'}.` : '.'}`));
+  } else {
+    const why = deviceCandidates.length
+      ? `Candidate devices were evaluated (${deviceCandidates.map((c) => _debugDevice(c.subject_id, model)).join(', ')}) but none produced a device estimate in this revision (${_text(record && record.reason, 'no reason recorded')}).`
+      : (unknownCandidates.length
+        ? `No mapped candidate device matched: only ${unknownCandidates.length} unknown-scope candidate${unknownCandidates.length === 1 ? '' : 's'} were evaluated, so no device estimate was produced and the step is published as unknown load${_list(result.unknown_estimates).length ? ` (${_list(result.unknown_estimates).length} unknown estimate${_list(result.unknown_estimates).length === 1 ? '' : 's'})` : ''}.`
+        : `No candidate device was recorded for this revision, so no device estimate was produced.`);
+    lines.push(el('p', { class: 'stat-hint debug-attribution-candidates' }, why));
+  }
+
+  // window_end later than the group's closed_at is a fact the stored rows
+  // carry; say it rather than implying the window closed with the group.
+  const closedMs = latest.closed_at ? new Date(String(latest.closed_at)).getTime() : NaN;
+  const late = model.evidence.filter((row) => {
+    const end = _obj(row).window_end;
+    if (!end || !Number.isFinite(closedMs)) return false;
+    const t = new Date(String(end)).getTime();
+    return Number.isFinite(t) && t > closedMs;
+  });
+  if (late.length) {
+    lines.push(el('p', { class: 'stat-hint debug-attribution-window-note' },
+      `${late.length} evidence window${late.length === 1 ? ' ends' : 's end'} after the group closed (window_end later than closed_at); the stored window bounds are shown as recorded.`));
+  }
+  return el('div', { class: 'debug-attribution' }, [
+    _heading('Attribution'),
+    ...lines,
+  ]);
+}
+
 function debugSelectedEventCard(model) {
   if (!model.hasDetail) {
     return null;
@@ -555,11 +661,20 @@ function debugSelectedEventCard(model) {
   const latest = model.latest;
   const versions = model.versions;
   const revisionState = _debugRevisionState(model);
+  const confirmation = _debugConfirmationState(model);
+  const statusCell = confirmation.primedOnly
+    ? el('span', {}, [
+        badge('Not confirmed', 'warn', { dot: true }),
+        ' ',
+        el('span', { class: 'stat-hint debug-primed-status' },
+          `primed evidence only — stored status ${label(confirmation.storedStatus)}`),
+      ])
+    : statusBadge(model.status || 'unknown');
   const body = [
     kv([
       ['Group id', _plainGroupText(model.groupId, model)],
       ['Latest revision', _text(model.groupRevision)],
-      ['Status', statusBadge(model.status || 'unknown')],
+      ['Status', statusCell],
       ['Opened', _instant(latest.opened_at)],
       ['Closed', latest.closed_at ? _instant(latest.closed_at) : '—'],
       ['Grouping reasons', _list(latest.grouping_reasons).length
@@ -570,6 +685,12 @@ function debugSelectedEventCard(model) {
       ['Model set', _plainVersionText(versions.model_set_id)],
     ]),
   ];
+  if (confirmation.primedOnly) {
+    body.push(el('p', { class: 'stat-hint debug-primed-note' },
+      'Primed only — this group has primed evidence with no finalized evidence and no Home Assistant events, so it is not confirmed.'));
+  } else if (confirmation.confirmed) {
+    body.push(_debugAttributionBlock(model, confirmation));
+  }
   if (revisionState.note) {
     body.push(el('p', { class: 'stat-hint revision-drift-note' }, revisionState.note));
   }
@@ -647,17 +768,36 @@ function debugSelectedEventCard(model) {
         { label: 'Sigma', num: true },
         { label: 'Completeness' },
         { label: 'Evidence' },
+        { label: 'Stored evidence detail' },
       ],
       model.readerDeltas.map((row) => {
         const delta = _obj(row);
         const completeness = String(delta.completeness || 'unknown');
         const tone = completeness === 'complete' ? 'ok' : completeness === 'missing' ? 'bad' : 'warn';
+        // dev.51 item 8: the finalized evidence row carries the delta even
+        // when the latest group row says missing; show it here, not only the
+        // completeness word.
+        const ev = _obj(_evidenceForDelta(delta, model));
+        const hasEv = ev.evidence_id !== undefined || ev.delta_w !== undefined
+          || ev.reader_id !== undefined;
+        let detail = '—';
+        if (hasEv) {
+          const finalized = ev.finalized === true;
+          const flags = _list(ev.quality_flags);
+          detail = el('span', {}, [
+            finalized ? badge('Finalized', 'ok', { dot: true }) : badge('Not finalized', 'warn', { dot: true }),
+            ` ${_preciseW(ev.delta_w)}`,
+            ` · ${_instant(ev.window_start)} → ${_instant(ev.window_end)}`,
+            flags.length ? ` · ${flags.join(', ')}` : '',
+          ]);
+        }
         return el('tr', {}, [
           el('td', {}, _debugReader(delta.reader_id, model)),
           el('td', { class: 'num' }, _watts(delta.delta_w)),
           el('td', { class: 'num' }, _watts(delta.sigma_w)),
           el('td', {}, badge(label(completeness), tone)),
           el('td', {}, _refText(delta.evidence_ref)),
+          el('td', {}, detail),
         ]);
       })
     ));
@@ -964,7 +1104,16 @@ function _recordBlock(record, index, model = null) {
 
   body.push(_heading('Device estimates'));
   if (!devices.length) {
-    body.push(el('p', { class: 'stat-hint' }, 'No device estimate was produced in this revision.'));
+    const candidates = _list(result.candidates).map((row) => _obj(row));
+    const deviceCandidates = candidates.filter((c) => String(c.subject_kind || '').toLowerCase() === 'device');
+    const unknownCandidates = candidates.filter((c) => String(c.subject_kind || '').toLowerCase() === 'unknown_scope');
+    const why = unknowns.length || unknownCandidates.length
+      ? ` No mapped candidate device matched this step; ${unknowns.length || unknownCandidates.length} unknown-scope estimate${(unknowns.length || unknownCandidates.length) === 1 ? '' : 's'} published instead.`
+      : (candidates.length
+        ? ` ${candidates.length} candidate${candidates.length === 1 ? '' : 's'} were evaluated (${deviceCandidates.length} device) with no device estimate.`
+        : '');
+    body.push(el('p', { class: 'stat-hint debug-record-attribution' },
+      `No device estimate was produced in this revision.${why}`));
   } else {
     body.push(_deviceEstimatesTable(devices, model));
   }

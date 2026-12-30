@@ -224,8 +224,10 @@ def test_reader_drill_without_detail_is_unchanged() -> None:
         "console.log(JSON.stringify({ text: visibleText(node), stamp: Boolean(stamp) }));\n"
     )
     assert "1,500 W" in out["text"] and "600 W" in out["text"] and "120 W" in out["text"], out["text"]
-    assert "Stamped " not in out["text"], out["text"]
-    assert out["stamp"] is False, out
+    # dev.51 item 9: the drill header and the grid total header show the same
+    # instant; with no detail the payload's own generated_at stamp is used.
+    assert "Stamped 2026-12-29 15:23:42Z" in out["text"], out["text"]
+    assert out["stamp"] is True, out
 
 
 def test_reader_drill_ignores_mismatched_detail_id() -> None:
@@ -241,7 +243,9 @@ def test_reader_drill_ignores_mismatched_detail_id() -> None:
         "console.log(JSON.stringify({ text: visibleText(node), stamp: Boolean(stamp) }));\n"
     )
     assert "1,500 W" in out["text"] and "4,321 W" not in out["text"], out["text"]
-    assert out["stamp"] is False, out
+    # A mismatched detail is ignored; the payload list stamp is shown instead.
+    assert out["stamp"] is True and "Stamped 2026-12-29 15:23:42Z" in out["text"], out
+    assert "15:26:35Z" not in out["text"], out["text"]
 
 
 def test_row_drill_with_detail_uses_detail_cells_and_stamp() -> None:
@@ -380,7 +384,9 @@ def test_reader_detail_404_leaves_local_card_without_error() -> None:
     assert "/matrix/readers/ct_main" in out["requests"], out["requests"]
     assert out["hidden"] is False
     assert out["after"] == out["before"], (out["before"], out["after"])
-    assert "1,500 W" in out["after"] and "Stamped " not in out["after"], out["after"]
+    assert "1,500 W" in out["after"] and "4,321 W" not in out["after"], out["after"]
+    # The 404 leaves the payload-stamped local card, never the detail stamp.
+    assert "Stamped 2026-12-29 15:23:42Z" in out["after"] and "15:26:35Z" not in out["after"], out["after"]
 
 
 def test_closing_before_detail_arrives_never_reshows_hidden_host() -> None:

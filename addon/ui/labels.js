@@ -384,6 +384,170 @@ function parseStaleSources(list) {
   return out;
 }
 
+
+function _humanReaderFallback(id) {
+  const raw = String(id === null || id === undefined ? '' : id);
+  if (!raw) return '';
+  if (/^plug_/i.test(raw)) return `Plug (${raw.slice(5, 9)}…)`;
+  const parts = raw.replace(/^ct_/i, '').split('_').filter(Boolean);
+  if (!parts.length) return raw;
+  return parts.map((w, i) => (i === 0 ? w.charAt(0).toUpperCase() + w.slice(1) : (/^l[0-9]$/i.test(w) || /^ct[0-9]+$/i.test(w) ? w.toUpperCase() : w))).join(' ');
+}
+
+// dev.51: a stored estimate is only current while every reader it cites has a
+// current reading.  Freshness is read from the payload's reader state
+// (snapshot.reader_measurements / snapshot.stale_sources / matrix stale_sources),
+// never from wall-clock age: a reader is fresh when it appears in
+// reader_measurements with a non-null active_power_w and is not in stale_sources.
+// Returns a Map reader_id -> {fresh:boolean, reason:string|null} when the
+// payload carries reader state; null when it carries none (older payloads keep
+// their shipped behaviour).
+function readerFreshness(snapshot, extraStale = null) {
+  if (!snapshot || typeof snapshot !== 'object') return null;
+  const measured = Array.isArray(snapshot.reader_measurements) ? snapshot.reader_measurements : null;
+  if (!measured) return null;
+  const measuredById = new Map();
+  for (const row of measured) {
+    if (!row || typeof row !== 'object') continue;
+    const rid = row.reader_id !== null && row.reader_id !== undefined ? String(row.reader_id) : '';
+    if (!rid) continue;
+    const power = row.active_power_w;
+    const hasReading = power !== null && power !== undefined && Number.isFinite(Number(power));
+    measuredById.set(rid, hasReading);
+  }
+  const staleMap = parseStaleSources([
+    ...(snapshot && Array.isArray(snapshot.stale_sources) ? snapshot.stale_sources : []),
+    ...(extraStale instanceof Map ? [] : (Array.isArray(extraStale) ? extraStale : [])),
+  ]);
+  if (extraStale instanceof Map) {
+    for (const [rid, hit] of extraStale.entries()) {
+      if (!staleMap.has(rid)) staleMap.set(rid, hit);
+    }
+  }
+  return {
+    measured: measuredById,
+    stale: staleMap,
+    isFresh(rid) {
+      const id = rid === null || rid === undefined ? '' : String(rid);
+      if (!id) return false;
+      if (staleMap.has(id)) return false;
+      return measuredById.get(id) === true;
+    },
+    reasonFor(rid) {
+      const id = rid === null || rid === undefined ? '' : String(rid);
+      if (!id) return null;
+      if (staleMap.has(id)) {
+        const hit = staleMap.get(id);
+        return hit ? (hit.code || hit.reason || 'stale') : 'stale';
+      }
+      if (!measuredById.has(id)) return 'no_current_reading';
+      if (measuredById.get(id) !== true) return 'no_current_reading';
+      return null;
+    },
+  };
+}
+
+// dev.51: the readers cited by an estimate that have no current reading, plus
+// the plain caveat sentence label helper.  Returns null when the payload has no
+// reader state (degrade to no caveat) or when every cited reader is fresh.
+// dev.51 item 5: the sentence for a reader whose Home Assistant entity is
+// absent or unknown, or whose endpoint carries a sensor_missing/sensor_unknown
+// quality reason.  Distinct from an ordinary stale sample or a missing sample.
+const NOT_REPORTING_TEXT = 'Reader not reporting (entity unknown/absent in Home Assistant) — stored record, not current';
+
+// dev.51: classify each cited reader from the payload only.  Returns null when
+// the snapshot carries no reader state (older payloads keep their rendering).
+// States: 'fresh' | 'stale' | 'not_reporting' | 'missing'.
+function readerReporting(snapshot, extraStale = null, endpoints = null) {
+  const freshness = readerFreshness(snapshot, extraStale);
+  if (!freshness) return null;
+  const entityById = new Map();
+  for (const ep of _endpointList(endpoints)) {
+    if (!ep || typeof ep !== 'object') continue;
+    const eid = ep.endpoint_id || ep.id;
+    if (eid && ep.entity_id) entityById.set(String(eid), String(ep.entity_id));
+  }
+  const stateOf = (rid) => {
+    const id = rid === null || rid === undefined ? '' : String(rid);
+    if (!id) return 'missing';
+    if (freshness.stale.has(id)) {
+      const hit = freshness.stale.get(id);
+      const code = String((hit && hit.code) || 'stale');
+      return (code === 'sensor_missing' || code === 'sensor_unknown' || code === 'sensor_unavailable')
+        ? 'not_reporting' : 'stale';
+    }
+    if (freshness.measured.has(id)) {
+      if (freshness.measured.get(id) === true) return 'fresh';
+      // Present in the snapshot with a null reading: when the endpoint names an
+      // HA entity, that entity is unknown/absent (no current reading), else the
+      // reader simply has no current reading.
+      return entityById.has(id) ? 'not_reporting' : 'missing';
+    }
+    return 'missing';
+  };
+  return {
+    freshness,
+    stateOf,
+    lossFor(readerIds, labelFor = null) {
+      const ids = (Array.isArray(readerIds) ? readerIds : [])
+        .map((rid) => (rid === null || rid === undefined ? '' : String(rid)))
+        .filter(Boolean);
+      const lost = ids.filter((rid) => stateOf(rid) !== 'fresh');
+      if (!lost.length) return null;
+      const states = lost.map((rid) => stateOf(rid));
+      const anyNotReporting = states.includes('not_reporting');
+      const names = lost.map((rid) => {
+        const plain = typeof labelFor === 'function' ? labelFor(rid) : null;
+        return String(plain || rid);
+      });
+      const joined = names.length === 1
+        ? names[0]
+        : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+      const subject = names.length === 1 ? `its source reader ${joined}` : `its source readers ${joined}`;
+      return {
+        reader_ids: lost,
+        reader_labels: names,
+        states,
+        not_reporting: anyNotReporting,
+        reasons: lost.map((rid, i) => ({ reader_id: rid, state: states[i] })),
+        message: anyNotReporting
+          ? NOT_REPORTING_TEXT
+          : `Stored estimate — ${subject} ${names.length === 1 ? 'has' : 'have'} no current reading, so this value is not live.`,
+      };
+    },
+  };
+}
+
+function readerLossFor(freshness, readerIds, labelFor = null) {
+  if (!freshness || typeof freshness.isFresh !== 'function') return null;
+  const ids = (Array.isArray(readerIds) ? readerIds : [])
+    .map((rid) => (rid === null || rid === undefined ? '' : String(rid)))
+    .filter(Boolean);
+  if (!ids.length) return null;
+  const lost = ids.filter((rid) => !freshness.isFresh(rid));
+  if (!lost.length) return null;
+  const names = lost.map((rid) => {
+    const plain = typeof labelFor === 'function' ? labelFor(rid) : null;
+    return String(plain || rid);
+  });
+  const joined = names.length === 1
+    ? names[0]
+    : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  const subject = names.length === 1 ? `its source reader ${joined}` : `its source readers ${joined}`;
+  return {
+    reader_ids: lost,
+    reader_labels: names,
+    reasons: lost.map((rid) => ({ reader_id: rid, reason: freshness.reasonFor(rid) })),
+    message: `Stored estimate — ${subject} ${names.length === 1 ? 'has' : 'have'} no current reading, so this value is not live.`,
+  };
+}
+
+// dev.51: the reader-loss caveat sentence for a single reader id, or "".
+function readerLossMessage(freshness, readerIds, labelFor = null) {
+  const loss = readerLossFor(freshness, readerIds, labelFor);
+  return loss ? loss.message : '';
+}
+
 // The first stale source matching any of the given reader ids (reader id or
 // cell reader id).  Returns null when none match so fresh payloads stay as-is.
 function staleForReaders(staleMap, readerIds) {
@@ -577,12 +741,13 @@ function _offTreeEntry(entry, id, name, kind, reason = null) {
 // Without a matrix payload the devices list is the topology as far as the
 // panel knows.  An optional fourth argument is the placed-device set from
 // /topology/tree: off-tree rows are neutralised (item 190).
-function deviceEntries(devices, matrix, endpoints, placed = null, staleArg = null) {
+function deviceEntries(devices, matrix, endpoints, placed = null, staleArg = null, snapshotArg = null) {
   const staleMap = staleArg instanceof Map
     ? staleArg
     : parseStaleSources([
         ...(matrix && Array.isArray(matrix.stale_sources) ? matrix.stale_sources : []),
       ]);
+  const freshness = readerFreshness(snapshotArg, staleMap);
   const placedSet = placed && typeof placed.has === 'function' ? placed : null;
   const offTree = (id) => Boolean(placedSet && placedSet.size && !placedSet.has(String(id)));
   // Dev.41 item 4: when a placed set is supplied, a device on it is assigned
@@ -599,6 +764,21 @@ function deviceEntries(devices, matrix, endpoints, placed = null, staleArg = nul
     const mapped = typeof maps.devices.get === 'function' ? maps.devices.get(String(id)) : null;
     if (mapped) return displayLabel('device', id, maps, { duplicates: counts });
     return String(fallback || id);
+  };
+  const readerLabelFor = (rid) => {
+    const text = displayLabel('reader', rid, maps, { duplicates: counts });
+    return text && text !== String(rid) ? text : _humanReaderFallback(rid);
+  };
+  const reporting = readerReporting(snapshotArg, staleMap, endpoints);
+  const lossFields = (readerIds) => {
+    const loss = reporting ? reporting.lossFor(readerIds, readerLabelFor)
+      : readerLossFor(freshness, readerIds, readerLabelFor);
+    return {
+      reader_loss: Boolean(loss),
+      reader_loss_message: loss ? loss.message : null,
+      reader_loss_readers: loss ? loss.reader_ids : [],
+      reader_not_reporting: Boolean(loss && loss.not_reporting),
+    };
   };
   const estimatesById = new Map();
   for (const item of list) {
@@ -626,6 +806,7 @@ function deviceEntries(devices, matrix, endpoints, placed = null, staleArg = nul
         stale_reason: staleHit ? (staleHit.reason || staleHit.detail || 'stale') : null,
         stale_readers: staleHit
           ? (estimate.source_reader_ids || []).filter((rid) => staleMap.has(String(rid))) : [],
+        ...lossFields(estimate.source_reader_ids),
       };
       return offTree(estimate.id)
         ? _offTreeEntry(withStale, estimate.id, withStale.name, withStale.kind)
@@ -680,6 +861,7 @@ function deviceEntries(devices, matrix, endpoints, placed = null, staleArg = nul
           ? estimate.identifiability
           : (facts.identifiability || estimate.identifiability),
         mapped: isMapped(id),
+        ...lossFields(readers),
       });
     } else {
       const adapted = deviceEstimate({
@@ -716,6 +898,7 @@ function deviceEntries(devices, matrix, endpoints, placed = null, staleArg = nul
         updated_at: facts.updated_at || null,
         timestamp: facts.updated_at || null,
         mapped: isMapped(id),
+        ...lossFields(facts.reader_ids),
       });
     }
     seen.add(id);
@@ -724,9 +907,10 @@ function deviceEntries(devices, matrix, endpoints, placed = null, staleArg = nul
     if (!seen.has(id)) {
       const mapped = typeof maps.devices.get === 'function' ? maps.devices.get(id) : null;
       const shaped = mapped ? { ...estimate, name: nameFor(id, estimate.name) } : estimate;
+      const loss = lossFields(estimate.source_reader_ids);
       entries.push(offTree(id)
         ? _offTreeEntry(shaped, id, shaped.name, shaped.kind)
-        : { ...shaped, mapped: isMapped(id) });
+        : { ...shaped, mapped: isMapped(id), ...loss });
     }
   }
   return entries;
@@ -743,6 +927,11 @@ export {
   placedDeviceIds,
   parseStaleSources,
   staleForReaders,
+  readerFreshness,
+  readerLossFor,
+  readerLossMessage,
+  readerReporting,
+  NOT_REPORTING_TEXT,
 };
 
 

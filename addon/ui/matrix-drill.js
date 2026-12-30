@@ -7,7 +7,7 @@
 
 import { ago, card, el, emptyState, kv, label, percent, state, watts } from './core.js';
 import { cellProvenanceSkew, cellView, mappingBlocksDiffer, matrixLedgerList, matrixVersions, negativeResidualNote, rowTree } from './matrix-model.js';
-import { deviceLabelMap, displayLabel, labelCounts, readerLabelMap, shortId } from './labels.js';
+import { deviceLabelMap, displayLabel, labelCounts, readerLabelMap, readerReporting, shortId } from './labels.js';
 
 // The joint-inference source ledger: used vs available-but-unused, each with
 // the engine's concrete reason.  The engine attaches sources_used/sources_unused
@@ -485,6 +485,17 @@ function matrixCellDrill(cell, payload, context = null) {
     && !hasEstimate
     && !_publishedDeviceEstimate(context.devices, context.snapshot, c.row_id);
   const detail = context && typeof context === 'object' ? context.detail : null;
+  const snapForLoss = context && typeof context === 'object' ? context.snapshot : null;
+  const lossCaveat = (() => {
+    if (!snapForLoss || !c.reader_id) return null;
+    const reporting = readerReporting(snapForLoss, null, null);
+    if (!reporting) return null;
+    const maps = _drillLabels(payload);
+    const readerLabel = (rid) => _oneLabel('reader', rid, maps).label;
+    const loss = reporting.lossFor([String(c.reader_id)], readerLabel);
+    if (!loss) return null;
+    return el('p', { class: 'stat-hint matrix-cell-reader-loss' }, loss.message);
+  })();
   const published = {
     reasons: _publishedReasons(detail),
     contradictions: _publishedContradictions(detail),
@@ -517,6 +528,7 @@ function matrixCellDrill(cell, payload, context = null) {
     }
     return _drillShell(_titleWithRaw(title, rawParts), [
       offTreeCaveat,
+      lossCaveat,
       el('div', { class: 'matrix-drill-summary matrix-cat-' + view.category }, [
         el('span', { class: 'matrix-cell-glyph' }, view.glyph),
         el('span', {}, offTreeCaveat ? 'Not in the active topology' : 'Not yet estimated — cell evidence only'),
@@ -582,6 +594,7 @@ function matrixCellDrill(cell, payload, context = null) {
   }
   return _drillShell(_titleWithRaw(title, rawParts), [
     offTreeCaveat,
+    lossCaveat,
     el('div', { class: 'matrix-drill-summary matrix-cat-' + view.category }, [
       el('span', { class: 'matrix-cell-glyph' }, view.glyph),
       el('span', {}, view.text),
@@ -699,7 +712,7 @@ function _stampVersion(raw, kind) {
   return `${kind} ${shortId(text)}`;
 }
 
-function _stampNote(detail) {
+function _stampNote(detail, gridPayload = null) {
   if (!detail || typeof detail !== 'object') return null;
   const iso = detail.generated_at;
   if (iso === null || iso === undefined || String(iso).trim() === '') return null;
@@ -713,10 +726,22 @@ function _stampNote(detail) {
       && String(versions.model_set_id) !== '') {
     parts.push(_stampVersion(versions.model_set_id, 'Model'));
   }
+  // dev.51 item 9: when the grid payload carries its own instant and it
+  // differs from the detail instant, print both so the grid totals and this
+  // drill can never be read as one snapshot.  Same instant adds nothing.
+  const gridIso = gridPayload && typeof gridPayload === 'object' ? gridPayload.generated_at : null;
+  let gridNote = '';
+  if (gridIso !== null && gridIso !== undefined && String(gridIso).trim() !== '') {
+    const tDetail = new Date(String(iso)).getTime();
+    const tGrid = new Date(String(gridIso)).getTime();
+    if (Number.isFinite(tDetail) && Number.isFinite(tGrid) && tDetail !== tGrid) {
+      gridNote = ` · grid instant ${_stampAbsolute(gridIso)}`;
+    }
+  }
   return el('p', {
     class: 'stat-hint matrix-drill-stamp',
-    title: `Published ${String(iso)}`,
-  }, `Stamped ${absolute}${Number.isNaN(new Date(iso).getTime()) ? '' : ` (${ago(String(iso))})`} · ${parts.join(' / ')}`);
+    title: gridNote ? `Published ${String(iso)} · grid ${String(gridIso)}` : `Published ${String(iso)}`,
+  }, `Stamped ${absolute}${Number.isNaN(new Date(iso).getTime()) ? '' : ` (${ago(String(iso))})`} · ${parts.join(' / ')}${gridNote}`);
 }
 
 // dev.49: the read-time view can overlay the latest numeric estimate on the
@@ -725,10 +750,25 @@ function _stampNote(detail) {
 function _mappingHistoryNote(cell, detail) {
   const history = detail && Array.isArray(detail.mapping_history) ? detail.mapping_history : [];
   if (!history.length) return null;
+  const currentCell = cell && typeof cell === 'object' ? cell : {};
+  const currentPower = currentCell.power && typeof currentCell.power === 'object' ? currentCell.power : {};
+  const currentW = currentPower.estimated_power_w;
+  const currentNumeric = currentW !== null && currentW !== undefined && currentW !== ''
+    && Number.isFinite(Number(currentW));
+  // dev.51 item 8: only a current cell that carries a numeric estimate can
+  // differ from history as a read-time overlay; an unknown/null cell (even
+  // when both sides are unknown) carries no overlay note.
+  if (!currentNumeric) return null;
   const newest = history[history.length - 1];
   const previous = newest && typeof newest === 'object' ? newest.mapping : null;
-  const current = cell && typeof cell === 'object' ? cell.mapping : null;
-  if (!mappingBlocksDiffer(current, previous)) return null;
+  const current = currentCell.mapping;
+  const historyPower = newest && typeof newest === 'object' && newest.power && typeof newest.power === 'object'
+    ? newest.power : {};
+  const historyW = historyPower.estimated_power_w;
+  const historyNumeric = historyW !== null && historyW !== undefined && historyW !== ''
+    && Number.isFinite(Number(historyW));
+  const numericDiffers = !historyNumeric || Math.abs(Number(currentW) - Number(historyW)) > 0.01;
+  if (!numericDiffers && !mappingBlocksDiffer(current, previous)) return null;
   return el('p', { class: 'stat-hint matrix-cell-mapping-history-note' },
     'The current cell is the read-time view (it can overlay the latest numeric estimate); the newest stored history row shows the persisted mapping.');
 }
@@ -809,7 +849,12 @@ function matrixReaderDrill(payload, readerId, detail = null) {
             : el('span', { class: 'matrix-drill-title-raw', hidden: !rawOn }, selected.raw),
         ])
       : null,
-    detailHit ? _stampNote(detailHit) : null,
+    detailHit
+      ? _stampNote(detailHit, data)
+      : (data.generated_at ? _stampNote({
+        generated_at: data.generated_at,
+        versions: (data.versions && typeof data.versions === 'object') ? data.versions : {},
+      }, data) : null),
     el('p', { class: 'stat-hint' },
       'A reader column shows its own measured total, known contributions and unexplained residual. Columns are never summed. These are reader-level measurements, not per-device estimates.'),
     one && _readerHasNestedChildResidual(data, readerId)

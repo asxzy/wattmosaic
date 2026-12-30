@@ -587,51 +587,63 @@ async function renderOverview(root, signal) {
       'No v3 estimate or matrix payload was published yet. The summary, group, residual and unknown cards need one; no value is guessed in the meantime.'
     ));
   } else {
-    const fromMatrix = Boolean(matrix && Array.isArray(matrix.cells));
-    root.append(matrixSummaryCard(model, { fromMatrix, snapshot }));
-    root.append(_numberCard(
-      'Group estimates',
-      model.groups,
-      'A group is observable only as its SUM. Members show "—", never a per-device watt.',
-      'No groups yet — groups appear when loads share a circuit'
-    ));
-    const readerResiduals = model.readers.filter((r) => !_absent(r.residual_w));
-    const readerFoot = model.readers.length
-      ? (readerResiduals.length < model.readers.length
-          ? `${readerResiduals.length} of ${model.readers.length} readers published a residual; the rest reported none in this window. Residual is a signed measurement of what a reader could not attribute — never a device.`
-          : 'Residual is a signed measurement of what a reader could not attribute — never a device.')
-      : 'Residual is a signed measurement of what a reader could not attribute — never a device.';
-    root.append(_numberCard(
-      'Residual by reader',
-      readerResiduals.map((r) => ({
-        id: displayReader(r.reader_id, maps),
-        raw_id: _absent(r.reader_id) ? null : String(r.reader_id),
-        value: _absent(r.residual_w) ? '—' : watts(r.residual_w),
-        status_text: 'Reader residual',
-        identifiability: 'identifiable',
-        bounds: null,
-        provenance_drill: r.drill,
-        plain: true,
-      })),
-      readerFoot,
-      'No reader residuals published for this cycle.',
-      6
-    ));
-    // The snapshot reconciliation can report unknown_w (the engine's estimate
-    // of unknown load) while /matrix publishes no per-reader unknown-profile
-    // rows (dev.15: unknown_w 102 W, unknown_estimates []).  The card must
-    // agree with Reconciliation instead of saying none was published.
-    const reconView = _reconciliation(recon, snapshot);
-    const unknownEmpty = reconView.unknown !== null && !reconView.legacy
-      ? `The engine reports ${watts(reconView.unknown)} of unknown load this cycle in Reconciliation; no per-reader unknown-load detail was published.`
-      : 'No unknown loads published for this cycle.';
-    root.append(_numberCard(
-      'Unknown loads',
-      model.unknown,
-      'An unknown load carries a provisional status and bounds; it is never shown as a confirmed measured device.',
-      unknownEmpty
-    ));
+    overviewMatrixCards(root, derived, snapshot, matrix);
   }
+}
+
+function overviewMatrixCards(root, payload, snapshot = null, matrix = null) {
+  const model = v3ViewModel(payload);
+  const maps = buildLabelMaps(matrix, null);
+  const recon = (snapshot && snapshot.reconciliation) || {};
+  const fromMatrix = Boolean(matrix && Array.isArray(matrix.cells));
+  root.append(matrixSummaryCard(model, { fromMatrix, snapshot }));
+  root.append(_numberCard(
+    'Group estimates',
+    model.groups,
+    'A group is observable only as its SUM. Members show "—", never a per-device watt.',
+    'No groups yet — groups appear when loads share a circuit'
+  ));
+  const readerResiduals = model.readers.filter((r) => !_absent(r.residual_w));
+  const readerFoot = model.readers.length
+    ? (readerResiduals.length < model.readers.length
+        ? `${readerResiduals.length} of ${model.readers.length} readers published a residual; the rest reported none in this window. Residual is a signed measurement of what a reader could not attribute — never a device.`
+        : 'Residual is a signed measurement of what a reader could not attribute — never a device.')
+    : 'Residual is a signed measurement of what a reader could not attribute — never a device.';
+  root.append(_numberCard(
+    'Residual by reader',
+    readerResiduals.map((r) => ({
+      id: displayReader(r.reader_id, maps),
+      raw_id: _absent(r.reader_id) ? null : String(r.reader_id),
+      value: _absent(r.residual_w) ? '—' : watts(r.residual_w),
+      status_text: 'Reader residual',
+      identifiability: 'identifiable',
+      bounds: null,
+      provenance_drill: r.drill,
+      plain: true,
+    })),
+    readerFoot,
+    'No reader residuals published for this cycle.',
+    6
+  ));
+  // The snapshot reconciliation can report unknown_w (the engine's estimate
+  // of unknown load) while /matrix publishes no per-reader unknown-profile
+  // rows (dev.15: unknown_w 102 W, unknown_estimates []).  The card must
+  // agree with Reconciliation instead of saying none was published.
+  const reconView = _reconciliation(recon, snapshot);
+  const provenance = _unknownProvenanceText(snapshot);
+  const unknownEmpty = reconView.unknown !== null && !reconView.legacy
+    ? `The engine reports ${watts(reconView.unknown)} of unknown load this cycle in Reconciliation; `
+      + (provenance
+        ? `published provenance: ${provenance}.`
+        : 'no per-reader unknown-load detail was published.')
+    : 'No unknown loads published for this cycle.';
+  root.append(_numberCard(
+    'Unknown loads',
+    model.unknown,
+    (provenance ? `Published provenance: ${provenance}. ` : '')
+      + 'An unknown load carries a provisional status and bounds; it is never shown as a confirmed measured device.',
+    unknownEmpty
+  ));
 }
 
 // Resolve a reader id through the labels map for display; the raw id stays
@@ -1235,6 +1247,26 @@ function _nestedReaders(matrix, tree = null) {
   return out.sort((a, b) => b.measured_w - a.measured_w);
 }
 
+// dev.51 item 7: unknown_w provenance when the engine publishes the per-scope
+// unknown estimates.  Absent additive field keeps the old honest line.
+function _unknownProvenanceText(snapshot) {
+  const snap = snapshot && typeof snapshot === 'object' ? snapshot : null;
+  if (!snap) return null;
+  const list = Array.isArray(snap.unknown_estimates) ? snap.unknown_estimates : [];
+  const rows = list.map((e) => {
+    const o = e && typeof e === 'object' ? e : {};
+    const scope = o.scope_reader_id || o.reader_id || o.scope || null;
+    const w = o.delta_w !== null && o.delta_w !== undefined ? Number(o.delta_w)
+      : (o.point_w !== null && o.point_w !== undefined ? Number(o.point_w) : null);
+    return { scope, w: w !== null && Number.isFinite(w) ? w : null };
+  }).filter((r) => r.scope && r.w !== null);
+  if (!rows.length) return null;
+  const total = rows.reduce((acc, r) => acc + r.w, 0);
+  const precise = (w) => `${Number(w).toFixed(2).replace(/\.?0+$/, '')} W`;
+  const parts = rows.map((r) => `${String(r.scope)} ${precise(r.w)}`);
+  return `${watts(total)} from ${rows.length} reader scope${rows.length === 1 ? '' : 's'}: ${parts.join(', ')}`;
+}
+
 function reconciliationCard(recon, snapshot = null, matrix = null, tree = null) {
   const r = _reconciliation(recon, snapshot);
   const main = r.main;
@@ -1297,6 +1329,7 @@ function reconciliationCard(recon, snapshot = null, matrix = null, tree = null) 
         ['Identified', r.identified === null ? '—' : watts(r.identified)],
         ['Group', r.group === null ? '—' : watts(r.group)],
         ['Unknown loads', r.unknown === null ? UNKNOWN_NOT_KNOWN : watts(r.unknown)],
+        ['Unknown-load provenance', _unknownProvenanceText(snapshot) || 'no per-reader unknown-load detail was published'],
         ['Measured residual', residual === null ? '—' : watts(residual)],
         ['Residual share', residualShare === undefined ? '—' : percent(residualShare, 1)],
         ['Export', r.export_w === null ? '—' : watts(r.export_w)],
@@ -1476,12 +1509,14 @@ function overviewResidualReaderRow(m, maps) {
 function overviewDevices(devices, snapshot, matrix = null, maps = null, placed = null) {
   const list = Array.isArray(devices) ? devices : [];
   const labelMaps = maps || buildLabelMaps(matrix, null);
-  const entries = deviceEntries(list, matrix, null, placed)
+  const entries = deviceEntries(list, matrix, null, placed, null, snapshot)
     .map((e) => ({ ...e, name: e.name || displayName(e, labelMaps) }));
   const placedSet = placed && typeof placed.has === 'function' && placed.size ? placed : null;
-  const shownCount = placedSet
-    ? entries.filter((e) => !e.off_tree).length
-    : entries.length;
+  // dev.51 item 6: "All devices" is the full Devices total, never only the
+  // placed subset; when placement is known the split is named beside it.
+  const shownCount = entries.length;
+  const placedCount = placedSet ? entries.filter((e) => !e.off_tree).length : null;
+  const unplacedCount = placedCount === null ? null : Math.max(0, entries.length - placedCount);
   const withPower = entries
     .filter((e) => !e.off_tree && e.has_estimate && e.has_power && Number(e.point_w) !== 0)
     .sort((a, b) => Number(b.point_w) - Number(a.point_w))
@@ -1530,6 +1565,10 @@ function overviewDevices(devices, snapshot, matrix = null, maps = null, placed =
     el('div', { class: 'card-head' }, [
       el('h2', {}, 'Top consumers'),
       el('span', { class: 'spacer' }),
+      ...(placedCount === null
+        ? []
+        : [el('span', { class: 'stat-hint overview-placement-split' },
+            `${placedCount} placed · ${unplacedCount} unplaced`)]),
       el('a', { class: 'btn btn-sm btn-ghost', href: '#/devices' }, `All devices (${shownCount})`),
     ]),
     heading,
@@ -1663,6 +1702,7 @@ function deviceMiniRow(device, result, maps = null) {
   const name = displayName(adapted, maps);
   const rawId = _absent(id) ? '' : String(id);
   const showRaw = Boolean(rawId) && name !== rawId;
+  const lossNote = adapted.reader_loss_message || adapted.reader_loss || null;
   return el('a', { class: 'device-mini', href: `#/device/${encodeURIComponent(id)}` }, [
     el('div', { class: 'who' }, [
       el('div', { class: 'nm', title: showRaw ? _rawTitle(name, rawId) : undefined }, name),
@@ -1671,6 +1711,9 @@ function deviceMiniRow(device, result, maps = null) {
         tierBadge(adapted.confidence_tier),
         showRaw ? _rawIdSpan(rawId) : null,
       ]),
+      lossNote
+        ? el('div', { class: 'stat-hint device-mini-reader-loss' }, String(lossNote))
+        : null,
     ]),
     el('div', { class: 'bar' }, [
       el('div', { class: 'meter', role: 'img', 'aria-label': `${label(source)} ${watts(p)}` }, [
@@ -1700,5 +1743,6 @@ export {
   overviewResidualDecomposition,
   systemCard,
   overviewDevices,
+  overviewMatrixCards,
   deviceMiniRow
 };

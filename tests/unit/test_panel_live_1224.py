@@ -543,7 +543,8 @@ def test_quality_score_caption_distinguishes_snapshot_from_audit(live: dict[str,
     text = run_esm(program, shim=EVENT_DOM_SHIM)["text"]
     assert "39 channels audited (0 measured this cycle)" in text, text
     assert "score 0%" in text
-    assert "readers with no sample in the window" in text
+    assert "Audits every configured reader" not in text, text
+    assert "channels with a sample or a reported issue" in text, text
     assert "Overview stat is the latest snapshot" in text, text
 
 
