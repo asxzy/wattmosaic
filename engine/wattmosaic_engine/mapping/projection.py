@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping as MappingABC
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from wattmosaic_engine.contracts import (
@@ -939,6 +939,7 @@ def reader_totals_from_cells(
         measured_parts: list[float] = []
         known_parts: list[float] = []
         unknown_parts: list[float] = []
+        contributions: list[dict[str, Any]] = []
         for cell in cells:
             if cell.reader_id != reader_id:
                 continue
@@ -953,10 +954,13 @@ def reader_totals_from_cells(
                 continue
             if point is None:
                 continue
-            if cell.power.measurement_status == EstimateStatus.MEASURED:
+            is_measured = cell.power.measurement_status == EstimateStatus.MEASURED
+            if is_measured:
                 measured_parts.append(point)
             elif cell.row_kind in ("device", "component"):
                 known_parts.append(point)
+            if cell.row_kind in ("device", "component"):
+                contributions.append(_known_contribution(cell, point))
         if measured_parts:
             measured = sum(measured_parts)
         if known_parts:
@@ -976,8 +980,51 @@ def reader_totals_from_cells(
                 measured, known, unknown, raw_residual
             ),
             unknown_w=unknown,
+            known_contributions=contributions,
+            known_contributions_estimated=_contributions_estimated(contributions),
         )
     return totals
+
+
+def _known_contribution(cell: MappingCell, point: float) -> dict[str, Any]:
+    """One additive ``known_contributions`` entry (dev.54 F3).
+
+    Shape pinned by the panel dev.54 F4 consumer and the engine pins:
+    ``{row_kind, row_id, estimated_power_w, measurement_status, updated_at}``
+    with ``updated_at`` as the cell's own UTC Z-form ISO stamp.
+    """
+    stamp = getattr(cell.timestamps, "updated_at", None)
+    if isinstance(stamp, datetime):
+        stamp_text = _stamp_text(stamp)
+    elif isinstance(stamp, str):
+        stamp_text = stamp
+    else:
+        stamp_text = None
+    return {
+        "row_kind": str(cell.row_kind),
+        "row_id": str(cell.row_id),
+        "estimated_power_w": point,
+        "measurement_status": str(cell.power.measurement_status),
+        "updated_at": stamp_text,
+    }
+
+
+def _stamp_text(value: datetime) -> str:
+    """UTC Z-form ISO stamp; a zero microsecond is omitted (``...T22:03:06Z``)."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    value = value.astimezone(UTC)
+    if value.microsecond == 0:
+        return value.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return value.isoformat().replace("+00:00", "Z")
+
+
+def _contributions_estimated(
+    contributions: Sequence[MappingABC[str, Any]],
+) -> bool | None:
+    if not contributions:
+        return None
+    return all(entry.get("measurement_status") == "estimated" for entry in contributions)
 
 
 def physical_total_from_cells(
@@ -1160,6 +1207,8 @@ def totals_from_snapshot(
                 measured, known, cell_totals.unknown_w, raw_residual
             ),
             unknown_w=cell_totals.unknown_w,
+            known_contributions=cell_totals.known_contributions,
+            known_contributions_estimated=cell_totals.known_contributions_estimated,
         )
 
     total = physical_total_from_cells(

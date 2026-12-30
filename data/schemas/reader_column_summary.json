@@ -1,6 +1,6 @@
 {
   "additionalProperties": false,
-  "description": "Per-reader totals; never summed across readers (design \u00a78).",
+  "description": "Per-reader totals; never summed across readers (design \u00a78).\n\nContract 4.5.0 (additive, dev.54 F3): ``known_contributions`` lists the\ndevice/component cells that make up ``known_contrib_w`` with each entry's\nstamp, and ``known_contributions_estimated`` is ``True`` when every entry\nis estimated, ``False`` when any is measured, or ``None`` when there is\nnothing to classify (or the payload predates these fields).",
   "properties": {
     "measured_w": {
       "anyOf": [
@@ -49,6 +49,26 @@
       ],
       "default": null,
       "title": "Unknown W"
+    },
+    "known_contributions": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Known Contributions",
+      "type": "array"
+    },
+    "known_contributions_estimated": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Known Contributions Estimated"
     }
   },
   "title": "ReaderColumnSummary",

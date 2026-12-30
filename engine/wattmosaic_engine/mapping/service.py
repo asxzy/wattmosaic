@@ -272,8 +272,11 @@ class CellDetailWindow:
 
     ``mapping_history`` is the newest ``MAPPING_HISTORY_LIMIT`` rows in
     chronological order; ``contradictions`` is the newest
-    ``CONTRADICTIONS_LIMIT`` entries whose stored status differs from
-    ``latest_status``; the totals are full counts over the history.
+    ``CONTRADICTIONS_LIMIT`` entries from the *current mapping generation*
+    (dev.54 F2: the rendered mapping version, the rendered validity window and
+    non-retired rows only) whose stored status differs from ``latest_status``;
+    the totals are full counts over the history.  The raw history slices and
+    their totals are never filtered.
     """
 
     history: list[MappingCell]
@@ -282,6 +285,22 @@ class CellDetailWindow:
     contradictions_total: int
     latest: MappingCell | None
     latest_status: str
+
+
+def _as_utc_or_none(value: Any) -> datetime | None:
+    """Parse/normalise an ISO-ish timestamp to UTC, or ``None`` if absent."""
+    if isinstance(value, datetime):
+        return _as_utc(value)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return _as_utc(parsed)
 
 
 #: Field names of the nested matrix cell blocks.  Cached once at import: the
@@ -759,6 +778,8 @@ class SqliteCellSource:
         row_kind: str | None = None,
         *,
         target_status: str | None = None,
+        mapping_version_id: str | None = None,
+        valid_from: datetime | None = None,
     ) -> CellDetailWindow:
         """Bounded drill-down read (dev.49): never fetch the whole history.
 
@@ -769,6 +790,13 @@ class SqliteCellSource:
         are read and parsed.  ``target_status`` lets the service evaluate the
         contradictions against the *rendered* latest status when a read-time
         overlay/neutralisation changed it.
+
+        Dev.54 F2: a contradiction describes the *current mapping generation*
+        only.  When ``mapping_version_id``/``valid_from`` are supplied, the
+        contradiction scan is restricted to rows of that mapping version whose
+        own ``timestamps.updated_at`` is at or after the rendered cell's
+        ``valid_from`` and whose status is not ``retired``; history, totals and
+        the raw rows are untouched.
         """
         key = self._matrix_cache_key(
             "detail",
@@ -776,6 +804,8 @@ class SqliteCellSource:
             str(reader_id),
             row_kind,
             target_status,
+            mapping_version_id,
+            valid_from.isoformat() if isinstance(valid_from, datetime) else valid_from,
         )
         cached = self._cache_history_get(key)
         if isinstance(cached, CellDetailWindow):
@@ -817,21 +847,53 @@ class SqliteCellSource:
             contradiction_where = (
                 " AND cell_version_id != ? AND mapping_status != ?"
             )
-            contradictions_total = int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM matrix_cell_versions WHERE "
+            contradiction_params: list[Any] = [*params, latest_id, status]
+            if status == MappingStatus.RETIRED.value:
+                # A retired current cell has no current-generation
+                # contradictions to report.
+                contradictions_total = 0
+                contradiction_rows = []
+            else:
+                # Default to the stored newest row's own mapping generation;
+                # the service passes the rendered generation explicitly when
+                # a read-time overlay/neutralisation changed it.
+                generation_version = (
+                    mapping_version_id
+                    if mapping_version_id is not None
+                    else str(latest.provenance.mapping_version_id or "")
+                )
+                generation_start = (
+                    _as_utc(valid_from)
+                    if isinstance(valid_from, datetime)
+                    else _as_utc(latest.mapping.valid_from)
+                )
+                if generation_version:
+                    contradiction_where += " AND mapping_version_id = ?"
+                    contradiction_params.append(str(generation_version))
+                contradiction_where += " AND mapping_status != ?"
+                contradiction_params.append(MappingStatus.RETIRED.value)
+                # Compare chronologically through julianday so Z and +00:00
+                # stored forms both compare against the rendered window start.
+                contradiction_where += (
+                    " AND julianday(json_extract(timestamps_json, '$.updated_at'))"
+                    " >= julianday(?)"
+                )
+                contradiction_params.append(generation_start.isoformat())
+                contradictions_total = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM matrix_cell_versions WHERE "
+                        + where
+                        + contradiction_where,
+                        tuple(contradiction_params),
+                    ).fetchone()[0]
+                )
+                contradiction_rows = conn.execute(
+                    "SELECT timestamps_json, mapping_status FROM matrix_cell_versions WHERE "
                     + where
-                    + contradiction_where,
-                    (*params, latest_id, status),
-                ).fetchone()[0]
-            )
-            contradiction_rows = conn.execute(
-                "SELECT timestamps_json, mapping_status FROM matrix_cell_versions WHERE "
-                + where
-                + contradiction_where
-                + " ORDER BY valid_from DESC, cell_version_id DESC LIMIT ?",
-                (*params, latest_id, status, CONTRADICTIONS_LIMIT),
-            ).fetchall()
+                    + contradiction_where
+                    + " ORDER BY valid_from DESC, cell_version_id DESC LIMIT ?",
+                    (*contradiction_params, CONTRADICTIONS_LIMIT),
+                ).fetchall()
         contradictions: list[dict[str, Any]] = []
         for row in reversed(contradiction_rows):
             stamps = CellTimestamps.model_validate(
@@ -911,6 +973,8 @@ class StoreCellSource:
         row_kind: str | None = None,
         *,
         target_status: str | None = None,
+        mapping_version_id: str | None = None,
+        valid_from: datetime | None = None,
     ) -> CellDetailWindow:
         history = self.history(row_id, reader_id, row_kind)
         if not history:
@@ -927,8 +991,29 @@ class StoreCellSource:
         status = latest_status if target_status is None else target_status
         recent: deque[dict[str, Any]] = deque(maxlen=CONTRADICTIONS_LIMIT)
         total = 0
-        for previous in history[:-1]:
-            if str(previous.mapping.mapping_status) != status:
+        generation_version = (
+            mapping_version_id
+            if mapping_version_id is not None
+            else str(latest.provenance.mapping_version_id or "")
+        )
+        window_start = (
+            _as_utc(valid_from)
+            if isinstance(valid_from, datetime)
+            else _as_utc(latest.mapping.valid_from)
+        )
+        if status != MappingStatus.RETIRED.value:
+            for previous in history[:-1]:
+                if str(previous.mapping.mapping_status) == status:
+                    continue
+                if str(previous.mapping.mapping_status) == MappingStatus.RETIRED.value:
+                    continue
+                if (
+                    generation_version
+                    and str(previous.provenance.mapping_version_id) != str(generation_version)
+                ):
+                    continue
+                if _as_utc(previous.timestamps.updated_at) < window_start:
+                    continue
                 recent.append(
                     {
                         "at": previous.timestamps.updated_at.isoformat(),
@@ -1484,6 +1569,7 @@ class MatrixService:
             cells = page
         cell = cells[-1] if cells else None
         synthesized_current = False
+        snapshot_versions: VersionTriple | None = None
         if snapshot is not None:
             # Dev.53 item E1: a RETIRED stored history row is not a current
             # cell.  The current view derives the cell from the grid pipeline
@@ -1498,7 +1584,8 @@ class MatrixService:
             # confirmed numeric snapshot estimate still yields the same
             # synthesized current-view cell the grid publishes.
             version_cells = [current_cell] if current_cell is not None else []
-            _, versions = self._version_info(version_cells, snapshot)
+            _, snapshot_versions = self._version_info(version_cells, snapshot)
+            versions = snapshot_versions
             if current_cell is not None:
                 cell = self._neutralise_current_cells([current_cell], versions, snapshot)[0]
                 if self._is_off_tree(cell):
@@ -1584,19 +1671,51 @@ class MatrixService:
             contradictions_total = window.contradictions_total
             if window.latest is not None:
                 status_now = str(cell.mapping.mapping_status)
-                # A read-time neutralisation/overlay changes the rendered
-                # status: contradictions are reported against the rendered
-                # cell (same as the full-history loop over ``cells``).  The
-                # bounded read recomputes the window for that status.
-                if status_now != window.latest_status:
-                    window = self.source.detail_window(  # type: ignore[attr-defined]
-                        str(row_id),
-                        str(reader_id),
-                        kind,
-                        target_status=status_now,
-                    )
-                    contradictions = list(window.contradictions)
-                    contradictions_total = window.contradictions_total
+                # Dev.54 F2: only the current mapping generation can
+                # contradict the rendered cell.  A rendered cell whose
+                # provenance mapping version differs from the active mapping
+                # version (an old-version cell neutralised for the read view)
+                # is history, and its stored rows are not current evidence.
+                rendered_mapping_version = str(cell.provenance.mapping_version_id or "")
+                active_mapping = str(
+                    snapshot_versions.mapping_version_id
+                    if snapshot_versions is not None
+                    else self._version_info([cell], snapshot)[1].mapping_version_id
+                )
+                version_current = (
+                    bool(active_mapping)
+                    and rendered_mapping_version == active_mapping
+                )
+                generation_changed = (
+                    status_now != window.latest_status
+                    or not version_current
+                )
+                if generation_changed:
+                    # A read-time neutralisation/overlay changes the rendered
+                    # status or mapping generation: contradictions are
+                    # reported against the rendered cell (same as the
+                    # full-history loop over ``cells``).  The bounded read
+                    # recomputes the window for that status/generation.
+                    if not version_current:
+                        contradictions = []
+                        contradictions_total = 0
+                    else:
+                        # The source window was built for the stored cell's
+                        # generation; recompute it for the rendered status and
+                        # mapping generation (still bounded in the source).
+                        window = self.source.detail_window(  # type: ignore[attr-defined]
+                            str(row_id),
+                            str(reader_id),
+                            kind,
+                            target_status=status_now,
+                            mapping_version_id=rendered_mapping_version or None,
+                            valid_from=cell.mapping.valid_from,
+                        )
+                        contradictions = list(window.contradictions)
+                        contradictions_total = window.contradictions_total
+                elif not version_current or status_now == MappingStatus.RETIRED.value:
+                    contradictions = []
+                    contradictions_total = 0
             if skip_history_contradictions:
                 contradictions = []
                 contradictions_total = 0
@@ -1613,13 +1732,30 @@ class MatrixService:
             )
         contradictions_total = 0
         recent_contradictions: deque[dict[str, Any]] = deque(maxlen=CONTRADICTIONS_LIMIT)
-        for previous in cells[:-1]:
-            if str(previous.mapping.mapping_status) != str(cell.mapping.mapping_status):
+        rendered_mapping_version = str(cell.provenance.mapping_version_id or "")
+        active_mapping = str(
+            snapshot_versions.mapping_version_id
+            if snapshot_versions is not None
+            else self._version_info([cell], snapshot)[1].mapping_version_id
+        )
+        version_current = bool(active_mapping) and rendered_mapping_version == active_mapping
+        current_status = str(cell.mapping.mapping_status)
+        if version_current and current_status != MappingStatus.RETIRED.value:
+            window_start = _as_utc(cell.mapping.valid_from)
+            for previous in cells[:-1]:
+                if str(previous.mapping.mapping_status) == current_status:
+                    continue
+                if str(previous.mapping.mapping_status) == MappingStatus.RETIRED.value:
+                    continue
+                if str(previous.provenance.mapping_version_id) != rendered_mapping_version:
+                    continue
+                if _as_utc(previous.timestamps.updated_at) < window_start:
+                    continue
                 recent_contradictions.append(
                     {
                         "at": previous.timestamps.updated_at.isoformat(),
                         "from": str(previous.mapping.mapping_status),
-                        "to": str(cell.mapping.mapping_status),
+                        "to": current_status,
                     }
                 )
                 contradictions_total += 1
