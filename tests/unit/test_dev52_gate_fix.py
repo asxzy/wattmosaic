@@ -28,7 +28,6 @@ from wattmosaic_engine.contracts import (
     MeasurementBasis,
     MeasurementEvent,
     MeasurementType,
-    QualityFlag,
     ReaderMeasurement,
     StepClass,
     VersionTriple,

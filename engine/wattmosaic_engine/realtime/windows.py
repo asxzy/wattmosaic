@@ -377,7 +377,19 @@ class WindowCollector:
         if str(getattr(event.step_class, "value", event.step_class)) == StepClass.DATA_GAP.value:
             return None
         if event.event_id in self._by_event:
-            return self._windows.get(self._by_event[event.event_id])
+            live = self._windows.get(self._by_event[event.event_id])
+            # The reader's window may since have been superseded by a newer
+            # event: a replayed superseded event returns None, never the new
+            # window.
+            if live is not None and live.evidence.measurement_event_id == event.event_id:
+                return live
+            return None
+        if event.reader_id in self._windows:
+            # A new step for a reader whose previous window is still open
+            # supersedes it: finalize the old window at the new step's instant
+            # (clamped to its own close_at), so its evidence row is finalized
+            # and never lost or overwritten by the new window (dev.52 gate).
+            self._finalize(event.reader_id, close_at=at)
 
         source, resolved = self.config.resolve(event.reader_id, reader_classes)
         pre_s = float(resolved.pre_s if resolved.pre_s is not None else self.config.pre_s)
@@ -588,10 +600,12 @@ class WindowCollector:
             return None
         previous = previous_item.evidence
         at = _aware(at)
-        # A late sample belongs to this window when its observed time falls at
-        # or after the window's first sample.  Samples older than the window
-        # belong to a different (earlier) event and are not our concern here.
-        if at < previous.window_start:
+        # A late sample belongs to this window when its observed time falls
+        # inside the window.  Samples older than the window belong to a
+        # different (earlier) event and are not our concern here; samples after
+        # its finalized end belong to a later (live) window, not as a late
+        # revision of this superseded record.
+        if at < previous.window_start or at > previous.window_end:
             return None
         return self.revise(previous, reason="late_sample", sample=(at, value_w))
 

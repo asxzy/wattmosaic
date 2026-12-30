@@ -3074,6 +3074,7 @@ class GroupingEngine:
                     EventGroupStatus.REVISED,
                 )
                 and self._confirms(entry)
+                and self._evidence_finalized(entry.group)
                 else EventGroupStatus.UNRESOLVED
             )
             if (

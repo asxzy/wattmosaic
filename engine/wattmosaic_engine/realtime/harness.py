@@ -239,6 +239,7 @@ class EngineHarness:
             on_revised=core.on_group_ready,
             on_ha_group=core.on_ha_group,
             step_matcher=core.step_matcher,
+            finalize_evidence=core._finalize_group_evidence,
         )
         if configure is not None:
             configure(core)
