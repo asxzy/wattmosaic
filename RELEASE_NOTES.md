@@ -1,5 +1,16 @@
 # Release Notes
 
+## Unreleased — dev.53: honest endpoint coverage counts and residual basis labelling
+
+### Engine
+
+- **Diagnostics endpoint coverage agrees with `/quality` (E6).** `GET /diagnostics` `endpoints` now counts `with_current_reading` as good **and** `fresh` channels only, and reports stale and missing separately: additive `stale`, `missing_count` and `stale_endpoints` (`{endpoint_id, display_name, status, reason, age_seconds}`), with `stale_or_missing = stale + missing_count` and the existing `missing` list kept for genuinely missing endpoints. A stale held channel (floor heating: `value_w 0.0`, `fresh false`, `status stale`) is no longer hidden inside `with_current_reading`; the dev.52 live counts read `enabled 45, with_current_reading 30, stale 1, missing_count 14, stale_or_missing 15` instead of `31 / 14`. `/quality` gains additive `endpoints_stale` and `endpoints_missing`, and `endpoints_with_sample` now excludes stale channels too.
+- **`GET /residuals` labels its components as signed residuals (E7).** The Overview compared `residuals.json` main-L2 `1117.257 W` with the snapshot reader measurement `1126.52 W`; the 9.263 W difference is the accounted child reader `refoss_main_panel_lights_ct2`. The residual formula `R_r = Y_r − Σ_c β·Y_c − Σ_i H_ri·P_i` and the stored rows are unchanged; additive `basis_kind: "signed_residual"`, `definition` (formula in prose) and `aggregation: "newest_rows_in_window"` are now on the payload and each component so a client labels the value as a residual, not measured power.
+
+### Tests
+
+- New failing-first pins: `tests/unit/test_diagnostics_coverage_and_residual_basis_dev53.py`.
+
 ## Unreleased — dev.52: unknown provenance, missing matrix cell synthesis, quality freshness
 
 ### Engine

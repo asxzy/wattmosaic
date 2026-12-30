@@ -368,6 +368,10 @@ class DiagnosticsApiMixin:
         if isinstance(coverage, Mapping):
             payload["endpoints_enabled"] = coverage.get("enabled")
             payload["endpoints_with_sample"] = coverage.get("with_current_reading")
+            # dev.53 E6: additive stale/missing counts so /quality and
+            # /diagnostics agree (stale held values are not "with sample").
+            payload["endpoints_stale"] = coverage.get("stale")
+            payload["endpoints_missing"] = coverage.get("missing_count")
         return payload
 
     @staticmethod
@@ -411,17 +415,48 @@ class DiagnosticsApiMixin:
         """Alias used by the unregistered ``events.device_records`` handler."""
         return self.inference_records(device_id, limit=limit)
 
+    #: dev.53 E7: what a component's ``residual_w`` is, stated honestly.
+    RESIDUAL_BASIS_KIND = "signed_residual"
+    RESIDUAL_DEFINITION = (
+        "Residual, not measured power: R_r = Y_r - sum(child beta * Y_c) "
+        "- sum(H_ri * P_i), the reader's measured power minus its accounted "
+        "child readers and directly observed subject estimates. A main "
+        "reader's residual is therefore smaller than its snapshot "
+        "reader_measurement by the accounted child/subject power."
+    )
+    RESIDUAL_AGGREGATION = "newest_rows_in_window"
+
     def residual_components(self, *, hours: float = 24.0, limit: int = 500) -> dict[str, Any]:
         """Recent residual observations, never re-signed or zeroed."""
         since = self._clock() - timedelta(hours=max(0.0, float(hours)))
         try:
             rows = self.db.residual_history(since=since, limit=max(1, int(limit)))
         except Exception:  # noqa: BLE001
-            return {"window_hours": float(hours), "count": 0, "components": []}
+            return {
+                "window_hours": float(hours),
+                "count": 0,
+                "components": [],
+                "basis_kind": self.RESIDUAL_BASIS_KIND,
+                "definition": self.RESIDUAL_DEFINITION,
+                "aggregation": self.RESIDUAL_AGGREGATION,
+            }
+        components = []
+        for row in rows:
+            item = self._jsonable(row)
+            if isinstance(item, dict):
+                # dev.53 E7: each component names what its value is so the
+                # Overview never reads a residual as the reader's power.
+                item.setdefault("basis_kind", self.RESIDUAL_BASIS_KIND)
+                item.setdefault("definition", self.RESIDUAL_DEFINITION)
+                item.setdefault("aggregation", self.RESIDUAL_AGGREGATION)
+            components.append(item)
         return {
             "window_hours": float(hours),
             "count": len(rows),
-            "components": [self._jsonable(row) for row in rows],
+            "components": components,
+            "basis_kind": self.RESIDUAL_BASIS_KIND,
+            "definition": self.RESIDUAL_DEFINITION,
+            "aggregation": self.RESIDUAL_AGGREGATION,
             "note": (
                 "A residual is signed: a positive value is unaccounted load, a "
                 "negative value is measured load that no device explains. "

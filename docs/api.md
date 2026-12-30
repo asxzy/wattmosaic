@@ -815,6 +815,13 @@ Notes:
   their reliability is reduced.
 - Repeated identical values are flagged `repeated: true` and are not treated as
   new measurements.
+- **Additive endpoint counts (dev.51, amended dev.53 E6).** The payload also
+  carries `endpoints_enabled`, `endpoints_with_sample`, `endpoints_stale` and
+  `endpoints_missing`. `endpoints_with_sample` counts only enabled endpoints
+  whose channel is `good` **and** `fresh` (the same rule as the channel
+  `fresh` flag); a `stale` channel with a held `value_w` is counted in
+  `endpoints_stale`, not in `endpoints_with_sample`. The counts sum:
+  `endpoints_with_sample + endpoints_stale + endpoints_missing = endpoints_enabled`.
 
 ### 3.12 `GET /diagnostics`
 
@@ -846,6 +853,25 @@ inference backend self-description.
 
 Every sensitive value (tokens, passwords, keys) is replaced by `"***"`
 recursively before the response is written.
+
+**Additive `endpoints` coverage block (dev.51, amended dev.53 E6).**
+`endpoints` reports enabled-endpoint coverage consistent with `/quality`
+channel statuses:
+
+| Field | Meaning |
+| --- | --- |
+| `enabled` | enabled measurement endpoints |
+| `with_current_reading` | endpoints whose quality channel is `good` **and** `fresh` (not `stale`/`degraded`/`bad`/`missing`) |
+| `stale` | count of endpoints whose channel has a held value but is not current (`fresh: false`) |
+| `missing_count` | count of endpoints whose channel is `missing` / has no value |
+| `stale_or_missing` | `stale + missing_count` |
+| `stale_endpoints` | list of `{endpoint_id, display_name, status, reason, age_seconds}` for the stale endpoints |
+| `missing` | list of `{endpoint_id, display_name, reason}` for the missing endpoints |
+
+`with_current_reading + stale + missing_count = enabled`. Example (dev.52 live
+payload): `enabled 45, with_current_reading 30, stale 1, missing_count 14,
+stale_or_missing 15`; the stale floor-heating channel is listed in
+`stale_endpoints`, not hidden in `with_current_reading`.
 
 ### 3.13 `GET /models/{device_id}`
 
@@ -1169,6 +1195,24 @@ A residual is **signed and never clamped**: a positive value is unaccounted
 load, a negative value is measured load no device explains
 (`main.py:2125-2128`). `resolved` is a stored boolean; `false` is a legitimate
 permanent state, not a queue item (`docs/residual_analysis.md`).
+
+**Additive basis labelling (dev.53 E7).** Each component's `residual_w` is a
+**signed residual**, not the reader's measured power:
+`R_r = Y_r − Σ_c β·Y_c − Σ_i H_ri·P_i` (the reader's measured power minus its
+accounted child readers and directly observed subject estimates). A main
+reader's residual is therefore smaller than its snapshot
+`reader_measurements[].active_power_w` by the accounted child/subject power
+(dev.52 main L2: `1126.52 − 9.263 = 1117.257 W`). The payload and every
+component now carry additive fields so a client can label the value honestly:
+
+| Field | Value | Meaning |
+| --- | --- | --- |
+| `basis_kind` | `"signed_residual"` | the value is a residual, not a measurement |
+| `definition` | string | the formula above, in prose |
+| `aggregation` | `"newest_rows_in_window"` | rows are the newest points in the `hours` window across readers, not a per-reader average or the latest reading only |
+
+The stored rows and the arithmetic are unchanged (`window_hours` is still the
+look-back window, `components` are still ordered newest first).
 
 Storage failure returns `{"window_hours": …, "count": 0, "components": []}`
 without the `note` (`main.py:2120`) — the count is a count, never an estimate.
