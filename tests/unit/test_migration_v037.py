@@ -19,7 +19,7 @@ from wattmosaic_engine.storage.migrations.v037_matrix_cell_versions_cell_index i
 
 
 def test_migration_is_discovered_and_index_only() -> None:
-    assert LATEST_VERSION == 37
+    assert LATEST_VERSION >= 37
     assert MIGRATION.version == 37
     assert TIERS == {}
     assert "idx_cell_versions_cell_id" in INDEX
@@ -47,7 +47,7 @@ def test_v037_adds_index_idempotently(tmp_path: Path) -> None:
         }
         assert "idx_cell_versions_cell_id" not in before
 
-        assert apply_migrations(conn) == LATEST_VERSION == 37
+        assert apply_migrations(conn) == LATEST_VERSION
         after = {
             str(row[0])
             for row in conn.execute(
@@ -86,7 +86,7 @@ def test_v037_no_op_without_table() -> None:
 def test_fresh_database_has_index(tmp_path: Path) -> None:
     db = Database(tmp_path / "fresh.db")
     try:
-        assert db.schema_version == LATEST_VERSION == 37
+        assert db.schema_version == LATEST_VERSION
         assert db._conn.execute(  # noqa: SLF001
             "SELECT name FROM sqlite_master WHERE type='index' "
             "AND name='idx_cell_versions_cell_id'"
