@@ -1,5 +1,9 @@
 # Release Notes
 
+## Unreleased — dev.47: read-view balance closes even when no hydration merge occurs (dev.46 follow-up)
+
+- **`snapshot_v3` always reconciles the read view against mains.** dev.46 closed `residual_w = main_w - identified_w - group_w - unknown_w` only on the hydration path, so the live read still published `main 2712.28 - identified 373.175 - residual 2114.953 = 224.15 W` (root residuals excluding a nested child residual). The read view now closes in every case while leaving raw per-reader `residual_estimates` untouched and the assembler publish semantics (root residual) unchanged; `tests/integration/test_z4_residual_and_model_set.py` read-view pins updated to the closed value (`balance_error_w 0.0`).
+
 ## Unreleased — dev.46: identified_w balance + stale measured plugs + matrix numeric cells + panel story coherence + read-path stalls
 
 Fix batch from the dev.45 functional-correctness review (`specs/iteration-1/user-sim-findings-func-dev45.md`). Contract stays 4.4.0 — no schema change; one additive `unavailable_reason` string.
