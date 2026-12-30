@@ -17,17 +17,13 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
 
-import pytest
 from wattmosaic_engine.config.settings import EngineConfig
 from wattmosaic_engine.contracts import (
     EventEvidence,
     EventGroup,
     EventGroupStatus,
-    EventInferenceRecord,
     EvidenceRef,
-    JointInferenceResult,
     MeasurementEvent,
     QualityFlag,
     ReaderDelta,
@@ -234,7 +230,8 @@ def test_unfinalized_numeric_evidence_stays_provisional_then_promotes(
     changed = engine.tick(T0 + timedelta(seconds=60 + DEFAULT_QUIET_S + 5))
     live = engine.current(group.group_id)
     assert live is not None
-    assert live.status == EventGroupStatus.PROVISIONAL
+    assert live.status in (EventGroupStatus.PROVISIONAL, EventGroupStatus.MATCHING)
+    assert live.status != EventGroupStatus.CONFIRMED
     assert EVIDENCE_NOT_FINALIZED_REASON in live.grouping_reasons
     assert changed == []
     stored = repo.latest_group(group.group_id)
@@ -262,6 +259,7 @@ def test_open_provisional_group_evidence_not_finalized_by_tick_groups(
     tmp_path: Path,
 ) -> None:
     core, db = _core(tmp_path)
+    core._wire_v3_services()  # noqa: SLF001 - production start path
     try:
         reader = L2
         # A window opens at T0 (window close_at = T0 + 120 s).

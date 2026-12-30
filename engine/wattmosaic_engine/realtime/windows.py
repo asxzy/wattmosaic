@@ -513,15 +513,29 @@ class WindowCollector:
         self._enqueue(evidence, metadata, provisional=is_first)
         return evidence
 
-    def tick(self, now: datetime) -> list[EventEvidence]:
-        """Advance time; finalize every window whose post-window has expired."""
+    def tick(
+        self,
+        now: datetime,
+        *,
+        is_open: Callable[[str], bool] | None = None,
+    ) -> list[EventEvidence]:
+        """Advance time; finalize every window whose post-window has expired.
+
+        ``is_open`` lets the runtime keep evidence of a still-open group
+        unfinalized even after the post-window expired: evidence finalizes when
+        its group closes (dev.52 ben F5).  Standalone callers pass nothing and
+        keep the original behaviour.
+        """
         now = _aware(now)
         finalized: list[EventEvidence] = []
         for reader_id, window in list(self._windows.items()):
-            if now >= window.close_at:
-                evidence = self._finalize(reader_id)
-                if evidence is not None:
-                    finalized.append(evidence)
+            if now < window.close_at:
+                continue
+            if is_open is not None and is_open(window.evidence.evidence_id):
+                continue
+            evidence = self._finalize(reader_id)
+            if evidence is not None:
+                finalized.append(evidence)
         return finalized
 
     def close(

@@ -93,6 +93,7 @@ __all__ = [
     "CADENCE_LAG_REASON",
     "NO_BEHAVIOURAL_CHANGE_REASON",
     "PRIMED_ONLY_REASON",
+    "EVIDENCE_NOT_FINALIZED_REASON",
     "GroupConfig",
     "GroupPersistence",
     "GroupSink",
@@ -148,6 +149,10 @@ NO_BEHAVIOURAL_CHANGE_REASON = "no_behavioural_state_change"
 #: primed (post-restart seed) readings: a primed sample seeds P2 and is not a
 #: measured switch, so the group closes UNRESOLVED (dev.51 F5).
 PRIMED_ONLY_REASON = "primed_only_evidence"
+#: Plain grouping reason recorded when a quiet group with numeric deltas has
+#: not yet been corroborated by finalized evidence: it stays PROVISIONAL (not
+#: CONFIRMED) until every cited evidence row is finalized (dev.52).
+EVIDENCE_NOT_FINALIZED_REASON = "evidence_not_finalized"
 
 GroupSink = Callable[[EventGroup], None]
 GroupPersistence = Callable[[EventGroup], None]
@@ -817,10 +822,15 @@ class GroupingEngine:
         step_matcher: StepMatcher | None = None,
         mapping: Any | None = None,
         link_resolver: Any | None = None,
+        finalize_evidence: Callable[[EventGroup, datetime], None] | None = None,
     ) -> None:
         self.versions = versions
         self.repository = repository
         self._put_group = put_group_revision or repository.put_group_revision
+        #: Optional hook that closes/finalizes the evidence windows cited by a
+        #: group just before the engine confirms it (dev.52 F2).  Without a
+        #: hook only already-finalized evidence permits CONFIRMED.
+        self._finalize_evidence = finalize_evidence
         self.topology = topology
         #: Narrow relevance view for cadence-aware candidate matching.  When
         #: ``mapping``/``link_resolver`` are supplied, a journal step is only a
@@ -876,6 +886,24 @@ class GroupingEngine:
     def current(self, group_id: str) -> EventGroup | None:
         entry = self._entries.get(group_id)
         return None if entry is None else entry.group
+
+    def is_evidence_open(self, evidence_id: str) -> bool:
+        """Whether an open (non-terminal) group still cites ``evidence_id``."""
+        if not evidence_id:
+            return False
+        for entry in self._entries.values():
+            if entry.terminal or not self._joinable(entry):
+                continue
+            for step in entry.steps:
+                if step.evidence_id == evidence_id:
+                    return True
+                if step.journal_evidence_id == evidence_id:
+                    return True
+            for delta in entry.group.reader_deltas:
+                ref = delta.evidence_ref
+                if ref is not None and ref.id == evidence_id:
+                    return True
+        return False
 
     def ha_events(self, group_id: str) -> tuple[HAEvent, ...]:
         """The HA events behind a live group's HA sub-events (read-only).
@@ -1371,6 +1399,46 @@ class GroupingEngine:
             return False
         return all(self._step_primed(step) for step in entry.steps)
 
+    def _evidence_row(self, evidence_id: str | None) -> Any | None:
+        """Stored evidence row for ``evidence_id`` when the repo supports it."""
+        if not evidence_id:
+            return None
+        getter = getattr(self.repository, "evidence", None)
+        if not callable(getter):
+            return None
+        try:
+            return getter(str(evidence_id))
+        except Exception:  # noqa: BLE001 - an optional lookup never breaks close
+            return None
+
+    def _evidence_finalized(self, group: EventGroup) -> bool:
+        """Whether every numeric reader delta cites finalized evidence.
+
+        A group whose repository exposes no per-row ``evidence`` lookup (an
+        engine-only harness) or whose cited rows do not exist yet cannot be
+        held back: only an *existing* unfinalized row blocks confirmation.
+        """
+        deltas = [d for d in group.reader_deltas if d.delta_w is not None]
+        if not deltas:
+            return True
+        for delta in deltas:
+            eid = delta.evidence_ref.id if delta.evidence_ref is not None else None
+            row = self._evidence_row(eid)
+            if row is not None and not bool(getattr(row, "finalized", False)):
+                return False
+        return True
+
+    @staticmethod
+    def _mark_evidence_not_finalized(entry: _Entry) -> EventGroup:
+        """Record the plain reason a quiet numeric group did not confirm yet."""
+        reasons = set(entry.group.grouping_reasons)
+        if EVIDENCE_NOT_FINALIZED_REASON not in reasons:
+            reasons.add(EVIDENCE_NOT_FINALIZED_REASON)
+            entry.group = entry.group.model_copy(
+                update={"grouping_reasons": sorted(reasons)}
+            )
+        return entry.group
+
     def _confirms(self, entry: _Entry) -> bool:
         """Whether ``entry`` may close CONFIRMED (numeric delta + real trigger).
 
@@ -1441,15 +1509,22 @@ class GroupingEngine:
 
     def _step_primed(self, step: _Step) -> bool:
         matcher = self.step_matcher
-        if matcher is None:
+        journal = None
+        if matcher is not None:
+            journal = matcher.journal.find_entry(
+                event=step.event,
+                evidence_id=step.journal_evidence_id or step.evidence_id,
+            )
+        if journal is not None:
+            return "primed" in journal.quality_flag_values
+        # The bounded journal is empty after a restart; the quality flag is
+        # also on the persisted evidence row, so a journal-less step still
+        # knows it was a primed seed (dev.52 F1).
+        row = self._evidence_row(step.evidence_id)
+        if row is None:
             return False
-        journal = matcher.journal.find_entry(
-            event=step.event,
-            evidence_id=step.journal_evidence_id or step.evidence_id,
-        )
-        if journal is None:
-            return False
-        return "primed" in journal.quality_flag_values
+        flags = {str(getattr(f, "value", f)) for f in (row.quality_flags or ())}
+        return "primed" in flags
 
     def _primed_supersession(self, steps: Sequence[_Step]) -> bool:
         """Whether a later step supersedes an earlier primed/unfinalized one."""
@@ -2714,12 +2789,24 @@ class GroupingEngine:
             and self._all_closed(entry, now)
             and (now - entry.last_activity) >= timedelta(seconds=self.config.quiet_s)
         ):
-            if self._confirms(entry):
+            if (
+                self._confirms(entry)
+                and not self._evidence_finalized(entry.group)
+                and self._finalize_evidence is not None
+            ):
+                with contextlib.suppress(Exception):
+                    self._finalize_evidence(entry.group, now)
+            if self._confirms(entry) and self._evidence_finalized(entry.group):
                 entry.group = self._persist(
                     entry.group.model_copy(
                         update={"status": EventGroupStatus.CONFIRMED, "closed_at": now}
                     )
                 )
+            elif self._confirms(entry):
+                # Quiet and numeric, but the cited evidence is not finalized
+                # yet: stay PROVISIONAL with a plain reason until it is
+                # (dev.52 F2); a later tick promotes it once finalized.
+                entry.group = self._persist(self._mark_evidence_not_finalized(entry))
             elif entry.ha_events or self._primed_only(entry):
                 if not entry.ha_events:
                     # Reader-only primed group: close UNRESOLVED with its plain
@@ -3009,6 +3096,12 @@ class GroupingEngine:
                         )
                     }
                 )
+            elif (
+                status == EventGroupStatus.UNRESOLVED
+                and self._has_watts(entry.group)
+                and not self._evidence_finalized(entry.group)
+            ):
+                self._mark_evidence_not_finalized(entry)
             entry.group = self._persist(
                 entry.group.model_copy(update={"status": status, "closed_at": now})
             )
@@ -3032,10 +3125,26 @@ class GroupingEngine:
             quiet_enough = (now - entry.last_activity) >= timedelta(seconds=self.config.quiet_s)
             has_watts = self._has_watts(group)
             confirms = self._confirms(entry)
+            finalized = self._evidence_finalized(group)
             if (
                 group.status in (EventGroupStatus.MATCHING, EventGroupStatus.PROVISIONAL)
                 and has_watts
                 and confirms
+                and not finalized
+                and self._all_closed(entry, now)
+                and quiet_enough
+                and self._finalize_evidence is not None
+            ):
+                # An optional hook never breaks tick; a failure simply leaves
+                # the group unfinalized (not confirmed).
+                with contextlib.suppress(Exception):
+                    self._finalize_evidence(group, now)
+                finalized = self._evidence_finalized(group)
+            if (
+                group.status in (EventGroupStatus.MATCHING, EventGroupStatus.PROVISIONAL)
+                and has_watts
+                and confirms
+                and finalized
                 and self._all_closed(entry, now)
                 and quiet_enough
             ):
@@ -3070,6 +3179,18 @@ class GroupingEngine:
                     # must be (re)delivered when the group closes so its record
                     # carries the closed status.
                     self.on_ha_group(entry.group)
+            elif (
+                group.status in (EventGroupStatus.MATCHING, EventGroupStatus.PROVISIONAL)
+                and has_watts
+                and confirms
+                and not finalized
+                and self._all_closed(entry, now)
+                and quiet_enough
+            ):
+                # Quiet numeric group whose cited evidence is not finalized
+                # yet: keep it PROVISIONAL with the plain reason; the next
+                # tick after the evidence finalizes promotes it (dev.52 F2).
+                entry.group = self._persist(self._mark_evidence_not_finalized(entry))
             elif (
                 group.status
                 in (

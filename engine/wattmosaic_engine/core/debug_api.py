@@ -100,7 +100,9 @@ def _is_primed_only(group: EventGroup, lookup: Callable[[str], EventEvidence | N
         if row is None:
             return group
         flags = {str(getattr(f, "value", f)) for f in (row.quality_flags or ())}
-        if row.finalized or "primed" not in flags:
+        # A primed seed is not a measured switch whether or not the row later
+        # finalized (dev.52: stored confirmed rows with finalized primed rows).
+        if "primed" not in flags:
             return group
     reasons = set(group.grouping_reasons)
     reasons.add(PRIMED_ONLY_REASON)
@@ -251,12 +253,67 @@ def _confirmed_basis(
             reason = "ambiguous_candidate"
         else:
             reason = "no_numeric_estimate"
+    numeric_readers = [r for r in readers if isinstance(r["delta_w"], (int, float))]
     return {
         "readers": readers,
         "step_w": sum(float(v) for v in numeric_steps) if numeric_steps else None,
         "candidate_devices": candidate_devices,
         "reason": reason,
+        # Additive (dev.52): whether every numeric basis reader's evidence row
+        # is finalized.  False marks a stored CONFIRMED group whose basis is
+        # not yet finalized (read may be honest about it).
+        "finalized": bool(numeric_readers) and all(
+            r["finalized"] for r in numeric_readers
+        ),
     }
+
+
+def _confirmation_state(group: EventGroup, basis: dict[str, Any] | None) -> str | None:
+    """Additive read-layer state for a CONFIRMED group (dev.52).
+
+    ``"confirmed_unfinalized"`` when a stored CONFIRMED group's numeric basis
+    is not finalized, ``"confirmed"`` when it is, and ``None`` for any other
+    status (including legacy rows the read layer has already re-presented as
+    UNRESOLVED).
+    """
+    if group.status != EventGroupStatus.CONFIRMED:
+        return None
+    if basis is None:
+        return "confirmed"
+    return "confirmed" if basis.get("finalized") else "confirmed_unfinalized"
+
+
+def _clamp_window_rows(
+    latest: EventGroup, rows: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], bool]:
+    """Clamp serialized evidence ``window_end`` to the latest group's closed_at.
+
+    Stored rows written before the dev.52 write-path clamp may still carry a
+    window past their group's ``closed_at``.  The read view never displays a
+    window after the close, and flags the additive ``window_end_clamped`` so
+    the panel can say so.
+    """
+    closed = latest.closed_at
+    if closed is None:
+        for row in rows:
+            row["window_end_clamped"] = False
+        return rows, False
+    closed_raw = _iso(closed)
+    any_clamped = False
+    for row in rows:
+        raw = row.get("window_end")
+        clamped = False
+        if isinstance(raw, str) and raw:
+            try:
+                end = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            except ValueError:
+                end = None
+            if end is not None and end > closed:
+                row["window_end"] = closed_raw
+                clamped = True
+        row["window_end_clamped"] = clamped
+        any_clamped = any_clamped or clamped
+    return rows, any_clamped
 
 
 def _reconcile_views(
@@ -353,7 +410,14 @@ class DebugApiMixin:
             group = _reconcile_views(_reinterpret_legacy_churn(group, lookup), evidence_lookup)
             if wanted is not None and _plain(group.status) != stored_wanted:
                 continue
-            out.append(group.model_dump(mode="json"))
+            row = group.model_dump(mode="json")
+            basis = _confirmed_basis(group, evidence_lookup, None)
+            state = _confirmation_state(group, basis)
+            if state is not None:
+                row["confirmation_state"] = state
+            if basis is not None:
+                row["confirmed_basis"] = basis
+            out.append(row)
             if len(out) >= 200:
                 break
         return out
@@ -504,10 +568,14 @@ class DebugApiMixin:
                 result = record_dict.get("result")
                 if isinstance(result, dict):
                     result["confirmed_basis"] = basis
+        evidence_rows, window_end_clamped = _clamp_window_rows(latest, evidence_rows)
+        state = _confirmation_state(latest, basis)
         return {
             "group_id": latest.group_id,
             "group_revision": latest.revision,
             "status": _plain(latest.status),
+            "confirmation_state": state,
+            "window_end_clamped": window_end_clamped,
             "versions": latest.versions.model_dump(mode="json"),
             "latest_group": latest.model_dump(mode="json"),
             "revisions": [group.model_dump(mode="json") for group in revisions],

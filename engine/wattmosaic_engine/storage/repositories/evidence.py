@@ -296,32 +296,46 @@ class EvidenceRepository(Repository):
         ``False`` when an existing row was revised.  ``supersedes_evidence_id``
         is never touched here: it belongs only to late-data revisions.
         """
-        columns = self._evidence_columns()
-        names: list[str] = list(self._EVIDENCE_BASE_COLUMNS)
-        values = list(self._evidence_values(evidence))
-        if "supersedes_evidence_id" in columns:
-            names.append("supersedes_evidence_id")
-            values.append(None)
-        has_revision = "revision" in columns
-        if has_revision:
-            names.append("revision")
-            values.append(0)
-        placeholders = ", ".join("?" for _ in names)
-        updates = ", ".join(f"{name}=excluded.{name}" for name in names if name != "evidence_id")
-        if "finalized" in names:
-            # A finalized row is never demoted back to provisional by a late
-            # in-place revise, and its clamped window_end (<= group closed_at)
-            # is not pushed back out by a stale open-window copy (dev.51 F3).
-            updates = updates.replace(
-                "finalized=excluded.finalized",
-                "finalized=CASE WHEN finalized=1 OR excluded.finalized=1 THEN 1 ELSE 0 END",
-            ).replace(
-                "window_end=excluded.window_end",
-                "window_end=CASE WHEN finalized=1 THEN window_end ELSE excluded.window_end END",
-            )
-        if has_revision:
-            updates += ", revision=revision+1"
         with self._lock:
+            # Every row written for a closed group is clamped to that group's
+            # closed_at -- finalized or not.  A late unfinalized revise used to
+            # push an onset-derived window_end past closed_at (dev.52 F3).
+            cap = self._closed_group_cap(evidence.evidence_id)
+            if cap is not None and evidence.window_end > cap:
+                evidence = evidence.model_copy(update={"window_end": cap})
+            columns = self._evidence_columns()
+            names: list[str] = list(self._EVIDENCE_BASE_COLUMNS)
+            values = list(self._evidence_values(evidence))
+            if "supersedes_evidence_id" in columns:
+                names.append("supersedes_evidence_id")
+                values.append(None)
+            has_revision = "revision" in columns
+            if has_revision:
+                names.append("revision")
+                values.append(0)
+            placeholders = ", ".join("?" for _ in names)
+            updates = ", ".join(f"{name}=excluded.{name}" for name in names if name != "evidence_id")
+            if "finalized" in names:
+                # A finalized row is never demoted back to provisional by a
+                # late in-place revise, and its clamped window_end (<= group
+                # closed_at) is not pushed back out by a stale open-window
+                # copy (dev.51 F3).
+                updates = updates.replace(
+                    "finalized=excluded.finalized",
+                    "finalized=CASE WHEN finalized=1 OR excluded.finalized=1 THEN 1 ELSE 0 END",
+                ).replace(
+                    "window_end=excluded.window_end",
+                    "window_end=CASE WHEN finalized=1 THEN window_end ELSE excluded.window_end END",
+                )
+            else:
+                # Pre-finalized schema: still never extend a clamped window_end.
+                updates = updates.replace(
+                    "window_end=excluded.window_end",
+                    "window_end=CASE WHEN window_end < excluded.window_end "
+                    "THEN window_end ELSE excluded.window_end END",
+                )
+            if has_revision:
+                updates += ", revision=revision+1"
             # ``RETURNING revision`` makes insert-vs-revise a single statement
             # instead of an INSERT plus a follow-up SELECT on the same row.
             if has_revision:
@@ -340,6 +354,30 @@ class EvidenceRepository(Repository):
             # paths, so a row this call did not create is indistinguishable
             # from one it did.  Report "revised" for an existing row.
             return False
+
+    def _closed_group_cap(self, evidence_id: str) -> datetime | None:
+        """Earliest ``closed_at`` of any closed group citing ``evidence_id``.
+
+        The reader-delta evidence ref is recorded as an ``event_evidence``
+        member row, so the lookup is a keyed join; a pre-existing row with no
+        member entry returns ``None`` (nothing to clamp against).
+        """
+        try:
+            row = self._conn.execute(
+                "SELECT MIN(g.closed_at) FROM event_groups g "
+                "JOIN event_group_members m ON m.group_id = g.group_id "
+                "AND m.revision = g.revision "
+                "WHERE m.subject_id=? AND g.closed_at IS NOT NULL",
+                (str(evidence_id),),
+            ).fetchone()
+        except Exception:  # noqa: BLE001 - an old schema without members
+            return None
+        if row is None or row[0] is None:
+            return None
+        try:
+            return as_utc(row[0])
+        except Exception:  # noqa: BLE001 - malformed row is not a cap
+            return None
 
     def clear_evidence_samples(self, evidence_id: str) -> int:
         """Reduce a superseded row's ``samples_json`` to a bounded summary.
@@ -385,8 +423,10 @@ class EvidenceRepository(Repository):
             # flag: the open window wrote onset+post_s, which can lie past the
             # group's closed_at (dev.51 F3).
             cur = self._conn.execute(
-                "UPDATE event_evidence SET finalized=1, window_end=? WHERE evidence_id=?",
-                (iso(evidence.window_end), evidence.evidence_id),
+                "UPDATE event_evidence SET finalized=1, "
+                "window_end=CASE WHEN window_end < ? THEN window_end ELSE ? END "
+                "WHERE evidence_id=?",
+                (iso(evidence.window_end), iso(evidence.window_end), evidence.evidence_id),
             )
             inserted = cur.rowcount == 0
         if inserted:
