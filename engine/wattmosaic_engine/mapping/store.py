@@ -196,6 +196,52 @@ class MatrixStore:
         #: provenance and a direct lookup stay honest, but ``cells()`` (the
         #: current sparse matrix) no longer includes them.
         self._retired: set[CellKey] = set()
+        if repo is not None:
+            self._hydrate_from_repo(repo)
+
+    # -- hydration ---------------------------------------------------------- #
+
+    def _hydrate_from_repo(self, repo: Any) -> None:
+        """Load persisted *current* cells read-only (dev.49 item 2).
+
+        A restarted engine builds a fresh store over the same repository; an
+        empty ``_cells`` made the first write see no previous mapping block and
+        stamp a new ``mapping.valid_from``.  Only the current ``matrix_cells``
+        row set is read (never the append-only history) and nothing is written
+        or clocked.  A missing/failing read degrades to an empty store.
+        """
+        loader = getattr(repo, "bulk_cells", None)
+        if not callable(loader):
+            return
+        try:
+            rows = loader()
+        except Exception:  # noqa: BLE001 - hydration is best-effort
+            return
+        if not rows:
+            return
+        from .service import decode_cell
+
+        for row in rows:
+            try:
+                cell = decode_cell(row)
+            except Exception:  # noqa: BLE001 - one bad row must not block the rest
+                continue
+            key = self.key(cell)
+            base_events = cell.event_association
+            event_ids = tuple(
+                str(item)
+                for item in (getattr(base_events, "matched_event_ids", ()) or ())
+            )
+            sample_count = int(base_events.matched_event_count or 0)
+            timestamps = cell.timestamps
+            self._cells[key] = _CellState(
+                base=cell,
+                event_ids=event_ids,
+                sample_count=sample_count,
+                first_at=timestamps.first_observed_at,
+                last_at=timestamps.last_observed_at,
+                last_matched_at=base_events.last_matched_at,
+            )
 
     # -- reads -------------------------------------------------------------- #
 
