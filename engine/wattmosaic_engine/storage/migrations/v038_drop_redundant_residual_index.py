@@ -49,6 +49,9 @@ MIGRATION = Migration(
     name="v038_drop_redundant_residual_index",
     statements=(),
     apply=_apply,
+    # DDL only: dropping an index cannot lose data or rows, so upgrading does
+    # not copy a multi-GB database for a rollback point that is mere DDL.
+    requires_backup=False,
 )
 
 #: Index only: no table is created, so nothing new to classify.

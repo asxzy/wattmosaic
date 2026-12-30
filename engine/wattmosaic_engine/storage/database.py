@@ -394,7 +394,11 @@ class Database:
             return None
         if current_version(self._conn) < 1:
             return None
-        pending = [m for m in pending_migrations(self._conn) if m.version >= BACKUP_FROM_VERSION]
+        pending = [
+            m
+            for m in pending_migrations(self._conn)
+            if m.version >= BACKUP_FROM_VERSION and m.requires_backup
+        ]
         if not pending:
             return None
         target = max(m.version for m in pending)
