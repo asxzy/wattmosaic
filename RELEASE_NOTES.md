@@ -1,11 +1,47 @@
 # Release Notes
 
-## Unreleased — dev.46: identified_w counts every published estimate and closes against mains; stale measured plugs stay honest (dev.45 F2 MAJOR)
+## Unreleased — dev.46: identified_w balance + stale measured plugs + matrix numeric cells + panel story coherence + read-path stalls
+
+Fix batch from the dev.45 functional-correctness review (`specs/iteration-1/user-sim-findings-func-dev45.md`). Contract stays 4.4.0 — no schema change.
 
 Fix batch from the dev.45 functional-correctness review (`specs/iteration-1/user-sim-findings-func-dev45.md`). Contract stays 4.4.0 — no schema change; one additive `unavailable_reason` string.
 
 - **`snapshot.reconciliation.identified_w` counts every published non-stale numeric estimate (dev.45 F2 MAJOR).** Hydrated stored estimates (live humidifier 116.6715 W, air_handler 137.141 W) are published by the snapshot read view, but the persisted reconciliation was computed before hydration and omitted them (120.0625 W instead of 351.63 W without the stale plug), leaving `main - identified - residual` at −110.42 W. The read view now recomputes `identified_w`/`group_w` from the final published device/group set and closes `residual_w = main_w − identified_w − group_w − unknown_w` when unknown is known; assembler publishes also recompute identified/group and the root residual from the same final sets.
 - **A MEASURED estimate from a stale/missing reader is no longer Confirmed watts (dev.45 stale plug `8cca` 0.6 W).** When the reader is in `stale_sources` or has a non-live quality status (`bad`/`degraded`/`stale`/`missing`), a `measured`/`direct_reading` estimate is published on `/snapshot`, `/devices` and `/devices/{id}` as an honest UNKNOWN row (`point_w: null`, non-negativity bounds, `insufficient_evidence`, method `none`, additive `unavailable_reason: "stale_reader_measurement"`), not counted in `identified_w`. Applied to both the assembler and the dev.45 stored-estimate override path (`_override_placeholder`/`_confirmed_stored_estimates`), so an old confirmed measured record for a now-stale reader does not resurface. Fresh measured plugs (including fresh 0.0 W) stay measured/identified; estimated (model/delta) lights whose source reader is stale are left as estimated, since they are not direct reader claims.
+
+- **`/diagnostics` no longer blocks the event loop and no longer rescans the
+  database file.**  `quality` and `diagnostics` routes run the facade call off
+  loop via `asyncio.to_thread`; `EngineCore.diagnostics` reuses the startup
+  `verify_integrity` report (`_cached_integrity_report`) instead of running a
+  second whole-file `PRAGMA integrity_check`/`quick_check`; storage health scans
+  every registered table on one pooled read-only `database._reader()`
+  connection (falling back to `_locked_table_health` when no reader is
+  available) rather than holding the writer lock across the scan.  Direct
+  `collect_diagnostics` callers without a core still run the integrity probe
+  once and get identical payload shapes.
+- **`/devices/{id}` (toilet-shaped 40k-record / 200-subject DB) decodes only
+  what the read layer uses.**  `EvidenceRepository.subject_entries_newest_first`
+  builds one full entry for the newest row plus only the first qualifying
+  confirmed numeric row newest-first (`_row_is_confirmed_numeric` tests skipped
+  rows without building entries), and `_known_unplaced_estimates` calls
+  `_unplaced_devices(include_toggles=False)` so `/devices` stops running one HA
+  event query per unplaced device (the explicit `_unplaced_devices()` listing
+  still carries `recent_toggles` for `panel_tree`).
+- **Matrix cell drills cache decoded history and the built `MatrixService`.**
+  `SqliteCellSource.history` memoises decoded cells keyed by
+  `(row_id, reader_id, row_kind, _matrix_cell_generation, _reset_generation)`
+  (bounded to 64 entries), and `MappingApiMixin._matrix_service` reuses the
+  built service/trees/placement set.  `MappingRepository.upsert_cells` /
+  `remove_cells` bump the cell generation and clear both caches through
+  `_note_cell_write`; `Database.reset` bumps the generation and clears them
+  too; mapping-version changes and a reset enter the cell-history cache key,
+  so a version change or reset never serves stale decoded history.
+- **Tests:** `tests/unit/test_readpath_perf_dev46.py` pins bounded query and
+  entry-build counts, the off-loop route dispatch, `/health` staying
+  responsive while `/diagnostics` runs, cached-integrity reuse, lock-free
+  storage health, and cache invalidation on cell write/remove, mapping
+  version and reset.
+
 
 ## Unreleased — dev.45: confirmed numeric estimates surface past newer placeholders, indexed subject record lookup + off-loop reads, reason agreement, confirm-round panel fixes (dev.44 confirm round, items 261/266)
 

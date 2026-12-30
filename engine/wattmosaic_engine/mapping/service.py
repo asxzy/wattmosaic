@@ -438,9 +438,31 @@ class SqliteCellSource:
             ).fetchall()
         return [decode_cell(row) for row in rows]
 
+    def _matrix_cache_key(self, kind: str, *parts: Any) -> tuple[Any, ...] | None:
+        db = self.db
+        if db is None:
+            return None
+        try:
+            return (
+                kind,
+                *parts,
+                int(getattr(db, "_matrix_cell_generation", 0)),
+                int(getattr(db, "_reset_generation", 0)),
+            )
+        except Exception:  # noqa: BLE001 - a cache key is best-effort
+            return None
+
     def history(
         self, row_id: str, reader_id: str, row_kind: str | None = None
     ) -> list[MappingCell]:
+        key = self._matrix_cache_key(
+            "history", str(row_id), str(reader_id), row_kind
+        )
+        cache = getattr(self.db, "_matrix_history_cache", None)
+        if key is not None and isinstance(cache, dict):
+            cached = cache.get(key)
+            if cached is not None:
+                return list(cached)
         query = "SELECT * FROM matrix_cell_versions WHERE row_id = ? AND reader_id = ?"
         params: list[Any] = [str(row_id), str(reader_id)]
         if row_kind is not None:
@@ -449,7 +471,20 @@ class SqliteCellSource:
         query += " ORDER BY valid_from ASC, cell_version_id ASC"
         with self.db._reader() as conn:
             rows = conn.execute(query, params).fetchall()
-        return [decode_cell(row) for row in rows]
+        cells = [decode_cell(row) for row in rows]
+        if key is not None:
+            try:
+                bucket = getattr(self.db, "_matrix_history_cache", None)
+                if not isinstance(bucket, dict):
+                    bucket = {}
+                    self.db._matrix_history_cache = bucket
+                # Bound memory: keep the most recent cell histories only.
+                if len(bucket) > 64:
+                    bucket.clear()
+                bucket[key] = cells
+            except Exception:  # noqa: BLE001
+                pass
+        return list(cells)
 
 
 class StoreCellSource:

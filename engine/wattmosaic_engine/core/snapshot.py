@@ -864,7 +864,7 @@ class SnapshotMixin:
         {NOT_YET_ESTIMATED_REASON}
     )
 
-    def _unplaced_devices(self) -> list[dict[str, Any]]:
+    def _unplaced_devices(self, *, include_toggles: bool = True) -> list[dict[str, Any]]:
         """Linked physical devices with no active mapping edge (item 221).
 
         These are loads the engine already knows and links to Home Assistant
@@ -872,6 +872,12 @@ class SnapshotMixin:
         are reported as known-unplaced (name, linked entities, recent toggle
         count) instead of vanishing from the tree and the device detail.
         Degrades to an empty list without a snapshot/DB.
+
+        Dev.46: ``include_toggles=False`` skips the per-device recent-HA-event
+        query.  The estimate rows on ``/devices`` (and ``/devices/{id}``) never
+        carry a toggle count, and running one query per unplaced device made
+        that read an N+1 (7 s live).  ``panel_tree`` and ``_unplaced_devices()``
+        keep the count by default.
         """
         if self._v3_snapshot() is None:
             return []
@@ -931,7 +937,11 @@ class SnapshotMixin:
                     "device_id": device_id,
                     "label": label,
                     "entities": entities_for_device,
-                    "recent_toggles": self._recent_toggle_count(entities_for_device),
+                    "recent_toggles": (
+                        self._recent_toggle_count(entities_for_device)
+                        if include_toggles
+                        else 0
+                    ),
                     "reason": self.UNPLACED_REASON,
                 }
             )
@@ -999,7 +1009,7 @@ class SnapshotMixin:
         return self._recent_events_for_entities(wanted, limit=limit)
 
     def _known_unplaced_estimates(self) -> list[DeviceEstimate]:
-        rows = self._unplaced_devices()
+        rows = self._unplaced_devices(include_toggles=False)
         if not rows:
             return []
         try:
