@@ -46,8 +46,11 @@ from wattmosaic_engine.contracts import (
     CellTimestamps,
     ColumnNode,
     ConfidenceVectorV3,
+    IdentifiabilityStatus,
     MappingCell,
+    MappingStatus,
     MatrixPayload,
+    Observability,
     ReaderColumnSummary,
     ReaderDetail,
     RowDetail,
@@ -60,8 +63,10 @@ from .cells import stable_json, visual_category
 from .projection import (
     _cell_power,
     _estimate_bounds,
+    _estimate_confidence,
     _estimate_is_confirmed_numeric,
     _estimate_source_reader,
+    _estimate_status,
     physical_total_from_cells,
     reader_totals_from_cells,
     totals_from_snapshot,
@@ -375,12 +380,97 @@ def decode_cell(row: Any) -> MappingCell:
     return cell
 
 
+def _row_kind_for_subject(est: Any) -> str:
+    """The mapping row family of an estimate's subject (device or component)."""
+    kind = str(getattr(est, "subject_kind", "") or "device")
+    return "component" if kind == "component" else "device"
+
+
+def _confirmed_numeric_by_subject(snapshot: Any) -> dict[str, tuple[Any, str]]:
+    """Confirmed numeric estimates keyed by subject id, with their source reader."""
+    estimates: dict[str, tuple[Any, str]] = {}
+    if snapshot is None:
+        return estimates
+    for est in getattr(snapshot, "device_estimates", None) or ():
+        if not _estimate_is_confirmed_numeric(est):
+            continue
+        subject = str(getattr(est, "subject_id", "") or "")
+        reader = _estimate_source_reader(est)
+        if subject and reader:
+            estimates[subject] = (est, reader)
+    return estimates
+
+
+def _synthesize_cell(
+    est: Any,
+    reader_id: str,
+    versions: VersionTriple,
+    stamp: datetime,
+) -> MappingCell:
+    """Build the read-time cell for a confirmed numeric estimate with no row.
+
+    Dev.52 item 2: a confirmed numeric point that the snapshot publishes and
+    counts in ``reconciliation.identified_w`` must be visible in the matrix even
+    when the materialised view never wrote a row for that mapping pair.  The
+    mapping stays honest: a synthesized cell is PROVISIONAL / INFERRED (never
+    CONFIRMED / DIRECT), with the estimate's own bounds and confidence, the
+    active version triple as provenance, and no stored event association.
+    """
+    subject = str(est.subject_id)
+    point = float(est.point_w)
+    status = _estimate_status(est)
+    status_value = str(status.value)
+    bounds = _estimate_bounds(est)
+    confidence = _estimate_confidence(est)
+    row_kind = _row_kind_for_subject(est)
+    cell = MappingCell(
+        row_kind=row_kind,  # type: ignore[arg-type]
+        row_id=subject,
+        load_component_id=subject if row_kind == "component" else None,
+        reader_id=str(reader_id),
+        mapping=CellMapping(
+            observability=Observability.INFERRED,
+            relation_type=None,
+            mapping_status=MappingStatus.PROVISIONAL,
+            valid_from=stamp,
+        ),
+        power=_cell_power(
+            measurement_status=status,
+            estimated_power_w=point,
+            bounds=bounds,
+        ),
+        identifiability=IdentifiabilityStatus.IDENTIFIABLE,
+        event_association=CellEvents(),
+        confidence=confidence,
+        provenance=CellProvenance(
+            topology_version_id=versions.topology_version_id,
+            mapping_version_id=versions.mapping_version_id,
+            model_version_id=versions.model_set_id,
+        ),
+        timestamps=CellTimestamps(
+            first_observed_at=stamp,
+            last_observed_at=stamp,
+            updated_at=stamp,
+        ),
+        visual=visual_category(
+            measurement_status=status_value,
+            mapping_status=MappingStatus.PROVISIONAL.value,
+            observability=Observability.INFERRED.value,
+            group_id=None,
+            identifiability=IdentifiabilityStatus.IDENTIFIABLE.value,
+        ),
+    )
+    return cell
+
+
 def _overlay_confirmed_numeric(
     cells: Sequence[MappingCell],
     snapshot: Any,
     versions: VersionTriple,
     *,
     placed_device_ids: frozenset[str] = frozenset(),
+    synthesize: bool = False,
+    stamp: datetime | None = None,
 ) -> list[MappingCell]:
     """Overlay current confirmed numeric estimates onto non-numeric cells.
 
@@ -389,22 +479,22 @@ def _overlay_confirmed_numeric(
     fills its source-reader cell; a stale/missing reader is never resurrected
     and placeholder/group cells stay null.  Mapping stays honest: an unconfirmed
     mapping is never DIRECT, and visual follows the deterministic category.
+
+    With ``synthesize=True`` (dev.52 item 2) a confirmed numeric estimate whose
+    ``(row_kind, subject, source reader)`` has no stored cell at all gets a
+    read-time cell appended, so a point counted by ``identified_w`` is visible
+    in the grid and every drill-down.  ``stamp`` is the snapshot instant.
     """
     if snapshot is None:
         return list(cells)
     stale = _active_stale_readers(snapshot)
-    estimates: dict[str, Any] = {}
-    for est in getattr(snapshot, "device_estimates", None) or ():
-        if not _estimate_is_confirmed_numeric(est):
-            continue
-        subject = str(getattr(est, "subject_id", "") or "")
-        reader = _estimate_source_reader(est)
-        if subject and reader:
-            estimates[subject] = (est, reader)
+    estimates = _confirmed_numeric_by_subject(snapshot)
     if not estimates:
         return list(cells)
+    present: set[tuple[str, str, str]] = set()
     out: list[MappingCell] = []
     for cell in cells:
+        present.add((str(cell.row_kind), str(cell.row_id), str(cell.reader_id)))
         hit = estimates.get(str(cell.row_id))
         if (
             hit is None
@@ -460,6 +550,23 @@ def _overlay_confirmed_numeric(
             uncertainty_w=rebuilt.power.uncertainty_w,
         )
         out.append(rebuilt.model_copy(update={"power": new_power}))
+    if not synthesize:
+        return out
+    at = stamp if isinstance(stamp, datetime) else _FIXED_ORIGIN
+    for subject, (est, reader) in sorted(estimates.items()):
+        if reader in stale:
+            continue
+        if placed_device_ids and subject not in placed_device_ids:
+            continue
+        kind = _row_kind_for_subject(est)
+        if (kind, subject, reader) in present:
+            continue
+        try:
+            cell = _synthesize_cell(est, reader, versions, at)
+        except Exception:  # noqa: BLE001 - a malformed duck estimate is skipped
+            continue
+        present.add((kind, subject, reader))
+        out.append(cell)
     return out
 
 
@@ -1082,11 +1189,26 @@ class MatrixService:
         return [_nonpoint_claim_cell(c) for c in cells]
 
     def _apply_snapshot_estimates(
-        self, cells: Sequence[MappingCell], versions: VersionTriple, snapshot: Any
+        self,
+        cells: Sequence[MappingCell],
+        versions: VersionTriple,
+        snapshot: Any,
+        *,
+        synthesize: bool = False,
     ) -> list[MappingCell]:
-        """Overlay current confirmed numeric points on non-numeric cells (A2)."""
+        """Overlay current confirmed numeric points on non-numeric cells (A2).
+
+        With ``synthesize=True`` (dev.52 item 2) a confirmed numeric estimate
+        with no stored cell gets a read-time PROVISIONAL/INFERRED cell stamped
+        at the snapshot instant.
+        """
         return _overlay_confirmed_numeric(
-            cells, snapshot, versions, placed_device_ids=self._placed_device_ids
+            cells,
+            snapshot,
+            versions,
+            placed_device_ids=self._placed_device_ids,
+            synthesize=synthesize,
+            stamp=self._generated_at(snapshot),
         )
 
     # -- version metadata ---------------------------------------------------- #
@@ -1208,7 +1330,9 @@ class MatrixService:
         if filters.at is None:
             all_cells = self._neutralise_off_tree(all_cells)
             if snapshot is not None:
-                all_cells = self._apply_snapshot_estimates(all_cells, versions, snapshot)
+                all_cells = self._apply_snapshot_estimates(
+                    all_cells, versions, snapshot, synthesize=True
+                )
             all_cells = self._neutralise_nonpoint_claims(all_cells)
 
         cells = self._filter_cells(all_cells, filters)
@@ -1327,12 +1451,30 @@ class MatrixService:
             )
             cells = page
         cell = cells[-1] if cells else None
-        if cell is not None and snapshot is not None:
-            _, versions = self._version_info([cell], snapshot)
-            cell = self._neutralise_current_cells([cell], versions, snapshot)[0]
-            if self._is_off_tree(cell):
-                cell = _off_tree_cell(cell)
-            cell = self._apply_snapshot_estimates([cell], versions, snapshot)[0]
+        if snapshot is not None:
+            # Dev.52 item 2: when no stored cell exists for this pair, a
+            # confirmed numeric snapshot estimate still yields the same
+            # synthesized current-view cell the grid publishes.
+            version_cells = [cell] if cell is not None else []
+            _, versions = self._version_info(version_cells, snapshot)
+            if cell is not None:
+                cell = self._neutralise_current_cells([cell], versions, snapshot)[0]
+                if self._is_off_tree(cell):
+                    cell = _off_tree_cell(cell)
+                cell = self._apply_snapshot_estimates(
+                    [cell], versions, snapshot, synthesize=True
+                )[0]
+            else:
+                synthesized = [
+                    candidate
+                    for candidate in self._apply_snapshot_estimates(
+                        [], versions, snapshot, synthesize=True
+                    )
+                    if candidate.row_id == str(row_id)
+                    and candidate.reader_id == str(reader_id)
+                    and str(candidate.row_kind) == kind
+                ]
+                cell = synthesized[0] if synthesized else None
         elif cell is not None and self._is_off_tree(cell):
             cell = _off_tree_cell(cell)
         if cell is not None:
@@ -1462,8 +1604,17 @@ class MatrixService:
         if snapshot is not None and cells:
             cells = self._neutralise_current_cells(cells, versions, snapshot)
         cells = self._neutralise_off_tree(cells)
-        if snapshot is not None and cells:
-            cells = self._apply_snapshot_estimates(cells, versions, snapshot)
+        if snapshot is not None:
+            # Synthesize even when the reader has no stored cell yet (dev.52):
+            # an explicit reader filter keeps only this reader's cells.
+            cells = self._apply_snapshot_estimates(
+                cells, versions, snapshot, synthesize=True
+            )
+            cells = [
+                cell
+                for cell in cells
+                if str(cell.reader_id) == str(reader_id)
+            ]
         cells = self._neutralise_nonpoint_claims(cells)
         if snapshot is not None:
             totals: ReaderColumnSummary = totals_from_snapshot(
@@ -1533,8 +1684,13 @@ class MatrixService:
         if snapshot is not None and cells:
             cells = self._neutralise_current_cells(cells, versions, snapshot)
         cells = self._neutralise_off_tree(cells)
-        if snapshot is not None and cells:
-            cells = self._apply_snapshot_estimates(cells, versions, snapshot)
+        if snapshot is not None:
+            # Synthesize even when the row has no stored cell yet (dev.52);
+            # the explicit row filter keeps only this row's cells.
+            cells = self._apply_snapshot_estimates(
+                cells, versions, snapshot, synthesize=True
+            )
+            cells = [cell for cell in cells if str(cell.row_id) == str(row_id)]
         cells = self._neutralise_nonpoint_claims(cells)
         readers = sorted({cell.reader_id for cell in cells})
         operating_state = next(

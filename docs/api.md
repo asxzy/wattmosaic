@@ -252,7 +252,10 @@ zero. `unknown_w` is the sum of the newest inference result's constrained
 unknown-scope estimates (each `UnknownEstimate`'s `delta_w`/`point_w`): it is
 numeric only when at least one such estimate exists and every one is
 constrained, and `null` when the set is empty or any estimate is unconstrained
-(one missing term makes the whole sum unknown, HB §18). A reader residual alone
+(one missing term makes the whole sum unknown, HB §18). Only a settled
+(`CONFIRMED`, not `primed_only_evidence`) group publishes numeric unknown
+estimates; an `UNRESOLVED` / primed-only group leaves every scope at
+`delta_w: null` and the total `null`. A reader residual alone
 is never split into unknown loads. When `unknown_w` is numeric and non-empty,
 the additive top-level `snapshot.unknown_estimates` lists the same scopes and
 values used in the sum, plus the source `event_group_id` and `versions`; it is

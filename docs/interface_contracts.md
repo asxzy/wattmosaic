@@ -104,6 +104,22 @@ the reader/row drills render the captured snapshot with `generated_at =
 snapshot.computed_at` when present (clock fallback otherwise), keeping the grid
 and drill totals and instant stamp consistent.
 
+dev.52 (no contract version bump):
+- A numeric `unknown_w` / `unknown_estimates` entry only comes from a settled
+  group (`CONFIRMED` and no `primed_only_evidence` grouping reason); an
+  `UNRESOLVED` group leaves every scope `delta_w: null` and the total `null`.
+- In the current view (published snapshot, no `at=`), each confirmed numeric
+  estimate from a placed device/component on one non-stale source reader with
+  no stored cell gets a read-time synthesized `PROVISIONAL` / `INFERRED` cell
+  (visual `provisional`, active-version provenance, snapshot `computed_at`
+  timestamps) shared by `/matrix` and the cell/reader/row drills. No duplicate
+  `(row, reader)` cell is emitted; stored rows and history stay raw; stale
+  readers, off-tree rows, historical views and missing estimates never
+  synthesize.
+- Quality channels report `fresh: true` only when the channel is available and
+  the computed status is `good`; degraded/stale/bad channels keep their status,
+  score, issues and held value with `fresh: false`.
+
 ## 1. Ownership map
 
 | Module | Owner | Files |

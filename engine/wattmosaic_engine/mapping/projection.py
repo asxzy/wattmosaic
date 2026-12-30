@@ -349,6 +349,28 @@ def _cell_power(*, bounds: Bounds | None, **fields: Any) -> CellPower:
             _BOUNDS_ALLOW_POINT.reset(token)
 
 
+def _build_estimate_bounds(
+    lower: float | None, upper: float | None, basis: Any
+) -> Bounds | None:
+    """Build ``Bounds`` from loose estimate data, preserving point intervals.
+
+    A duck-typed estimate can carry a zero-width (point) interval as plain
+    values; the public ``Bounds`` constructor rejects that, so route it through
+    the trusted ``_point`` path exactly like an already-validated instance.
+    """
+    if lower is None and upper is None and basis is None:
+        return None
+    if lower is not None and upper is not None and lower == upper:
+        return Bounds._point(
+            float(lower), str(basis) if basis is not None else None
+        )
+    return Bounds(
+        lower_w=lower,
+        upper_w=upper,
+        basis=str(basis) if basis is not None else None,
+    )
+
+
 def _estimate_bounds(est: Any) -> Bounds | None:
     bounds = _resolve(est, "bounds")
     if bounds is None:
@@ -356,21 +378,14 @@ def _estimate_bounds(est: Any) -> Bounds | None:
     if isinstance(bounds, Bounds):
         return bounds
     if isinstance(bounds, MappingABC):
-        return Bounds(
-            lower_w=finite_or_none(bounds.get("lower_w")),
-            upper_w=finite_or_none(bounds.get("upper_w")),
-            basis=bounds.get("basis"),
+        return _build_estimate_bounds(
+            finite_or_none(bounds.get("lower_w")),
+            finite_or_none(bounds.get("upper_w")),
+            bounds.get("basis"),
         )
     lower = finite_or_none(_resolve(bounds, "lower_w"))
     upper = finite_or_none(_resolve(bounds, "upper_w"))
-    basis = _resolve(bounds, "basis")
-    if lower is None and upper is None and basis is None:
-        return None
-    return Bounds(
-        lower_w=lower,
-        upper_w=upper,
-        basis=str(basis) if basis is not None else None,
-    )
+    return _build_estimate_bounds(lower, upper, _resolve(bounds, "basis"))
 
 
 def _estimate_confidence(est: Any) -> ConfidenceVectorV3:

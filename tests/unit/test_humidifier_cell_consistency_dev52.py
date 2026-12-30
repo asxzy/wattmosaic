@@ -19,7 +19,6 @@ off-tree rows, historical views and missing estimates never synthesize.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -38,10 +37,10 @@ from wattmosaic_engine.mapping.service import MatrixFilters, MatrixService
 from tests.unit.test_matrix_numeric_dev46 import (
     ACTIVE,
     NOW,
-    _Source,
     _cell,
     _estimate,
     _snapshot,
+    _Source,
 )
 
 HUMIDIFIER = "dev_auto_main_floor_humidifier_running"

@@ -595,7 +595,11 @@ class DataQualityEngine:
                 "interval_p95_s": ch_health.interval_p95_s if ch_health else None,
                 "noise_mad_w": ch_health.noise_mad_w if ch_health else None,
                 "resolution_w": ch_health.resolution_w if ch_health else None,
-                "fresh": ch.fresh,
+                # Dev.52 item 3: freshness follows the reported status.  A
+                # degraded/stale/bad channel is not fresh evidence even while
+                # its held value is still published for audit; a healthy
+                # channel (including a genuine 0.0 W reading) stays fresh.
+                "fresh": ch.fresh and status == QualityStatus.GOOD,
                 "issues": list(result.issues),
             }
             scores.append(result.score)
@@ -631,7 +635,11 @@ class DataQualityEngine:
                     "monotonic": eh.monotonic if eh else True,
                     "reset_count": eh.reset_count if eh else 0,
                     "max_drop_kwh": eh.max_drop_kwh if eh else 0.0,
-                    "fresh": ch.available and not ch.is_stale,
+                    "fresh": (
+                        ch.available
+                        and not ch.is_stale
+                        and status == QualityStatus.GOOD
+                    ),
                     "issues": list(result.issues),
                 }
                 scores.append(result.score)
@@ -643,15 +651,16 @@ class DataQualityEngine:
         for name in sorted(energy_channels):
             ch = energy_channels[name]
             result = self._score_energy_channel(name, ch, None, unavailable_set, issues)
+            energy_status = (
+                QualityStatus.MISSING
+                if ch.value_w is None
+                else score_to_status(result.score, self.thresholds)
+            )
             channels[name] = {
                 "domain": "energy",
                 "unit": "kWh",
                 "score": round(result.score, 4),
-                "status": (
-                    QualityStatus.MISSING
-                    if ch.value_w is None
-                    else score_to_status(result.score, self.thresholds).value
-                ),
+                "status": energy_status.value,
                 "existing_quality": ch.quality,
                 "value_w": None,
                 "value_kwh": ch.value_w,
@@ -660,7 +669,11 @@ class DataQualityEngine:
                 "repeated": ch.repeated,
                 "state_timestamp": ch.state_timestamp.isoformat() if ch.state_timestamp else None,
                 "received_at": ch.received_at.isoformat() if ch.received_at else None,
-                "fresh": ch.available and not ch.is_stale,
+                "fresh": (
+                    ch.available
+                    and not ch.is_stale
+                    and energy_status == QualityStatus.GOOD
+                ),
                 "issues": list(result.issues),
             }
             scores.append(result.score)

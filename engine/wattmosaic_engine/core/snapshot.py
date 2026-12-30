@@ -589,6 +589,12 @@ class SnapshotAssembler:
         # negative sum is floating-point noise around a real zero, kept as
         # 0.0 so the HB §17 unknown-energy trapezoid keeps the zero interval.
         unknowns = tuple(getattr(inputs.result, "unknown_estimates", ()) or ())
+        # Dev.52 item 1: an UNRESOLVED result is not settled evidence, so its
+        # unknown-scope split must never become numeric ``unknown_w`` or
+        # provenance (the live primed-only group was publishing 231.41 W).
+        result_status = getattr(inputs.result, "status", None)
+        if str(getattr(result_status, "value", result_status)) == "unresolved":
+            unknowns = ()
         unknown_parts: list[float] = []
         unknown_absent = not unknowns
         for u in unknowns:

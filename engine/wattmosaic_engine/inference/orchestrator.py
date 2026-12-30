@@ -1397,6 +1397,16 @@ def infer_group(
             operator, group, solution, published=has_confirmed_solve
         )
 
+    # Dev.52 item 1: a numeric unknown-scope estimate needs settled group
+    # evidence.  An UNRESOLVED group, or a group whose grouping reasons mark
+    # its evidence as primed-only / unfinalized, has not resolved the unknown
+    # load; publishing the solver's split would turn unsettled evidence into
+    # ``unknown_w`` provenance.  The scope list is still emitted (each scope
+    # with ``delta_w=None``) so absence stays visible without a fabricated
+    # number; a confirmed group keeps its numeric and constrained-zero values.
+    unknown_publishable = _name(group.status) == EventGroupStatus.CONFIRMED.value and (
+        "primed_only_evidence" not in set(group.grouping_reasons)
+    )
     return JointInferenceResult(
         event_group_id=group.group_id,
         event_group_revision=group.revision,
@@ -1410,7 +1420,7 @@ def infer_group(
             solution.u,
             (
                 getattr(solve_report, "constrained_unknown_scopes", ())
-                if has_confirmed_solve
+                if has_confirmed_solve and unknown_publishable
                 else ()
             ),
             measured_scopes={

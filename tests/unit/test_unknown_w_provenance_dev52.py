@@ -25,7 +25,6 @@ from typing import Any
 
 import pytest
 from wattmosaic_engine.contracts import (
-    DeviceEstimate,
     EventGroup,
     EventGroupStatus,
     EvidenceRef,
