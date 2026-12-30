@@ -48,6 +48,34 @@ function matrixConfidence(confidence) {
   ]);
 }
 
+// dev.49: a reader whose known contributions exceed its measured reading has
+// no residual (negative residual is refused, not clamped).  Return the plain
+// disclosure sentence for that arithmetic, or null otherwise.
+function negativeResidualNote(row) {
+  const t = row || {};
+  const measured = t.measured_w;
+  const known = t.known_contrib_w;
+  const residual = t.residual_w;
+  if (measured === null || measured === undefined || measured === ''
+      || known === null || known === undefined || known === '') return null;
+  if (residual !== null && residual !== undefined && residual !== '') return null;
+  const m = Number(measured);
+  const k = Number(known);
+  if (!Number.isFinite(m) || !Number.isFinite(k) || k <= m) return null;
+  return `Known contributions exceed the measured reading by ${watts(k - m)} — residual not reported`;
+}
+
+// dev.49: the current cell mapping can overlay the latest read-time estimate,
+// while mapping_history keeps the persisted rows.  True when the mapping block
+// differs from the newest history row's mapping.
+function mappingBlocksDiffer(current, previous) {
+  const a = current && typeof current === 'object' ? current : {};
+  const b = previous && typeof previous === 'object' ? previous : {};
+  const norm = (v) => (v === null || v === undefined ? '' : String(v));
+  return ['mapping_status', 'observability', 'relation_type', 'valid_from', 'valid_until']
+    .some((key) => norm(a[key]) !== norm(b[key]));
+}
+
 // A ledger entry is {source, reason}, both published verbatim by the engine.
 function matrixLedgerList(entries, tone) {
   const list = Array.isArray(entries) ? entries : [];
@@ -669,6 +697,8 @@ function matrixObserveVersion(status) {
 }
 
 export {
+  negativeResidualNote,
+  mappingBlocksDiffer,
   // Legacy diagnostic helpers (kept for the diagnostic cards and old tests).
   matrixConfidence,
   matrixLedgerList,

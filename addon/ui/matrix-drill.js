@@ -6,7 +6,7 @@
    ========================================================================== */
 
 import { ago, card, el, emptyState, kv, label, percent, state, watts } from './core.js';
-import { cellProvenanceSkew, cellView, matrixLedgerList, matrixVersions, rowTree } from './matrix-model.js';
+import { cellProvenanceSkew, cellView, mappingBlocksDiffer, matrixLedgerList, matrixVersions, negativeResidualNote, rowTree } from './matrix-model.js';
 import { deviceLabelMap, displayLabel, labelCounts, readerLabelMap, shortId } from './labels.js';
 
 // The joint-inference source ledger: used vs available-but-unused, each with
@@ -534,6 +534,7 @@ function matrixCellDrill(cell, payload, context = null) {
         ['Identifiability', 'Per-reader matrix cells only'],
         _groupRow(c.group_id),
       ]),
+      _mappingHistoryNote(c, detail),
       el('div', { class: 'stat-label', style: 'margin-top:10px' }, 'Event groups'),
       kv([
         ['Matched events', events.matched_event_count === undefined ? '—' : String(events.matched_event_count)],
@@ -598,6 +599,7 @@ function matrixCellDrill(cell, payload, context = null) {
       ['Identifiability', label(c.identifiability || 'unknown')],
       _groupRow(c.group_id),
     ]),
+    _mappingHistoryNote(c, detail),
     el('div', { class: 'stat-label', style: 'margin-top:10px' }, 'Event groups'),
     kv([
       ['Matched events', events.matched_event_count === undefined ? '—' : String(events.matched_event_count)],
@@ -717,6 +719,20 @@ function _stampNote(detail) {
   }, `Stamped ${absolute}${Number.isNaN(new Date(iso).getTime()) ? '' : ` (${ago(String(iso))})`} · ${parts.join(' / ')}`);
 }
 
+// dev.49: the read-time view can overlay the latest numeric estimate on the
+// current cell, so current mapping can differ from the newest stored history
+// row.  Say so plainly beside the mapping facts, only when they differ.
+function _mappingHistoryNote(cell, detail) {
+  const history = detail && Array.isArray(detail.mapping_history) ? detail.mapping_history : [];
+  if (!history.length) return null;
+  const newest = history[history.length - 1];
+  const previous = newest && typeof newest === 'object' ? newest.mapping : null;
+  const current = cell && typeof cell === 'object' ? cell.mapping : null;
+  if (!mappingBlocksDiffer(current, previous)) return null;
+  return el('p', { class: 'stat-hint matrix-cell-mapping-history-note' },
+    'The current cell is the read-time view (it can overlay the latest numeric estimate); the newest stored history row shows the persisted mapping.');
+}
+
 function _detailFor(detail, key, id) {
   if (!detail || typeof detail !== 'object') return null;
   const actual = detail[key];
@@ -746,12 +762,19 @@ function matrixReaderDrill(payload, readerId, detail = null) {
   // One selected reader: the heading already names it once (human label +
   // raw secondary), so its single totals row carries only the numbers.  A
   // matched detail endpoint supersedes the list totals with its fresher ones.
+  // dev.49: a null residual where known contributions exceed the measured
+  // reading is arithmetic, not missing data; disclose why per reader row.
+  // Each note is bound to its reader so a multi-reader table never mislabels.
+  const residualNotes = [];
   const rows = readers.map((reader) => {
     const t = (detailHit && one ? detailHit : totals[reader]) || {};
+    const residual = watts(t.residual_w);
+    const note = negativeResidualNote(t);
+    if (note) residualNotes.push({ reader, note });
     const tds = [
       el('td', { class: 'num' }, watts(t.measured_w)),
       el('td', { class: 'num' }, watts(t.known_contrib_w)),
-      el('td', { class: 'num' }, watts(t.residual_w)),
+      el('td', { class: 'num' }, residual),
       el('td', { class: 'num' }, watts(t.unknown_w)),
     ];
     return el('tr', {}, one ? tds : [el('th', {}, readerCell(reader)), ...tds]);
@@ -794,6 +817,13 @@ function matrixReaderDrill(payload, readerId, detail = null) {
           'The residual of nested child readers is included in this reader’s total.')
       : null,
     table,
+    residualNotes.length
+      ? el('div', { class: 'matrix-reader-residual-notes' }, residualNotes.map(({ reader, note }) =>
+          el('p', { class: 'stat-hint matrix-reader-negative-residual-note' },
+            one || residualNotes.length === 1
+              ? note
+              : [readerCell(reader), ': ', note])))
+      : null,
     contributions.length
       ? el('div', { class: 'matrix-reader-contributions' }, [
           el('div', { class: 'stat-label' }, 'Known contributions'),

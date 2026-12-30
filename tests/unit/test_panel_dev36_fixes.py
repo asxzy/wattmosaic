@@ -503,11 +503,19 @@ def _render_debug(detail: dict[str, Any], *, show_raw: bool = False) -> dict[str
 def test_debug_shows_uninterpreted_live_revision_and_drift_foot() -> None:
     _require_node()
     detail = _event_detail()
-    # Newest interpretation is rev 4 (provisional) but live group revision is 5.
+    # Newest interpretation is rev 4 (provisional), computed for group
+    # revision 4, but live group revision is 5 (dev.49: the computed-for
+    # event_group_revision is what is compared with the live revision).
+    for rec in detail["records"]:
+        if rec["interpretation_revision"] == 4:
+            rec["result"]["event_group_revision"] = 4
     detail["records"] = list(reversed(detail["records"]))
     out = _render_debug(detail)
     text = out["visible"]
-    assert "No interpretation stored for revision 5 yet (latest stored: revision 4, Provisional)." in text, text[:2500]
+    assert (
+        "No interpretation stored for group revision 5 yet "
+        "(latest stored record: revision 4, computed for group revision 4, Provisional)."
+    ) in text, text[:2500]
     assert "a stored record can lag the live group revision" in text, text[:3500]
     assert "Revisions are immutable; the latest stored revision is the live group state." not in text
     # Audit ids stay visible with Raw IDs off.
@@ -531,7 +539,7 @@ def test_debug_matching_revision_keeps_plain_foot() -> None:
     out = _render_debug(detail)
     text = out["visible"]
     assert "No interpretation stored" not in text
-    assert "Revisions are immutable; the latest stored revision is the live group state." in text
+    assert "Revisions are immutable; the latest stored record is for the live group revision." in text
 
 
 def test_debug_record_revision_ahead_of_group_is_called_out() -> None:
@@ -547,7 +555,6 @@ def test_debug_record_revision_ahead_of_group_is_called_out() -> None:
     # dev.43: a stored revision ahead of the live group is normal timing (the
     # group projection lags stored interpretation), not an anomaly; the copy is
     # neutral and no longer says "ahead".
-    assert "The newest stored record is for revision 4 (Provisional) — revision 1 is the current live group revision" in text, text[:2500]
-    assert "the group projection has not yet caught up with the stored interpretation." in text, text[:2500]
+    assert "The newest stored record was computed for group revision 5 (Provisional) — the current live group revision is 1." in text, text[:2500]
     assert "ahead of the live group revision" not in text, text[:2500]
     assert "a stored record can lag the live group revision" in text

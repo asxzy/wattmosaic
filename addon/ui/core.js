@@ -259,7 +259,10 @@ const ago = (iso) => {
   if (s < 60) return `${Math.max(0, Math.round(s))}s ago`;
   if (s < 3600) return `${Math.round(s / 60)}m ago`;
   if (s < 86400) return `${Math.round(s / 3600)}h ago`;
-  return d.toLocaleDateString();
+  // dev.49: ≥24 h is an explicit UTC calendar date, never a locale date that
+  // differs by timezone and hides the year order.
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} UTC`;
 };
 
 const titleCase = (text) =>

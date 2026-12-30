@@ -1,5 +1,16 @@
 # Release Notes
 
+## Unreleased — dev.49: panel truth fixes from the dev.48 confirm round
+
+- **Debug revision truth (finding 1).** `_debugRevisionState` compares the newest record's `result.event_group_revision` (the revision it was computed for) against the live group revision, falling back to `interpretation_revision` only when `event_group_revision` is absent, so 52/200 live groups no longer show a false "projection has not yet caught up" note. When the newest record's written `result.status` differs from the group's current status, the Stored revisions area now says `The newest stored record wrote status X; the group is now Y.`; the rows are not rewritten.
+- **Stale cue per record row (finding 2).** `v3HistoryCard` builds a fresh `Stored record — reader stale` badge for every stored record row instead of reusing one DOM node (which was moved into the last row only).
+- **Reader labels for an estimate with zero cells (finding 3).** `deviceEntries` labels the entry's own `source_reader_ids` (not only matrix cell readers), and the device-card raw fallback appends flat `id, id` spans, so a humidifier-shaped estimate renders its reader label and never `[object HTMLSpanElement]`.
+- **`ago()` over 24 h (finding 4).** Ages ≥24 h print an explicit UTC calendar date (`YYYY-MM-DD UTC`) from `getUTC*` instead of a locale date; under 24 h keeps relative wording and `<5 s` future / invalid / absent keep `clock` / `—`.
+- **Negative residual disclosure (finding 5).** When `measured_w` and `known_contrib_w` are present and known exceeds measured while `residual_w` is null, the Matrix reader drill and grid add `Known contributions exceed the measured reading by X W — residual not reported` without changing any cell values (`mappingBlocksDiffer` / `negativeResidualNote` in `matrix-model.js`).
+- **Cell mapping vs mapping history (finding 6).** Both cell-drill branches say when the read-time cell mapping differs from the newest stored `mapping_history` row: `The current cell is the read-time view (it can overlay the latest numeric estimate); the newest stored history row shows the persisted mapping.`
+- **Topology hidden-edge breakdown (finding 7).** The collapsed edge summary counts provisional/other over the hidden remainder only (`Show 27 more edges (19 provisional, 8 other) — 35 non-conflicted edges in the live graph`).
+- **Tests.** New `tests/unit/test_panel_debug_revisions_dev49.py` and `tests/unit/test_panel_dev49_fixes.py`; updated dev.36/dev.43 Debug pins, the `ago()` UTC date pin in `test_panel_live_1224.py` and the snapshot date comment in `test_panel_dev31_fixes_g1.py`.
+
 ## Unreleased — dev.48: balance honesty, bounded cell drills, stable placeholder stamps, mapping windows, Events tab and UTC panel copy
 
 Contract **4.5.0** (additive: `CellDetail` gains `mapping_history_total` and `contradictions_total`).

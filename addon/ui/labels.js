@@ -669,7 +669,10 @@ function deviceEntries(devices, matrix, endpoints, placed = null, staleArg = nul
         bounds: estimate.bounds || facts.bounds || null,
         group_id: estimate.group_id || facts.group_id || null,
         source_reader_ids: readers,
-        reader_labels: facts.reader_ids.map((rid) =>
+        // dev.49: label the entry's own readers (the estimate's
+        // source_reader_ids when it has any, including a load with no matrix
+        // cell yet), not only the matrix cell readers.
+        reader_labels: readers.map((rid) =>
           displayLabel('reader', rid, maps, { duplicates: counts })),
         updated_at: estimate.updated_at || facts.updated_at || null,
         timestamp: estimate.updated_at || facts.updated_at || null,
