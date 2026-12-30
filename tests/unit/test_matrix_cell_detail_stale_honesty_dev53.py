@@ -32,14 +32,8 @@ from typing import Any
 import pytest
 from wattmosaic_engine.contracts import (
     CellEvents,
-    CellMapping,
-    CellPower,
-    CellProvenance,
-    CellTimestamps,
     CellVisual,
     ConfidenceVectorV3,
-    EstimateStatus,
-    IdentifiabilityStatus,
     MappingCell,
     MappingStatus,
     Observability,
@@ -51,10 +45,10 @@ from tests.unit.test_matrix_numeric_dev46 import (
     ACTIVE,
     NOW,
     OLD,
-    _Source,
     _cell,
     _estimate,
     _snapshot,
+    _Source,
 )
 
 HUMIDIFIER = "dev_auto_main_floor_humidifier_running"

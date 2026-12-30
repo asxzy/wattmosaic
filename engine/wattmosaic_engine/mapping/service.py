@@ -46,6 +46,7 @@ from wattmosaic_engine.contracts import (
     CellTimestamps,
     ColumnNode,
     ConfidenceVectorV3,
+    EstimateStatus,
     IdentifiabilityStatus,
     MappingCell,
     MappingStatus,
@@ -401,6 +402,26 @@ def _confirmed_numeric_by_subject(snapshot: Any) -> dict[str, tuple[Any, str]]:
     return estimates
 
 
+#: Freshness decay constant (seconds) for synthesized cells.  Kept local to
+#: ``mapping`` so the package keeps its dependency direction; the value matches
+#: ``inference.confidence_v3.DEFAULT_FRESH_TAU_S``.
+_SYNTH_FRESH_TAU_S = 300.0
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _estimate_instant(est: Any, fallback: datetime) -> datetime:
+    """The estimate's own observation instant, or ``fallback`` when absent."""
+    raw = getattr(est, "updated_at", None)
+    if isinstance(raw, datetime):
+        return _as_utc(raw)
+    return _as_utc(fallback)
+
+
 def _synthesize_cell(
     est: Any,
     reader_id: str,
@@ -415,6 +436,11 @@ def _synthesize_cell(
     mapping stays honest: a synthesized cell is PROVISIONAL / INFERRED (never
     CONFIRMED / DIRECT), with the estimate's own bounds and confidence, the
     active version triple as provenance, and no stored event association.
+
+    Dev.53 item E2: the cell's timestamps are the estimate's own ``updated_at``
+    (not the snapshot instant) and its freshness decays with the real age
+    against the snapshot instant, so a 36 h-old estimate is never presented as
+    fresh.  Other confidence components are copied unchanged.
     """
     subject = str(est.subject_id)
     point = float(est.point_w)
@@ -422,6 +448,12 @@ def _synthesize_cell(
     status_value = str(status.value)
     bounds = _estimate_bounds(est)
     confidence = _estimate_confidence(est)
+    observed_at = _estimate_instant(est, stamp)
+    age_s = max(0.0, (_as_utc(stamp) - observed_at).total_seconds())
+    if isinstance(getattr(est, "updated_at", None), datetime):
+        confidence = confidence.model_copy(
+            update={"freshness": math.exp(-age_s / _SYNTH_FRESH_TAU_S)}
+        )
     row_kind = _row_kind_for_subject(est)
     cell = MappingCell(
         row_kind=row_kind,  # type: ignore[arg-type]
@@ -432,7 +464,7 @@ def _synthesize_cell(
             observability=Observability.INFERRED,
             relation_type=None,
             mapping_status=MappingStatus.PROVISIONAL,
-            valid_from=stamp,
+            valid_from=observed_at,
         ),
         power=_cell_power(
             measurement_status=status,
@@ -448,9 +480,9 @@ def _synthesize_cell(
             model_version_id=versions.model_set_id,
         ),
         timestamps=CellTimestamps(
-            first_observed_at=stamp,
-            last_observed_at=stamp,
-            updated_at=stamp,
+            first_observed_at=observed_at,
+            last_observed_at=observed_at,
+            updated_at=observed_at,
         ),
         visual=visual_category(
             measurement_status=status_value,
@@ -1451,14 +1483,24 @@ class MatrixService:
             )
             cells = page
         cell = cells[-1] if cells else None
+        synthesized_current = False
         if snapshot is not None:
+            # Dev.53 item E1: a RETIRED stored history row is not a current
+            # cell.  The current view derives the cell from the grid pipeline
+            # (neutralisation, off-tree, snapshot overlay/synthesis), so a
+            # retired history row never shadows the synthesized current cell.
+            retired_history = (
+                cell is not None
+                and str(cell.mapping.mapping_status) == MappingStatus.RETIRED.value
+            )
+            current_cell = None if retired_history else cell
             # Dev.52 item 2: when no stored cell exists for this pair, a
             # confirmed numeric snapshot estimate still yields the same
             # synthesized current-view cell the grid publishes.
-            version_cells = [cell] if cell is not None else []
+            version_cells = [current_cell] if current_cell is not None else []
             _, versions = self._version_info(version_cells, snapshot)
-            if cell is not None:
-                cell = self._neutralise_current_cells([cell], versions, snapshot)[0]
+            if current_cell is not None:
+                cell = self._neutralise_current_cells([current_cell], versions, snapshot)[0]
                 if self._is_off_tree(cell):
                     cell = _off_tree_cell(cell)
                 cell = self._apply_snapshot_estimates(
@@ -1475,21 +1517,24 @@ class MatrixService:
                     and str(candidate.row_kind) == kind
                 ]
                 cell = synthesized[0] if synthesized else None
+                synthesized_current = cell is not None
         elif cell is not None and self._is_off_tree(cell):
             cell = _off_tree_cell(cell)
+        # Dev.53 item E1: when the current view synthesizes the cell or the
+        # stored history ends in a RETIRED row, those historical transitions
+        # are history, not current contradictions.  The raw history slices and
+        # their totals are still returned unchanged.
+        skip_history_contradictions = snapshot is not None and (
+            synthesized_current
+            or (
+                bool(cells)
+                and str(cells[-1].mapping.mapping_status) == MappingStatus.RETIRED.value
+            )
+        )
         if cell is not None:
             cell = _nonpoint_claim_cell(cell)
         if cell is None:
             # Honest empty detail: no fabricated cell, no zero-valued estimate.
-            from wattmosaic_engine.contracts import (
-                CellMapping,
-                CellTimestamps,
-                EstimateStatus,
-                IdentifiabilityStatus,
-                MappingStatus,
-                Observability,
-            )
-
             now = self._clock()
             stamp = now if isinstance(now, datetime) else _FIXED_ORIGIN
             cell = MappingCell(
@@ -1552,6 +1597,9 @@ class MatrixService:
                     )
                     contradictions = list(window.contradictions)
                     contradictions_total = window.contradictions_total
+            if skip_history_contradictions:
+                contradictions = []
+                contradictions_total = 0
             return CellDetail(
                 cell=cell,
                 mapping_history=history[-MAPPING_HISTORY_LIMIT:],
@@ -1576,6 +1624,9 @@ class MatrixService:
                 )
                 contradictions_total += 1
         contradictions = list(recent_contradictions)
+        if skip_history_contradictions:
+            contradictions = []
+            contradictions_total = 0
         return CellDetail(
             cell=cell,
             mapping_history=list(history[-MAPPING_HISTORY_LIMIT:]),
