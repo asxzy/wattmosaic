@@ -44,7 +44,6 @@ from wattmosaic_engine.contracts import (
     JointInferenceResult,
     MeasurementBasis,
     MeasurementType,
-    QualityFlag,
     ReaderDelta,
     ReaderMeasurement,
     SubEvent,
@@ -91,7 +90,7 @@ def _evidence(
         baseline_w=100.0,
         sigma_w=1.5,
         delta_w=delta_w,
-        quality_flags=[QualityFlag.PRIMED],
+        quality_flags=[],
         topology_version_id="topo-1",
         finalized=True,
     )

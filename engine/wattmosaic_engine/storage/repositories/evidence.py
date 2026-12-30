@@ -831,6 +831,22 @@ class EvidenceRepository(Repository):
             ).fetchone()
         return None if row is None else (str(row[0]), int(row[1]))
 
+    def latest_record(self, group_id: str) -> EventInferenceRecord | None:
+        """The newest stored interpretation of one group, or ``None`` (dev.53).
+
+        Cheap single-row read used by the ``/events`` list so its
+        ``confirmed_basis`` agrees with ``/events/{id}`` without decoding the
+        whole revision chain.  Ordered like the tail of
+        :meth:`records_for_group` (highest interpretation revision).
+        """
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM event_inference_records WHERE event_group_id=? "
+                "ORDER BY interpretation_revision DESC, created_at DESC LIMIT 1",
+                (str(group_id),),
+            ).fetchone()
+        return None if row is None else self.record_from_row(row)
+
     def records_for_group(self, group_id: str) -> list[EventInferenceRecord]:
         """All interpretations of one group, oldest revision first."""
         with self._lock:

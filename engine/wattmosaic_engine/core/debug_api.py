@@ -78,8 +78,14 @@ def _reinterpret_legacy_churn(
     )
 
 
-def _is_primed_only(group: EventGroup, lookup: Callable[[str], EventEvidence | None] | None) -> bool:
-    """Present a legacy stored CONFIRMED primed-only reader group honestly.
+def _evidence_flags(row: EventEvidence) -> set[str]:
+    return {str(getattr(f, "value", f)) for f in (row.quality_flags or ())}
+
+
+def _is_primed_only(
+    group: EventGroup, lookup: Callable[[str], EventEvidence | None] | None
+) -> EventGroup:
+    """Present a legacy stored CONFIRMED primed-only group honestly.
 
     A reader-only group (no HA sub-event) whose referenced ``event_evidence``
     rows are all unfinalized and carry the ``primed`` flag is not a measured
@@ -87,11 +93,35 @@ def _is_primed_only(group: EventGroup, lookup: Callable[[str], EventEvidence | N
     only, the row reads UNRESOLVED with ``primed_only_evidence``; an
     unresolvable evidence row means primed cannot be proven and the stored
     status stands.
+
+    Dev.53 (E3): a legacy HA group is not cleanly confirmed either when every
+    numeric reader delta cites a ``primed`` evidence row -- HA churn beside a
+    primed seed does not turn that seed into a measured switch.  A group with
+    no numeric delta (HA-only), a non-primed numeric delta, or an unresolvable
+    reference keeps its stored status.
     """
     if group.status != EventGroupStatus.CONFIRMED or lookup is None:
         return group
     if any(sub.ref.kind == "ha_event" for sub in group.sub_events):
-        return group
+        numeric = [
+            delta
+            for delta in group.reader_deltas
+            if isinstance(delta.delta_w, (int, float)) and not isinstance(delta.delta_w, bool)
+        ]
+        if not numeric:
+            return group
+        for delta in numeric:
+            ref = delta.evidence_ref
+            if ref is None or ref.kind != "event_evidence":
+                return group
+            row = lookup(ref.id)
+            if row is None or "primed" not in _evidence_flags(row):
+                return group
+        reasons = set(group.grouping_reasons)
+        reasons.add(PRIMED_ONLY_REASON)
+        return group.model_copy(
+            update={"status": EventGroupStatus.UNRESOLVED, "grouping_reasons": sorted(reasons)}
+        )
     evidence_ids = [sub.ref.id for sub in group.sub_events if sub.ref.kind == "event_evidence"]
     if not evidence_ids:
         return group
@@ -99,10 +129,9 @@ def _is_primed_only(group: EventGroup, lookup: Callable[[str], EventEvidence | N
         row = lookup(evidence_id)
         if row is None:
             return group
-        flags = {str(getattr(f, "value", f)) for f in (row.quality_flags or ())}
         # A primed seed is not a measured switch whether or not the row later
         # finalized (dev.52: stored confirmed rows with finalized primed rows).
-        if "primed" not in flags:
+        if "primed" not in _evidence_flags(row):
             return group
     reasons = set(group.grouping_reasons)
     reasons.add(PRIMED_ONLY_REASON)
@@ -228,25 +257,30 @@ def _confirmed_basis(
         isinstance(estimate, dict) and isinstance(estimate.get("point_w"), (int, float))
         for estimate in [*device_estimates, *group_estimates]
     )
+    # Dev.53 (E4): without a stored result the candidate set and the reason no
+    # numeric estimate exists are unknown.  Omit both rather than asserting
+    # ``no_mapped_candidate`` on every CONFIRMED group.
+    has_result = isinstance(result, dict) and bool(result)
     candidate_devices: list[dict[str, Any]] = []
-    for candidate in result.get("candidates") or []:
-        if not isinstance(candidate, dict):
-            continue
-        kind = str(candidate.get("subject_kind") or "")
-        if kind == "unknown_scope":
-            continue
-        candidate_devices.append(
-            {
-                "subject_kind": kind,
-                "subject_id": str(candidate.get("subject_id") or ""),
-                "sources": list(candidate.get("sources") or ()),
-                "filtered": bool(candidate.get("filtered", False)),
-                "filter_reason": candidate.get("filter_reason"),
-                "match": (result.get("matches") or {}).get(candidate.get("candidate_id")),
-            }
-        )
+    if has_result:
+        for candidate in result.get("candidates") or []:
+            if not isinstance(candidate, dict):
+                continue
+            kind = str(candidate.get("subject_kind") or "")
+            if kind == "unknown_scope":
+                continue
+            candidate_devices.append(
+                {
+                    "subject_kind": kind,
+                    "subject_id": str(candidate.get("subject_id") or ""),
+                    "sources": list(candidate.get("sources") or ()),
+                    "filtered": bool(candidate.get("filtered", False)),
+                    "filter_reason": candidate.get("filter_reason"),
+                    "match": (result.get("matches") or {}).get(candidate.get("candidate_id")),
+                }
+            )
     reason: str | None = None
-    if not numeric_estimate:
+    if has_result and not numeric_estimate:
         if not candidate_devices:
             reason = "no_mapped_candidate"
         elif any(c.get("match") == "ambiguous" for c in candidate_devices):
@@ -254,11 +288,9 @@ def _confirmed_basis(
         else:
             reason = "no_numeric_estimate"
     numeric_readers = [r for r in readers if isinstance(r["delta_w"], (int, float))]
-    return {
+    basis: dict[str, Any] = {
         "readers": readers,
         "step_w": sum(float(v) for v in numeric_steps) if numeric_steps else None,
-        "candidate_devices": candidate_devices,
-        "reason": reason,
         # Additive (dev.52): whether every numeric basis reader's evidence row
         # is finalized.  False marks a stored CONFIRMED group whose basis is
         # not yet finalized (read may be honest about it).
@@ -266,6 +298,10 @@ def _confirmed_basis(
             r["finalized"] for r in numeric_readers
         ),
     }
+    if has_result:
+        basis["candidate_devices"] = candidate_devices
+        basis["reason"] = reason
+    return basis
 
 
 def _confirmation_state(group: EventGroup, basis: dict[str, Any] | None) -> str | None:
@@ -320,7 +356,77 @@ def _reconcile_views(
     group: EventGroup,
     evidence_lookup: Callable[[str], EventEvidence | None],
 ) -> EventGroup:
-    return _reconcile_finalized_deltas(_is_primed_only(group, evidence_lookup), evidence_lookup)
+    # Reconcile missing deltas from finalized rows first so the primed-only
+    # check sees every numeric reader delta the view will publish.
+    return _is_primed_only(
+        _reconcile_finalized_deltas(group, evidence_lookup), evidence_lookup
+    )
+
+
+def _latest_stored_result(
+    evidence: Any,
+    group: EventGroup,
+    ha_lookup: Callable[[str], HAEvent | None] | None,
+) -> dict[str, Any] | None:
+    """The newest stored record's result for ``group``, reinterpreted (dev.53 E4).
+
+    ``/events`` rows and ``/events/{id}`` share one basis; the list path reads
+    only the newest record (not the whole revision chain) and applies the same
+    read-only negative-estimate reinterpretation as the detail path.
+    """
+    reader = getattr(evidence, "latest_record", None)
+    if not callable(reader):
+        return None
+    record = reader(group.group_id)
+    if record is None:
+        return None
+    ha_event_ids = [
+        sub.ref.id for sub in group.sub_events if sub.ref.kind == "ha_event"
+    ]
+    for estimate in record.result.device_estimates:
+        ha_event_ids.extend(
+            ref.id for ref in estimate.evidence_refs if ref.kind == "ha_event"
+        )
+    ha_states: dict[str, tuple[Any, Any]] = {}
+    if ha_lookup is not None:
+        for event_id in dict.fromkeys(ha_event_ids):
+            row = ha_lookup(event_id)
+            if row is not None:
+                ha_states[str(row.event_id)] = (row.from_state, row.to_state)
+    known_levels: dict[str, float] = {}
+    known_level = getattr(evidence, "known_on_level_w", None)
+    if callable(known_level):
+        for estimate in record.result.device_estimates:
+            subject = estimate.subject_id
+            if subject in known_levels:
+                continue
+            try:
+                value = known_level(subject)
+            except Exception:  # noqa: BLE001 - optional noise context
+                value = None
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                known_levels[subject] = float(value)
+    member_sigmas: dict[str, float] = {}
+    group_sigmas = getattr(evidence, "group_member_sigmas", None)
+    if callable(group_sigmas):
+        try:
+            sigmas = group_sigmas(group.group_id)
+        except Exception:  # noqa: BLE001 - optional noise context
+            sigmas = {}
+        if isinstance(sigmas, dict):
+            member_sigmas = {
+                str(key): float(value)
+                for key, value in sigmas.items()
+                if isinstance(value, (int, float)) and not isinstance(value, bool)
+            }
+    payload = reinterpret_record_dict(
+        record.model_dump(mode="json"),
+        ha_states=ha_states,
+        known_levels_w=known_levels,
+        step_sigmas_w=member_sigmas,
+    )
+    result = payload.get("result") if isinstance(payload, dict) else None
+    return result if isinstance(result, dict) else None
 
 
 class DebugApiMixin:
@@ -411,7 +517,11 @@ class DebugApiMixin:
             if wanted is not None and _plain(group.status) != stored_wanted:
                 continue
             row = group.model_dump(mode="json")
-            basis = _confirmed_basis(group, evidence_lookup, None)
+            basis = _confirmed_basis(
+                group,
+                evidence_lookup,
+                _latest_stored_result(evidence, group, lookup),
+            )
             state = _confirmation_state(group, basis)
             if state is not None:
                 row["confirmation_state"] = state
@@ -563,11 +673,15 @@ class DebugApiMixin:
         ]
         latest_result = record_dicts[-1].get("result") if record_dicts else None
         basis = _confirmed_basis(latest, evidence_lookup, latest_result)
-        if basis is not None:
-            for record_dict in record_dicts:
-                result = record_dict.get("result")
-                if isinstance(result, dict):
-                    result["confirmed_basis"] = basis
+        # Dev.53 (E5): the basis is what the newest confirmed revision
+        # concluded; never stamp it on earlier detected/provisional records
+        # (they keep their own revision's result untouched).
+        if (
+            basis is not None
+            and isinstance(latest_result, dict)
+            and str(latest_result.get("status") or "").strip().lower() == "confirmed"
+        ):
+            latest_result["confirmed_basis"] = basis
         evidence_rows, window_end_clamped = _clamp_window_rows(latest, evidence_rows)
         state = _confirmation_state(latest, basis)
         return {

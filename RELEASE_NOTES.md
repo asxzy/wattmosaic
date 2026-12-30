@@ -1,5 +1,17 @@
 # Release Notes
 
+## Unreleased — dev.53: events read-layer honesty (legacy HA+primed, list basis, per-record basis)
+
+### Engine
+
+- **Legacy HA groups on primed evidence no longer read cleanly confirmed (E3).** `_is_primed_only` now also covers a stored CONFIRMED group with HA sub-events when every numeric reader delta cites an `event_evidence` row carrying the `primed` quality flag: the read view presents it as `status: "unresolved"` with `primed_only_evidence` in `grouping_reasons`, omits `confirmed_basis`/`confirmation_state`, and matches the reader-only legacy behavior. A group with any non-primed numeric delta, no numeric delta (HA-only), or a missing/unresolvable reference keeps its stored status; stored rows and records are never rewritten.
+- **`/events` list `confirmed_basis` agrees with `/events/{id}` (E4).** New cheap `EvidenceRepository.latest_record(group_id)` returns the newest interpretation record; the list path derives its `confirmed_basis` from that record's (reinterpreted) result instead of passing `None`, so `reason` and `candidate_devices` match the detail payload. Without a stored record both fields are omitted (unknown), never asserted as `no_mapped_candidate`.
+- **`confirmed_basis` is stamped on the newest confirmed record only (E5).** Earlier `detected`/`provisional` records in `GET /events/{id}` keep their own revision's result untouched; the additive basis is attached only when the latest record's result status is `confirmed`.
+
+### Tests
+
+- New failing-first pins: `tests/unit/test_engine_events_honesty_dev53.py` (9 tests: E3 HA+primed unresolved, mixed/plain/HA-only/missing-ref guards, E4 list==detail basis and omission without record, E5 per-record basis). `tests/unit/test_debug_trace.py` fixture evidence is unflagged (was `primed`) so its legacy confirmed HA group remains the control.
+
 ## Unreleased — dev.52: unknown provenance, missing matrix cell synthesis, quality freshness
 
 ### Engine
