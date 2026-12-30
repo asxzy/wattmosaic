@@ -1,6 +1,17 @@
 # Release Notes
 
-## Unreleased — dev.49: panel truth fixes from the dev.48 confirm round
+## Unreleased — dev.49: functional-correctness fixes from the dev.48 confirm round + release-tag safety
+
+### Engine — mapping correctness and latency
+
+Three engine correctness/performance fixes (no contract or payload change):
+
+- **A group-scoped mapping update no longer retires cells of uncovered readers.** `MatrixUpdater.apply` retired every stored cell for a subject that the current projection no longer produced, even when the update's observation operator did not cover that reader; a humidifier cell dropped from `/matrix` after an unrelated group-scoped update. Retirement now requires the cell's reader to be a row of the update's operator, the subject to appear in the result, and the current projection to no longer produce the cell; genuine lifecycle retirement (retired/rejected edge, relocation) is unchanged.
+- **A restarted engine keeps a cell's `mapping.valid_from` / `valid_until`.** `MatrixStore` now hydrates its current cells read-only from the persisted `matrix_cells` rows on construction (never the full `matrix_cell_versions` history, no writes), so the first write after restart compares against the previous mapping block instead of stamping a fresh `mapping.valid_from`. Changed mapping blocks (status, observability, relation, group) still take the new timestamp.
+- **Bounded SQL for cell drill-downs.** `GET /matrix/cells/{row_id}/{reader_id}` no longer reads and decodes the entire append-only history of a cell before slicing the newest 50 `mapping_history` rows and 200 `contradictions`. It now fetches the newest rows with `LIMIT`, counts totals with `COUNT(*)`, scans only narrow contradiction rows, and caches the window (migration 37 adds `idx_cell_versions_cell_id` for the cell's append-order tail and contradiction count). Payload shape, values and totals are identical; heavy cells (8k+ history rows) return in milliseconds instead of seconds.
+
+### Panel — truth and disclosure
+
 
 - **Debug revision truth (finding 1).** `_debugRevisionState` compares the newest record's `result.event_group_revision` (the revision it was computed for) against the live group revision, falling back to `interpretation_revision` only when `event_group_revision` is absent, so 52/200 live groups no longer show a false "projection has not yet caught up" note. When the newest record's written `result.status` differs from the group's current status, the Stored revisions area now says `The newest stored record wrote status X; the group is now Y.`; the rows are not rewritten.
 - **Stale cue per record row (finding 2).** `v3HistoryCard` builds a fresh `Stored record — reader stale` badge for every stored record row instead of reusing one DOM node (which was moved into the last row only).
@@ -10,6 +21,7 @@
 - **Cell mapping vs mapping history (finding 6).** Both cell-drill branches say when the read-time cell mapping differs from the newest stored `mapping_history` row: `The current cell is the read-time view (it can overlay the latest numeric estimate); the newest stored history row shows the persisted mapping.`
 - **Topology hidden-edge breakdown (finding 7).** The collapsed edge summary counts provisional/other over the hidden remainder only (`Show 27 more edges (19 provisional, 8 other) — 35 non-conflicted edges in the live graph`).
 - **Tests.** New `tests/unit/test_panel_debug_revisions_dev49.py` and `tests/unit/test_panel_dev49_fixes.py`; updated dev.36/dev.43 Debug pins, the `ago()` UTC date pin in `test_panel_live_1224.py` and the snapshot date comment in `test_panel_dev31_fixes_g1.py`.
+
 
 ## Unreleased — dev.48: balance honesty, bounded cell drills, stable placeholder stamps, mapping windows, Events tab and UTC panel copy
 
