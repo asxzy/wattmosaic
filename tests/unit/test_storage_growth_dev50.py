@@ -16,8 +16,6 @@ from pathlib import Path
 
 from wattmosaic_engine.contracts import (
     DataQualityReport,
-    EstimateStatus,
-    IdentifiabilityStatus,
     InferenceSnapshot,
     ReaderMeasurement,
     ReaderResidualPoint,

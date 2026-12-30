@@ -320,10 +320,19 @@ def run_benchmark(
     # -- production HA source: the real P1 ingestion entry ------------------- #
     source = E["HASource"](
         "http://ha.invalid:8123", "bench",
+        clock=clock,
+    )
+    # dev.50: a power entity must resolve to a known endpoint to emit a reading;
+    # synthetic reader entities are sensor.<reader_id> by construction.
+    source.bind_ingestion(
         revision_lookup=support._RevisionLookup(load["revisions"]),
         link_lookup=None,  # every event is unlinked -> candidate ring
-        clock=clock,
         candidate_ring=core.candidate_ring,
+        reader_resolver=lambda entity_id: (
+            entity_id.split(".", 1)[1]
+            if entity_id.startswith("sensor.ct_")
+            else None
+        ),
     )
     source._on_reading = core.on_reading
     source._on_ha_event = core.on_ha_event
