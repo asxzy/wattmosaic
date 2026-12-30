@@ -114,6 +114,7 @@ class Database:
         # the tables directly construct fresh facades/services as before.
         self._matrix_cell_generation: int = 0
         self._matrix_service_cache: dict[str, Any] | None = None
+        self._matrix_history_cache: dict[tuple[Any, ...], list[Any]] | None = None
         # Pooled read-only connections for ``_reader`` (see READER_POOL_SIZE).
         # ``_reader_lock`` guards the bookkeeping only -- never a query, so a
         # long scan never blocks a probe.

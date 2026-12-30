@@ -1,5 +1,45 @@
 # Release Notes
 
+## Unreleased — dev.46: read-path stalls fixed — off-loop diagnostics with cached integrity + lock-free storage health, newest-confirmed device detail without unplaced toggle N+1, cached matrix cell history with write/reset invalidation
+
+Follow-up to the dev.45 read-path work (live `/diagnostics` 15.3 s blocking
+`/health`, `GET /devices/{toilet}` 7.2 s, matrix cell drills 0.9–3.7 s on
+8k history rows).  Contract stays 4.4.0 — no schema or contract change, no
+new migration.
+
+- **`/diagnostics` no longer blocks the event loop and no longer rescans the
+  database file.**  `quality` and `diagnostics` routes run the facade call off
+  loop via `asyncio.to_thread`; `EngineCore.diagnostics` reuses the startup
+  `verify_integrity` report (`_cached_integrity_report`) instead of running a
+  second whole-file `PRAGMA integrity_check`/`quick_check`; storage health scans
+  every registered table on one pooled read-only `database._reader()`
+  connection (falling back to `_locked_table_health` when no reader is
+  available) rather than holding the writer lock across the scan.  Direct
+  `collect_diagnostics` callers without a core still run the integrity probe
+  once and get identical payload shapes.
+- **`/devices/{id}` (toilet-shaped 40k-record / 200-subject DB) decodes only
+  what the read layer uses.**  `EvidenceRepository.subject_entries_newest_first`
+  builds one full entry for the newest row plus only the first qualifying
+  confirmed numeric row newest-first (`_row_is_confirmed_numeric` tests skipped
+  rows without building entries), and `_known_unplaced_estimates` calls
+  `_unplaced_devices(include_toggles=False)` so `/devices` stops running one HA
+  event query per unplaced device (the explicit `_unplaced_devices()` listing
+  still carries `recent_toggles` for `panel_tree`).
+- **Matrix cell drills cache decoded history and the built `MatrixService`.**
+  `SqliteCellSource.history` memoises decoded cells keyed by
+  `(row_id, reader_id, row_kind, _matrix_cell_generation, _reset_generation)`
+  (bounded to 64 entries), and `MappingApiMixin._matrix_service` reuses the
+  built service/trees/placement set.  `MappingRepository.upsert_cells` /
+  `remove_cells` bump the cell generation and clear both caches through
+  `_note_cell_write`; `Database.reset` bumps the generation and clears them
+  too; mapping-version changes and a reset enter the cell-history cache key,
+  so a version change or reset never serves stale decoded history.
+- **Tests:** `tests/unit/test_readpath_perf_dev46.py` pins bounded query and
+  entry-build counts, the off-loop route dispatch, `/health` staying
+  responsive while `/diagnostics` runs, cached-integrity reuse, lock-free
+  storage health, and cache invalidation on cell write/remove, mapping
+  version and reset.
+
 ## Unreleased — dev.45: confirmed numeric estimates surface past newer placeholders, indexed subject record lookup + off-loop reads, reason agreement, confirm-round panel fixes (dev.44 confirm round, items 261/266)
 
 Fix batch from the dev.44 functional-correctness confirmation round (amara,

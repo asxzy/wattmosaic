@@ -981,9 +981,7 @@ class EvidenceRepository(Repository):
           entry -- never the thousands of non-numeric rows behind it.
 
         Returns at most two entries, oldest-first (``[confirmed, newest]``) so
-        the existing ``entries[-1]`` newest-reason lookup is unchanged.  A
-        monkeypatched ``_row_is_confirmed_numeric`` degrades to decoding every
-        candidate row as before.
+        the existing ``entries[-1]`` newest-reason lookup is unchanged.
         """
         subject = str(subject or "")
         if not subject:

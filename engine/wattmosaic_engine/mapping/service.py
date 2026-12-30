@@ -484,7 +484,7 @@ class SqliteCellSource:
                 bucket[key] = cells
             except Exception:  # noqa: BLE001
                 pass
-        return cells
+        return list(cells)
 
 
 class StoreCellSource:

@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 from aiohttp import web
 
+from ..facade import FacadeUnavailable
 from ..server import _facade, _ok, maybe_await
 
 
-def _method(request: web.Request, name: str) -> object:
+def _method(request: web.Request, name: str) -> Any:
     method = getattr(_facade(request), name, None)
     if method is None:
-        from ..facade import FacadeUnavailable
-
         raise FacadeUnavailable(f"{name} is not supported by this backend")
     return method
 

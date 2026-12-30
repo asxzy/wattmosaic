@@ -23,9 +23,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sqlite3
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -56,14 +55,10 @@ from wattmosaic_engine.storage.database import Database
 from wattmosaic_engine.storage.repositories import evidence as evidence_module
 
 from tests.unit.test_estimate_visibility_dev45 import (
-    LIGHTS,
-    MAIN,
     SHOWER,
     T0,
     _confirmed_estimate,
     _core,
-    _put,
-    _rows,
     _snapshot,
 )
 
@@ -106,6 +101,45 @@ def test_diagnostics_routes_run_facade_off_event_loop(
         report = asyncio.run(routes.diagnostics(_request(app, "GET", "/diagnostics")))
         assert report.status == 200
         assert seen == [core.quality, core.diagnostics]
+    finally:
+        db.close()
+
+
+def test_health_responds_while_diagnostics_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow /diagnostics must not block /health on the event loop."""
+    core, db = _core(tmp_path, subjects={SHOWER: "Shower"})
+    try:
+        original = core.diagnostics
+
+        def slow_diagnostics() -> dict[str, Any]:
+            time.sleep(0.3)
+            return original()
+
+        monkeypatch.setattr(core, "diagnostics", slow_diagnostics)
+        app = web.Application()
+        app[FACADE_KEY] = core
+        from wattmosaic_engine.api.routes import diagnostics as diag_routes
+        from wattmosaic_engine.api.routes import health as health_routes
+
+        async def scenario() -> None:
+            diag_request = _request(app, "GET", "/diagnostics")
+            health_request = _request(app, "GET", "/health")
+            diag_task = asyncio.create_task(diag_routes.diagnostics(diag_request))
+            await asyncio.sleep(0.05)
+            started = time.perf_counter()
+            health = await asyncio.wait_for(
+                health_routes.health(health_request), timeout=0.25
+            )
+            elapsed = time.perf_counter() - started
+            assert health.status == 200
+            assert elapsed < 0.2, f"/health waited {elapsed:.3f}s on /diagnostics"
+            assert not diag_task.done(), "/diagnostics blocked the event loop"
+            response = await diag_task
+            assert response.status == 200
+
+        asyncio.run(scenario())
     finally:
         db.close()
 
@@ -481,11 +515,12 @@ def _matrix_core(tmp_path: Path) -> tuple[EngineCore, Database]:
 
 
 def _seed_dock_history(db: Database, rows: int = 8000) -> None:
-    from tests.integration.test_matrix_api import _make_cell
     from wattmosaic_engine.storage.repositories.mapping import (
         _CELL_COLUMNS,
         _cell_fields,
     )
+
+    from tests.integration.test_matrix_api import _make_cell
 
     columns = (*_CELL_COLUMNS, "mapping_version_id", "valid_from", "valid_until")
     with db._lock:
@@ -593,3 +628,45 @@ def test_cell_detail_cache_invalidates_on_cell_write_and_remove(tmp_path: Path) 
         assert fresh.mapping_history == []
     finally:
         db.close()
+
+def test_cell_detail_cache_invalidates_on_mapping_version_change(tmp_path: Path) -> None:
+    """A new active mapping version must not reuse the old built service."""
+    from tests.integration.test_matrix_api import _make_cell
+
+    core, db = _matrix_core(tmp_path)
+    try:
+        db.repos.mapping.upsert_cells(
+            [_make_cell(DOCK, DOCK_READER, power_w=10.0, at=T0)], mapping_version_id="map-1"
+        )
+        first = core.matrix_cell_detail(DOCK, DOCK_READER)
+        assert first.cell.power.estimated_power_w == pytest.approx(10.0)
+        first_service = core._matrix_service()
+        assert first_service._mapping_version_id == "map-1"
+
+        with db._lock:
+            db._conn.execute(
+                "UPDATE mapping_versions SET status='superseded' WHERE version_id='map-1'"
+            )
+            db._conn.execute(
+                "INSERT INTO mapping_versions(version_id, number, status, "
+                "mapping_edge_ids_json, created_at, digest) VALUES (?, ?, 'active', '[]', ?, ?)",
+                ("map-2", 2, (T0 + timedelta(minutes=1)).isoformat(), "digest-2"),
+            )
+        changed = core.matrix_cell_detail(DOCK, DOCK_READER)
+        changed_service = core._matrix_service()
+        assert changed_service._mapping_version_id == "map-2"
+        assert changed_service is not first_service
+        assert changed.cell.provenance.mapping_version_id == "map-1"
+        assert len(changed.mapping_history) == 1
+
+        db.repos.mapping.upsert_cells(
+            [_make_cell(DOCK, DOCK_READER, power_w=25.0, at=T0 + timedelta(minutes=2))],
+            mapping_version_id="map-2",
+        )
+        fresh = core.matrix_cell_detail(DOCK, DOCK_READER)
+        assert fresh.cell.power.estimated_power_w == pytest.approx(25.0)
+        assert len(fresh.mapping_history) == 2
+        assert core._matrix_service()._mapping_version_id == "map-2"
+    finally:
+        db.close()
+
