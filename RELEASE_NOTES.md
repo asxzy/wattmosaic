@@ -1960,6 +1960,24 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.50 — 2026-12-30 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- Merge asxzy/dev50-endpoint-reconcile (gate fixes: perf benchmark reader resolver, test lint)
+- fix(dev): bind perf benchmark reader resolver and drop unused test imports
+- Merge asxzy/dev50-endpoint-reconcile: reconcile renamed endpoint entity ids, drop fabricated power reader ids
+- Merge asxzy/dev50-engine-crash: engine supervision, DDL-only migration backup skip, snapshot hash dedupe, drop redundant residual index
+- fix(discovery): reconcile renamed endpoint entity ids and drop fabricated power reader ids (dev.50)
+- test(discovery): failing coverage for dev.50 endpoint rename reconciliation and unowned power readings
+- docs(addon): document engine supervision and Supervisor watchdog default
+- fix(storage): strip residual at timestamp from snapshot content hash
+- fix(storage): skip full backup for DDL-only v038 and dedupe volatile snapshot fields
+- fix(addon): supervise and restart the engine from run.sh
+- fix(storage): drop redundant residual-series index in migration 38
+
 ## v0.3.0-dev.49 — 2026-12-30 (development channel)
 
 Automatic development build.
