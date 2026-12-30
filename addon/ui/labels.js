@@ -342,11 +342,64 @@ function deviceEstimate(d, maps = null) {
   };
 }
 
+// Parse ``stale_sources`` entries.  The engine publishes plain strings such as
+// ``"plug_x: missing_sample (no sample in window)"``; an older shape repeated
+// the reader prefix (``"plug_x: plug_x: missing_sample"``).  Returns a Map
+// keyed by reader id with the human reason text; never invents one.
+function parseStaleSources(list) {
+  const out = new Map();
+  (Array.isArray(list) ? list : []).forEach((entry) => {
+    if (!entry) return;
+    if (typeof entry === 'object') {
+      const rid = String(entry.reader_id || '').trim();
+      if (!rid) return;
+      const code = String(entry.code || entry.reason_code || 'stale').trim();
+      const detail = String(entry.detail || entry.reason || code).trim();
+      out.set(rid, { reader_id: rid, code, detail, reason: detail.includes(code) ? detail : `${code} (${detail})` });
+      return;
+    }
+    const text = String(entry).trim();
+    if (!text) return;
+    const idx = text.indexOf(':');
+    const reader = (idx >= 0 ? text.slice(0, idx) : text).trim();
+    if (!reader) return;
+    let detail = idx >= 0 ? text.slice(idx + 1).trim() : 'stale';
+    // Older payloads double-prefixed the reader id after the colon.
+    const again = detail.indexOf(':');
+    if (again >= 0 && detail.slice(0, again).trim() === reader) {
+      detail = detail.slice(again + 1).trim();
+    }
+    const codeMatch = /^([a-z][a-z0-9_]*)\b/.exec(detail);
+    const code = codeMatch ? codeMatch[1] : 'stale';
+    out.set(reader, {
+      reader_id: reader,
+      code,
+      detail,
+      reason: detail || 'stale',
+      plain: codeMatch && detail.includes('(')
+        ? detail.slice(codeMatch[0].length).trim().replace(/^\((.*)\)$/, '$1')
+        : detail,
+    });
+  });
+  return out;
+}
+
+// The first stale source matching any of the given reader ids (reader id or
+// cell reader id).  Returns null when none match so fresh payloads stay as-is.
+function staleForReaders(staleMap, readerIds) {
+  if (!staleMap || typeof staleMap.get !== 'function') return null;
+  for (const raw of Array.isArray(readerIds) ? readerIds : []) {
+    const hit = staleMap.get(String(raw));
+    if (hit) return hit;
+  }
+  return null;
+}
+
 // Summarise the Matrix cells that cover one load row, so the Devices list and
 // the device detail explain the absence with the engine's own facts
 // (identifiability, bounds, mapping status, readers) instead of "reason not
 // reported".  A row with no cell reports cell_count 0.  Never invents a value.
-function deviceCellFacts(cells) {
+function deviceCellFacts(cells, staleMap = null) {
   const list = Array.isArray(cells) ? cells.filter((c) => c && typeof c === 'object') : [];
   const facts = {
     cell_count: list.length,
@@ -357,6 +410,10 @@ function deviceCellFacts(cells) {
     mapping_status: null,
     reader_ids: [],
     updated_at: null,
+    stale: false,
+    stale_reason: null,
+    stale_readers: [],
+    cell_numeric: false,
   };
   if (!list.length) return facts;
   const identRank = {
@@ -387,6 +444,12 @@ function deviceCellFacts(cells) {
     if (statusRank[status] && statusRank[status] > bestStatusRank) {
       bestStatus = status;
       bestStatusRank = statusRank[status];
+    }
+    if (power.estimated_power_w !== null && power.estimated_power_w !== undefined
+      && Number.isFinite(Number(power.estimated_power_w))) {
+      facts.cell_numeric = true;
+    } else if (['measured', 'estimated', 'allocated'].includes(status)) {
+      facts.cell_numeric = true;
     }
     const b = power.bounds && typeof power.bounds === 'object' ? power.bounds : null;
     if (b) {
@@ -420,6 +483,12 @@ function deviceCellFacts(cells) {
   facts.identifiability = bestIdent;
   facts.status = bestStatus;
   facts.bounds = hasBounds ? { lower_w: lower, upper_w: upper, basis } : null;
+  const staleHit = staleForReaders(staleMap, facts.reader_ids);
+  if (staleHit) {
+    facts.stale = true;
+    facts.stale_reason = staleHit.reason || staleHit.detail || 'stale';
+    facts.stale_readers = facts.reader_ids.filter((rid) => staleMap.has(String(rid)));
+  }
   return facts;
 }
 
@@ -508,7 +577,12 @@ function _offTreeEntry(entry, id, name, kind, reason = null) {
 // Without a matrix payload the devices list is the topology as far as the
 // panel knows.  An optional fourth argument is the placed-device set from
 // /topology/tree: off-tree rows are neutralised (item 190).
-function deviceEntries(devices, matrix, endpoints, placed = null) {
+function deviceEntries(devices, matrix, endpoints, placed = null, staleArg = null) {
+  const staleMap = staleArg instanceof Map
+    ? staleArg
+    : parseStaleSources([
+        ...(matrix && Array.isArray(matrix.stale_sources) ? matrix.stale_sources : []),
+      ]);
   const placedSet = placed && typeof placed.has === 'function' ? placed : null;
   const offTree = (id) => Boolean(placedSet && placedSet.size && !placedSet.has(String(id)));
   // Dev.41 item 4: when a placed set is supplied, a device on it is assigned
@@ -545,9 +619,17 @@ function deviceEntries(devices, matrix, endpoints, placed = null) {
     return [...estimatesById.values()].map((estimate) => {
       const mapped = typeof maps.devices.get === 'function' ? maps.devices.get(estimate.id) : null;
       const shaped = mapped ? { ...estimate, name: nameFor(estimate.id, estimate.name) } : estimate;
+      const staleHit = staleForReaders(staleMap, estimate.source_reader_ids);
+      const withStale = {
+        ...shaped,
+        stale: Boolean(staleHit),
+        stale_reason: staleHit ? (staleHit.reason || staleHit.detail || 'stale') : null,
+        stale_readers: staleHit
+          ? (estimate.source_reader_ids || []).filter((rid) => staleMap.has(String(rid))) : [],
+      };
       return offTree(estimate.id)
-        ? _offTreeEntry(shaped, estimate.id, shaped.name, shaped.kind)
-        : { ...shaped, mapped: isMapped(estimate.id) };
+        ? _offTreeEntry(withStale, estimate.id, withStale.name, withStale.kind)
+        : { ...withStale, mapped: isMapped(estimate.id) };
     });
   }
   const entries = [];
@@ -555,7 +637,7 @@ function deviceEntries(devices, matrix, endpoints, placed = null) {
   for (const [id, row] of matrixRows) {
     const estimate = estimatesById.get(id);
     const cells = deviceCellsFor(matrix, id);
-    const facts = deviceCellFacts(cells);
+    const facts = deviceCellFacts(cells, staleMap);
     const label = nameFor(id, row.label || id);
     if (offTree(id)) {
       entries.push(_offTreeEntry(estimate || null, id, label, String(row.kind || 'device')));
@@ -568,9 +650,19 @@ function deviceEntries(devices, matrix, endpoints, placed = null) {
       const readers = Array.isArray(estimate.source_reader_ids) && estimate.source_reader_ids.length
         ? estimate.source_reader_ids
         : facts.reader_ids;
+      const entryReaders = Array.isArray(estimate.source_reader_ids) && estimate.source_reader_ids.length
+        ? estimate.source_reader_ids
+        : facts.reader_ids;
+      const entryStale = staleForReaders(staleMap, [...entryReaders, ...facts.reader_ids]);
       entries.push({
         ...estimate,
         name: String(label),
+        stale: Boolean(entryStale),
+        stale_reason: entryStale ? (entryStale.reason || entryStale.detail || 'stale') : null,
+        stale_readers: entryStale
+          ? [...new Set([...entryReaders, ...facts.reader_ids].filter((rid) => staleMap.has(String(rid))))]
+          : [],
+        cell_numeric: facts.cell_numeric,
         cell_count: facts.cell_count,
         cell_status: facts.status,
         mapping_status: facts.mapping_status,
@@ -601,10 +693,15 @@ function deviceEntries(devices, matrix, endpoints, placed = null) {
         kind: String(row.kind || 'device'),
         group_id: facts.group_id,
       }, maps);
+      const adaptedStale = staleForReaders(staleMap, facts.reader_ids);
       entries.push({
         ...adapted,
         name: String(label),
         has_estimate: false,
+        stale: Boolean(adaptedStale),
+        stale_reason: adaptedStale ? (adaptedStale.reason || adaptedStale.detail || 'stale') : null,
+        stale_readers: facts.stale_readers,
+        cell_numeric: facts.cell_numeric,
         cell_count: facts.cell_count,
         cell_status: facts.status,
         mapping_status: facts.mapping_status,
@@ -641,6 +738,8 @@ export {
   deviceCellFacts,
   deviceCellsFor,
   placedDeviceIds,
+  parseStaleSources,
+  staleForReaders,
 };
 
 

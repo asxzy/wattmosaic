@@ -7,7 +7,7 @@
 
 import { absentNextStep, absentReason, estimateCounts, identifiedOffReason, renderStatusBanner, statusBanner } from './reasons.js';
 import { TIER_ORDER, ago, badge, card, clear, clock, copyWithFallback, describeError, duration, el, emptyState, fetchDevice, get, kWh, kv, label, notify, num, percent, post, sourceTone, statCard, state, statusBadge, tierBadge, tierInfo, titleCase, toneFor, watts } from './core.js';
-import { CASE_ONLY_NOTE, boundsText, buildLabelMaps, caseOnlyDuplicates, deviceCellFacts, deviceCellsFor, deviceEntries, deviceEstimate, deviceLabelMap, displayLabel, endpointEntityIds, labelCounts, lookAlikeDuplicates, placedDeviceIds, readerLabelMap, shortId } from './labels.js';
+import { CASE_ONLY_NOTE, boundsText, buildLabelMaps, caseOnlyDuplicates, deviceCellFacts, deviceCellsFor, deviceEntries, deviceEstimate, deviceLabelMap, displayLabel, endpointEntityIds, labelCounts, lookAlikeDuplicates, parseStaleSources, placedDeviceIds, readerLabelMap, shortId, staleForReaders } from './labels.js';
 
 /* --- Devices ---------------------------------------------------------- */
 
@@ -78,7 +78,13 @@ async function renderDevices(root, signal) {
   // Item 190: device/component rows not in the active topology tree are
   // neutralised before cards and counts are built; placed rows are unchanged.
   const placed = placedDeviceIds(tree);
-  const entries = deviceEntries(devices, matrix, endpoints, placed);
+  // Dev.46: a stale reader's last stored value is not fresh.  Both the matrix
+  // and snapshot publish stale_sources; read both shapes (never invent one).
+  const staleMap = parseStaleSources([
+    ...(snapshot && Array.isArray(snapshot.stale_sources) ? snapshot.stale_sources : []),
+    ...(matrix && Array.isArray(matrix.stale_sources) ? matrix.stale_sources : []),
+  ]);
+  const entries = deviceEntries(devices, matrix, endpoints, placed, staleMap);
   const caseMaps = buildLabelMaps(matrix, endpoints);
   const entityMap = endpointEntityIds(endpoints);
   const cardOptions = { entityMap, diagnostics };
@@ -476,6 +482,20 @@ function _diagnosticsLearnedHint(diagnostics, id, mode = null) {
   const sampleText = sample !== null && sample !== undefined && Number.isFinite(Number(sample))
     ? ` (${sample} learned reading${Number(sample) === 1 ? '' : 's'})` : '';
   const m = mode && typeof mode === 'object' ? mode : {};
+  // Dev.46 finding 1: a card that already shows a numeric estimate must never
+  // say "no device estimate yet" — a learned model sits beside a real value.
+  if (m.hasPower === true) {
+    const learned = `Learned model ${versionText}${sampleText}`;
+    if (m.provisional === true || m.stale === true) {
+      return `${learned} — ${m.stale === true
+        ? 'reader stale; the stored estimate is not fresh'
+        : 'the stored estimate is provisional'}`;
+    }
+    if (m.mapping_status && String(m.mapping_status).toLowerCase() === 'provisional') {
+      return `${learned} — estimate from a confirmed stored record; mapping provisional`;
+    }
+    return `${learned} — estimate from a confirmed stored record`;
+  }
   // Dev.42: a learned model beside an unconfirmed shared mapping says what is
   // actually missing; a learned model on a confirmed mapping says the mapping
   // is confirmed so the remaining wait is not more training.
@@ -503,6 +523,10 @@ function deviceCard(device, options = null) {
   const learnedHint = offTree ? null : _diagnosticsLearnedHint(opts.diagnostics, d.id, {
     sharedMappingBlocker: cardSharedMapping,
     mapping_status: d.mapping_status,
+    hasPower: !offTree && d.has_power && d.point_w !== null && d.point_w !== undefined
+      && Number.isFinite(Number(d.point_w)),
+    provisional: d.provisional === true,
+    stale: d.stale === true,
   });
   const hasEstimate = d.has_estimate !== false && !offTree;
   const result = hasEstimate ? d : null;
@@ -543,7 +567,16 @@ function deviceCard(device, options = null) {
 
   const ident = String(d.identifiability || '').toLowerCase();
   const identLabel = ident && ident !== 'unknown' ? label(ident) : null;
-  const mapping = d.mapping_status ? label(d.mapping_status) : null;
+  const stale = d.stale === true;
+  const staleReason = stale ? String(d.stale_reason || 'stale') : null;
+  const mappingRaw = String(d.mapping_status || '').toLowerCase();
+  // Dev.46: never a bare grey "Provisional" beside a confirmed number, and a
+  // stale reader never reads as a confirmed fresh reading.
+  const mapping = d.mapping_status
+    ? ((hasPower && mappingRaw === 'provisional') ? 'Mapping provisional' : label(d.mapping_status))
+    : null;
+  const mappingTone = hasPower && mappingRaw === 'provisional' ? 'warn'
+    : toneFor(mappingRaw);
   // A load with no published device estimate never wears a device-level
   // grade: "Identifiable" and the mapping's "Confirmed" state belong to the
   // matrix cells behind the load, not to a value the engine has not published.
@@ -558,9 +591,10 @@ function deviceCard(device, options = null) {
     hasPower && identLabel && ident !== 'identifiable'
       ? badge(identLabel, 'warn')
       : null,
-    hasPower && mapping
-      ? badge(mapping, toneFor(String(d.mapping_status || '').toLowerCase()))
+    hasPower && !stale && mapping
+      ? badge(mapping, mappingTone)
       : null,
+    stale ? badge('Stale reader', 'warn') : null,
     d.quality_status && d.quality_status !== 'good'
       ? statusBadge(d.quality_status)
       : null,
@@ -613,7 +647,13 @@ function deviceCard(device, options = null) {
     else if (String(d.unavailable_reason || '') === 'not_yet_estimated') footText.push('No matrix cell yet');
     else footText.push('Not placed on a circuit yet');
   }
-  else if (d.cell_count > 0) footText.push(`${d.cell_count} matrix cell${d.cell_count === 1 ? '' : 's'}`);
+  else if (d.cell_count > 0) {
+    // Dev.46 finding 5: do not print "1 matrix cell" beside an unknown/null
+    // cell as if it backed the value.
+    if (d.cell_numeric === false) footText.push('Matrix cell present — no reading yet');
+    else footText.push(`${d.cell_count} matrix cell${d.cell_count === 1 ? '' : 's'}`);
+  }
+  if (stale) footText.push(`reader stale (${staleReason})`);
   if (d.updated_at) footText.push(ago(d.updated_at));
   // P1-8: an unknown / unavailable load spells out the plain next step, while
   // the engine's own reason stays visible above as a secondary hint.
@@ -659,6 +699,10 @@ function deviceCard(device, options = null) {
         facts.length ? el('div', { class: 'dc-facts' }, facts) : null,
         reason
           ? el('div', { class: 'dc-reason absent-reason stat-hint' }, reason)
+          : null,
+        staleReason
+          ? el('div', { class: 'dc-reason absent-reason stat-hint stale-reason' },
+              `Reader stale — ${staleReason}; the last stored value is not fresh`)
           : null,
         nextStep
           ? el('div', { class: 'next-step stat-hint' }, nextStep.text)
@@ -877,7 +921,35 @@ async function renderDevice(root, signal) {
       history: [],
     };
   }
+  const staleMap = parseStaleSources([
+    ...(matrix && Array.isArray(matrix.stale_sources) ? matrix.stale_sources : []),
+  ]);
   const model = v3DeviceModel(device, cells, v3data.records, models, endpoints);
+  const deviceStale = staleForReaders(staleMap, [
+    ...(model.observed_by || []).map((r) => r.reader_id),
+    ...(device && device.latest_result && Array.isArray(device.latest_result.extra_reader_ids)
+      ? device.latest_result.extra_reader_ids : []),
+    ...(device && device.estimate && Array.isArray(device.estimate.source_reader_ids)
+      ? device.estimate.source_reader_ids : []),
+  ]);
+  model.stale = Boolean(deviceStale);
+  model.stale_reason = deviceStale ? (deviceStale.reason || deviceStale.detail || 'stale') : null;
+  model.stale_readers = deviceStale
+    ? [...new Set([
+        ...(model.observed_by || []).map((r) => r.reader_id),
+        ...(device && device.estimate && Array.isArray(device.estimate.source_reader_ids)
+          ? device.estimate.source_reader_ids : []),
+      ].filter((rid) => staleMap.has(String(rid))))]
+    : [];
+  // Dev.46: carry the stale flag onto the adapted result and the model so the
+  // hero, Why card and Estimate card all say the same thing.
+  if (device && device.latest_result && typeof device.latest_result === 'object') {
+    device.latest_result = {
+      ...device.latest_result,
+      stale: Boolean(deviceStale),
+      stale_reason: model.stale_reason,
+    };
+  }
   if (knownUnplaced) model.unavailable_reason = 'unplaced_no_mapping_edge';
   // Dev.41 item 1 + dev.42: when the current estimate carries no unavailable
   // reason, the newest stored interpretation record still names the real
@@ -887,8 +959,19 @@ async function renderDevice(root, signal) {
   // Dev.45: the /devices row can carry a stale negative_transition reason
   // while the newest stored record is an identified OFF (or a scene step).
   // Read the record in that case too so the hero never contradicts the table.
-  if (!model.unavailable_reason || model.unavailable_reason === 'not_yet_estimated'
-    || model.unavailable_reason === 'negative_transition_published_as_unknown') {
+  // Dev.46 finding 2: a confirmed numeric estimate explains itself; a newer
+  // placeholder record is separate history, never the "why" for the number.
+  const numericNow = _numericEstimate(device.latest_result)
+    || _numericEstimate({
+      power_w: device.estimate ? device.estimate.point_w : null,
+      status: device.estimate ? device.estimate.status : null,
+      power_w_is_placeholder: false,
+      provisional: device.estimate ? device.estimate.provisional : null,
+      unavailable_reason: device.estimate ? device.estimate.unavailable_reason : null,
+    })
+    && _numericModel(model);
+  if (!numericNow && (!model.unavailable_reason || model.unavailable_reason === 'not_yet_estimated'
+    || model.unavailable_reason === 'negative_transition_published_as_unknown')) {
     const recordRowsForReason = _newestFirst(
       Array.isArray(v3data.records) ? v3data.records : [],
       (r) => _timeValue(r && (r.created_at ?? r.timestamp ?? r.updated_at)),
@@ -959,11 +1042,91 @@ async function renderDevice(root, signal) {
       device.latest_result.unavailable_detail = _v3UnavailableText(resultReason, model);
     }
   }
+  // Dev.46: separate the confirmed numeric story from newer placeholder rows.
+  const orderedRecordsForModel = _newestFirst(
+    Array.isArray(v3data.records) ? v3data.records : [],
+    (r) => _timeValue(r && (r.created_at ?? r.timestamp ?? r.updated_at)),
+  );
+  const newestRec = orderedRecordsForModel[0] || null;
+  const numericConfirmed = numericNow && !(newestRec && _recordIsNumericPlaceholder(newestRec));
+  if (numericNow) {
+    model.numeric_estimate = true;
+    const numericRec = orderedRecordsForModel.find((r) => {
+      if (!r || typeof r !== 'object') return false;
+      const est = _recordEstimate(r);
+      const pt = r.point_w !== undefined ? r.point_w : est.point_w;
+      const st = String(r.estimate_status || est.status || '').toLowerCase();
+      const status = r.record_status || r.status || '';
+      return pt !== null && pt !== undefined && Number.isFinite(Number(pt))
+        && ['estimated', 'measured', 'allocated'].includes(st)
+        && status !== 'provisional'
+        && !r.unavailable_reason && !est.unavailable_reason;
+    });
+    const timeOf = (r) => (r && (r.created_at ?? r.timestamp ?? r.updated_at)) || null;
+    model.confirmed_at = (numericRec && timeOf(numericRec))
+      || device.latest_result.timestamp
+      || (device.estimate && device.estimate.updated_at)
+      || null;
+    model.numeric_confirmed = numericConfirmed;
+    if (numericRec && numericRec.versions && typeof numericRec.versions === 'object') {
+      model.numeric_versions = numericRec.versions;
+    }
+    const numericEstObj = numericRec && numericRec.estimate && typeof numericRec.estimate === 'object'
+      ? numericRec.estimate : {};
+    const numericMv = (numericRec && (numericRec.model_version_id || numericRec.model_id))
+      || numericEstObj.model_version_id || numericEstObj.model_id || null;
+    if (numericMv) {
+      model.numeric_model_version_id = numericMv;
+    }
+    if (numericConfirmed) {
+      // The confirmed number wins the hero reason even if a placeholder record
+      // arrived later; the record stays visible in the history table.
+      model.unavailable_reason = '';
+      if (device.latest_result && typeof device.latest_result === 'object') {
+        device.latest_result = {
+          ...device.latest_result,
+          unavailable_reason: null,
+          unavailable_detail: null,
+        };
+      }
+    }
+  }
+  if (newestRec && _recordIsNumericPlaceholder(newestRec)
+    && (numericNow || model.confirmed_at)) {
+    model.newest_event = {
+      at: newestRec.created_at || newestRec.timestamp || null,
+      text: _recordReasonText(newestRec) || null,
+      record_status: newestRec.record_status || newestRec.status || null,
+      estimate_status: newestRec.estimate_status || null,
+      point_w: newestRec.point_w !== undefined ? newestRec.point_w
+        : _recordEstimate(newestRec).point_w,
+    };
+  }
   model.models_error = base.modelsError || null;
   model.model_error = base.modelsError || null;
   model.model_payload = modelState.payload;
   model.model_summary = _learnedModelSummary(modelState);
-  const cellFacts = deviceCellFacts(cells);
+  // Version triple: compare the estimate's triple to the active matrix triple.
+  const activeTriple = matrix && matrix.versions && typeof matrix.versions === 'object'
+    ? matrix.versions : null;
+  const estTriple = model.numeric_versions || model.versions || null;
+  model.version_triple = estTriple;
+  if (activeTriple && estTriple && numericNow) {
+    const topoOld = activeTriple.topology_version_id && estTriple.topology_version_id
+      && String(activeTriple.topology_version_id) !== String(estTriple.topology_version_id);
+    const mapOld = activeTriple.mapping_version_id && estTriple.mapping_version_id
+      && String(activeTriple.mapping_version_id) !== String(estTriple.mapping_version_id);
+    model.version_triple_stale = Boolean(topoOld || mapOld);
+  }
+  const summaryNow = model.model_summary;
+  if (numericNow && summaryNow) {
+    if (model.numeric_model_version_id) {
+      model.estimate_model_version = _versionPlainLabel(model.numeric_model_version_id);
+    }
+    model.active_model_version = summaryNow.version !== null && summaryNow.version !== undefined
+      ? `v${summaryNow.version}` : null;
+  }
+  const cellFacts = deviceCellFacts(cells, staleMap);
   const result = device.latest_result || null;
   const topology = device.topology || null;
   const mapped = Boolean(placed && placed.has(String(deviceId))) && !offTree;
@@ -1071,7 +1234,7 @@ async function renderDevice(root, signal) {
     ]));
     if (knownUnplaced) root.append(deviceRecentTogglesCard(recentEvents));
     const cardMaps = { devices: maps.devices, readers: maps.readers };
-    mainColNoEstimate(root, device, model, cardMaps, modelState);
+    mainColNoEstimate(root, device, model, cardMaps, modelState, staleMap);
     return;
   }
 
@@ -1107,22 +1270,22 @@ async function renderDevice(root, signal) {
     ]));
   }
 
-  mainCol.append(deviceHero(device, result));
+  mainCol.append(deviceHero(device, result, model));
   mainCol.append(deviceHistoryCard(device, { records: model.records, model }));
   mainCol.append(deviceEvidenceCard(result, model));
   // U2 v3: status / identifiability / bounds / group / provisional, the
   // "Observed by readers" row drill, and mapping/model history.
   const cardMaps = { devices: maps.devices, readers: maps.readers };
   mainCol.append(v3DeviceEstimateCard(model));
-  const learnedCard = learnedModelCard(modelState);
+  const learnedCard = learnedModelCard(modelState, model);
   if (learnedCard) mainCol.append(learnedCard);
-  mainCol.append(observedByReadersCard(model, cardMaps));
+  mainCol.append(observedByReadersCard(model, cardMaps, staleMap));
   mainCol.append(v3HistoryCard(model, cardMaps));
   const scopeCard = endpointScopeCard(model);
   if (scopeCard) mainCol.append(scopeCard);
   // Additive B4-UIb: this device's model versions come from the /models payload
   // this view already fetches, so no extra request is needed.
-  const versionCard = versionHistoryCard(topology, models, null);
+  const versionCard = versionHistoryCard(topology, models, null, device.name || null);
   if (versionCard) mainCol.append(versionCard);
   if (device.configuration) mainCol.append(deviceConfigurationCard(device.configuration));
 
@@ -1161,12 +1324,12 @@ function deviceRecentTogglesCard(events) {
 // The extra cards shown for a topology load with no estimate yet: the v3
 // estimate card explains the absence, and the mapping/model history still
 // renders whatever the engine published.
-function mainColNoEstimate(root, device, model, maps = null, modelState = null) {
+function mainColNoEstimate(root, device, model, maps = null, modelState = null, staleMap = null) {
   const mainCol = el('div', { style: 'display:flex;flex-direction:column;gap:16px' });
   mainCol.append(v3DeviceEstimateCard(model));
-  const learnedCard = learnedModelCard(modelState);
+  const learnedCard = learnedModelCard(modelState, model);
   if (learnedCard) mainCol.append(learnedCard);
-  mainCol.append(observedByReadersCard(model, maps));
+  mainCol.append(observedByReadersCard(model, maps, staleMap));
   mainCol.append(v3HistoryCard(model, maps));
   root.append(el('div', { class: 'detail-layout' }, [mainCol]));
 }
@@ -1192,10 +1355,79 @@ function _matrixDeviceRow(matrix, deviceId) {
   return null;
 }
 
-function deviceHero(device, result) {
+// Dev.46: a confirmed numeric estimate is a published point value with no
+// unavailable reason and no provisional flag.  Only that shape is allowed to
+// explain itself as the number; a newer placeholder record is separate history.
+function _numericEstimate(result) {
+  if (!result || typeof result !== 'object') return false;
+  if (result.power_w === null || result.power_w === undefined) return false;
+  if (!Number.isFinite(Number(result.power_w))) return false;
+  if (result.power_w_is_placeholder === true) return false;
+  if (result.provisional === true) return false;
+  if (result.unavailable_reason) return false;
+  const status = String(result.status || '').toLowerCase();
+  return ['estimated', 'measured', 'allocated'].includes(status);
+}
+
+function _numericModel(m) {
+  if (!m || m.has_estimate === false) return false;
+  if (m.point_w === null || m.point_w === undefined) return false;
+  if (!Number.isFinite(Number(m.point_w))) return false;
+  if (m.provisional === true) return false;
+  if (m.unavailable_reason) return false;
+  const status = String(m.status || '').toLowerCase();
+  return ['estimated', 'measured', 'allocated'].includes(status);
+}
+
+const _stamp = (iso) => {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+};
+
+function _recordEstimate(r) {
+  return r && r.estimate && typeof r.estimate === 'object' ? r.estimate : {};
+}
+
+function _recordReasonText(r) {
+  const est = _recordEstimate(r);
+  const reason = _str(r && r.unavailable_reason) || _str(est.unavailable_reason);
+  if (!reason) return null;
+  return _v3UnavailableText(reason, {
+    is_scene_estimate: (r && r.is_scene_estimate === true) || est.is_scene_estimate === true,
+    decrease_w: (r && r.decrease_w !== undefined && r.decrease_w !== null) ? r.decrease_w : est.decrease_w,
+    transition: _str(r && r.transition) || _str(est.transition),
+    transition_identifiable: (r && r.transition_identifiable === true) || est.transition_identifiable === true,
+  });
+}
+
+function _newestRecord(records) {
+  const ordered = _newestFirst(Array.isArray(records) ? records : [],
+    (r) => _timeValue(r && (r.created_at ?? r.timestamp ?? r.updated_at)));
+  return ordered[0] || null;
+}
+
+function _recordIsNumericPlaceholder(r) {
+  if (!r || typeof r !== 'object') return false;
+  const est = _recordEstimate(r);
+  const point = r.point_w !== undefined ? r.point_w : est.point_w;
+  const numeric = point !== null && point !== undefined && Number.isFinite(Number(point));
+  const reason = _str(r.unavailable_reason) || _str(est.unavailable_reason);
+  const status = String(r.estimate_status || est.status || '').toLowerCase();
+  if (reason) return true;
+  if (!numeric) return true;
+  if (r.status === 'provisional' && r.record_status === 'provisional') return true;
+  return !['estimated', 'measured', 'allocated'].includes(status);
+}
+
+function deviceHero(device, result, model = null) {
   const hasPower = result !== null && result.power_w !== null && result.power_w !== undefined
     && Number.isFinite(Number(result.power_w)) && result.power_w_is_placeholder !== true;
   const estimate = (device && device.estimate) || {};
+  const stale = Boolean(result && result.stale === true);
+  const staleReason = (result && result.stale_reason) || (model && model.stale_reason) || null;
   const decrease = (result && result.decrease_w !== null && result.decrease_w !== undefined)
     ? result.decrease_w : estimate.decrease_w;
   const reason = hasPower ? null : absentReason('card', {
@@ -1228,13 +1460,24 @@ function deviceHero(device, result) {
           reason
             ? el('p', { class: 'stat-hint absent-reason', style: 'margin-top:4px;max-width:40ch' }, reason)
             : null,
+          hasPower && model && model.confirmed_at
+            ? el('p', { class: 'stat-hint estimate-confirmed-note', style: 'margin-top:4px;max-width:52ch' },
+                `Confirmed numeric estimate — from the confirmed stored record at ${_stamp(model.confirmed_at)}`
+                + `${_v3MethodText(model.method) ? `, ${_v3MethodText(model.method)}` : ''}.`)
+            : null,
+          stale
+            ? el('p', { class: 'stat-hint absent-reason stale-reason', style: 'margin-top:4px;max-width:52ch' },
+                `Reader stale — ${staleReason || 'no recent sample'}. This last stored value is not a fresh reading.`)
+            : null,
           !hasPower && result && result.unavailable_detail
             ? el('p', { class: 'stat-hint', style: 'margin-top:4px;max-width:52ch' }, result.unavailable_detail)
             : null,
         ]),
         el('div', { class: 'meta' }, [
-          result ? badge(label(result.source), sourceTone(result.source), { dot: true }) : null,
-          result && result.confidence_tier ? tierBadge(result.confidence_tier) : null,
+          stale
+            ? badge('Stale reader', 'warn', { dot: true })
+            : (result ? badge(label(result.source), sourceTone(result.source), { dot: true }) : null),
+          !stale && result && result.confidence_tier ? tierBadge(result.confidence_tier) : null,
           result && result.energy_kwh !== null && result.energy_kwh !== undefined
             ? el('span', { class: 'chip' }, kWh(result.energy_kwh))
             : null,
@@ -1321,9 +1564,17 @@ function deviceHistoryCard(device, context = null) {
       || (estimate && estimate.updated_at)) || hasRecords;
     if (hasRecords) {
       const shown = Math.min(records.length, RECORD_LIMIT);
+      const model = ctx && ctx.model ? ctx.model : null;
+      const newestEvent = model && model.newest_event ? model.newest_event : null;
+      const confirmAt = model && model.confirmed_at ? model.confirmed_at : null;
       return card('History', [
         el('p', { class: 'stat-hint' },
           `The Inference records table below shows the latest ${shown} of ${records.length} interpretation record${records.length === 1 ? '' : 's'}, newest first.`),
+        newestEvent && confirmAt
+          ? el('p', { class: 'stat-hint placeholder-note' },
+              `The newest stored record${newestEvent.at ? ` (${_stamp(newestEvent.at)})` : ''} is a placeholder`
+              + `${newestEvent.text ? ` — ${newestEvent.text}` : ''}; the estimate above is the newest confirmed numeric record at ${_stamp(confirmAt)}.`)
+          : null,
       ]);
     }
     const unavailable = estimate && estimate.unavailable_reason
@@ -1492,13 +1743,30 @@ function deviceEvidenceCard(result, model = null) {
   const m = result || {};
   const v3 = m.v3 === true;
   const v3Lines = [];
+  const numeric = model && (model.numeric_confirmed === true || (model.has_estimate !== false
+    && typeof model.point_w === 'number' && !model.unavailable_reason && !model.provisional));
   if (v3) {
+    if (model && model.stale === true) {
+      v3Lines.push(`Reader stale — ${model.stale_reason || 'no recent sample'}. The last stored value is not fresh.`);
+    }
     if (m.unavailable_reason) {
       v3Lines.push(_v3UnavailableText(m.unavailable_reason, model));
     } else if (String(m.status || '').toLowerCase() === 'measured') {
       v3Lines.push('Directly measured — one reader sees this load alone, so the reading is the estimate.');
+    } else if (numeric) {
+      const when = model && model.confirmed_at ? ` at ${_stamp(model.confirmed_at)}` : '';
+      const readerText = Array.isArray(m.source_reader_ids) && m.source_reader_ids.length
+        ? `Source reader ${shortId(m.source_reader_ids[0]) || m.source_reader_ids[0]}`
+        : 'Source reader recorded with the estimate';
+      const methodText = _v3MethodText(m.method) || 'Joint inference';
+      v3Lines.push(`Confirmed numeric estimate from the stored record${when} — ${readerText}; method: ${methodText}.`);
     } else if (_v3MethodText(m.method)) {
       v3Lines.push(`Method: ${_v3MethodText(m.method)}.`);
+    }
+    if (model && model.newest_event) {
+      const ev = model.newest_event;
+      v3Lines.push(`Newest event (separate from this estimate): ${ev.text || 'newer stored record'}`
+        + `${ev.at ? ` — ${_stamp(ev.at)}` : ''}.`);
     }
     const bounds = (model && model.bounds) || null;
     const basis = bounds && bounds.basis ? String(bounds.basis) : null;
@@ -1589,10 +1857,27 @@ function deviceSourceCard(result, model = null) {
   if (m && m.sample_count !== null && m.sample_count !== undefined) {
     rows.push(['Sample count', String(m.sample_count)]);
   }
-  const modelVersion = (m && (m.model_id || m.model_version_id)) || (model && model.model_version_id);
-  if (modelVersion) {
-    rows.push(['Model', m && m.model_id
-      ? `${m.model_id} v${m.model_version ?? '—'}` : String(modelVersion)]);
+  // Dev.46 finding 4: name the estimate's model version in plain vN terms,
+  // and say when it is older than the active model version.
+  const rawModel = (model && model.numeric_model_version_id)
+    || (m && (m.model_id || m.model_version_id)) || (model && model.model_version_id) || null;
+  if (rawModel) {
+    const plain = model && model.estimate_model_version
+      ? model.estimate_model_version : _versionPlainLabel(rawModel);
+    const active = model && model.active_model_version ? model.active_model_version : null;
+    const text = active && active !== plain
+      ? `Estimate from model ${plain} (active model ${active})`
+      : `Model ${plain}`;
+    rows.push(['Model', text]);
+  } else if (model && model.estimate_model_version) {
+    rows.push(['Model', `Estimate from model ${model.estimate_model_version}`]);
+  } else if (model && (model.numeric_estimate || model.numeric_confirmed)) {
+    rows.push(['Model', 'No model version recorded for this estimate']);
+  }
+  if (model && model.version_triple && model.version_triple_stale) {
+    const t = model.version_triple;
+    const a = (model.model_payload && model.model_payload.model_set_id) || null;
+    rows.push(['Versions', `Estimate computed under topology ${_versionPlainLabel(t.topology_version_id || '—')} / mapping ${_versionPlainLabel(t.mapping_version_id || '—')} (older topology/mapping than the active versions)`]);
   }
   return card('Estimate', rows.length ? [kv(rows)] : [
     el('p', { class: 'stat-hint' }, 'The engine has not published an estimate for this load yet.'),
@@ -1633,7 +1918,10 @@ function deviceTierCard(result, model = null) {
 }
 
 function deviceModelCard(device, models, model = null) {
-  const active = (models && models.active) || device.model;
+  const payloadActive = models && models.active && typeof models.active === 'object'
+    && (models.active.number !== undefined || models.active.version_id || models.active.model_class)
+    ? models.active : null;
+  const active = payloadActive || (models && models.active) || device.model;
   if (!active) {
     const modelVersion = (device && device.latest_result && device.latest_result.model_version_id)
       || (model && model.model_version_id) || null;
@@ -1652,12 +1940,39 @@ function deviceModelCard(device, models, model = null) {
               : 'No model version published yet. A learned model is created only after repeated, validated cycles for this device.')),
     ]);
   }
+  // Dev.46: read the v3 /models payload fields; when the payload carries no
+  // active model, say so in plain words rather than a row of dashes.
+  const v3 = Boolean(payloadActive);
+  if (v3) {
+    const spec = active.spec && typeof active.spec === 'object' ? active.spec : {};
+    const level = spec.levels && spec.levels.active ? spec.levels.active : {};
+    const rows = [
+      ['Type', `${titleCase(active.model_class || active.model_type || '—')}${active.basis ? ` · ${titleCase(active.basis)}` : ''}`],
+      ['Version', active.number !== undefined && active.number !== null
+        ? `v${active.number}` : (active.version_id ? _versionPlainLabel(active.version_id) : '—')],
+      ['Status', active.status ? statusBadge(active.status) : badge('Active', 'ok')],
+      ['Samples', level.n !== undefined && level.n !== null ? String(level.n)
+        : (active.sample_count !== undefined && active.sample_count !== null ? String(active.sample_count) : '—')],
+    ];
+    // The Learned model card names the when-on range and spread; do not repeat
+    // the same line here (dev.43 pins a single range line per page).
+    if (active.created_at) rows.push(['Learned', ago(active.created_at)]);
+    const estVersion = model && model.estimate_model_version ? model.estimate_model_version : null;
+    const activeVersion = active.number !== undefined && active.number !== null
+      ? `v${active.number}` : (active.version_id ? _versionPlainLabel(active.version_id) : null);
+    const body = [kv(rows)];
+    if (estVersion && activeVersion && estVersion !== activeVersion) {
+      body.push(el('p', { class: 'stat-hint estimate-model-note', style: 'margin-top:8px' },
+        `The current estimate came from model ${estVersion}; the active learned model is ${activeVersion}.`));
+    }
+    return card('Model', body);
+  }
   return card('Model', [
     kv([
-      ['Type', titleCase(active.model_type || '—')],
-      ['Version', String(active.version ?? '—')],
-      ['Status', statusBadge(active.status)],
-      ['Samples', String(active.sample_count ?? '—')],
+      ['Type', active.model_type ? titleCase(active.model_type) : 'Unknown'],
+      ['Version', active.version !== undefined && active.version !== null ? String(active.version) : 'Unknown'],
+      ['Status', active.status ? statusBadge(active.status) : 'Unknown'],
+      ['Samples', active.sample_count !== undefined && active.sample_count !== null ? String(active.sample_count) : '—'],
       ['Confidence', active.confidence === null || active.confidence === undefined ? '—' : percent(active.confidence, 0)],
       ['Trained to', active.trained_to ? ago(active.trained_to) : '—'],
     ]),
@@ -1701,6 +2016,24 @@ async function fetchExportPayload(deviceId) {
   return get(`/export/${encodeURIComponent(deviceId)}`);
 }
 
+// Dev.46 finding 7: an export can honestly have no stored inference results
+// while learning observations and model versions are present.  Say so in the
+// toast/hint without changing the exported JSON bytes.
+function exportCoverageNote(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  const results = payload.inference_results;
+  if (!Array.isArray(results) || results.length !== 0) return '';
+  const observations = Array.isArray(payload.learning_observations)
+    ? payload.learning_observations.length : 0;
+  const versions = Array.isArray(payload.model_versions)
+    ? payload.model_versions.length : 0;
+  if (!observations && !versions) return '';
+  const parts = [];
+  if (observations) parts.push(`${observations} learning observation${observations === 1 ? '' : 's'}`);
+  if (versions) parts.push(`${versions} model version${versions === 1 ? '' : 's'}`);
+  return `no stored inference results are in this export yet; it includes ${parts.join(' and ')}.`;
+}
+
 // P1-11: clipboard failure is not an export failure.  The payload is fetched
 // once, tried on the clipboard, and on refusal shown in a selectable textarea
 // with a plain "Copy failed — select and copy below" toast.
@@ -1712,9 +2045,10 @@ async function copyExport(deviceId) {
     notify('Export failed', describeError(err), 'bad');
     return false;
   }
+  const note = exportCoverageNote(payload);
   return copyWithFallback(JSON.stringify(payload, null, 2), {
     label: 'Export',
-    sub: `${deviceId} JSON is on the clipboard.`,
+    sub: note ? `${deviceId} JSON is on the clipboard — ${note}` : `${deviceId} JSON is on the clipboard.`,
   });
 }
 
@@ -1730,7 +2064,8 @@ async function downloadExport(deviceId) {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
-    notify('Export downloaded', `${deviceId}.json`);
+    const note = exportCoverageNote(payload);
+    notify('Export downloaded', note ? `${deviceId}.json — ${note}` : `${deviceId}.json`);
     return true;
   } catch (err) {
     notify('Export failed', describeError(err), 'bad');
@@ -1984,7 +2319,7 @@ function groupRangesCard(devices) {
 // a fuller version list is not published.  Accept either a bare array or the
 // common {versions: [...]} envelope, and add the current topology when no
 // record duplicates it.
-function versionHistoryCard(topology, modelPayload, versionPayload) {
+function versionHistoryCard(topology, modelPayload, versionPayload, deviceName = null) {
   const versions = [];
   const seen = new Set();
   const add = (record) => {
@@ -2082,8 +2417,12 @@ function versionHistoryCard(topology, modelPayload, versionPayload) {
     const changeEvent = _str(v.change_event_id);
     // Dev.42: neutral labels when the payload carries no creator or summary;
     // never assume what changed.
-    const by = _str(v.created_by) || (changeEvent ? 'Change event recorded' : 'Automatic');
-    const summary = _str(v.summary) || (changeEvent ? 'Change event recorded' : 'Automated update');
+    // Dev.46 finding 6: a null creator/summary names no human action and no
+    // change event.  Use a neutral structural label, never "Automatic".
+    const by = _str(v.created_by)
+      || (changeEvent ? 'Change event recorded' : 'Structural inference update');
+    const summary = _str(v.summary)
+      || (changeEvent ? 'Change event recorded' : 'No configuration change recorded');
     // Raw engine ids (topo-352) are auditing detail: keep them in the DOM
     // and title, hidden until Raw IDs is on; the human "v352" / number stays
     // visible.
@@ -2130,17 +2469,42 @@ function versionHistoryCard(topology, modelPayload, versionPayload) {
   const topRows = directVersions.map(topRowsFor);
   const olderRows = olderVersions.map(topRowsFor);
 
-  const modelRows = models.map((m) => [
-    deviceId ? String(deviceId) : '—',
-    m.model_type ? titleCase(m.model_type) : '—',
-    m.version === undefined || m.version === null ? '—' : String(m.version),
-    m.status ? statusBadge(m.status) : '—',
-    m.confidence === undefined || m.confidence === null ? '—' : percent(m.confidence, 0),
-    m.created_at ? ago(m.created_at) : '—',
-    activeVersion !== undefined && activeVersion !== null && Number(m.version) === Number(activeVersion)
-      ? badge('Active', 'ok')
-      : null,
-  ]);
+  // Dev.46 finding 4: /models/{id} v3 renders versions with ``number`` and
+  // ``model_class`` beside the payload's ``subject_id``.  Read both shapes so
+  // the model history never prints a row of dashes.
+  // The human device name (when the caller knows it), never the raw subject id
+  // in visible text; the raw id stays hidden behind Raw IDs.
+  const modelSubjectRaw = _str(modelList.subject_id) || _str(modelList.device_id)
+    || _str(modelList.active && modelList.active.subject_id) || _str(deviceId) || null;
+  const modelDevice = _str(deviceName) || _str(modelList.display_name) || 'This device';
+  const activeId = _str(modelList.active && modelList.active.version_id);
+  const activeNumber = modelList.active
+    ? (modelList.active.number ?? modelList.active.version ?? activeVersion)
+    : activeVersion;
+  const modelRows = models.map((m) => {
+    const num = m.version ?? m.number ?? null;
+    const kind = m.model_type || m.model_class || null;
+    const isActive = (activeId && _str(m.version_id) === activeId)
+      || (activeNumber !== undefined && activeNumber !== null && num !== null
+        && Number(num) === Number(activeNumber) && (!activeId || !_str(m.version_id) || _str(m.version_id) === activeId));
+    const status = m.status ? statusBadge(m.status) : (isActive ? badge('Active', 'ok') : badge('Previous', 'mute'));
+    const conf = m.confidence !== undefined && m.confidence !== null
+      ? percent(m.confidence, 0)
+      : (m.spec && m.spec.confidence !== undefined && m.spec.confidence !== null
+        ? percent(m.spec.confidence, 0) : '—');
+    return [
+      el('span', {}, [
+        modelDevice,
+        modelSubjectRaw ? _rawIdSpan(modelSubjectRaw) : null,
+      ]),
+      kind ? titleCase(kind) : '—',
+      num === null || num === undefined ? '—' : `v${num}`,
+      status,
+      conf,
+      m.created_at ? ago(m.created_at) : '—',
+      isActive ? badge('Active', 'ok') : null,
+    ];
+  });
 
   const hasTopology = topRows.length > 0;
   const hasModels = modelRows.length > 0;
@@ -2441,8 +2805,18 @@ function _endpointScope(endpoints, deviceId = null) {
 
 // The "Observed by readers" card reuses the v3 row drill per reader: each row
 // names the reader and links to the cell evidence, never a fabricated watt.
-function observedByReadersCard(model, maps = null) {
+function observedByReadersCard(model, maps = null, staleMap = null) {
   const rows = (model && model.observed_by) || [];
+  const staleOf = (id) => {
+    if (staleMap && typeof staleMap.get === 'function') {
+      const hit = staleMap.get(String(id));
+      if (hit) return hit;
+    }
+    if (model && model.stale === true && (model.stale_readers || []).map(String).includes(String(id))) {
+      return { reason: model.stale_reason || 'stale' };
+    }
+    return null;
+  };
   const readerCell = (id) => {
     const raw = _absent(id) ? '—' : String(id);
     if (raw === '—') return raw;
@@ -2453,14 +2827,22 @@ function observedByReadersCard(model, maps = null) {
     }
     return el('span', { title: _rawTitle(text, raw) }, [text, _rawIdSpan(raw)]);
   };
-  return card('Observed by readers', rows.length ? rows.map((r) =>
-    el('div', { class: 'device-observer-row' }, [
+  return card('Observed by readers', rows.length ? rows.map((r) => {
+    const hit = staleOf(r.reader_id);
+    return el('div', { class: 'device-observer-row' }, [
       el('span', { class: 'chip chip-ct' }, readerCell(r.reader_id)),
-      r.status ? badge(label(r.status), 'info') : null,
-      r.observability ? badge(label(r.observability), 'mute') : null,
+      hit ? badge('Stale reader', 'warn') : null,
+      // Dev.46 finding 5: a stale reader must not sit beside a bare
+      // Confirmed/Direct badge as if the cell were fresh evidence.
+      !hit && r.status ? badge(label(r.status), 'info') : null,
+      !hit && r.observability ? badge(label(r.observability), 'mute') : null,
       el('a', { class: 'v3-provenance', href: `#${r.drill}` }, 'Evidence'),
-    ])
-  ) : [el('p', { class: 'stat-hint' }, 'No matrix cell observes this device yet.')], {
+      hit
+        ? el('p', { class: 'stat-hint stale-reader-reason' },
+            `Stale reader — ${hit.reason || 'no recent sample'}; its last stored value is not fresh.`)
+        : null,
+    ]);
+  }) : [el('p', { class: 'stat-hint' }, 'No matrix cell observes this device yet.')], {
     foot: 'A reader is an observation, not a device. Shared conductors are shown with their bounds, never a per-device watt.',
   });
 }
@@ -2564,7 +2946,7 @@ function _transitionRow(labelText, prior) {
   return [`${labelText}`, `${sign}${watts(median)}${n !== null ? ` · ${n} change${n === 1 ? '' : 's'}` : ''}`];
 }
 
-function learnedModelCard(modelState) {
+function learnedModelCard(modelState, model = null) {
   const summary = _learnedModelSummary(modelState);
   if (!summary) return null;
   const payload = modelState && modelState.payload;
@@ -2614,8 +2996,22 @@ function learnedModelCard(modelState) {
       }, String(payload.model_set_id))
       : null,
   ];
+  const activeLabel = summary.version !== null && summary.version !== undefined
+    ? `v${summary.version}` : null;
+  const estimateFromOlder = Boolean(model && activeLabel
+    && (model.numeric_estimate || model.numeric_confirmed)
+    && ((model.estimate_model_version && model.estimate_model_version !== activeLabel)
+      || !model.estimate_model_version));
+  const olderNote = estimateFromOlder
+    ? (model.estimate_model_version
+        ? `The current estimate came from model ${model.estimate_model_version}; the active learned model is ${activeLabel} (${summary.created_at ? ago(summary.created_at) : 'newer'}). The learned level above is not the value shown as the estimate.`
+        : `The current estimate has no model version recorded; the active learned model is ${activeLabel} (${summary.created_at ? ago(summary.created_at) : 'newer'}). The learned level above is not the value shown as the estimate.`)
+    : null;
   const body = [
     kv(rows),
+    olderNote
+      ? el('p', { class: 'stat-hint estimate-model-note', style: 'margin-top:8px' }, olderNote)
+      : null,
     on || off || delta
       ? el('div', { class: 'stat-label', style: 'margin-top:14px' }, 'Learned changes')
       : null,
@@ -2664,6 +3060,18 @@ function v3DeviceEstimateCard(model) {
       ['Group', m.group_id || '—'],
       ['Provisional', m.provisional ? badge('PROVISIONAL', 'warn') : badge('No', 'mute')],
     ]),
+    m.stale === true
+      ? el('p', { class: 'stat-hint absent-reason stale-reason' },
+          `Reader stale — ${m.stale_reason || 'no recent sample'}. The stored value is not a fresh reading.`)
+      : null,
+    m.estimate_model_version && m.active_model_version
+      && m.estimate_model_version !== m.active_model_version
+      ? el('p', { class: 'stat-hint estimate-model-note' },
+          `This estimate came from model ${m.estimate_model_version}; the active learned model is ${m.active_model_version}.`)
+      : null,
+    (m.numeric_estimate || m.numeric_confirmed) && !m.estimate_model_version
+      ? el('p', { class: 'stat-hint estimate-model-note' }, 'No model version recorded for this estimate.')
+      : null,
     cellOnly
       ? el('p', { class: 'stat-hint', style: 'margin-top:10px' },
           'The matrix cells behind this load carry per-reader estimates only. No device-level estimate has been published yet, so there is no device status, identifiability grade or bounds to show.')
@@ -2843,7 +3251,17 @@ function v3HistoryCard(model, maps = null) {
     r && r.created_at ? ago(r.created_at) : '—',
     groupCell(r),
   ]);
-  const cellRows = (m.observed_by || []).map((r) => [readerCell(r.reader_id), r.status || '—', r.observability || '—']);
+  const cellRows = (m.observed_by || []).map((r) => {
+    const hit = (m.stale === true && (m.stale_readers || []).map(String).includes(String(r.reader_id)))
+      ? { reason: m.stale_reason || 'stale' } : null;
+    return [
+      hit
+        ? el('span', {}, [readerCell(r.reader_id), ' ', badge('Stale reader', 'warn')])
+        : readerCell(r.reader_id),
+      hit ? 'stale reader' : (r.status || '—'),
+      hit ? '—' : (r.observability || '—'),
+    ];
+  });
   const activeModel = m.model_active || null;
   const activeVersionId = activeModel ? _str(activeModel.version_id) : null;
   const published = Array.isArray(m.model_versions) ? m.model_versions : (m.models || []);
@@ -3006,6 +3424,7 @@ export {
   shorten,
   copyExport,
   downloadExport,
+  exportCoverageNote,
   residualDecompositionCard,
   mappingMatrixCard,
   groupRangesCard,
