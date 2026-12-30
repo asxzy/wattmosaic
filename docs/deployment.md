@@ -44,8 +44,11 @@ Process model:
 - `run.sh` is the ENTRYPOINT and starts as root **only** to fix `/data`
   ownership, then `exec`s the engine as UID 10001 with `no_new_privs` and all
   capabilities dropped (via `setpriv`).
-- The engine is PID 1, so `docker stop` / Supervisor stop delivers `SIGTERM`
-  directly: SQLite checkpoints the WAL and the HTTP server closes cleanly.
+- `run.sh` stays PID 1 and supervises the engine: it forwards `SIGTERM` on
+  `docker stop` / Supervisor stop so SQLite checkpoints the WAL and the HTTP
+  server closes cleanly, and restarts the engine after a crash with capped
+  backoff (the Supervisor watchdog URL in `config.yaml` only probes `/healthz`
+  when the user enables the Watchdog switch, which defaults to off on install).
 - The gateway is a supervised child process; it exits if the engine has been
   unreachable, and the runtime tears it down with the engine.
 

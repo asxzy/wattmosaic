@@ -114,6 +114,9 @@ ports_description:
 # unauthenticated liveness endpoint /healthz on the ingress port, so the
 # watchdog can use a real HTTP check. /healthz returns 200 only when the engine
 # answers /api/v1/health with status ok|degraded.
+# Note: the Supervisor stores Watchdog as a per-install boolean defaulting to
+# false, so this URL alone does not restart a crashed App.  addon/run.sh
+# supervises the engine process itself and restarts it on a crash.
 watchdog: "http://[HOST]:[PORT:8787]/healthz"
 
 map:
