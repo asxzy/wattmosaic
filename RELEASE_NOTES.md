@@ -1936,6 +1936,22 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.48 — 2026-12-30 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- Merge asxzy/dev48-panel: dev.48 panel — Events tab, export note, stale records, UTC stamps, totals labels, freshness
+- Merge asxzy/dev48-payload: dev.48 engine B — bounded cell drills, placeholder updated_at, mapping valid_from
+- Merge asxzy/dev48-balance: dev.48 engine A — unknown_w null, matrix==snapshot, reader residual arithmetic
+- fix(mapping): dev.48 bounded cell drills, stable placeholder stamps, mapping valid_from
+- test(dev48): failing-first pins for cell drill payload bound, placeholder updated_at and mapping valid_from churn
+- fix(dev48): balance honesty — keep unknown_w null, fold matrix read view, reader residual arithmetic
+- fix(panel): dev.48 Events tab, UTC stamps, stale history cue and copy honesty
+- test(dev48): failing pins for balance honesty — unknown_w null, matrix fold, reader residual arithmetic
+- test(panel): dev.48 failing-first Events tab, UTC stamps and copy honesty
+
 ## v0.3.0-dev.47 — 2026-12-30 (development channel)
 
 Automatic development build.
