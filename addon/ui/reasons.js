@@ -579,7 +579,7 @@ function absentReason(kind, context) {
       : 'reader stale (no recent sample)';
   }
   if (ctx.unknown_model === true || modelValidity === 'no_unknown_model' || ctx.no_unknown_model === true) {
-    return 'no unknown-load model';
+    return 'no numeric unknown load published';
   }
   if (modelValidity === 'invalid' || modelValidity === 'not_learned' || (ctx.learned === false && k !== 'matrix')) {
     return 'not learned yet';

@@ -130,21 +130,40 @@ function _primedOnly(row) {
   return false;
 }
 
-// dev.52 item 8: a stored Confirmed group whose basis includes unfinalized
-// evidence (or the additive confirmation_state says so) carries a warning
-// beside Confirmed instead of reading as a clean confirmation.
+// dev.52 item 8 / dev.53 P1: a stored Confirmed group whose basis includes
+// unfinalized evidence (or the additive confirmation_state says so) carries a
+// warning beside Confirmed instead of reading as a clean confirmation.  Trust
+// the engine's confirmation_state first: a reader row with no reading
+// (completeness missing, delta null) is "no reading", not unfinalized evidence.
 function _unfinalizedConfirmed(row) {
   const g = row && typeof row === 'object' ? row : {};
   if (_eventStatus(g) !== 'confirmed' || _primedOnly(g)) return false;
   const state = String(g.confirmation_state || '').toLowerCase();
+  if (state === 'confirmed') return false;
   if (state === 'confirmed_unfinalized' || /unfinal/i.test(state)) return true;
+  // Any other non-empty state is not a clean confirmation.
+  if (state) return true;
   if (g.confirmed_basis && typeof g.confirmed_basis === 'object') {
     const basis = g.confirmed_basis;
-    const readers = Array.isArray(basis.readers) ? basis.readers : [];
-    if (readers.some((r) => !(r && typeof r === 'object') || r.finalized !== true)) return true;
     if (basis.finalized === false) return true;
+    if (basis.finalized === true) return false;
+    const readers = Array.isArray(basis.readers) ? basis.readers : [];
+    return readers.some((r) => {
+      if (!r || typeof r !== 'object') return true;
+      if (r.finalized === true) return false;
+      const missing = String(r.completeness || '').toLowerCase() === 'missing'
+        || r.delta_w === null || r.delta_w === undefined
+        || !Number.isFinite(Number(r.delta_w));
+      return !missing;
+    });
   }
-  return false;
+  const readers = Array.isArray(g.reader_deltas) ? g.reader_deltas : [];
+  return readers.some((r) => {
+    if (!r || typeof r !== 'object') return false;
+    if (String(r.completeness || '').toLowerCase() === 'missing') return false;
+    if (r.delta_w === null || r.delta_w === undefined || !Number.isFinite(Number(r.delta_w))) return false;
+    return r.finalized !== true;
+  });
 }
 
 function _rowKey(row) {
@@ -190,6 +209,10 @@ function eventsSummaryCard(rows, filter) {
   };
   const tiles = EVENT_STATUSES.map((status) => {
     const n = counts.get(status) || 0;
+    // dev.53 P10: the Confirmed tile splits out confirmed groups whose basis
+    // includes unfinalized evidence so the count is not read as all clean.
+    const unfinalized = status === 'confirmed'
+      ? rows.filter((row) => _unfinalizedConfirmed(row)).length : 0;
     return el('button', {
       type: 'button',
       class: `stat card events-count-tile${filter.status === status ? ' is-active' : ''}`,
@@ -199,6 +222,10 @@ function eventsSummaryCard(rows, filter) {
     }, [
       el('div', { class: 'stat-label' }, status.charAt(0).toUpperCase() + status.slice(1)),
       el('div', { class: 'stat-value' }, String(n)),
+      unfinalized
+        ? el('div', { class: 'stat-hint events-unfinalized-count' },
+          `${unfinalized} unfinalized`)
+        : null,
     ]);
   });
   const matching = counts.get('matching') || 0;

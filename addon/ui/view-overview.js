@@ -799,10 +799,11 @@ function _reconciliation(recon, snapshot) {
   };
 }
 
-// The one sentence for a null unknown residual.  Absent is not zero: the
-// engine is saying it has no unknown-load model, not that the unknown part of
-// the mains is 0 W (P0-1, HB §18).
-const UNKNOWN_NOT_KNOWN = 'not yet known — no unknown-load model';
+// The one sentence for a null unknown residual.  Absent is not zero: no
+// numeric unknown load is published right now, not that the unknown part of
+// the mains is 0 W (P0-1, HB §18, dev.53 P6: never claim a cause the engine
+// does not publish).
+const UNKNOWN_NOT_KNOWN = 'not yet known — no numeric unknown load is published right now';
 
 // Which time the snapshot was observed; fall back to when it was computed.
 const _snapshotTime = (snapshot) => {
@@ -1037,7 +1038,7 @@ function reconciliationBreakdown(recon, snapshot = null) {
             ? el('span', {
                 class: 'stat-hint legend-note',
                 dataset: { reason: absentReason('matrix', { unknown_model: true }) },
-              }, 'not attributed to any device — no unknown-load model')
+              }, 'not attributed to any device — no numeric unknown load is published right now')
             : null,
         ])
       ),
@@ -1427,7 +1428,7 @@ function reconciliationCard(recon, snapshot = null, matrix = null, tree = null) 
     ? el('p', { class: 'stat-hint overview-residual-note', style: 'margin-top:10px' },
         `Measured residual ${watts(residual)}` +
         `${residualShare !== undefined ? ` (${percent(residualShare, 1)} of mains)` : ''} — ` +
-        `not yet attributed to any device; not split into unknown loads (no unknown-load model configured), so Unknown loads stays ${UNKNOWN_NOT_KNOWN}.`)
+        `not yet attributed to any device; not split into unknown loads (no numeric unknown load is published right now), so Unknown loads stays ${UNKNOWN_NOT_KNOWN}.`)
     : null;
   const explanations = (r.explanation || []).length
     ? r.explanation
@@ -1469,7 +1470,7 @@ function reconciliationCard(recon, snapshot = null, matrix = null, tree = null) 
               el('li', {}, [
                 el('span', { class: 'marker', 'aria-hidden': 'true' }, '·'),
                 el('span', {}, item === 'no_unknown_load_model'
-                  ? 'Unknown loads: no unknown-load model is configured, so the unknown part of the mains is not yet known.'
+                  ? 'Unknown loads: no numeric unknown load is published right now — numeric unknown loads come only from a settled confirmed event; nothing is split into unknown loads and nothing is shown as 0.'
                   : titleCase(item)),
               ])
             )
@@ -1749,6 +1750,28 @@ function overviewResidualDecomposition(payload, maps = null) {
       el('div', { class: 'decomp-more-body' }, [tableFor(remaining)]),
     ]));
   }
+  // dev.53 E7: the engine labels each residual row as a signed residual and
+  // publishes the definition, aggregation window and note.  Show them as an
+  // additive line; older payloads omit the fields and render unchanged.
+  const basisLines = [];
+  const basisKind = _absent(data.basis_kind) ? null : String(data.basis_kind);
+  const aggregation = _absent(data.aggregation) ? null : String(data.aggregation);
+  if (basisKind) {
+    const aggText = aggregation === 'newest_rows_in_window'
+      ? ' (newest rows in the window)'
+      : (aggregation ? ` (${aggregation.replace(/_/g, ' ')})` : '');
+    basisLines.push(el('p', { class: 'stat-hint overview-decomp-basis' },
+      `Basis: ${basisKind.replace(/_/g, ' ')}${aggText}.`));
+  }
+  const definition = _absent(data.definition) ? null : String(data.definition);
+  if (definition) {
+    basisLines.push(el('p', { class: 'stat-hint overview-decomp-definition' }, definition));
+  }
+  const dataNote = _absent(data.note) ? null : String(data.note);
+  if (dataNote && dataNote !== definition) {
+    basisLines.push(el('p', { class: 'stat-hint overview-decomp-note' }, dataNote));
+  }
+  if (basisLines.length) nodes.push(el('div', { class: 'overview-decomp-basis-notes' }, basisLines));
   const node = card('Residual decomposition', nodes, {
     foot: 'A signed measurement of what the engine could not attribute. Baseline, dynamic and noise are the residual’s own split — never redistributed to a device.',
   });

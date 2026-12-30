@@ -151,7 +151,7 @@ def test_overview_g1_tile_and_g4_plain_banner_hold_together(dev30: dict) -> None
     tile = stats["Measured residual"]
     assert tile["value"] == "2,512" and tile["units"] == ["W"], tile
     assert "Not yet attributed to any device" in tile["hint"], tile
-    assert "no unknown-load model is configured" in tile["hint"], tile
+    assert "no numeric unknown load is published right now" in tile["hint"], tile
     visible = out["visible"]
     # G4 plain banner wording survives the G1 Overview rewrite.
     assert "508 readings stored" in visible and "persisted observations" not in visible, visible[:4000]

@@ -599,18 +599,32 @@ function _debugConfirmationState(model) {
   const primedOnly = reasonPrimed || evidencePrimed;
   const storedStatus = String(model.status || 'unknown');
   const confirmed = storedStatus.toLowerCase() === 'confirmed' && !primedOnly;
-  // dev.52 item 8: a confirmed group whose basis includes unfinalized rows
-  // (confirmed_basis.readers[].finalized false, confirmed_basis.finalized
-  // false, or the additive confirmation_state) must say so beside Confirmed.
+  // dev.52 item 8 / dev.53 P1: a confirmed group whose basis includes
+  // unfinalized rows (confirmed_basis.readers[].finalized false,
+  // confirmed_basis.finalized false, or the additive confirmation_state) must
+  // say so beside Confirmed.  Trust confirmation_state first; a reader row
+  // with no reading (completeness missing, delta null) is "no reading", not
+  // unfinalized evidence.
   const basis = model.confirmedBasis && typeof model.confirmedBasis === 'object'
     ? model.confirmedBasis : null;
   const basisReaders = basis && Array.isArray(basis.readers) ? basis.readers : [];
-  const basisUnfinalized = basisReaders.some((row) => _obj(row).finalized !== true)
-    || (basis && basis.finalized === false);
+  const basisUnfinalized = Boolean(basis) && (
+    basis.finalized === false
+    || (basis.finalized !== true && basisReaders.some((row) => {
+      const r = _obj(row);
+      if (r.finalized === true) return false;
+      const missing = String(r.completeness || '').toLowerCase() === 'missing'
+        || r.delta_w === null || r.delta_w === undefined || !Number.isFinite(Number(r.delta_w));
+      return !missing;
+    })));
   const stateRaw = String(model.confirmationState || '').toLowerCase();
-  const stateUnfinalized = /unfinal/.test(stateRaw) || stateRaw === 'confirmed_unfinalized';
+  let stateUnfinalized = false;
+  if (stateRaw === 'confirmed') stateUnfinalized = false;
+  else if (stateRaw === 'confirmed_unfinalized' || /unfinal/.test(stateRaw)) stateUnfinalized = true;
+  else if (stateRaw) stateUnfinalized = true;
+  else stateUnfinalized = basisUnfinalized;
   const unfinalized = !primedOnly && storedStatus.toLowerCase() === 'confirmed'
-    && (basisUnfinalized || stateUnfinalized);
+    && stateUnfinalized;
   return { primedOnly, reasonPrimed, evidencePrimed, confirmed, storedStatus, evidence, finalizedRows, unfinalized };
 }
 
@@ -626,9 +640,14 @@ function _debugWindowBounds(model, row) {
   const closed = _obj(model && model.latest).closed_at ?? null;
   const rawMs = raw ? Date.parse(String(raw)) : NaN;
   const closedMs = closed ? Date.parse(String(closed)) : NaN;
-  const additive = ev.window_end_clamped === true || (model && model.windowEndClamped === true);
+  // dev.53 P2: only the row's own additive flag clamps a row; the group-level
+  // flag must not spread to every evidence row.  Older payloads without the
+  // per-row flag fall back to a stored window_end past closed_at.
+  const perRow = ev.window_end_clamped;
   const over = Number.isFinite(rawMs) && Number.isFinite(closedMs) && rawMs > closedMs;
-  const clamped = Boolean(additive || (over && closed));
+  const clamped = perRow === true
+    ? true
+    : (perRow === false ? false : (over && Boolean(closed)));
   const end = clamped && Number.isFinite(closedMs) ? closed : raw;
   return { start: ev.window_start ?? null, end, rawEnd: raw, clamped, closed };
 }
@@ -701,6 +720,16 @@ function _debugAttributionBlock(model, confirmation) {
 
   const deviceEstimates = _list(result.device_estimates);
   const groupEstimates = _list(result.group_estimates);
+  // dev.53 P3: a placeholder row (point_w null / status unknown) is not a
+  // published attribution, so count only numeric estimates.
+  const numericOf = (rows) => rows.filter((row) => {
+    const e = _obj(row);
+    const pt = e.point_w;
+    if (pt === null || pt === undefined || !Number.isFinite(Number(pt))) return false;
+    return String(e.status || '').toLowerCase() !== 'unknown';
+  });
+  const numericDevices = numericOf(deviceEstimates);
+  const numericGroups = numericOf(groupEstimates);
   const candidates = _list(result.candidates).map((row) => _obj(row));
   const deviceCandidates = basis && Array.isArray(basis.candidate_devices)
     ? basis.candidate_devices.map((row) => _obj(row))
@@ -729,11 +758,21 @@ function _debugAttributionBlock(model, confirmation) {
       'No reader delta was published for this group, so no step is attributed.'));
   }
 
-  if (deviceEstimates.length || groupEstimates.length) {
+  if (numericDevices.length || numericGroups.length) {
     lines.push(el('p', { class: 'stat-hint debug-attribution-candidates' },
-      `Attributed to ${deviceEstimates.length} device estimate${deviceEstimates.length === 1 ? '' : 's'}`
-      + `${groupEstimates.length ? ` and ${groupEstimates.length} group estimate${groupEstimates.length === 1 ? '' : 's'}` : ''}`
+      `Attributed to ${numericDevices.length} device estimate${numericDevices.length === 1 ? '' : 's'}`
+      + `${numericGroups.length ? ` and ${numericGroups.length} group estimate${numericGroups.length === 1 ? '' : 's'}` : ''}`
       + `${deviceCandidates.length ? ` from ${deviceCandidates.length} candidate device${deviceCandidates.length === 1 ? '' : 's'}.` : '.'}`));
+  } else if (deviceEstimates.length || groupEstimates.length) {
+    // Placeholder-only rows: name the candidates, never claim attribution.
+    const placeholders = deviceEstimates.length + groupEstimates.length;
+    const named = deviceCandidates.length
+      ? deviceCandidates.map((c) => _debugDevice(c.subject_id, model)).join(', ')
+      : '';
+    const reasonText = basis ? _basisReasonText(basis.reason) : null;
+    lines.push(el('p', { class: 'stat-hint debug-attribution-candidates' },
+      `${deviceCandidates.length || deviceEstimates.length} candidate device${(deviceCandidates.length || deviceEstimates.length) === 1 ? '' : 's'} named`
+      + `${named ? ` (${named})` : ''}; no numeric estimate published (${placeholders} placeholder${placeholders === 1 ? '' : 's'} only${reasonText ? `: ${reasonText}` : ''}; no watts were invented).`));
   } else if (basis) {
     const reasonText = _basisReasonText(basis.reason);
     const named = deviceCandidates.length
@@ -812,8 +851,11 @@ function debugSelectedEventCard(model) {
     }
     body.push(_debugAttributionBlock(model, confirmation));
   }
+  // dev.53 P2: the attribution block already carries the clamp note for a
+  // confirmed group; show this one only when that block is not rendered so a
+  // group never prints the same clamp note twice.
   const clampedWindows = model.evidence.filter((row) => _debugWindowBounds(model, row).clamped);
-  if (clampedWindows.length) {
+  if (clampedWindows.length && !(confirmation.confirmed && !confirmation.primedOnly)) {
     const first = _debugWindowBounds(model, clampedWindows[0]);
     body.push(el('p', { class: 'stat-hint debug-window-clamped-note' },
       `${clampedWindows.length} evidence window_end is later than the group closed_at; shown clamped to closed_at ${clock(first.closed)} (${_text(first.closed)}).`));

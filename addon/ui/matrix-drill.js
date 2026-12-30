@@ -313,6 +313,33 @@ function _provenanceRows(prov, versions, skew) {
   return rows;
 }
 
+// dev.53 P4: a cell carries its own timestamps and freshness (E1: synthesized
+// cells use the estimate's updated_at and exp(-age/300s)).  Show them so a
+// stale synthesized value cannot read as current; absent -> no rows.
+function _cellFreshnessRows(c) {
+  const cell = c && typeof c === 'object' ? c : {};
+  const ts = cell.timestamps && typeof cell.timestamps === 'object' ? cell.timestamps : {};
+  const iso = ts.updated_at || ts.last_observed_at || ts.first_observed_at || null;
+  const conf = cell.confidence && typeof cell.confidence === 'object' ? cell.confidence : {};
+  const fresh = typeof conf.freshness === 'number' && Number.isFinite(conf.freshness)
+    ? conf.freshness : null;
+  const rows = [];
+  if (iso) {
+    const at = String(iso);
+    const valid = !Number.isNaN(Date.parse(at));
+    rows.push(['Updated', `${valid ? _stampAbsolute(at) : at}${valid ? ` (${ago(at)})` : ''}`]);
+  }
+  if (fresh !== null) {
+    const stale = fresh < 0.5;
+    rows.push(['Freshness', el('span', {}, [
+      percent(fresh, 0),
+      stale ? el('span', { class: 'stat-hint matrix-cell-stale' },
+        ' — not fresh (the stored value decays with age and is not a live reading)') : null,
+    ])]);
+  }
+  return rows;
+}
+
 function _skewNote(skew) {
   if (!skew || !skew.skewed) return null;
   const rawOn = _rawIdsOn();
@@ -612,6 +639,12 @@ function matrixCellDrill(cell, payload, context = null) {
       ['Identifiability', label(c.identifiability || 'unknown')],
       _groupRow(c.group_id),
     ]),
+    _cellFreshnessRows(c).length
+      ? el('div', {}, [
+          el('div', { class: 'stat-label', style: 'margin-top:10px' }, 'Cell timestamps & freshness'),
+          kv(_cellFreshnessRows(c)),
+        ])
+      : null,
     _mappingHistoryNote(c, detail),
     el('div', { class: 'stat-label', style: 'margin-top:10px' }, 'Event groups'),
     kv([

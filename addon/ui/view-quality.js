@@ -378,8 +378,16 @@ function qualityScoreCard(report, options = null) {
   if (endpointCounts && endpointCounts.enabled > 0) {
     const unread = Math.max(0, endpointCounts.enabled - endpointCounts.withReading);
     if (endpointCounts.additive === true) {
+      const split = [];
+      if (endpointCounts.stale !== null && endpointCounts.stale !== undefined) {
+        split.push(`${endpointCounts.stale} stale`);
+      }
+      if (endpointCounts.missing !== null && endpointCounts.missing !== undefined) {
+        split.push(`${endpointCounts.missing} missing`);
+      }
       line = `${endpointCounts.withReading} of ${endpointCounts.enabled} enabled endpoints have a current reading`
-        + `${unread ? ` · ${unread} enabled endpoint${unread === 1 ? '' : 's'} have no current reading` : ''}`
+        + `${split.length ? ` · ${split.join(' · ')}` : ''}`
+        + `${!split.length && unread ? ` · ${unread} enabled endpoint${unread === 1 ? '' : 's'} have no current reading` : ''}`
         + ` · ${line}`;
     } else {
       line = `${endpointCounts.audited} of ${endpointCounts.enabled} enabled endpoints are covered by the audit`
@@ -420,10 +428,15 @@ function qualityScoreCard(report, options = null) {
   }
   const coverage = endpointCounts && endpointCounts.enabled > 0
     ? (endpointCounts.additive === true
-      ? `Coverage: ${endpointCounts.withReading} of ${endpointCounts.enabled} enabled endpoints have a current reading`
-        + `${endpointCounts.enabled - endpointCounts.withReading > 0
-          ? `; ${endpointCounts.enabled - endpointCounts.withReading} enabled endpoint${endpointCounts.enabled - endpointCounts.withReading === 1 ? '' : 's'} have no current reading and are listed below.`
-          : '.'}`
+      ? (endpointCounts.stale !== null && endpointCounts.stale !== undefined) || (endpointCounts.missing !== null && endpointCounts.missing !== undefined)
+        ? `Coverage: ${endpointCounts.withReading} of ${endpointCounts.enabled} enabled endpoints have a current reading`
+          + `${endpointCounts.stale !== null && endpointCounts.stale !== undefined ? ` · ${endpointCounts.stale} stale` : ''}`
+          + `${endpointCounts.missing !== null && endpointCounts.missing !== undefined ? ` · ${endpointCounts.missing} missing` : ''}`
+          + `${endpointCounts.enabled - endpointCounts.withReading > 0 ? '; stale and missing endpoints are listed below.' : '.'}`
+        : `Coverage: ${endpointCounts.withReading} of ${endpointCounts.enabled} enabled endpoints have a current reading`
+          + `${endpointCounts.enabled - endpointCounts.withReading > 0
+            ? `; ${endpointCounts.enabled - endpointCounts.withReading} enabled endpoint${endpointCounts.enabled - endpointCounts.withReading === 1 ? '' : 's'} have no current reading and are listed below.`
+            : '.'}`
       : `Coverage: ${endpointCounts.audited} of ${endpointCounts.enabled} enabled endpoints appear in this audit`
         + `${endpointCounts.withReading < endpointCounts.audited ? `; ${endpointCounts.audited - endpointCounts.withReading} audited channel${endpointCounts.audited - endpointCounts.withReading === 1 ? '' : 's'} have no current reading` : ''}`
         + `${endpointCounts.enabled > endpointCounts.audited ? `; ${endpointCounts.enabled - endpointCounts.audited} enabled endpoint${endpointCounts.enabled - endpointCounts.audited === 1 ? '' : 's'} are not in this audit and are listed below` : ''}.`)
@@ -493,6 +506,8 @@ function _qualityEndpointCounts(report, options = null) {
       enabled,
       audited,
       withReading: reportedWithSample !== null ? reportedWithSample : derivedWithReading,
+      stale: _finiteCount(data.endpoints_stale),
+      missing: _finiteCount(data.endpoints_missing),
       additive: true,
     };
   }

@@ -494,6 +494,11 @@ function _diagnosticsLearnedHint(diagnostics, id, mode = null) {
     if (m.mapping_status && String(m.mapping_status).toLowerCase() === 'provisional') {
       return `${learned} — estimate from a confirmed stored record; mapping provisional`;
     }
+    // dev.53 P12: keep the core sentence; when the estimate recorded no model
+    // version, say so so the active learned model is not read as its source.
+    if (m.modelVersionRecorded === false) {
+      return `${learned} — estimate from a confirmed stored record; no model version recorded for this estimate`;
+    }
     return `${learned} — estimate from a confirmed stored record`;
   }
   // Dev.42: a learned model beside an unconfirmed shared mapping says what is
@@ -527,6 +532,11 @@ function deviceCard(device, options = null) {
       && Number.isFinite(Number(d.point_w)),
     provisional: d.provisional === true,
     stale: d.stale === true,
+    modelVersionRecorded: !offTree && d.has_power === true
+      && d.point_w !== null && d.point_w !== undefined && Number.isFinite(Number(d.point_w))
+      ? Boolean(d.model_version_id
+        || (d.estimate && (d.estimate.model_version_id || d.estimate.model_id)))
+      : null,
   });
   const hasEstimate = d.has_estimate !== false && !offTree;
   const result = hasEstimate ? d : null;
@@ -1180,6 +1190,13 @@ async function renderDevice(root, signal) {
     model.active_model_version = summaryNow.version !== null && summaryNow.version !== undefined
       ? `v${summaryNow.version}` : null;
   }
+  // dev.53 P12: the active learned model is a provenance fact on its own; name
+  // it even when the stored estimate recorded no model version (E8: /devices
+  // model_version_id is contract provenance only, /models/{id} is authoritative).
+  if (!model.active_model_version && model.model_summary
+    && model.model_summary.version !== null && model.model_summary.version !== undefined) {
+    model.active_model_version = `v${model.model_summary.version}`;
+  }
   const cellFacts = deviceCellFacts(cells, staleMap);
   const result = device.latest_result || null;
   const topology = device.topology || null;
@@ -1355,11 +1372,22 @@ async function renderDevice(root, signal) {
     const olderThanSnapshot = Number.isFinite(updMs) && Number.isFinite(compMs)
       && (compMs - updMs) > 15 * 60 * 1000;
     const staleBySnapshot = lossStale || olderThanSnapshot;
-    model.estimate_foot = !snapObj || !computedAt
-      ? 'Status and bounds come from the engine’s latest reading for this load.'
-      : (staleBySnapshot && updatedAt
-        ? `Status and bounds come from the engine’s latest stored record for this load (updated ${clock(updatedAt)}); it is not a live reading.`
-        : 'Status and bounds come from the engine’s latest reading for this load.');
+    const hasNumericPoint = !offTree && device && device.estimate
+      ? (device.estimate.point_w !== null && device.estimate.point_w !== undefined
+        && Number.isFinite(Number(device.estimate.point_w))
+        && String(device.estimate.status || '').toLowerCase() !== 'unknown'
+        && String(device.estimate.unavailable_reason || '') !== 'not_yet_estimated')
+      : (model.numeric_estimate === true);
+    // dev.53 P5: only a numeric estimate can be called the latest reading;
+    // a not-yet-estimated load has no reading to point at.
+    const noEstimateFoot = 'No estimate yet — the engine has not published a numeric estimate for this load.';
+    model.estimate_foot = !hasNumericPoint
+      ? noEstimateFoot
+      : (!snapObj || !computedAt
+        ? 'Status and bounds come from the engine’s latest reading for this load.'
+        : (staleBySnapshot && updatedAt
+          ? `Status and bounds come from the engine’s latest stored record for this load (updated ${clock(updatedAt)}); it is not a live reading.`
+          : 'Status and bounds come from the engine’s latest reading for this load.'));
   }
   mainCol.append(v3DeviceEstimateCard(model));
   const learnedCard = learnedModelCard(modelState, model);
@@ -1998,7 +2026,9 @@ function deviceSourceCard(result, model = null) {
   } else if (model && model.estimate_model_version) {
     rows.push(['Model', `Estimate from model ${model.estimate_model_version}`]);
   } else if (model && (model.numeric_estimate || model.numeric_confirmed)) {
-    rows.push(['Model', 'No model version recorded for this estimate']);
+    rows.push(['Model', model.active_model_version
+      ? `No model version recorded for this estimate; the active learned model is ${model.active_model_version}`
+      : 'No model version recorded for this estimate']);
   }
   if (model && model.version_triple && model.version_triple_stale) {
     const t = model.version_triple;
@@ -2089,13 +2119,19 @@ function deviceModelCard(device, models, model = null) {
     // The Learned model card names the when-on range and spread; do not repeat
     // the same line here (dev.43 pins a single range line per page).
     if (active.created_at) rows.push(['Learned', ago(active.created_at)]);
-    const estVersion = model && model.estimate_model_version ? model.estimate_model_version : null;
+    const estVersion = model && model.estimate_model_version ? model.estimate_model_version
+      : (model && model.numeric_model_version_id ? _versionPlainLabel(model.numeric_model_version_id) : null);
     const activeVersion = active.number !== undefined && active.number !== null
       ? `v${active.number}` : (active.version_id ? _versionPlainLabel(active.version_id) : null);
     const body = [kv(rows)];
     if (estVersion && activeVersion && estVersion !== activeVersion) {
       body.push(el('p', { class: 'stat-hint estimate-model-note', style: 'margin-top:8px' },
         `The current estimate came from model ${estVersion}; the active learned model is ${activeVersion}.`));
+    } else if (!estVersion && activeVersion && model && (model.numeric_estimate || model.numeric_confirmed)) {
+      // dev.53 P12: E8 — /devices model_version_id is contract provenance only;
+      // when the stored estimate recorded none, name the active learned model.
+      body.push(el('p', { class: 'stat-hint estimate-model-note', style: 'margin-top:8px' },
+        `This stored estimate did not record a model version; the active learned model is ${activeVersion}.`));
     }
     return card('Model', body);
   }
@@ -3225,7 +3261,10 @@ function v3DeviceEstimateCard(model) {
           `This estimate came from model ${m.estimate_model_version}; the active learned model is ${m.active_model_version}.`)
       : null,
     (m.numeric_estimate || m.numeric_confirmed) && !m.estimate_model_version
-      ? el('p', { class: 'stat-hint estimate-model-note' }, 'No model version recorded for this estimate.')
+      ? el('p', { class: 'stat-hint estimate-model-note' },
+          m.active_model_version
+            ? `No model version recorded for this estimate; the active learned model is ${m.active_model_version}.`
+            : 'No model version recorded for this estimate.')
       : null,
     cellOnly
       ? el('p', { class: 'stat-hint', style: 'margin-top:10px' },

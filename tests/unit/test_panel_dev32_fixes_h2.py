@@ -150,7 +150,7 @@ def test_tile_unknown_null_leads_with_measured_residual() -> None:
     assert tile["units"] == ["W"], tile
     assert tile["tone"] == "warn", tile
     assert tile["hint"] == (
-        "Not yet attributed to any device; no unknown-load model is configured, "
+        "Not yet attributed to any device; no numeric unknown load is published right now, "
         "so it is not split into unknown loads (96.5% of mains)."
     ), tile
 
@@ -160,7 +160,7 @@ def test_tile_unknown_and_residual_both_null_keeps_the_fallback() -> None:
     tile = next(s for s in out["stats"] if s["label"] == "Measured residual")
     assert tile["value"] == "—", tile
     assert tile["units"] == [], tile
-    assert tile["hint"] == "Not yet attributed to any device; no unknown-load model is configured.", tile
+    assert tile["hint"] == "Not yet attributed to any device; no numeric unknown load is published right now.", tile
 
 
 def test_tile_legacy_shape_keeps_its_wording() -> None:

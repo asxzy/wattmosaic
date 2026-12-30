@@ -3,7 +3,7 @@
 The fixtures under ``tests/fixtures/v3_live_dev29_2026-12-27/`` are trimmed
 copies of the live dev.29 payload (captured 2026-12-27).  The Overview showed
 ``Main (L1 + L2) 2,339 W`` beside reader rows that do not add up to it, a
-contradictory ``UNKNOWN RESIDUAL — not yet known — no unknown-load model``
+contradictory ``UNKNOWN RESIDUAL — not yet known — no numeric unknown load published``
 card beside ``Measured residual 2,329 W``, a lone 0.00 W Plug under Top
 consumers, an apparently empty Residual decomposition card, and the raw
 ``SAME_CONDUCTOR`` enum in Matrix column chips.  Every test executes the real
@@ -184,7 +184,8 @@ def test_unknown_residual_stat_leads_with_measured_residual_and_stays_absent(dev
     assert unknown["value"] == "2,329", unknown
     assert unknown["units"] == ["W"], unknown
     hint = unknown["hint"]
-    assert hint == "Not yet attributed to any device; no unknown-load model is configured, so it is not split into unknown loads (99.6% of mains).", hint
+    # dev.53 P6: no "no unknown-load model" cause; no numeric unknown load is published.
+    assert hint == "Not yet attributed to any device; no numeric unknown load is published right now, so it is not split into unknown loads (99.6% of mains).", hint
     # Reconciliation keeps both fields honest in one place, no invented unknown_w.
     recon = out["Reconciliation"]["visible"]
     assert "Measured residual 2,329 W" in recon
@@ -192,10 +193,10 @@ def test_unknown_residual_stat_leads_with_measured_residual_and_stays_absent(dev
     assert "not yet attributed to any device" in recon
     assert "not split into unknown loads" in recon
     assert "Unknown loads" in recon
-    assert "not yet known — no unknown-load model" in recon
+    assert "not yet known — no numeric unknown load is published right now" in recon
     matrix = out["Matrix summary"]["visible"]
     assert "Unknown loads" in matrix
-    assert "not yet known — no unknown-load model" in matrix
+    assert "not yet known — no numeric unknown load is published right now" in matrix
 
 
 def test_unknown_residual_with_a_value_keeps_its_single_watt_unit_and_never_redistributes() -> None:
