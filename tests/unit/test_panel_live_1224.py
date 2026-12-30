@@ -288,7 +288,7 @@ def test_devices_cards_use_matrix_facts_disambiguate_duplicates_and_hide_raw_ids
     assert "0.00 W" in east["text"] and "upper bound unknown" in east["text"]
     assert "Refoss main panel L2" in east["text"] and "Refoss main panel lights CT2" in east["text"]
     assert "Confirmed" not in east["text"]
-    assert "12/23/2026" in east["text"]
+    assert "2026-12-23 UTC" in east["text"]
 
     nocell = result["named"]["no_cell"][0]
     assert "Master Ensuite Bathroom Toilet Pot Lights" in nocell["name"]

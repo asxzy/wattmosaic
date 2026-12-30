@@ -1923,11 +1923,15 @@ function v3EdgesCard(model) {
   const structural = actionable.length - provisional;
   if (actionable.length > 8) {
     const shown = actionable.slice(0, 8).map((edge) => _v3EdgeRow(edge, { labels }));
-    const rest = actionable.slice(8).map((edge) => _v3EdgeRow(edge, { labels }));
-    const quiet = structural - (shown.filter((row) => row.dataset && row.dataset.lifecycle !== 'provisional').length);
+    const hiddenEdges = actionable.slice(8);
+    const rest = hiddenEdges.map((edge) => _v3EdgeRow(edge, { labels }));
+    // dev.49: the breakdown names the hidden remainder, not the totals — the
+    // shown rows are already on screen above the disclosure.
+    const hiddenProvisional = hiddenEdges.filter((edge) => edge.provisional).length;
+    const hiddenOther = hiddenEdges.length - hiddenProvisional;
     const more = rest.length;
     shown.push(el('details', { class: 'topo-more-edges' }, [
-      el('summary', {}, `Show ${more} more edge${more === 1 ? '' : 's'} (${provisional} provisional, ${quiet} other) — ${actionable.length} non-conflicted edge${actionable.length === 1 ? '' : 's'} in the live graph`),
+      el('summary', {}, `Show ${more} more edge${more === 1 ? '' : 's'} (${hiddenProvisional} provisional, ${hiddenOther} other) — ${actionable.length} non-conflicted edge${actionable.length === 1 ? '' : 's'} in the live graph`),
       el('div', { class: 'topo-more-body' }, rest),
     ]));
     var rows = shown;

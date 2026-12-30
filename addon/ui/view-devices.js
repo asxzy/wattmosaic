@@ -628,12 +628,16 @@ function deviceCard(device, options = null) {
       readers.join(', '),
     ]));
   } else if (Array.isArray(d.source_reader_ids) && d.source_reader_ids.length) {
+    // dev.49: flat children (one span per id, plain ', ' separator siblings) —
+    // nested arrays rendered as "[object HTMLSpanElement]".
+    const fallbackChildren = [];
+    d.source_reader_ids.forEach((raw, idx) => {
+      if (idx) fallbackChildren.push(', ');
+      fallbackChildren.push(el('span', { title: _rawTitle(shortId(raw) || '—', raw) }, _rawIdSpan(raw)));
+    });
     facts.push(el('div', { class: 'dc-fact' }, [
       el('span', { class: 'k' }, 'Readers '),
-      el('span', { class: 'dc-reader-fallback' }, d.source_reader_ids.map((raw, idx) => [
-        idx ? ', ' : '',
-        el('span', { title: _rawTitle(shortId(raw) || '—', raw) }, _rawIdSpan(raw)),
-      ])),
+      el('span', { class: 'dc-reader-fallback' }, fallbackChildren),
     ]));
   }
 
@@ -3276,14 +3280,18 @@ function v3HistoryCard(model, maps = null) {
       cue,
     ]);
   };
-  // dev.48: when the reader is stale every stored record row carries a plain
-  // cue beside its status badge, and the caption names it once above the
-  // table.  The rows are stored history and stay visible, never removed.
-  const staleCue = m.stale === true ? badge('Stored record — reader stale', 'warn', { dot: true }) : null;
+  // dev.48/dev.49: when the reader is stale every stored record row carries a
+  // plain cue beside its status badge, and the caption names it once above the
+  // table.  The rows are stored history and stay visible, never removed.  A
+  // fresh cue node is created per row: one DOM node inserted into several rows
+  // is moved by the DOM and only the last row keeps it.
+  const staleCue = () => (m.stale === true
+    ? badge('Stored record — reader stale', 'warn', { dot: true }) : null);
   const recordStatusCell = (r) => {
     const status = recordStatus(r) ? statusBadge(recordStatus(r)) : '—';
-    if (!staleCue) return status;
-    return el('span', { class: 'record-status' }, [status, ' ', staleCue]);
+    const cue = staleCue();
+    if (!cue) return status;
+    return el('span', { class: 'record-status' }, [status, ' ', cue]);
   };
   const recordRows = shownRecords.map((r) => [
     recordCell(r),
@@ -3369,7 +3377,7 @@ function v3HistoryCard(model, maps = null) {
   return card('Mapping & model history', [
     el('div', { class: 'stat-label' }, 'Inference records'),
     recordCount ? el('p', { class: 'stat-hint record-count-note' }, recordCount) : null,
-    staleCue
+    m.stale === true
       ? el('p', { class: 'stat-hint stale-records-note' },
           'Stored record — reader stale: these saved records are history, not a fresh reading.')
       : null,

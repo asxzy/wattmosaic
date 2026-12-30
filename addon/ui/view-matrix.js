@@ -14,7 +14,7 @@
    ========================================================================== */
 
 import { badge, card, clear, el, emptyState, get, label, render, statCard, state, watts } from './core.js';
-import { applyFilters, cellView, cellProvenanceSkew, leafReaders, matrixObserveVersion, matrixContext, matrixObserveChange, matrixVersions, neutraliseOffTreeCells, provenanceSkewSummary, rowTree } from './matrix-model.js';
+import { applyFilters, cellView, cellProvenanceSkew, leafReaders, matrixObserveVersion, matrixContext, matrixObserveChange, matrixVersions, negativeResidualNote, neutraliseOffTreeCells, provenanceSkewSummary, rowTree } from './matrix-model.js';
 import { matrixApplyFilter, matrixCellsCard, matrixCompactCell, matrixHeaderRowEls, matrixHeaderTable, matrixLegend, matrixPivotCard, matrixTraceCard } from './matrix-cell.js';
 import { matrixDrillDrawer, matrixIdentifiabilityCard, matrixReaderDrill, matrixRowDrill, matrixSourceLedgerCard } from './matrix-drill.js';
 import { renderStatusBanner, statusBanner } from './reasons.js';
@@ -208,9 +208,15 @@ function _totalsRow(spec, leaves, totals, stale) {
         title: `${leaf.label}: ${stale.get(leaf.readerId)}`,
       }, 'stale');
     }
+    // dev.49: a null residual where known contributions exceed the measured
+    // reading is refused arithmetic, not missing data; name the arithmetic in
+    // the cell title and disclose it in text below the grid.
+    const negative = spec.key === 'residual_w' ? negativeResidualNote(t) : null;
     return el('td', {
-      class: 'matrix-grid-total',
-      title: `${spec.label} · ${leaf.label}`,
+      class: `matrix-grid-total${negative ? ' matrix-grid-negative-residual' : ''}`,
+      title: negative
+        ? `${spec.label} · ${leaf.label}: ${negative}`
+        : `${spec.label} · ${leaf.label}`,
     }, value === null || value === undefined ? '—' : watts(value));
   });
   return el('tr', { class: `matrix-row-total matrix-row-total-${spec.place}`, dataset: { rowKind: 'total', total: spec.key } }, [
@@ -605,6 +611,15 @@ function matrixGridCard(payload, onDrill, context, onRow) {
         ]),
       ]),
     ]),
+    (() => {
+      const notes = leaves
+        .map((leaf) => ({ leaf, note: negativeResidualNote(totals[leaf.readerId] || {}) }))
+        .filter((entry) => entry.note);
+      if (!notes.length) return null;
+      return el('div', { class: 'matrix-negative-residual-notes' }, notes.map(({ leaf, note }) =>
+        el('p', { class: 'stat-hint matrix-negative-residual-note' },
+          [el('span', { class: 'matrix-negative-residual-reader' }, leaf.label), ': ', note])));
+    })(),
     el('div', { class: 'matrix-totals' }, [
       statCard('Total', fmt(total.total_w), { hint: 'Physical total (= mains: identified + residual)' }),
       statCard('Measured', fmt(total.measured_w), { hint: 'Directly measured devices' }),

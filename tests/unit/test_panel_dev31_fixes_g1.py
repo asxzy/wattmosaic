@@ -422,7 +422,7 @@ def test_snapshot_quality_hint_includes_absolute_utc_time(dev30: dict) -> None:
 def test_snapshot_quality_hint_uses_date_when_over_a_day_old(dev30: dict) -> None:
     _require_node()
     # Pin "now" 25 hours after the fixture snapshot: core.ago() falls back to a
-    # locale date (never an "ago" duration) once the age passes 24 h.
+    # UTC calendar date (never an "ago" duration) once the age passes 24 h.
     out = _render_overview(_api(dev30), now_iso="2026-12-29T00:10:00.000000Z")
     stats = {s["label"]: s for s in out["stats"]}
     hint = stats["Snapshot quality"]["hint"]
