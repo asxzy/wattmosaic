@@ -406,6 +406,10 @@ Release, which is why a development release can never reach a stable install.
 
 Every push to `main` publishes one prerelease, so development installs move
 without a manual bump. See *Releasing* in `docs/deployment.md` for the pipeline.
+When old prerelease Releases are pruned to keep the Marketplace's 30-entry
+window clear for stable Releases, their git tags are kept: a client that still
+offers an older dev tag can install it by tag name instead of failing with
+"missing the hacs.json file".
 
 A version already present in GHCR is never rebuilt unless the workflow is
 dispatched with `force`, so a published tag is immutable.

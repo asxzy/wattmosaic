@@ -154,10 +154,24 @@ class TestPruning:
         script = _step("prune", self.PRUNE_STEP)["run"]
         assert "select(.isPrerelease)" in script
 
-    def test_pruning_deletes_the_git_tag_too(self) -> None:
-        """A pruned version must not stay installable by tag name."""
+    def test_pruning_keeps_the_git_tag(self) -> None:
+        """Pruning deletes only the GitHub Release, never the git tag.
+
+        Incident 2026-12-30: an HA offline ~29 h still offered
+        ``v0.3.0-dev.36`` after its Release had been pruned, and with the tag
+        gone the install failed with the misleading "missing the hacs.json
+        file". Keeping the tag makes a stale offer installable; the 30-entry
+        Marketplace window reads Releases, not raw tags.
+        """
         script = _step("prune", self.PRUNE_STEP)["run"]
-        assert "--cleanup-tag" in script
+        assert "--cleanup-tag" not in script
+        delete = [
+            line.strip() for line in script.splitlines() if "gh release delete" in line
+        ]
+        assert delete, "prune no longer runs gh release delete"
+        assert delete == [
+            'if ! gh release delete "${tag}" --repo "${GITHUB_REPOSITORY}" --yes; then'
+        ], delete
 
     def test_pruning_is_skipped_for_stable_releases(self) -> None:
         assert "prerelease == 'true'" in _jobs()["prune"]["if"]

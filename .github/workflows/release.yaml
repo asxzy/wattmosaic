@@ -41,8 +41,10 @@
 # longer in the list, so `last_version` stays `None`, `display_available_version`
 # falls back to a commit SHA, and `version_to_install()` returns
 # `default_branch` -- which would offer a stable user the development line.  A
-# frequent release stream can reach 30 within a week, so old prereleases are
-# deleted.  Stable Releases are never pruned.
+# frequent release stream can reach 30 within a week, so old prerelease
+# *Releases* are deleted. Their git tags stay: pruning removes only what the
+# Marketplace window reads, leaving an older dev tag installable by name (see
+# `prune` below). Stable Releases are never pruned.
 name: Release
 
 on:
@@ -500,10 +502,15 @@ jobs:
           echo "pruning ${#olds[@]} development Release(s), keeping the newest ${keep}:"
           for tag in "${olds[@]}"; do
             echo "  - ${tag}"
-            # --cleanup-tag deletes the git tag too: a pruned version must not
-            # remain installable by tag name, or the update entity could offer
-            # a build whose Release no longer exists.
-            if ! gh release delete "${tag}" --repo "${GITHUB_REPOSITORY}" --yes --cleanup-tag; then
+            # Delete only the GitHub Release, never its git tag. The Marketplace
+            # window reads Releases (and `published_tags`/`prerelease` offers
+            # come from that list), not raw tags. On 2026-12-30 an HA that had
+            # been offline ~29 h still offered v0.3.0-dev.36 after its Release
+            # and tag had been pruned; the stale offer tried to fetch
+            # hacs.json at the missing tag and failed with "missing the
+            # hacs.json file". Keeping the tag lets such a client install the
+            # version it was offered. Never ask gh to clean up the tag here.
+            if ! gh release delete "${tag}" --repo "${GITHUB_REPOSITORY}" --yes; then
               echo "::error::Failed to delete ${tag}. The release window may be full, which would make stable users fall back to the default branch."
               exit 1
             fi
