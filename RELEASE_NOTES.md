@@ -21,6 +21,16 @@
 ### Tests
 
 - New failing-first pins: `tests/unit/test_engine_events_honesty_dev53.py` (9 tests: E3 HA+primed unresolved, mixed/plain/HA-only/missing-ref guards, E4 list==detail basis and omission without record, E5 per-record basis). `tests/unit/test_debug_trace.py` fixture evidence is unflagged (was `primed`) so its legacy confirmed HA group remains the control.
+## Unreleased — dev.53
+
+### Engine
+
+- **Synthesized matrix cells carry the estimate's real age.** A read-time synthesized cell now stamps `mapping.valid_from` and `timestamps.first_observed_at`/`last_observed_at`/`updated_at` from the estimate's own `updated_at` (falling back to the snapshot instant when the estimate has no timestamp) and recomputes `confidence.freshness` as exponential decay `exp(-age/300 s)` against the snapshot instant, so a 36 h-old stored estimate is no longer presented as a 39 s-old fresh cell (`freshness 0.9897`). The other confidence components, the estimate's watts/bounds and the reader's `known_contrib_w` stay unchanged, so a stored estimate older than the measured reading still yields an honest null residual and matches `/snapshot.reconciliation`.
+- **A retired stored cell no longer shadows the current cell in the cell drill.** In the current view (snapshot present) `GET /matrix/cells/{row}/{reader}` treats a stored history row whose status is `retired` as history, not as the current cell: the drill runs the same neutralise/off-tree/synthesize pipeline as `/matrix` and returns the synthesized `PROVISIONAL`/`INFERRED` current cell (identical to the grid cell) when a confirmed numeric estimate exists, or an honest empty `unknown`/`not_observable` cell when none does. `mapping_history` and `mapping_history_total` stay raw, and historical transitions over a synthesized or retired current cell are no longer reported as current `contradictions` (`contradictions: []`, `contradictions_total: 0`). `cell_detail` without a snapshot keeps the raw stored cell.
+
+### Tests
+
+- New failing-first pins: `tests/unit/test_matrix_cell_detail_stale_honesty_dev53.py`.
 
 ## Unreleased — dev.52: unknown provenance, missing matrix cell synthesis, quality freshness
 
