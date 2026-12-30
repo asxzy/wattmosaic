@@ -208,6 +208,133 @@ def _measurement(
     )
 
 
+def _stale_reader_ids(inputs: AssembleInputs) -> set[str]:
+    """Reader ids whose measurement is currently stale/missing (dev.46)."""
+    out: set[str] = set()
+    for entry in [*inputs.stale_sources, *_stale_sources_from_quality(inputs.quality)]:
+        reader = str(entry).split(":", 1)[0].strip()
+        if reader:
+            out.add(reader)
+    for reader_id, reading in inputs.held_readings.items():
+        state = reading.get("state") if isinstance(reading, Mapping) else getattr(reading, "state", None)
+        if str(getattr(state, "value", state)) in ("stale", "missing"):
+            out.add(str(reader_id))
+    return out
+
+
+def _stale_sources_from_quality(quality: DataQualityReport | None) -> list[str]:
+    """Reader names the quality report marks as having no live evidence."""
+    if quality is None:
+        return []
+    out: list[str] = []
+    channels = quality.channels if isinstance(quality.channels, Mapping) else {}
+    for reader, entry in channels.items():
+        status = entry.get("status") if isinstance(entry, Mapping) else getattr(entry, "status", None)
+        if str(status or "").lower() in ("bad", "degraded", "stale", "missing"):
+            out.append(str(reader))
+    return out
+
+
+def _neutralise_stale_measured(
+    estimate: DeviceEstimate, stale_readers: set[str]
+) -> DeviceEstimate:
+    """Turn a reader-bound MEASURED estimate from a stale reader into honest UNKNOWN.
+
+    ``MEASURED`` is a direct reading of one reader; when that reader is in
+    ``stale_sources`` / has no live quality the old reading is not current
+    evidence (HB §18 "absent is None", AT-17).  The row stays in place so the
+    subject keeps its identity, but with ``point_w=None``, UNKNOWN status,
+    insufficient evidence and the additive ``stale_reader_measurement`` reason.
+    Non-measured estimates are model/delta estimates and are left untouched.
+    """
+    if str(getattr(estimate.status, "value", estimate.status)) != EstimateStatus.MEASURED.value:
+        return estimate
+    readers = [str(r) for r in (estimate.source_reader_ids or ())]
+    if not readers or not any(reader in stale_readers for reader in readers):
+        return estimate
+    return estimate.model_copy(
+        update={
+            "point_w": None,
+            "bounds": Bounds(lower_w=0.0, upper_w=None, basis="non_negativity"),
+            "status": EstimateStatus.UNKNOWN,
+            "identifiability": IdentifiabilityStatus.INSUFFICIENT_EVIDENCE,
+            "method": InferenceMethod.NONE,
+            "confidence": ConfidenceVectorV3(),
+            "provisional": False,
+            "unavailable_reason": SnapshotMixin.STALE_MEASURED_REASON,
+        }
+    )
+
+
+def _reconcile_published(
+    reconciliation: ReconciliationV3,
+    devices: Sequence[DeviceEstimate],
+    groups: Sequence[DeviceGroupEstimate],
+    residual_points: Sequence[ReaderResidualPoint],
+    root_reader_ids: Sequence[str],
+    *,
+    unknown_may_be_zero: bool = False,
+    close_residual: bool = False,
+) -> ReconciliationV3:
+    """Recompute the balance from the final published device/group sets.
+
+    ``identified_w`` always counts every published non-stale ESTIMATED/MEASURED
+    point once (AT-14).  ``group_w`` sums published group points.  The residual
+    is recomputed from the root residual points only when requested; otherwise
+    the root residual published by the assembler is kept (pinned balance
+    tests expect ``residual_w`` to be the root residual, not a plug figure).
+    With ``close_residual`` the residual closes against mains:
+    ``main - identified - group - unknown``.
+    """
+    seen: set[tuple[str, str]] = set()
+    identified_parts: list[float] = []
+    for estimate in devices:
+        key = (estimate.subject_kind, estimate.subject_id)
+        if key in seen or estimate.point_w is None:
+            continue
+        if estimate.status not in (EstimateStatus.ESTIMATED, EstimateStatus.MEASURED):
+            continue
+        seen.add(key)
+        identified_parts.append(float(estimate.point_w))
+    group_parts = [float(g.point_w) for g in groups if g.point_w is not None]
+    identified_value = (
+        float(sum(identified_parts))
+        if identified_parts or reconciliation.identified_w is not None
+        else None
+    )
+    group_value = (
+        float(sum(group_parts))
+        if group_parts or reconciliation.group_w is not None
+        else None
+    )
+    updates: dict[str, Any] = {
+        "identified_w": identified_value,
+        "group_w": group_value,
+    }
+    if close_residual:
+        unknown_w = reconciliation.unknown_w
+        if unknown_w is None and unknown_may_be_zero:
+            unknown_w = 0.0
+        updates["unknown_w"] = unknown_w
+        main_w = reconciliation.main_w
+        if (
+            main_w is not None
+            and identified_value is not None
+            and group_value is not None
+            and unknown_w is not None
+        ):
+            updates["residual_w"] = float(
+                main_w - identified_value - group_value - unknown_w
+            )
+    elif root_reader_ids and residual_points:
+        roots = tuple(str(r) for r in root_reader_ids)
+        residual_by_reader = {p.reader_id: p.residual_w for p in residual_points}
+        parts = [residual_by_reader.get(root) for root in roots]
+        if all(part is not None for part in parts):
+            updates["residual_w"] = float(sum(part for part in parts if part is not None))
+    return reconciliation.model_copy(update=updates)
+
+
 def _stale_and_unresolved(
     inputs: AssembleInputs,
 ) -> tuple[list[str], list[str]]:
@@ -375,6 +502,7 @@ class SnapshotAssembler:
         versions: VersionTriple = inputs.result.versions
 
         stale, unresolved = _stale_and_unresolved(inputs)
+        stale_readers = _stale_reader_ids(inputs)
 
         # Merge per subject: prior published estimates first, then the incoming
         # result's estimates overwrite the subjects they name.  The same rule
@@ -400,6 +528,13 @@ class SnapshotAssembler:
                     continue
                 if existing is None or _is_replaceable_placeholder(existing):
                     devices[estimate.subject_id] = estimate
+        # Dev.46: a MEASURED direct reading whose reader is stale/missing is
+        # not current evidence; keep the row but neutralise it for every
+        # consumer (snapshot, /devices, identified_w, residual).
+        devices = {
+            subject_id: _neutralise_stale_measured(estimate, stale_readers)
+            for subject_id, estimate in devices.items()
+        }
         groups = {g.group_id: g for g in (base.group_estimates if base else ())}
         for group in inputs.result.group_estimates:
             groups[group.group_id] = group
@@ -461,12 +596,18 @@ class SnapshotAssembler:
         # simulation: 0.00833 kWh dropped to 0.00417 kWh).
         if unknown_w is not None and unknown_w < 0:
             unknown_w = 0.0 if unknown_w > -1e-9 else None
-        reconciliation = ReconciliationV3(
-            main_w=main_w,
-            identified_w=identified,
-            group_w=group_w,
-            unknown_w=unknown_w,
-            residual_w=residual_w,
+        reconciliation = _reconcile_published(
+            ReconciliationV3(
+                main_w=main_w,
+                identified_w=identified,
+                group_w=group_w,
+                unknown_w=unknown_w,
+                residual_w=residual_w,
+            ),
+            list(devices.values()),
+            list(groups.values()),
+            residuals,
+            roots,
         )
 
         # The snapshot id is derived from the *content*, so a changed state gets
@@ -586,14 +727,33 @@ class SnapshotMixin:
         snapshot = self._v3_snapshot()
         if snapshot is None:
             raise NotFound("no v3 inference snapshot has been published")
-        confirmed = self._with_display_names(self._confirmed_stored_estimates())
+        confirmed = self._neutralise_stale_estimates(
+            self._with_display_names(self._confirmed_stored_estimates()), snapshot
+        )
         base = list(snapshot.device_estimates)
         merged = self._override_placeholder(base, confirmed)
+        stale = self._stale_readers_in(snapshot)
+        if stale:
+            merged = [_neutralise_stale_measured(e, stale) for e in merged]
         if len(merged) == len(base) and all(
             new is old for new, old in zip(merged, base, strict=False)
         ):
             return snapshot
-        return snapshot.model_copy(update={"device_estimates": merged})
+        reconciliation = _reconcile_published(
+            snapshot.reconciliation,
+            merged,
+            snapshot.group_estimates,
+            snapshot.residual_estimates,
+            (),
+            unknown_may_be_zero=True,
+            close_residual=True,
+        )
+        return snapshot.model_copy(
+            update={
+                "device_estimates": merged,
+                "reconciliation": reconciliation,
+            }
+        )
 
     def _device_display_names(self) -> dict[str, str]:
         """Human device names from ``physical_devices``, for read-time enrichment.
@@ -644,6 +804,41 @@ class SnapshotMixin:
     #: Additive string value of the existing optional ``unavailable_reason``
     #: field; no contract version bump.
     NOT_YET_ESTIMATED_REASON = "not_yet_estimated"
+    #: Reason carried by a measured direct reading whose reader is stale or
+    #: missing (dev.46).  Additive string value of the existing optional
+    #: ``unavailable_reason`` field; no contract version bump.
+    STALE_MEASURED_REASON = "stale_reader_measurement"
+
+    @staticmethod
+    def _stale_readers_in(snapshot: InferenceSnapshot | None) -> set[str]:
+        """Reader ids a published snapshot marks stale/missing right now."""
+        out: set[str] = set()
+        if snapshot is None:
+            return out
+        for entry in snapshot.stale_sources or ():
+            reader = str(entry).split(":", 1)[0].strip()
+            if reader:
+                out.add(reader)
+        quality = snapshot.system_quality
+        channels = getattr(quality, "channels", None) or {}
+        if isinstance(channels, Mapping):
+            for reader, entry in channels.items():
+                status = (
+                    entry.get("status")
+                    if isinstance(entry, Mapping)
+                    else getattr(entry, "status", None)
+                )
+                if str(status or "").lower() in ("bad", "degraded", "stale", "missing"):
+                    out.add(str(reader))
+        return out
+
+    def _neutralise_stale_estimates(
+        self, estimates: Sequence[DeviceEstimate], snapshot: InferenceSnapshot | None
+    ) -> list[DeviceEstimate]:
+        stale = self._stale_readers_in(snapshot)
+        if not stale:
+            return list(estimates)
+        return [_neutralise_stale_measured(estimate, stale) for estimate in estimates]
     #: Concrete reasons a placeholder row may reuse verbatim from the subject's
     #: newest stored interpretation record (dev.43, item 242/243).  Additive
     #: values of the existing open ``unavailable_reason`` string; no field or
@@ -1290,7 +1485,8 @@ class SnapshotMixin:
                         stored = stored.model_copy(
                             update={"display_name": display_name}
                         )
-                    out.append(stored)
+                    stale = self._stale_readers_in(self._v3_snapshot())
+                    out.append(_neutralise_stale_measured(stored, stale))
                     continue
                 reason = (
                     self._concrete_record_reason(subject_id)
@@ -1336,10 +1532,13 @@ class SnapshotMixin:
         # Dev.44 E2 / dev.45: a confirmed numeric stored record for a placed
         # subject is published evidence, not a placeholder.  It replaces an
         # existing placeholder row (never sits beside it) and is surfaced even
-        # before the next snapshot publish re-derives it.
-        estimates = self._override_placeholder(
-            estimates, self._with_display_names(self._confirmed_stored_estimates())
+        # before the next snapshot publish re-derives it.  Dev.46: a measured
+        # reading from a stale/missing reader is not current evidence.
+        confirmed = self._neutralise_stale_estimates(
+            self._with_display_names(self._confirmed_stored_estimates()), snapshot
         )
+        estimates = self._override_placeholder(estimates, confirmed)
+        estimates = self._neutralise_stale_estimates(estimates, snapshot)
         present = {estimate.subject_id for estimate in estimates}
         seen = {(estimate.subject_kind, estimate.subject_id) for estimate in estimates}
         for estimate in self._known_unplaced_estimates():

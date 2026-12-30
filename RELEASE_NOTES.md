@@ -1,5 +1,12 @@
 # Release Notes
 
+## Unreleased — dev.46: identified_w counts every published estimate and closes against mains; stale measured plugs stay honest (dev.45 F2 MAJOR)
+
+Fix batch from the dev.45 functional-correctness review (`specs/iteration-1/user-sim-findings-func-dev45.md`). Contract stays 4.4.0 — no schema change; one additive `unavailable_reason` string.
+
+- **`snapshot.reconciliation.identified_w` counts every published non-stale numeric estimate (dev.45 F2 MAJOR).** Hydrated stored estimates (live humidifier 116.6715 W, air_handler 137.141 W) are published by the snapshot read view, but the persisted reconciliation was computed before hydration and omitted them (120.0625 W instead of 351.63 W without the stale plug), leaving `main - identified - residual` at −110.42 W. The read view now recomputes `identified_w`/`group_w` from the final published device/group set and closes `residual_w = main_w − identified_w − group_w − unknown_w` when unknown is known; assembler publishes also recompute identified/group and the root residual from the same final sets.
+- **A MEASURED estimate from a stale/missing reader is no longer Confirmed watts (dev.45 stale plug `8cca` 0.6 W).** When the reader is in `stale_sources` or has a non-live quality status (`bad`/`degraded`/`stale`/`missing`), a `measured`/`direct_reading` estimate is published on `/snapshot`, `/devices` and `/devices/{id}` as an honest UNKNOWN row (`point_w: null`, non-negativity bounds, `insufficient_evidence`, method `none`, additive `unavailable_reason: "stale_reader_measurement"`), not counted in `identified_w`. Applied to both the assembler and the dev.45 stored-estimate override path (`_override_placeholder`/`_confirmed_stored_estimates`), so an old confirmed measured record for a now-stale reader does not resurface. Fresh measured plugs (including fresh 0.0 W) stay measured/identified; estimated (model/delta) lights whose source reader is stale are left as estimated, since they are not direct reader claims.
+
 ## Unreleased — dev.45: confirmed numeric estimates surface past newer placeholders, indexed subject record lookup + off-loop reads, reason agreement, confirm-round panel fixes (dev.44 confirm round, items 261/266)
 
 Fix batch from the dev.44 functional-correctness confirmation round (amara,
