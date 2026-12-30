@@ -1093,7 +1093,9 @@ def test_applied_auto_edges_are_active_candidate_edges_with_provisional_cells(
     cell = next(c for c in cells if c.row_id == subject and c.reader_id == "ct1")
     assert cell.mapping.mapping_status != MappingStatus.CONFIRMED
     assert cell.mapping.observability != Observability.DIRECT
-    assert cell.power.estimated_power_w is None
+    # dev.46: confirmed numeric estimates are published on their source-reader
+    # cell even under a candidate mapping; the mapping block stays provisional.
+    assert cell.power.estimated_power_w == 45.0
     assert cell.visual in (CellVisual.PROVISIONAL, CellVisual.UNKNOWN)
 
 

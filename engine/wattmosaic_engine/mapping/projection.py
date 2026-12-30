@@ -299,9 +299,7 @@ def _estimate_is_confirmed_numeric(est: Any) -> bool:
     reason = _resolve(est, "unavailable_reason")
     if isinstance(reason, str) and reason:
         return False
-    if _resolve(est, "group_id"):
-        return False
-    return True
+    return not _resolve(est, "group_id")
 
 
 def _estimate_source_reader(est: Any) -> str | None:

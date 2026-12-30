@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from typing import Any
 
 from ..api.facade import Conflict, NotFound, UnprocessableRequest, maybe_await
@@ -520,10 +521,8 @@ class MappingApiMixin:
             except Exception:  # noqa: BLE001 - unknown topology: no root residual
                 roots = ()
         entry = {"key": cache_key, "service": frozen, "snapshot": captured, "roots": roots}
-        try:
-            setattr(holder, "_matrix_view_cache", entry)
-        except Exception:  # noqa: BLE001 - read view still works uncached
-            pass
+        with suppress(Exception):  # read view still works uncached
+            holder._matrix_view_cache = entry  # type: ignore[attr-defined]
         return frozen, captured, roots
 
     def matrix_payload(self, query: Mapping[str, str] | None = None) -> Any:

@@ -55,8 +55,7 @@ from wattmosaic_engine.contracts import (
     VersionTriple,
 )
 
-from .cells import stable_json
-from .cells import visual_category
+from .cells import stable_json, visual_category
 from .projection import (
     _cell_power,
     _estimate_bounds,
