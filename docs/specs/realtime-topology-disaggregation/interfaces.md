@@ -458,7 +458,7 @@ class DeviceGroupEstimate(Model):
     versions: VersionTriple
     updated_at: datetime
 
-class UnknownEstimate(Model):  scope_reader_id: str; delta_w: float | None; point_w: float | None; sigma_w: float | None; profile_id: str | None
+class UnknownEstimate(Model):  scope_reader_id: str; delta_w: float | None; point_w: float | None; sigma_w: float | None; profile_id: str | None; event_group_id: str | None; versions: VersionTriple | None
 
 class JointInferenceResult(Model):
     result_id: str
@@ -496,6 +496,7 @@ class InferenceSnapshot(Model):        # HB §12.1
     system_quality: "DataQualityReport"
     stale_sources: list[str]
     unresolved_events: list[str]         # event group ids
+    unknown_estimates: list[UnknownEstimate] | None   # provenance for numeric unknown_w (None when unknown_w is None)
 ```
 
 **Runtime (K08):**

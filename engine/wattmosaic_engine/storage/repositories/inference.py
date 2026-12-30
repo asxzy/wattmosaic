@@ -344,6 +344,10 @@ class InferenceRepository(Repository):
                     r.model_dump(mode="json") for r in snapshot.residual_estimates
                 ],
                 "reconciliation": snapshot.reconciliation.model_dump(mode="json"),
+                "unknown_estimates": [
+                    u.model_dump(mode="json")
+                    for u in (snapshot.unknown_estimates or ())
+                ],
                 "system_quality": snapshot.system_quality.model_dump(mode="json"),
                 "stale_sources": list(snapshot.stale_sources),
                 "unresolved_events": list(snapshot.unresolved_events),

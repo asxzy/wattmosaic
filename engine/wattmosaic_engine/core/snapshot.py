@@ -284,8 +284,9 @@ def _reconcile_published(
     tests expect ``residual_w`` to be the root residual, not a plug figure).
     With ``close_residual`` the residual closes against mains:
     ``main - identified - group - unknown``, where ``unknown_w`` stays ``null``
-    when no unknown-load estimate exists (dev.48: never a fabricated 0.0) and
-    contributes 0 to this close only; the unmodelled gap lives in the residual.
+    when the published snapshot had no constrained unknown estimate (dev.51:
+    never a fabricated 0.0) and contributes 0 to this close only; the
+    unmodelled gap lives in the residual.
     """
     seen: set[tuple[str, str]] = set()
     identified_parts: list[float] = []
@@ -313,14 +314,14 @@ def _reconcile_published(
         "group_w": group_value,
     }
     if close_residual:
-        # Dev.48: keep ``unknown_w`` exactly as published -- null when no
-        # unknown-load model exists -- never a fabricated 0.0.  The residual
-        # still closes against mains; an absent unknown term contributes 0 to
-        # the close only, so the unmodelled gap stays in the residual.  When an
-        # unknown estimate is present the read view also honours the
-        # assembler's rule that an unknown load is non-negative: a negative
-        # estimate is never published as a negative unknown load (None), and
-        # the whole estimate then stays in the residual.
+        # Dev.48/51: keep ``unknown_w`` exactly as published -- null when the
+        # assembler had no constrained unknown estimate -- never a fabricated
+        # 0.0.  The residual still closes against mains; an absent unknown term
+        # contributes 0 to the close only, so the unmodelled gap stays in the
+        # residual.  The read view also honours the assembler's rule that an
+        # unknown load is non-negative: a negative estimate is never published
+        # as a negative unknown load (None), and the whole estimate then stays
+        # in the residual.
         unknown_w = reconciliation.unknown_w
         if unknown_w is not None and unknown_w < 0.0:
             unknown_w = 0.0 if unknown_w > -1e-9 else None
@@ -577,15 +578,19 @@ class SnapshotAssembler:
             )
         )
         group_w = float(sum(float(g.point_w) for g in groups.values() if g.point_w is not None))
-        # Unknown load follows the same rule as identified_w/group_w (HB §18):
-        # 0.0 over a known, empty set of unknown estimates; the sum when every
-        # estimate carries a value; None when any estimate is unconstrained.
-        # The solvers now emit delta_w=None for a scope no solved row constrains,
-        # so an unconstrained scope's load stays "not computed" rather than a
-        # fabricated 0 W (which is what made the HB §17 prelude total None).
+        # Dev.51 decision B: ``unknown_w`` is the sum of the *constrained*
+        # unknown-scope estimates of the newest inference result, or ``None``
+        # when any estimate is unconstrained or the set is empty (HB §18:
+        # absent is None, never a fabricated 0.0).  The solvers emit
+        # ``delta_w=None`` for a scope no solved row constrains, and the
+        # orchestrator publishes those constrained values as the unknown
+        # alternative (HB §7.5; HB §17 step 7 fridge ≈ 150 W even without a
+        # learned profile).  A known-constrained 0.0 stays 0.0, and a tiny
+        # negative sum is floating-point noise around a real zero, kept as
+        # 0.0 so the HB §17 unknown-energy trapezoid keeps the zero interval.
         unknowns = tuple(getattr(inputs.result, "unknown_estimates", ()) or ())
         unknown_parts: list[float] = []
-        unknown_absent = False
+        unknown_absent = not unknowns
         for u in unknowns:
             value = u.point_w if u.point_w is not None else u.delta_w
             if value is None:
@@ -593,17 +598,26 @@ class SnapshotAssembler:
                 break
             unknown_parts.append(float(value))
         unknown_w: float | None = None if unknown_absent else float(sum(unknown_parts))
-        # HB §18 / unknown-load invariant: an unknown load is non-negative.
-        # UnknownEstimate.delta_w is signed internally (HB §2.3), but a sum
-        # that comes out negative is not a publishable load; refuse it rather
-        # than expose a negative "unknown" watts value in the snapshot.
-        # A tiny negative sum is floating-point noise around a real zero
-        # (summing cancelling terms), not a negative load: keep it as the 0.0
-        # it is, or the trapezoid of the unknown series loses the zero-valued
-        # interval before the next real event (regression seen in the HB §17
-        # simulation: 0.00833 kWh dropped to 0.00417 kWh).
         if unknown_w is not None and unknown_w < 0:
             unknown_w = 0.0 if unknown_w > -1e-9 else None
+        # Bounded provenance: only a numeric unknown_w names where it came
+        # from (the newest group's constrained scopes, with the exact numeric
+        # value used in the sum).  ``None`` when unknown_w is ``None`` -- a
+        # null total never carries a fabricated entry, and an unchanged
+        # publish without unknown scopes does not keep a stale provenance.
+        unknown_provenance: list[Any] | None = None
+        if unknown_w is not None:
+            group_id = getattr(inputs.result, "event_group_id", None)
+            unknown_provenance = [
+                u.model_copy(
+                    update={
+                        "delta_w": unknown_parts[index],
+                        "event_group_id": group_id,
+                        "versions": versions,
+                    }
+                )
+                for index, u in enumerate(unknowns)
+            ]
         reconciliation = _reconcile_published(
             ReconciliationV3(
                 main_w=main_w,
@@ -636,6 +650,9 @@ class SnapshotAssembler:
             ],
             "measurements": [m.model_dump(mode="json") for m in measurements],
             "reconciliation": reconciliation.model_dump(mode="json"),
+            "unknown_estimates": [
+                u.model_dump(mode="json") for u in (unknown_provenance or ())
+            ],
             "stale_sources": stale,
             "unresolved_events": unresolved,
         }
@@ -674,6 +691,7 @@ class SnapshotAssembler:
             system_quality=inputs.quality or DataQualityReport(timestamp=at),
             stale_sources=stale,
             unresolved_events=unresolved,
+            unknown_estimates=unknown_provenance,
         )
         self._store.put_snapshot(snapshot)
         # Copy-on-write: replace the reference, never mutate the published model.
@@ -876,7 +894,9 @@ class SnapshotMixin:
         {NOT_YET_ESTIMATED_REASON}
     )
 
-    def _unplaced_devices(self, *, include_toggles: bool = True) -> list[dict[str, Any]]:
+    def _unplaced_devices(
+        self, *, include_toggles: bool = True, snapshot: Any = None
+    ) -> list[dict[str, Any]]:
         """Linked physical devices with no active mapping edge (item 221).
 
         These are loads the engine already knows and links to Home Assistant
@@ -890,8 +910,13 @@ class SnapshotMixin:
         carry a toggle count, and running one query per unplaced device made
         that read an N+1 (7 s live).  ``panel_tree`` and ``_unplaced_devices()``
         keep the count by default.
+
+        Dev.51: ``snapshot`` is the one captured by :meth:`devices_v3`; without
+        it this reads the current snapshot as before.
         """
-        if self._v3_snapshot() is None:
+        if snapshot is None:
+            snapshot = self._v3_snapshot()
+        if snapshot is None:
             return []
         db = getattr(self, "db", None)
         repos = getattr(db, "repos", None)
@@ -1020,23 +1045,28 @@ class SnapshotMixin:
         )
         return self._recent_events_for_entities(wanted, limit=limit)
 
-    def _placeholder_updated_at(self) -> datetime:
+    def _placeholder_updated_at(self, snapshot: Any = None) -> datetime:
         """Deterministic ``updated_at`` for read-layer placeholder rows (dev.48).
 
         Placeholders are derived from the published snapshot, so they take its
         ``computed_at``: ``/devices``, ``/devices/{id}`` and repeated reads
         stay identical for one snapshot.  Only when no snapshot timestamp is
         available does it fall back to the clock (never wall time in tests).
+
+        Dev.51: pass the snapshot captured once by :meth:`devices_v3` so a
+        publish mid-request cannot stamp one read's placeholders with two
+        different instants; without an argument it reads the current snapshot.
         """
-        getter = getattr(self, "_v3_snapshot", None)
-        if callable(getter):
-            try:
-                snapshot = getter()
-            except Exception:  # noqa: BLE001 - fallback is the clock
-                snapshot = None
-            stamp = getattr(snapshot, "computed_at", None)
-            if isinstance(stamp, datetime):
-                return stamp
+        if snapshot is None:
+            getter = getattr(self, "_v3_snapshot", None)
+            if callable(getter):
+                try:
+                    snapshot = getter()
+                except Exception:  # noqa: BLE001 - fallback is the clock
+                    snapshot = None
+        stamp = getattr(snapshot, "computed_at", None)
+        if isinstance(stamp, datetime):
+            return stamp
         now = self._clock() if callable(getattr(self, "_clock", None)) else None
         if now is None:
             from ..contracts import utcnow
@@ -1044,8 +1074,8 @@ class SnapshotMixin:
             now = utcnow()
         return now
 
-    def _known_unplaced_estimates(self) -> list[DeviceEstimate]:
-        rows = self._unplaced_devices(include_toggles=False)
+    def _known_unplaced_estimates(self, snapshot: Any = None) -> list[DeviceEstimate]:
+        rows = self._unplaced_devices(include_toggles=False, snapshot=snapshot)
         if not rows:
             return []
         try:
@@ -1057,7 +1087,7 @@ class SnapshotMixin:
                 mapping_version_id="map-1",
                 model_set_id="mset-unknown",
             )
-        now = self._placeholder_updated_at()
+        now = self._placeholder_updated_at(snapshot)
         out: list[DeviceEstimate] = []
         for row in rows:
             try:
@@ -1485,7 +1515,7 @@ class SnapshotMixin:
         return self._estimate_read_maps()[1].get(str(subject_id))
 
     def _not_yet_estimated_estimates(
-        self, exclude_ids: set[str] | None = None
+        self, exclude_ids: set[str] | None = None, snapshot: Any = None
     ) -> list[DeviceEstimate]:
         """Honest read-layer rows for placed loads with no published estimate.
 
@@ -1493,6 +1523,8 @@ class SnapshotMixin:
         published snapshot's ``device_estimates`` never carries placeholders.
         Dev.43: the row's ``unavailable_reason`` is the subject's newest stored
         concrete record reason when it has one, else ``not_yet_estimated``.
+        Dev.51: ``snapshot`` is the one captured by :meth:`devices_v3`, used
+        for the placeholder stamp and the stale-reader check.
         """
         rows = [
             row for row in self._placed_subjects()
@@ -1500,6 +1532,8 @@ class SnapshotMixin:
         ]
         if not rows:
             return []
+        if snapshot is None:
+            snapshot = self._v3_snapshot()
         try:
             versions_raw = self._matrix_versions()
             versions = VersionTriple(**versions_raw)
@@ -1509,7 +1543,8 @@ class SnapshotMixin:
                 mapping_version_id="map-1",
                 model_set_id="mset-unknown",
             )
-        now = self._placeholder_updated_at()
+        now = self._placeholder_updated_at(snapshot)
+        captured_stale = self._stale_readers_in(snapshot)
         out: list[DeviceEstimate] = []
         for kind, subject_id, display_name in rows:
             try:
@@ -1523,8 +1558,7 @@ class SnapshotMixin:
                         stored = stored.model_copy(
                             update={"display_name": display_name}
                         )
-                    stale = self._stale_readers_in(self._v3_snapshot())
-                    out.append(_neutralise_stale_measured(stored, stale))
+                    out.append(_neutralise_stale_measured(stored, captured_stale))
                     continue
                 reason = (
                     self._concrete_record_reason(subject_id)
@@ -1579,13 +1613,13 @@ class SnapshotMixin:
         estimates = self._neutralise_stale_estimates(estimates, snapshot)
         present = {estimate.subject_id for estimate in estimates}
         seen = {(estimate.subject_kind, estimate.subject_id) for estimate in estimates}
-        for estimate in self._known_unplaced_estimates():
+        for estimate in self._known_unplaced_estimates(snapshot):
             key = (estimate.subject_kind, estimate.subject_id)
             if estimate.subject_id not in present and key not in seen:
                 estimates.append(estimate)
                 present.add(estimate.subject_id)
                 seen.add(key)
-        for estimate in self._not_yet_estimated_estimates(present):
+        for estimate in self._not_yet_estimated_estimates(present, snapshot):
             key = (estimate.subject_kind, estimate.subject_id)
             if estimate.subject_id not in present and key not in seen:
                 estimates.append(estimate)

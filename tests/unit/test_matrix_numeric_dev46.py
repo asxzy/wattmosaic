@@ -445,11 +445,12 @@ def _snapshot(
     readings: dict[str, float] | None = None,
     stale: list[str] | None = None,
     snapshot_id: str = "snap-dev46",
+    computed_at: datetime = NOW,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         snapshot_id=snapshot_id,
         versions=ACTIVE,
-        computed_at=NOW,
+        computed_at=computed_at,
         reader_measurements=[
             SimpleNamespace(reader_id=r, active_power_w=w)
             for r, w in (readings or {}).items()
@@ -699,11 +700,14 @@ def test_grid_and_reader_drill_share_one_snapshot_generation() -> None:
     assert drill.residual_w == pytest.approx(2820.772 - 80.0)
     assert drill.generated_at == grid.generated_at
 
-    # A new snapshot publish updates both grid and drill together.
+    # A new snapshot publish updates both grid and drill together.  Dev.51:
+    # generated_at is the snapshot's computed_at, so the newer publish carries
+    # a newer computed_at (the request clock no longer drives the stamp).
     snap2 = _snapshot(
         [_estimate("dev", 80.0, reader="refoss_main_panel_l1")],
         readings={"refoss_main_panel_l1": 3454.303},
         snapshot_id="snap-2",
+        computed_at=NOW + timedelta(seconds=10),
     )
     facade._snapshot = snap2
     grid2 = facade.matrix_payload()
@@ -712,6 +716,7 @@ def test_grid_and_reader_drill_share_one_snapshot_generation() -> None:
     assert drill2.measured_w == pytest.approx(3454.303)
     assert drill2.residual_w == pytest.approx(3454.303 - 80.0)
     assert drill2.generated_at == grid2.generated_at
+    assert grid2.generated_at == NOW + timedelta(seconds=10)
     assert grid2.generated_at > grid.generated_at
 
 
