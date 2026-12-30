@@ -1,6 +1,32 @@
 # Release Notes
 
-## Unreleased — dev.48: balance honesty — `unknown_w` null, `/matrix` folds the snapshot read view, reader residual arithmetic
+## Unreleased — dev.48: balance honesty, bounded cell drills, stable placeholder stamps and mapping windows
+
+Contract **4.5.0** (additive: `CellDetail` gains `mapping_history_total` and
+`contradictions_total`).
+
+- **Cell drill payload and latency are bounded (dev.47 F4).**
+  `GET /matrix/cells/{row}/{reader}` serialized every stored history row
+  (dock_mop: 8,267 rows / 12.75 MB / 2.84 s) and every status-change
+  contradiction (1,801 entries). `CellDetail.mapping_history` now carries the
+  newest 50 rows in chronological order and `contradictions` the newest 200
+  entries; the additive totals `mapping_history_total` / `contradictions_total`
+  report the full stored counts. Small histories are unchanged, empty details
+  stay honest (`[]`, totals `0`), and `MatrixStore.history` / the stored
+  `matrix_cell_versions` rows are untouched.
+- **Placeholder `updated_at` is deterministic (dev.47 chloe F6).** Known-unplaced
+  and not-yet-estimated rows on `/devices` / `/devices/{id}` now take
+  `updated_at` from the published snapshot's `computed_at` (falling back to the
+  clock only when no snapshot timestamp exists), so list, detail and repeated
+  reads agree for one snapshot; real published estimates keep their own stamp.
+- **Cell `mapping.valid_from` no longer churns (dev.47 ben F4).**
+  `MatrixUpdater.apply` and `MatrixStore.apply_cells` keep the previous
+  `mapping.valid_from` / `valid_until` when a recomputed cell's mapping block
+  (status, observability, relation type, group) is unchanged; a changed mapping
+  block or a new cell takes the new observation time, and
+  `timestamps.updated_at` still moves with each write.
+
+### Engine A — reconciliation read view, matrix totals, reader residual arithmetic
 
 Fix batch from the dev.47 functional-correctness review (Engine A).
 

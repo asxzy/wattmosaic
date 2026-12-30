@@ -38,8 +38,12 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 #: estimate despite a visible mapping (e.g. an unconfirmed shared-CT mapping;
 #: never a fabricated watt, HB §18).  4.4.0 adds optional ``generated_at`` and
 #: ``versions`` to ``ReaderDetail`` and ``RowDetail`` so matrix drill-downs carry
-#: the snapshot view stamps ``/matrix`` already publishes.  All are additive.
-CONTRACT_VERSION = "4.4.0"
+#: the snapshot view stamps ``/matrix`` already publishes.  4.5.0 adds the
+#: optional integer totals ``mapping_history_total`` and
+#: ``contradictions_total`` to ``CellDetail`` so its bounded history and
+#: contradiction lists never hide how much stored history exists.  All are
+#: additive.
+CONTRACT_VERSION = "4.5.0"
 
 __all__: list[str] = [
     # Base, clock and version

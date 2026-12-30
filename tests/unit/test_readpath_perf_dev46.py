@@ -576,7 +576,12 @@ def test_dock_mop_cell_detail_is_fast_and_cached(tmp_path: Path) -> None:
             db, lambda: core.matrix_cell_detail(DOCK, DOCK_READER)
         )
         first_elapsed = time.perf_counter() - started
-        assert len(first.mapping_history) >= 8000
+        # dev.48: the serialized drill is bounded to the newest 50 history rows
+        # and reports the full stored history count additively.
+        assert len(first.mapping_history) == 50
+        assert first.mapping_history_total == 8001
+        assert len(first.mapping_history[-1].row_id) > 0
+        assert len(first.model_dump_json().encode("utf-8")) < 1_000_000
         assert first.cell.power.estimated_power_w == pytest.approx(7999.0)
         assert first_elapsed < 1.0, f"first cell detail took {first_elapsed:.3f}s"
         assert len(first_reads) <= 4, f"history read fanned out: {len(first_reads)}"

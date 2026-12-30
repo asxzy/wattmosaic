@@ -4,7 +4,7 @@ Reference for the HTTP surface exposed by `engine/wattmosaic_engine/api/`.
 This is the interface the Home Assistant integration and any operator tooling use.
 
 - **Base path:** `/api/v1`
-- **Contract version:** `4.4.0` (`wattmosaic_engine.CONTRACT_VERSION`)
+- **Contract version:** `4.5.0` (`wattmosaic_engine.CONTRACT_VERSION`)
 - **Transport:** HTTP/1.1, JSON (`application/json`) except `/metrics`
   (`text/plain; charset=utf-8`)
 - **Bind:** `127.0.0.1:8787` by default (`WM_API_HOST` / `WM_API_PORT`); port `0`
@@ -29,7 +29,7 @@ loopback-only deployments). A missing or wrong token yields:
 
 ```http
 HTTP/1.1 401 Unauthorized
-X-WattMosaic-Contract-Version: 4.4.0
+X-WattMosaic-Contract-Version: 4.5.0
 Content-Type: application/json
 
 {"error": "unauthorized", "detail": "missing or invalid X-API-Token", "retryable": false}
@@ -79,7 +79,7 @@ curl -sS -X POST http://127.0.0.1:8787/api/v1/commands \
 
 ```http
 HTTP/1.1 400 Bad Request
-X-WattMosaic-Contract-Version: 4.4.0
+X-WattMosaic-Contract-Version: 4.5.0
 
 {"error": "bad_request", "detail": "[{\"type\":\"literal_error\",\"loc\":[\"command\"],...}]", "retryable": false}
 ```
@@ -96,7 +96,7 @@ Liveness/readiness without touching the inference path. `status` is one of
 ```json
 {
   "status": "ok",
-  "contract_version": "4.4.0",
+  "contract_version": "4.5.0",
   "engine_version": "0.3.0-dev.7",
   "database": "ok",
   "ha_connected": true,
@@ -145,7 +145,7 @@ Operational summary: engine, database, ingestion and inference counters.
 ```json
 {
   "status": "ok",
-  "contract_version": "4.4.0",
+  "contract_version": "4.5.0",
   "engine_version": "0.3.0-dev.7",
   "started_at": "2026-11-05T23:39:59.100000+00:00",
   "uptime_seconds": 128.4,
@@ -270,7 +270,7 @@ when the reader is stale).
 ### 3.4 `GET /devices`
 
 Array of `DeviceEstimate` objects from the latest v3 snapshot. `display_name`
-(contract 4.4.0, additive) is the human label of the physical device and is
+(contract 4.4.0, additive; unchanged in 4.5.0) is the human label of the physical device and is
 `null` when none is known.
 
 The list is the full honest inventory of every known non-retired load, in three
@@ -932,7 +932,7 @@ wattmosaic_queue_depth 0
 wattmosaic_uptime_seconds 132.6
 # HELP wattmosaic_contract_info Contract version
 # TYPE wattmosaic_contract_info gauge
-wattmosaic_contract_info{version="4.4.0",engine="0.3.0-dev.7"} 1
+wattmosaic_contract_info{version="4.5.0",engine="0.3.0-dev.7"} 1
 ```
 
 Metrics must never fail a scrape: if the backend cannot produce them, a
@@ -1436,9 +1436,26 @@ projection; use `GET /matrix` for cells, rows and reader totals.
 - **401** — missing or invalid `X-API-Token` when a token is configured.
 - **503** — backend not wired yet (`retryable: true`).
 
+### 3.29 `GET /matrix` drill-downs (dev.48 bounds)
+
+`GET /matrix` returns the grid; the drill-down rows `GET /matrix/cells/{row}/{reader}`,
+`GET /matrix/readers/{id}` and `GET /matrix/rows/{id}` share the same captured
+current view (same `generated_at` and version triple). A cell drill's
+`mapping_history` is the newest 50 stored history rows in chronological order
+and `contradictions` the newest 200 status-change entries; the additive integer
+fields `mapping_history_total` and `contradictions_total` (contract 4.5.0)
+report the full counts, so a bounded payload never hides how much history
+exists. Small histories are unchanged (`mapping_history[0]` is still the oldest
+row).
+
+Placeholder rows on `GET /devices` / `GET /devices/{id}` (known-unplaced and
+not-yet-estimated) carry `updated_at` equal to the published snapshot's
+`computed_at`, so the list and detail agree within one snapshot; real published
+estimates keep their own `updated_at`.
+
 ## 4. Versioning
 
-`CONTRACT_VERSION` (`4.4.0`) follows semantic versioning:
+`CONTRACT_VERSION` (`4.5.0`) follows semantic versioning:
 
 | Change | Version bump |
 | --- | --- |

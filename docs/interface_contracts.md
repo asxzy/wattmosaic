@@ -1,6 +1,6 @@
 # Interface Contracts (authoritative)
 
-**Contract version: `4.4.0`** — mirrors `engine/wattmosaic_engine/contracts/foundation.py` (re-exported by `engine/wattmosaic_engine/contracts/__init__.py`).
+**Contract version: `4.5.0`** — mirrors `engine/wattmosaic_engine/contracts/foundation.py` (re-exported by `engine/wattmosaic_engine/contracts/__init__.py`).
 
 The `contracts/` package is the single source of truth. JSON schemas are exported
 from it to `data/schemas/` by `tools/dev/export_schemas.py`. No component may
@@ -13,7 +13,7 @@ Contract 3.0 was the **breaking cutover**: engine and integration update
 together across a major version. Legacy contract models, the `/mapping`
 endpoint, v2 forms and the legacy HA confirm endpoint were removed at that
 cutover. Legacy tables were archived by migration v025 and are read-only for one
-release; no down-migration exists. The current contract is **4.4.0**; 4.1.0
+release; no down-migration exists. The current contract is **4.5.0**; 4.1.0
 added optional companion-quantity entity ids to endpoint config revisions
 (ADR-0044), 4.2.0 added the optional `DeviceEstimate.display_name` (additive,
 default `None`) carrying the human label of the estimate's physical device, and
@@ -82,6 +82,8 @@ view as `/snapshot` for `physical_total`, and per-reader residuals (grid, reader
 detail, cell detail) use `measured - known_contrib - unknown`, reported as
 `null` when negative or when the reader is stale.
 
+dev.48 (contract **4.5.0**, additive): `CellDetail` gains optional integer `mapping_history_total` and `contradictions_total` (both default `0`), and the serialized `GET /matrix/cells/{row}/{reader}` now carries only the newest 50 `mapping_history` rows (chronological order) and the newest 200 `contradictions` entries while the additive totals report the full counts; the stored history (`MatrixStore.history` / `matrix_cell_versions`) is unchanged. Placeholder `DeviceEstimate` rows on `/devices` and `/devices/{id}` take `updated_at` from the published snapshot's `computed_at` (clock only when no snapshot timestamp exists), so list and detail agree per snapshot. An unchanged cell mapping block (status, observability, relation type, group) keeps its previous `mapping.valid_from` / `valid_until` across `MatrixUpdater.apply` and `MatrixStore.apply_cells`; a changed mapping block or new cell takes the new observation time, and `timestamps.updated_at` still moves with every write.
+
 ## 1. Ownership map
 
 | Module | Owner | Files |
@@ -114,7 +116,7 @@ detail, cell detail) use `measured - known_contrib - unknown`, reported as
 
 ### 2.2 Integration → engine (HTTP, `X-API-Token` when configured)
 
-Base path `/api/v1`. Every response carries `X-WattMosaic-Contract-Version: 4.4.0`.
+Base path `/api/v1`. Every response carries `X-WattMosaic-Contract-Version: 4.5.0`.
 Error shape: `ErrorResponse` with HTTP 4xx/5xx.
 
 | Method | Path | Purpose |

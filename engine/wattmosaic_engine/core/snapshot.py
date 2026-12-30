@@ -1020,6 +1020,30 @@ class SnapshotMixin:
         )
         return self._recent_events_for_entities(wanted, limit=limit)
 
+    def _placeholder_updated_at(self) -> datetime:
+        """Deterministic ``updated_at`` for read-layer placeholder rows (dev.48).
+
+        Placeholders are derived from the published snapshot, so they take its
+        ``computed_at``: ``/devices``, ``/devices/{id}`` and repeated reads
+        stay identical for one snapshot.  Only when no snapshot timestamp is
+        available does it fall back to the clock (never wall time in tests).
+        """
+        getter = getattr(self, "_v3_snapshot", None)
+        if callable(getter):
+            try:
+                snapshot = getter()
+            except Exception:  # noqa: BLE001 - fallback is the clock
+                snapshot = None
+            stamp = getattr(snapshot, "computed_at", None)
+            if isinstance(stamp, datetime):
+                return stamp
+        now = self._clock() if callable(getattr(self, "_clock", None)) else None
+        if now is None:
+            from ..contracts import utcnow
+
+            now = utcnow()
+        return now
+
     def _known_unplaced_estimates(self) -> list[DeviceEstimate]:
         rows = self._unplaced_devices(include_toggles=False)
         if not rows:
@@ -1033,11 +1057,7 @@ class SnapshotMixin:
                 mapping_version_id="map-1",
                 model_set_id="mset-unknown",
             )
-        now = self._clock() if callable(getattr(self, "_clock", None)) else None
-        if now is None:
-            from ..contracts import utcnow
-
-            now = utcnow()
+        now = self._placeholder_updated_at()
         out: list[DeviceEstimate] = []
         for row in rows:
             try:
@@ -1489,11 +1509,7 @@ class SnapshotMixin:
                 mapping_version_id="map-1",
                 model_set_id="mset-unknown",
             )
-        now = self._clock() if callable(getattr(self, "_clock", None)) else None
-        if now is None:
-            from ..contracts import utcnow
-
-            now = utcnow()
+        now = self._placeholder_updated_at()
         out: list[DeviceEstimate] = []
         for kind, subject_id, display_name in rows:
             try:
