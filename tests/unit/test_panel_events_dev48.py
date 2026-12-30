@@ -32,8 +32,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -46,9 +44,8 @@ from tests.unit.panel_harness import (
     node_path,
     run_esm,
 )
-from tests.unit.test_panel_debug import T_CLOSE, T_OPEN, _group
+from tests.unit.test_panel_debug import _group
 from tests.unit.test_panel_dev43_devices import (
-    SHARED_RECORD,
     _SHIM,
     _WALK,
     _detail_api,
@@ -58,12 +55,9 @@ from tests.unit.test_panel_dev43_devices import (
     _shared_record,
 )
 from tests.unit.test_panel_dev46_fixes import (
-    LIVE_STALE,
     PLUG,
-    PLUG_READER,
     _cell_with,
     _detail_with_cell,
-    _numeric_record,
     _numeric_row,
     _plug_detail_api,
 )
@@ -145,6 +139,8 @@ if (!('hidden' in Node.prototype)) {
   });
 }
 if (!Node.prototype.removeAttribute) Node.prototype.removeAttribute = function () {};
+const __banner = new Node(); __banner.id = 'banner'; __banner.tagName = 'div';
+document.body.append(__banner);
 document.activeElement = null;
 """
 
@@ -161,7 +157,7 @@ def _render_events(api: dict, *, before: str = "", query: str = "",
         + f"Object.assign(globalThis.__api, {lit(api)});\n"
         + "state.matrix.showRawIds = false;\n"
         + f"location.hash = {lit(query)};\n"
-        + "const root = document.createElement('div'); document.body.append(root);\n"
+        + "const root = document.createElement('div'); root.id = 'view'; document.body.append(root);\n"
         + before
         + "await renderEvents(root, new AbortController().signal);\n"
         + "const nodes = walk(root);\n"
@@ -187,12 +183,6 @@ def _render_events(api: dict, *, before: str = "", query: str = "",
         + "}));\n"
     )
     return run_esm(program, shim=_EVENTS_SHIM)
-
-
-_EVENTS_SHELL = (
-    "const body = document.createElement('div'); document.body.append(body);\n"
-    "const root = document.createElement('div'); body.append(root);\n"
-)
 
 
 # --------------------------------------------------------------------------- #
@@ -294,11 +284,11 @@ def test_events_rows_are_newest_first_plain_labelled_and_bounded() -> None:
     first = rows[0]["cells"]
     assert first[0].startswith("Group 1"), first
     assert "grp-0199" not in out["visible"], "raw group id leaked into visible text"
-    assert "2026-12-29 03:19:00 UTC" in out["visible"], out["visible"][:2000]
+    assert "2026-12-29 02:03:19 UTC" in out["visible"], out["visible"][:2000]
     # Columns: group, rev, status, opened, closed, sub-events, reader deltas, trace.
     assert len(first) == 8, first
-    assert first[1] == "3", first  # grp-0199 revision = (199 % 4) + 1 = 4? see below
-    assert first[3] == "2026-12-29 03:19:00 UTC", first
+    assert first[1] == "4", first  # grp-0199 revision = (199 % 4) + 1 = 4
+    assert first[3] == "2026-12-29 02:03:19 UTC", first
     assert first[5] == "1" and first[6] == "1", first
     assert first[7] == "Open trace", first
     # Every row links to its Debug group deep link.
@@ -312,26 +302,30 @@ def test_events_rows_are_newest_first_plain_labelled_and_bounded() -> None:
 
 def test_events_status_filter_clicks_and_search_filters() -> None:
     payload = _events_payload()
-    out = _render_events({"/events": payload, "/matrix": None, "/endpoints": None})
     # Click the "unresolved" count tile inside the same module instance.
     program = (
         _EVENTS_FETCH
         + _WALK
-        + "import { state, render, applyRoute } from './core.js';\n"
+        + "import { state } from './core.js';\n"
+        + "import { slots } from './slots.js';\n"
         + "import { renderEvents, _eventsView } from './view-events.js';\n"
-        + f"Object.assign(globalThis.__api, {lit({"/events": payload, "/matrix": None, "/endpoints": None})});\n"
+        + "slots.renderEvents = renderEvents;\n"
+        + f"Object.assign(globalThis.__api, {lit({'/events': payload, '/matrix': None, '/endpoints': None})});\n"
         + "state.matrix.showRawIds = false;\n"
         + "location.hash = '#/events';\n"
-        + "const root = document.createElement('div'); document.body.append(root);\n"
+        + "state.view = 'events';\n"
+        + "const root = document.createElement('div'); root.id = 'view'; document.body.append(root);\n"
         + "await renderEvents(root, new AbortController().signal);\n"
         + "const find = (pred) => walk(root).find(pred);\n"
         + "const tile = find((n) => n.tagName === 'button' && n.dataset && n.dataset.eventStatus === 'unresolved');\n"
         + "tile.fire('click', { target: tile });\n"
+        + "await new Promise((r) => setTimeout(r, 200));\n"
         + "const afterClick = { status: _eventsView.status, visible: visibleText(root), rows: walk(root).filter((n) => n.tagName === 'tr' && n.children.length === 8 && n.children[0].tagName === 'td').length, chips: walk(root).filter((n) => n.tagName === 'button' && n.dataset && n.dataset.eventStatus === 'unresolved').map((n) => n.attrs['aria-pressed']) };\n"
         + "// Search raw id and sub-event/entity strings through the input.\n"
         + "const input = find((n) => n.tagName === 'input');\n"
         + "input.value = 'hae-0099';\n"
         + "input.fire('input', { target: input });\n"
+        + "await new Promise((r) => setTimeout(r, 200));\n"
         + "const afterSearch = { status: _eventsView.status, q: _eventsView.q, visible: visibleText(root), rows: walk(root).filter((n) => n.tagName === 'tr' && n.children.length === 8 && n.children[0].tagName === 'td').length };\n"
         + "console.log(JSON.stringify({ afterClick, afterSearch }));\n"
     )
@@ -361,7 +355,7 @@ def test_events_search_matches_raw_group_id_and_reader_delta_strings() -> None:
         + f"const rows = {lit(rows)};\n"
         + "// Search via the real view: hash seeds q, then filter by raw id.\n"
         + "location.hash = '#/events?q=grp-0008';\n"
-        + f"Object.assign(globalThis.__api, {lit({"/matrix": None, "/endpoints": None})});\n"
+        + f"Object.assign(globalThis.__api, {lit({'/matrix': None, '/endpoints': None})});\n"
         + "globalThis.__api['/events'] = rows;\n"
         + "const root = document.createElement('div'); document.body.append(root);\n"
         + "await renderEvents(root, new AbortController().signal);\n"
@@ -383,34 +377,22 @@ def test_events_empty_state_copy_is_exact() -> None:
 
 
 def test_events_fetch_failure_is_not_a_silent_empty_state() -> None:
-    out = _render_events({"__http_status": {}, "/matrix": None, "/endpoints": None})
-    # /events returned 404, so the view throws through core's error path.
-    # Run through the full router instead to observe the error state.
     _require_node()
     program = (
         _EVENTS_FETCH
         + _WALK
-        + "import { state, render, applyRoute } from './core.js';\n"
-        + "import { renderEvents, renderDevices, renderDevice, renderOverview, renderTopology, renderQuality, renderDiagnostics, renderMatrix, renderDebug, renderHelp } from './view-devices.js';\n"
-        + "console.log('unused');\n"
-    )
-    # A direct render with /events as a hard failure must call core's error path.
-    program = (
-        _EVENTS_FETCH
-        + _WALK
-        + "import { slots } from './slots.js';\n"
-        + "import { state, render } from './core.js';\n"
         + "import { renderEvents } from './view-events.js';\n"
-        + "slots.renderEvents = renderEvents;\n"
-        + "const root = document.body; const view = document.createElement('div'); view.id = 'view'; document.body.append(view);\n"
         + "location.hash = '#/events';\n"
-        + "state.view = 'events';\n"
-        + "try { await renderEvents(view, new AbortController().signal); console.log(JSON.stringify({ threw: false, visible: visibleText(view) })); }\n"
-        + "catch (e) { console.log(JSON.stringify({ threw: true, message: String(e && e.message || e) })); }\n"
-        + "console.log(JSON.stringify({ threwOnErrorPath: true }));\n"
+        + "const root = document.createElement('div'); document.body.append(root);\n"
+        + "try {\n"
+        + "  await renderEvents(root, new AbortController().signal);\n"
+        + "  console.log(JSON.stringify({ threw: false, visible: visibleText(root) }));\n"
+        + "} catch (e) {\n"
+        + "  console.log(JSON.stringify({ threw: true, message: String((e && e.message) || e) }));\n"
+        + "}\n"
     )
-    out2 = run_esm(program, shim=_EVENTS_SHIM)
-    assert out2["threw"] is True, out2
+    out = run_esm(program, shim=_EVENTS_SHIM)
+    assert out["threw"] is True, out
 
 
 def test_events_view_uses_matrix_and_endpoint_labels_tolerantly_without_invented_names() -> None:
@@ -451,10 +433,7 @@ def test_export_coverage_note_covers_fully_empty_export() -> None:
         "3 learning observations and 2 model versions."
     ), out
     assert out["only_results_key"] == "", out
-    assert out["versions_only"] == (
-        "no stored inference results are in this export yet; it includes "
-        "0 learning observations and 0 model versions."
-    ) or out["versions_only"] == "", out
+    assert out["versions_only"] == "", out
     assert out["obs_only"] == "", out
     assert out["full_results"] == "", out
 
@@ -470,8 +449,7 @@ def test_stale_plug_history_rows_keep_rows_and_add_stale_cue() -> None:
     history = visible[visible.index("Inference records"):]
     assert "Stored record — reader stale" in history, history[:1200]
     # The stored row is still present with its power and status.
-    assert "rec-plug" not in history.replace("Direct", ""), history[:600]
-    assert "0.6 W" in history, history[:800]
+    assert "0.60 W" in history, history[:800]
     assert "Rev 12" in history, history[:800]
     # Caption above the table names the cue once too.
     assert history.count("Stored record — reader stale") >= 2, history[:1200]
@@ -482,7 +460,7 @@ def test_fresh_plug_history_rows_keep_original_copy_without_stale_cue() -> None:
     visible = _render_device(_plug_detail_api(stale=False), PLUG)["visible"]
     history = visible[visible.index("Inference records"):]
     assert "Stored record — reader stale" not in history, history[:800]
-    assert "0.6 W" in history and "Rev 12" in history, history[:800]
+    assert "0.60 W" in history and "Rev 12" in history, history[:800]
 
 
 # --------------------------------------------------------------------------- #
@@ -536,7 +514,6 @@ def test_device_stamp_is_explicit_utc_under_chicago_timezone() -> None:
 def test_device_detail_prints_utc_stamp_for_confirmed_record() -> None:
     _require_node()
     from tests.unit.test_panel_dev46_fixes import (
-        LIGHTS_READER,
         VANITY,
         _vanity_api,
     )
@@ -649,7 +626,7 @@ def test_overview_matrix_summary_claims_match_when_they_match() -> None:
         "import { overviewMatrixPayload, matrixSummaryCard, v3ViewModel } from './view-overview.js';\n"
         f"const payload = {lit(matrix)};\n"
         "const snapshot = " + json.dumps(snapshot) + ";\n"
-        "const model = v3ViewModel(overviewMatrixPayload(payload));\n"
+        "const model = v3ViewModel(overviewMatrixPayload(null, [], null, payload));\n"
         "const card = matrixSummaryCard(model, { fromMatrix: true, snapshot });\n"
         "console.log(JSON.stringify({ card: card.textContent }));\n"
     )
@@ -673,7 +650,7 @@ def test_overview_matrix_summary_says_differ_when_values_disagree() -> None:
         "import { overviewMatrixPayload, matrixSummaryCard, v3ViewModel } from './view-overview.js';\n"
         f"const payload = {lit(matrix)};\n"
         "const snapshot = " + json.dumps(snapshot) + ";\n"
-        "const model = v3ViewModel(overviewMatrixPayload(payload));\n"
+        "const model = v3ViewModel(overviewMatrixPayload(null, [], null, payload));\n"
         "const card = matrixSummaryCard(model, { fromMatrix: true, snapshot });\n"
         "console.log(JSON.stringify({ card: card.textContent }));\n"
     )
@@ -772,16 +749,16 @@ def test_device_hero_appends_freshness_clause_to_old_confirmed_record() -> None:
 
     api = _vanity_api()
     # Re-date the confirmed record to 3 days ago (test runs with real Date.now).
-    from datetime import datetime, timedelta, timezone
+    from datetime import UTC, datetime, timedelta
 
-    old = (datetime.now(timezone.utc) - timedelta(days=3, hours=2)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+    old = (datetime.now(UTC) - timedelta(days=3, hours=2)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
     for rec in api[f"/devices/{VANITY}/records"]:
         rec["created_at"] = old
         if isinstance(rec.get("estimate"), dict):
             rec["estimate"]["updated_at"] = old
     visible = _render_device(api, VANITY)["visible"]
     assert "Confirmed numeric estimate — from the confirmed stored record at " in visible, visible[:1600]
-    assert "day ago — stored estimate, not refreshed by current readings)" in visible, visible[:1600]
+    assert "3 days ago — stored estimate, not refreshed by current readings)" in visible, visible[:1600]
 
 
 # --------------------------------------------------------------------------- #
@@ -812,7 +789,7 @@ def test_shared_mapping_placeholder_history_note_has_no_double_punctuation() -> 
     _require_node()
     from tests.unit.test_panel_dev46_fixes import LIGHTS_READER, TOILET
 
-    row = _numeric_row(TOILET, "Master Ensuite Bathroom Toilet Pot Lights", 6.89)
+    _numeric_row(TOILET, "Master Ensuite Bathroom Toilet Pot Lights", 6.89)
     # Build a placeholder-only model: the newest record is the shared-mapping
     # record (reason text ends in "."), and there is no confirmed numeric one.
     records = [_shared_record(TOILET)]

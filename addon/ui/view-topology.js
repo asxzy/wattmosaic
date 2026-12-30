@@ -1927,7 +1927,7 @@ function v3EdgesCard(model) {
     const quiet = structural - (shown.filter((row) => row.dataset && row.dataset.lifecycle !== 'provisional').length);
     const more = rest.length;
     shown.push(el('details', { class: 'topo-more-edges' }, [
-      el('summary', {}, `Show ${more} more edge${more === 1 ? '' : 's'} (${provisional} provisional, ${quiet} other) — ${actionable.length} in force`),
+      el('summary', {}, `Show ${more} more edge${more === 1 ? '' : 's'} (${provisional} provisional, ${quiet} other) — ${actionable.length} non-conflicted edge${actionable.length === 1 ? '' : 's'} in the live graph`),
       el('div', { class: 'topo-more-body' }, rest),
     ]));
     var rows = shown;

@@ -311,6 +311,20 @@ function _headerLeafLabel(leaf) {
   return label;
 }
 
+// dev.48: the matrix view prints the UTC instant its snapshot of the matrix
+// was generated from, so a reader can tell how old the totals are.  The
+// matrix-drill stamps keep their own pinned format; this one always carries
+// the explicit UTC suffix.
+function matrixGeneratedStamp(iso) {
+  const raw = iso === null || iso === undefined ? '' : String(iso).trim();
+  if (!raw) return '';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw;
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} `
+    + `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())} UTC`;
+}
+
 function matrixGridCard(payload, onDrill, context, onRow) {
   const data = payload || {};
   const ctx = {
@@ -555,9 +569,14 @@ function matrixGridCard(payload, onDrill, context, onRow) {
       ])
     : null;
   const filterBase = `${loadRows} load row${loadRows === 1 ? '' : 's'} · ${leaves.length} reader${leaves.length === 1 ? '' : 's'} · ${cells.length} cell${cells.length === 1 ? '' : 's'}`;
+  const generatedStamp = matrixGeneratedStamp(data.generated_at);
   return card('Mapping matrix', [
     el('div', { class: 'matrix-filter-count', id: 'matrix-filter-count', dataset: { base: filterBase } },
       filterBase),
+    generatedStamp
+      ? el('p', { class: 'stat-hint matrix-generated-stamp', title: String(data.generated_at) },
+          `Matrix view generated at ${generatedStamp}`)
+      : null,
     skewBadge ? el('div', { class: 'matrix-provenance-skew' }, [skewBadge, skewDetails]) : null,
     // Dev.18 finding 4: whichever "stale" meaning shows (an older-version cell
     // or a reader with no recent sample), explain it in one plain line with the
@@ -587,12 +606,12 @@ function matrixGridCard(payload, onDrill, context, onRow) {
       ]),
     ]),
     el('div', { class: 'matrix-totals' }, [
-      statCard('Total', fmt(total.total_w), { hint: 'Physical total (each load counted once)' }),
+      statCard('Total', fmt(total.total_w), { hint: 'Physical total (= mains: identified + residual)' }),
       statCard('Measured', fmt(total.measured_w), { hint: 'Directly measured devices' }),
       statCard('Identified', fmt(total.identified_w)),
       statCard('Group', fmt(total.group_w)),
       statCard('Unknown', fmt(total.unknown_w)),
-      statCard('Residual', fmt(total.residual_w), { hint: 'Residual at the main reader(s)' }),
+      statCard('Residual', fmt(total.residual_w), { hint: 'Main − identified − group (− unknown when known) — same view as Reconciliation' }),
     ]),
   ], {
     foot: 'Columns come from the topology (domain → panel → subpanel → circuit → reader). Cells are reader-level measurements; select a cell for its mapping status and evidence, a reader column header for that reader’s totals, or a row name for that row’s readers. "·" means this reader does not observe the load. Group members never get a share of the group value.',
@@ -1223,6 +1242,7 @@ function _parseFilters(text) {
 export {
   renderMatrix,
   matrixGridCard,
+  matrixGeneratedStamp,
   matrixHeaderTable,
   matrixLegend,
 };

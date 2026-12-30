@@ -12,9 +12,7 @@
    ========================================================================== */
 
 import {
-  badge,
   card,
-  clock,
   el,
   emptyState,
   get,
@@ -38,6 +36,17 @@ const _eventsView = { status: 'all', q: '' };
 
 const _list = (value) => (Array.isArray(value) ? value : []);
 const _rawOn = () => Boolean(state && state.matrix && state.matrix.showRawIds);
+
+// dev.48: the panel prints explicit UTC stamps (YYYY-MM-DD HH:MM:SS UTC) so a
+// row's time is comparable with engine logs and another operator's screen.
+const _utcStamp = (iso) => {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} `
+    + `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())} UTC`;
+};
 
 const _eventStatus = (row) => String((row && row.status) || 'unknown').toLowerCase();
 
@@ -206,8 +215,8 @@ function eventsTableCard(rows, filter) {
   const rowEls = (list, offset) => list.map((row, index) => {
     const group = row && typeof row === 'object' ? row : {};
     const rawId = _rowKey(row);
-    const opened = group.opened_at ? el('span', { title: String(group.opened_at) }, clock(group.opened_at)) : '—';
-    const closed = group.closed_at ? el('span', { title: String(group.closed_at) }, clock(group.closed_at)) : '—';
+    const opened = group.opened_at ? el('span', { title: String(group.opened_at) }, _utcStamp(group.opened_at)) : '—';
+    const closed = group.closed_at ? el('span', { title: String(group.closed_at) }, _utcStamp(group.closed_at)) : '—';
     const trace = rawId
       ? el('a', {
           href: `#/debug?group=${encodeURIComponent(rawId)}`,
@@ -292,12 +301,17 @@ function eventsFilterCard(filter) {
 }
 
 // Seed the filter from a #/events?status=&q= deep link once per navigation.
+// The hash is remembered so clicking a filter tile or typing in the search box
+// (which re-renders without changing the hash) is never overridden by it.
+let _adoptedHash = null;
 function _adoptHashFilter() {
   try {
     const hash = String((typeof location !== 'undefined' && location.hash) || '');
+    if (hash === _adoptedHash) return;
+    _adoptedHash = hash;
     const raw = hash.replace(/^#\/?/, '');
     const qIndex = raw.indexOf('?');
-    if (qIndex < 0) return;
+    if (qIndex < 0 || !raw.startsWith('events')) return;
     for (const pair of raw.slice(qIndex + 1).split('&')) {
       const eq = pair.indexOf('=');
       if (eq < 0) continue;

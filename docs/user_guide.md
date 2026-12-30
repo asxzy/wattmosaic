@@ -125,10 +125,17 @@ anything honest to say. Expect this progression — **it is normal, not a fault*
 Open **Open Web UI** on the WattMosaic App (App ingress) to see the same values
 with the evidence behind each one: status, identifiability, bounds, version ids
 and the reasons a device was placed where it was. The panel's primary tabs are
-**Overview**, **Devices**, **Topology** and **Data quality**; **Diagnostics**,
-**Matrix** and **Debug** are grouped under a collapsed **Advanced** disclosure
-in the navigation bar, which opens on click or when you follow a deep link to
-one of those views. The integration itself creates no Home Assistant sidebar panel.
+**Overview**, **Devices**, **Events**, **Topology**, **Matrix** and
+**Data quality**; **Diagnostics** and **Debug** are grouped under a collapsed
+**Advanced** disclosure in the navigation bar, which opens on click or when you
+follow a deep link to one of those views. **Events** lists every stored event
+group newest first, with clickable status counts (unresolved, confirmed,
+detected, provisional, revised), a text search over group ids and sub-events,
+and an *Open trace* link into Debug; Matrix is also reachable from the
+Overview's Matrix summary card. All panel timestamps are explicit UTC
+(`HH:MM:SS UTC` or `YYYY-MM-DD HH:MM:SS UTC`), so they compare directly with the
+engine logs and with another operator's screen. The integration itself creates
+no Home Assistant sidebar panel.
 The gateway injects `X-API-Token` for ingress peers, so the browser never sends
 the token. Measurements are read-only toward
 Home Assistant; explicit panel actions (Discover apply, edge Pin/Reject,

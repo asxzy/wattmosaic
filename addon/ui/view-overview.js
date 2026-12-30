@@ -163,6 +163,7 @@ function v3ViewModel(payload) {
   const unknown = [];
   const summary = {
     mapping_version_id: _text(data.mapping_version_id),
+    generated_at: _text(data.generated_at) || null,
     measured_w: null, identified_w: null, group_w: null, unknown_w: null, residual_w: null,
   };
 
@@ -263,6 +264,50 @@ function _numberRow(item) {
   ]);
 }
 
+// dev.48: an explicit UTC wall-time stamp for the comparison note.  The
+// panel never prints a bare local clock time.
+function _utcStamp(iso) {
+  const raw = iso === null || iso === undefined ? '' : String(iso).trim();
+  if (!raw) return '';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw;
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} `
+    + `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())} UTC`;
+}
+
+const _nearW = (a, b) => {
+  const left = a === null || a === undefined ? 0 : Number(a);
+  const right = b === null || b === undefined ? 0 : Number(b);
+  if (!Number.isFinite(left) || !Number.isFinite(right)) return false;
+  return Math.abs(left - right) <= 0.01;
+};
+
+// Whether the matrix physical_total and the snapshot reconciliation describe
+// the same balance at one instant.  The matrix counts a directly measured
+// load under ``measured_w`` while the reconciliation counts it under
+// ``identified_w``, so the identified comparison adds Measured back; total,
+// group, unknown and residual must agree within 0.01 W.
+function _matrixMatchesReconciliation(s, recon) {
+  if (!recon || recon.legacy) return false;
+  const mIdentified = s.identified_w !== null && s.identified_w !== undefined
+    ? Number(s.identified_w) : Number(s.measured_w || 0);
+  const mMeasured = s.measured_w === null || s.measured_w === undefined ? 0 : Number(s.measured_w);
+  const mTerms = [mMeasured, mIdentified, s.group_w, s.unknown_w, s.residual_w]
+    .map((v) => (v === null || v === undefined ? null : Number(v)))
+    .filter((v) => v !== null && Number.isFinite(v));
+  const mTotal = mTerms.reduce((acc, v) => acc + v, 0);
+  const rTerms = [recon.identified, recon.group, recon.unknown, recon.residual]
+    .map((v) => (v === null || v === undefined ? null : Number(v)))
+    .filter((v) => v !== null && Number.isFinite(v));
+  const rTotal = rTerms.reduce((acc, v) => acc + v, 0);
+  return _nearW(mIdentified + mMeasured, recon.identified)
+    && _nearW(s.group_w, recon.group)
+    && _nearW(s.unknown_w, recon.unknown)
+    && _nearW(s.residual_w, recon.residual)
+    && _nearW(mTotal, rTotal);
+}
+
 // The summary card always says where its numbers came from.  The live /matrix
 // payload carries physical_total and reader_totals; when that request was
 // unavailable the overview derives a payload from the snapshot and must not
@@ -289,6 +334,26 @@ function matrixSummaryCard(model, { fromMatrix = true, snapshot = null } = {}) {
   const foot = fromMatrix
     ? 'From the matrix summary, reconciled with the snapshot. Columns are never summed across readers.'
     : 'Derived from the snapshot; GET /api/v1/matrix was not available. Columns are never summed across readers.';
+  // dev.48: never claim "Same figures as Reconciliation" unconditionally.  The
+  // matrix view and the snapshot reconciliation are two reads at two instants
+  // and can disagree; say which one holds and stamp both when they differ.
+  let compareText = 'Each number carries its own status and provenance in the cell drill-down.';
+  if (recon && !recon.legacy) {
+    if (_matrixMatchesReconciliation(s, recon)) {
+      compareText = 'Total, group and residual match Reconciliation; the identified figure here excludes '
+        + 'directly measured loads (reported separately as Measured). Each number carries its own status '
+        + 'and provenance in the cell drill-down.';
+    } else {
+      const matrixStamp = _utcStamp(s.generated_at);
+      const snapStamp = _utcStamp(snapshot.observed_at || snapshot.computed_at || snapshot.timestamp);
+      const stamps = [];
+      if (matrixStamp) stamps.push(`matrix generated at ${matrixStamp}`);
+      if (snapStamp) stamps.push(`snapshot at ${snapStamp}`);
+      if (!stamps.length) stamps.push('snapshot stamp unavailable');
+      compareText = `The matrix view and the snapshot Reconciliation differ (${stamps.join(', ')}). `
+        + 'Each keeps its own values and stamp; the cell drill-down shows per-cell provenance.';
+    }
+  }
   return card('Matrix summary', [
     kv([
       ['Identified', watts(identified)],
@@ -297,8 +362,7 @@ function matrixSummaryCard(model, { fromMatrix = true, snapshot = null } = {}) {
       ['Measured residual', watts(residual)],
       ['Mapping version', _versionValue(s.mapping_version_id)],
     ]),
-    el('div', { class: 'stat-hint', style: 'margin-top:10px' },
-      'Same figures as Reconciliation. Each number carries its own status and provenance in the cell drill-down.'),
+    el('div', { class: 'stat-hint', style: 'margin-top:10px' }, compareText),
   ], { foot });
 }
 

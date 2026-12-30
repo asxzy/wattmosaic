@@ -1379,12 +1379,37 @@ function _numericModel(m) {
   return ['estimated', 'measured', 'allocated'].includes(status);
 }
 
+// dev.48: every panel stamp is explicit UTC, never the browser's local zone.
+// A bare local time beside an engine record cannot be compared with the
+// engine logs or another operator's screen.
 const _stamp = (iso) => {
   if (!iso) return '—';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return String(iso);
   const pad = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())} UTC`;
+};
+
+// dev.48: a reason sentence is joined into a longer note with its own
+// punctuation (``; `` or `` — ``), so a trailing stop/semicolon is trimmed
+// first and the line never reads ``confirmed yet.;`` or ``off..``.
+const _trimStop = (text) => String(text === null || text === undefined ? '' : text)
+  .trim()
+  .replace(/[.;]+$/, '')
+  .trim();
+
+// dev.48: the confirmed numeric record is a stored estimate; readings are not
+// inferred from its age, but after a day the hero says the figure has not been
+// refreshed by current readings.  Returns "" for a fresh (or absent/dateless)
+// record so the caller can append it directly.  Takes ``now`` for tests.
+const numericFreshness = (confirmedAt, now = Date.now()) => {
+  if (!confirmedAt) return '';
+  const t = Date.parse(String(confirmedAt));
+  if (!Number.isFinite(t)) return '';
+  const ageMs = Number(now) - t;
+  if (!Number.isFinite(ageMs) || ageMs <= 24 * 60 * 60 * 1000) return '';
+  const days = Math.floor(ageMs / (24 * 60 * 60 * 1000));
+  return ` (${days} day${days === 1 ? '' : 's'} ago — stored estimate, not refreshed by current readings)`;
 };
 
 function _recordEstimate(r) {
@@ -1463,7 +1488,8 @@ function deviceHero(device, result, model = null) {
           hasPower && model && model.confirmed_at
             ? el('p', { class: 'stat-hint estimate-confirmed-note', style: 'margin-top:4px;max-width:52ch' },
                 `Confirmed numeric estimate — from the confirmed stored record at ${_stamp(model.confirmed_at)}`
-                + `${_v3MethodText(model.method) ? `, ${_v3MethodText(model.method)}` : ''}.`)
+                + `${_v3MethodText(model.method) ? `, ${_v3MethodText(model.method)}` : ''}`
+                + `${numericFreshness(model.confirmed_at)}.`)
             : null,
           stale
             ? el('p', { class: 'stat-hint absent-reason stale-reason', style: 'margin-top:4px;max-width:52ch' },
@@ -1573,7 +1599,7 @@ function deviceHistoryCard(device, context = null) {
         newestEvent && confirmAt
           ? el('p', { class: 'stat-hint placeholder-note' },
               `The newest stored record${newestEvent.at ? ` (${_stamp(newestEvent.at)})` : ''} is a placeholder`
-              + `${newestEvent.text ? ` — ${newestEvent.text}` : ''}; the estimate above is the newest confirmed numeric record at ${_stamp(confirmAt)}.`)
+              + `${newestEvent.text ? ` — ${_trimStop(newestEvent.text)}` : ''}; the estimate above is the newest confirmed numeric record at ${_stamp(confirmAt)}.`)
           : null,
       ]);
     }
@@ -1765,7 +1791,7 @@ function deviceEvidenceCard(result, model = null) {
     }
     if (model && model.newest_event) {
       const ev = model.newest_event;
-      v3Lines.push(`Newest event (separate from this estimate): ${ev.text || 'newer stored record'}`
+      v3Lines.push(`Newest event (separate from this estimate): ${ev.text ? _trimStop(ev.text) : 'newer stored record'}`
         + `${ev.at ? ` — ${_stamp(ev.at)}` : ''}.`);
     }
     const bounds = (model && model.bounds) || null;
@@ -2023,11 +2049,20 @@ function exportCoverageNote(payload) {
   if (!payload || typeof payload !== 'object') return '';
   const results = payload.inference_results;
   if (!Array.isArray(results) || results.length !== 0) return '';
-  const observations = Array.isArray(payload.learning_observations)
-    ? payload.learning_observations.length : 0;
-  const versions = Array.isArray(payload.model_versions)
-    ? payload.model_versions.length : 0;
-  if (!observations && !versions) return '';
+  // dev.48: a fully empty export (results, observations AND model versions
+  // all present and empty) is a coverage gap worth saying; when the learning
+  // keys are absent the export is an engine shape that never carried them and
+  // keeps the original empty note.
+  const observationsList = payload.learning_observations;
+  const versionsList = payload.model_versions;
+  const observations = Array.isArray(observationsList) ? observationsList.length : 0;
+  const versions = Array.isArray(versionsList) ? versionsList.length : 0;
+  if (!observations && !versions) {
+    if (Array.isArray(observationsList) && Array.isArray(versionsList)) {
+      return 'no stored inference results, learning observations or model versions are in this export yet.';
+    }
+    return '';
+  }
   const parts = [];
   if (observations) parts.push(`${observations} learning observation${observations === 1 ? '' : 's'}`);
   if (versions) parts.push(`${versions} model version${versions === 1 ? '' : 's'}`);
@@ -2524,11 +2559,11 @@ function versionHistoryCard(topology, modelPayload, versionPayload, deviceName =
   const body = [];
   if (hasTopology) {
     body.push(el('div', { class: 'stat-label' }, 'Topology versions'));
-    body.push(table(['Version', 'Number', 'Status', 'Edges', 'Created', 'By', 'Summary'], topRows));
+    body.push(table(['Version', 'Number', 'Status', 'Edge ids in this version', 'Created', 'By', 'Summary'], topRows));
     if (olderRows.length) {
       body.push(el('details', { class: 'version-older' }, [
         el('summary', {}, `Show ${olderRows.length} older version${olderRows.length === 1 ? '' : 's'}`),
-        table(['Version', 'Number', 'Status', 'Edges', 'Created', 'By', 'Summary'], olderRows),
+        table(['Version', 'Number', 'Status', 'Edge ids in this version', 'Created', 'By', 'Summary'], olderRows),
       ]));
     }
   }
@@ -2537,7 +2572,7 @@ function versionHistoryCard(topology, modelPayload, versionPayload, deviceName =
     body.push(table(['Device', 'Type', 'Version', 'Status', 'Confidence', 'Created', 'Active'], modelRows));
   }
   return card('Version history', body, {
-    foot: 'Topology and model versions are append-only history. A candidate or suspected version is never treated as confirmed.',
+    foot: 'Topology and model versions are append-only history. A candidate or suspected version is never treated as confirmed. The edge count is the ids recorded on that version; the live graph also carries provisional and conflicted evidence edges.',
   });
 }
 
@@ -3241,10 +3276,19 @@ function v3HistoryCard(model, maps = null) {
       cue,
     ]);
   };
+  // dev.48: when the reader is stale every stored record row carries a plain
+  // cue beside its status badge, and the caption names it once above the
+  // table.  The rows are stored history and stay visible, never removed.
+  const staleCue = m.stale === true ? badge('Stored record — reader stale', 'warn', { dot: true }) : null;
+  const recordStatusCell = (r) => {
+    const status = recordStatus(r) ? statusBadge(recordStatus(r)) : '—';
+    if (!staleCue) return status;
+    return el('span', { class: 'record-status' }, [status, ' ', staleCue]);
+  };
   const recordRows = shownRecords.map((r) => [
     recordCell(r),
     recordReasonCell(r),
-    recordStatus(r) ? statusBadge(recordStatus(r)) : '—',
+    recordStatusCell(r),
     recordEstimateStatus(r) ? statusBadge(recordEstimateStatus(r)) : '—',
     recordPoint(r) === null || recordPoint(r) === undefined ? '—' : watts(recordPoint(r)),
     recordRevision(r) === null ? '—' : `Rev ${recordRevision(r)}`,
@@ -3325,6 +3369,10 @@ function v3HistoryCard(model, maps = null) {
   return card('Mapping & model history', [
     el('div', { class: 'stat-label' }, 'Inference records'),
     recordCount ? el('p', { class: 'stat-hint record-count-note' }, recordCount) : null,
+    staleCue
+      ? el('p', { class: 'stat-hint stale-records-note' },
+          'Stored record — reader stale: these saved records are history, not a fresh reading.')
+      : null,
     table(
       ['Record', 'Reason', 'Record status', 'Estimate status', 'Power', 'Revision', 'When', 'Event group'],
       recordRows,
@@ -3425,6 +3473,8 @@ export {
   copyExport,
   downloadExport,
   exportCoverageNote,
+  numericFreshness,
+  _trimStop,
   residualDecompositionCard,
   mappingMatrixCard,
   groupRangesCard,
