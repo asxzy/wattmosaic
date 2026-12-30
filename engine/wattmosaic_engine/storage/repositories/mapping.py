@@ -353,6 +353,7 @@ class MappingRepository(Repository):
         ) + 1
         self.db._matrix_service_cache = None
         self.db._matrix_history_cache = None
+        self.db._matrix_view_cache = None
 
     # -- history / as-of reads -------------------------------------------- #
     def cell_history(

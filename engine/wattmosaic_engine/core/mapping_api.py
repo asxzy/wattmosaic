@@ -463,6 +463,69 @@ class MappingApiMixin:
 
         return etag_for(self._matrix_version_id(), self.matrix_fingerprint())
 
+    def _matrix_current_view(self) -> tuple[Any, Any, tuple[str, ...]]:
+        """One captured current view shared by the grid and all drill-downs.
+
+        Keyed on the published snapshot identity, the active version triple and
+        the cell/reset generations (worker B's counters), so a cell write, a
+        reset or a new snapshot publish invalidates it.  The captured snapshot
+        is a deep copy and the service clock is frozen to one instant: held or
+        mutated readings under the same snapshot can never change a drill
+        rendered from the same view, and grid and drill carry the same
+        ``generated_at`` (dev.46 A2).
+        """
+        import copy
+
+        service = self._matrix_service()
+        try:
+            snapshot = self._current_snapshot_or_none()
+        except Exception:  # noqa: BLE001 - no snapshot yet: cell-only totals
+            snapshot = None
+        if snapshot is None:
+            return service, None, ()
+        versions = self._matrix_versions()
+        db = getattr(self, "db", None)
+        holder: Any = db if db is not None else self
+        cell_generation = int(getattr(db, "_matrix_cell_generation", 0)) if db is not None else 0
+        reset_generation = int(getattr(db, "_reset_generation", 0)) if db is not None else 0
+        cache_key = (
+            str(getattr(snapshot, "snapshot_id", "") or ""),
+            str(getattr(snapshot, "computed_at", "") or ""),
+            str(versions.get("topology_version_id") or ""),
+            str(versions.get("mapping_version_id") or ""),
+            str(versions.get("model_set_id") or ""),
+            cell_generation,
+            reset_generation,
+        )
+        cached = getattr(holder, "_matrix_view_cache", None)
+        if isinstance(cached, dict) and cached.get("key") == cache_key:
+            return cached["service"], cached["snapshot"], cached["roots"]
+        try:
+            captured = copy.deepcopy(snapshot)
+        except Exception:  # noqa: BLE001 - uncopyable double: capture reference
+            captured = snapshot
+        service_clock = getattr(service, "_clock", None)
+        if callable(service_clock):
+            now = service_clock()
+        else:
+            clock = getattr(self, "_clock", None)
+            now = clock() if callable(clock) else None
+        frozen = copy.copy(service)
+        frozen._clock = lambda: now  # type: ignore[attr-defined]
+        roots: tuple[str, ...] = ()
+        root_readers = getattr(self, "_root_readers", None)
+        if callable(root_readers):
+            try:
+                roots = tuple(root_readers(getattr(captured, "versions", None)))
+            except Exception:  # noqa: BLE001 - unknown topology: no root residual
+                roots = ()
+        entry = {"key": cache_key, "service": frozen, "snapshot": captured, "roots": roots}
+        try:
+            setattr(holder, "_matrix_view_cache", entry)
+        except Exception:  # noqa: BLE001 - read view still works uncached
+            pass
+        return frozen, captured, roots
+
     def matrix_payload(self, query: Mapping[str, str] | None = None) -> Any:
         """The full typed matrix payload, filtered and paged from query params.
 
@@ -474,20 +537,8 @@ class MappingApiMixin:
         filters = MatrixFilters.from_query(dict(query or {}))
         if filters.at is not None:
             return self._matrix_service().payload(filters)
-        try:
-            snapshot = getattr(self, "_v3_snapshot", lambda: None)()
-        except Exception:  # noqa: BLE001 - no snapshot yet: cell-only totals
-            snapshot = None
-        roots: tuple[str, ...] = ()
-        root_readers = getattr(self, "_root_readers", None)
-        if snapshot is not None and callable(root_readers):
-            try:
-                roots = tuple(root_readers(getattr(snapshot, "versions", None)))
-            except Exception:  # noqa: BLE001 - unknown topology: no root residual
-                roots = ()
-        payload = self._matrix_service().payload(
-            filters, snapshot=snapshot, root_reader_ids=roots
-        )
+        service, snapshot, roots = self._matrix_current_view()
+        payload = service.payload(filters, snapshot=snapshot, root_reader_ids=roots)
         # The current view carries the published snapshot's stale readers, so a
         # null column total always comes with its reason (HB §18, AT-17).
         stale = list(getattr(snapshot, "stale_sources", None) or [])
@@ -564,36 +615,27 @@ class MappingApiMixin:
             return None
 
     def matrix_cell_detail(self, row_id: str, reader_id: str, *, row_kind: str | None = None) -> Any:
-        return self._matrix_service().cell_detail(
-            row_id, reader_id, row_kind=row_kind, snapshot=self._current_snapshot_or_none()
+        service, snapshot, _roots = self._matrix_current_view()
+        return service.cell_detail(
+            row_id, reader_id, row_kind=row_kind, snapshot=snapshot
         )
 
     def matrix_reader_detail(self, reader_id: str) -> Any:
-        """Reader drill-down, folding the published snapshot like ``/matrix``.
+        """Reader drill-down rendered from the shared current view.
 
-        Without the snapshot the drill-down reported null measured and residual
-        totals beside the matrix column's real ones (HB §19.4).  When no
-        snapshot is published yet it falls back to the cell-only totals.
+        The same captured snapshot and frozen clock as :meth:`matrix_payload`,
+        so every reader total agrees with the grid and carries the same
+        ``generated_at``/versions (HB §19.4, dev.42).  With no snapshot
+        published yet it falls back to the cell-only totals.
         """
-        try:
-            snapshot = getattr(self, "_v3_snapshot", lambda: None)()
-        except Exception:  # noqa: BLE001 - no snapshot yet: cell-only totals
-            snapshot = None
-        roots: tuple[str, ...] = ()
-        root_readers = getattr(self, "_root_readers", None)
-        if snapshot is not None and callable(root_readers):
-            try:
-                roots = tuple(root_readers(getattr(snapshot, "versions", None)))
-            except Exception:  # noqa: BLE001 - unknown topology: no root residual
-                roots = ()
-        return self._matrix_service().reader_detail(
+        service, snapshot, roots = self._matrix_current_view()
+        return service.reader_detail(
             reader_id, snapshot=snapshot, root_reader_ids=roots
         )
 
     def matrix_row_detail(self, row_id: str) -> Any:
-        return self._matrix_service().row_detail(
-            row_id, snapshot=self._current_snapshot_or_none()
-        )
+        service, snapshot, _roots = self._matrix_current_view()
+        return service.row_detail(row_id, snapshot=snapshot)
 
     # -- declarative writes (POST /mapping-edges) --------------------------- #
 

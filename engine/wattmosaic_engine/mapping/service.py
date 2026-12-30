@@ -56,8 +56,12 @@ from wattmosaic_engine.contracts import (
 )
 
 from .cells import stable_json
+from .cells import visual_category
 from .projection import (
     _cell_power,
+    _estimate_bounds,
+    _estimate_is_confirmed_numeric,
+    _estimate_source_reader,
     physical_total_from_cells,
     reader_totals_from_cells,
     totals_from_snapshot,
@@ -344,6 +348,94 @@ def decode_cell(row: Any) -> MappingCell:
         )
         cell = cell.model_copy(update={"event_association": v3_events})
     return cell
+
+
+def _overlay_confirmed_numeric(
+    cells: Sequence[MappingCell],
+    snapshot: Any,
+    versions: VersionTriple,
+    *,
+    placed_device_ids: frozenset[str] = frozenset(),
+) -> list[MappingCell]:
+    """Overlay current confirmed numeric estimates onto non-numeric cells.
+
+    Read-time only (dev.46 A2): stored rows and history are untouched.  Only a
+    confirmed numeric ``DeviceEstimate`` (see ``_estimate_is_confirmed_numeric``)
+    fills its source-reader cell; a stale/missing reader is never resurrected
+    and placeholder/group cells stay null.  Mapping stays honest: an unconfirmed
+    mapping is never DIRECT, and visual follows the deterministic category.
+    """
+    if snapshot is None:
+        return list(cells)
+    stale = _active_stale_readers(snapshot)
+    estimates: dict[str, Any] = {}
+    for est in getattr(snapshot, "device_estimates", None) or ():
+        if not _estimate_is_confirmed_numeric(est):
+            continue
+        subject = str(getattr(est, "subject_id", "") or "")
+        reader = _estimate_source_reader(est)
+        if subject and reader:
+            estimates[subject] = (est, reader)
+    if not estimates:
+        return list(cells)
+    out: list[MappingCell] = []
+    for cell in cells:
+        hit = estimates.get(str(cell.row_id))
+        if (
+            hit is None
+            or str(cell.row_kind) not in ("device", "component")
+            or cell.power.estimated_power_w is not None
+            or str(cell.reader_id) in stale
+            or hit[1] != str(cell.reader_id)
+            or (placed_device_ids and str(cell.row_id) not in placed_device_ids)
+        ):
+            out.append(cell)
+            continue
+        est = hit[0]
+        point = float(est.point_w)  # type: ignore[attr-defined]
+        status = str(getattr(est, "status", "estimated") or "estimated")
+        data = cell.model_dump()
+        mapping = dict(data.get("mapping") or {})
+        mapping_status = str(mapping.get("mapping_status") or "unknown")
+        observability = str(mapping.get("observability") or "unknown")
+        if mapping_status != "confirmed":
+            if observability in ("unknown", "not_observable", "direct"):
+                observability = "inferred"
+            mapping["observability"] = observability
+            mapping["relation_type"] = None
+        data["mapping"] = mapping
+        bounds = _estimate_bounds(est)
+        power_fields = dict(data.get("power") or {})
+        power_fields["measurement_status"] = status
+        power_fields["estimated_power_w"] = point
+        power_fields["bounds"] = None
+        data["power"] = power_fields
+        data["identifiability"] = "identifiable"
+        data["visual"] = visual_category(
+            measurement_status=status,
+            mapping_status=mapping_status,
+            observability=observability,
+            group_id=cell.group_id,
+            identifiability="identifiable",
+        ).value
+        data["provenance"] = {
+            **(data.get("provenance") or {}),
+            "topology_version_id": versions.topology_version_id,
+            "mapping_version_id": versions.mapping_version_id,
+            "model_version_id": versions.model_set_id,
+        }
+        rebuilt = MappingCell.model_validate(data)
+        new_power = _cell_power(
+            measurement_status=status,
+            estimated_power_w=point,
+            bounds=bounds,
+            standby_power_w=rebuilt.power.standby_power_w,
+            operating_state=rebuilt.power.operating_state,
+            expected_profile_ref=rebuilt.power.expected_profile_ref,
+            uncertainty_w=rebuilt.power.uncertainty_w,
+        )
+        out.append(rebuilt.model_copy(update={"power": new_power}))
+    return out
 
 
 class SqliteCellSource:
@@ -809,6 +901,14 @@ class MatrixService:
         """Clear point-only bounds/identifiability on cells with no point (E3)."""
         return [_nonpoint_claim_cell(c) for c in cells]
 
+    def _apply_snapshot_estimates(
+        self, cells: Sequence[MappingCell], versions: VersionTriple, snapshot: Any
+    ) -> list[MappingCell]:
+        """Overlay current confirmed numeric points on non-numeric cells (A2)."""
+        return _overlay_confirmed_numeric(
+            cells, snapshot, versions, placed_device_ids=self._placed_device_ids
+        )
+
     # -- version metadata ---------------------------------------------------- #
 
     def _version_info(
@@ -913,6 +1013,8 @@ class MatrixService:
         # historical ``at=`` view stays raw stored evidence.
         if filters.at is None:
             all_cells = self._neutralise_off_tree(all_cells)
+            if snapshot is not None:
+                all_cells = self._apply_snapshot_estimates(all_cells, versions, snapshot)
             all_cells = self._neutralise_nonpoint_claims(all_cells)
 
         cells = self._filter_cells(all_cells, filters)
@@ -1029,7 +1131,10 @@ class MatrixService:
         if cell is not None and snapshot is not None:
             _, versions = self._version_info([cell], snapshot)
             cell = self._neutralise_current_cells([cell], versions, snapshot)[0]
-        if cell is not None and self._is_off_tree(cell):
+            if self._is_off_tree(cell):
+                cell = _off_tree_cell(cell)
+            cell = self._apply_snapshot_estimates([cell], versions, snapshot)[0]
+        elif cell is not None and self._is_off_tree(cell):
             cell = _off_tree_cell(cell)
         if cell is not None:
             cell = _nonpoint_claim_cell(cell)
@@ -1124,6 +1229,8 @@ class MatrixService:
         if snapshot is not None and cells:
             cells = self._neutralise_current_cells(cells, versions, snapshot)
         cells = self._neutralise_off_tree(cells)
+        if snapshot is not None and cells:
+            cells = self._apply_snapshot_estimates(cells, versions, snapshot)
         cells = self._neutralise_nonpoint_claims(cells)
         if snapshot is not None:
             totals: ReaderColumnSummary = totals_from_snapshot(
@@ -1199,6 +1306,8 @@ class MatrixService:
         if snapshot is not None and cells:
             cells = self._neutralise_current_cells(cells, versions, snapshot)
         cells = self._neutralise_off_tree(cells)
+        if snapshot is not None and cells:
+            cells = self._apply_snapshot_estimates(cells, versions, snapshot)
         cells = self._neutralise_nonpoint_claims(cells)
         readers = sorted({cell.reader_id for cell in cells})
         operating_state = next(

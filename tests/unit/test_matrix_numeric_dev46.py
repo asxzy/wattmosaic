@@ -185,11 +185,7 @@ def _result(estimates: list[DeviceEstimate]) -> JointInferenceResult:
     )
 
 
-def _project(
-    subject: str,
-    estimate: DeviceEstimate,
-    lifecycle: EdgeLifecycleV3,
-) -> list[MappingCell]:
+def _operator_for(subject: str, lifecycle: EdgeLifecycleV3) -> tuple[Any, _View]:
     clear_operator_cache()
     topology = FakeTopology.from_tree(
         {"refoss_main_panel_l1": {"refoss_main_panel_lights_ct1": {}}}
@@ -203,7 +199,32 @@ def _project(
         [("device", subject)],
         NOW,
     )
+    return operator, view
+
+
+def _project(
+    subject: str,
+    estimate: DeviceEstimate,
+    lifecycle: EdgeLifecycleV3,
+) -> list[MappingCell]:
+    operator, view = _operator_for(subject, lifecycle)
     cells, _, _ = materialise_cells(operator, _result([estimate]), view, {}, None)
+    return [c for c in cells if c.row_id == subject]
+
+
+def _project_duck(
+    subject: str,
+    estimate: Any,
+    lifecycle: EdgeLifecycleV3,
+) -> list[MappingCell]:
+    operator, view = _operator_for(subject, lifecycle)
+    result = SimpleNamespace(
+        device_estimates=[estimate],
+        group_estimates=[],
+        unknown_estimates=[],
+        versions=ACTIVE,
+    )
+    cells, _, _ = materialise_cells(operator, result, view, {}, None)
     return [c for c in cells if c.row_id == subject]
 
 
@@ -222,17 +243,20 @@ def test_confirmed_numeric_estimate_on_provisional_mapping_emits_point() -> None
         "shower", est, EdgeLifecycleV3.PROVISIONAL
     )
     assert cells, "subject must have a cell on the mapped reader"
-    for cell in cells:
-        assert cell.power.estimated_power_w == pytest.approx(21.644)
-        assert cell.power.measurement_status == EstimateStatus.ESTIMATED
-        assert cell.power.bounds is not None
-        assert cell.power.bounds.lower_w == pytest.approx(21.644)
-        assert cell.identifiability == IdentifiabilityStatus.IDENTIFIABLE
-        # Mapping stays honest: not fabricated CONFIRMED/DIRECT.
-        assert cell.mapping.mapping_status == MappingStatus.PROVISIONAL
-        assert cell.mapping.observability != Observability.DIRECT
-        assert cell.mapping.observability != Observability.UNKNOWN
-        assert cell.visual != CellVisual.UNKNOWN
+    source = next(c for c in cells if c.reader_id == "refoss_main_panel_lights_ct1")
+    assert source.power.estimated_power_w == pytest.approx(21.644)
+    assert source.power.measurement_status == EstimateStatus.ESTIMATED
+    assert source.power.bounds is not None
+    assert source.power.bounds.lower_w == pytest.approx(21.644)
+    assert source.identifiability == IdentifiabilityStatus.IDENTIFIABLE
+    # Mapping stays honest: not fabricated CONFIRMED/DIRECT.
+    assert source.mapping.mapping_status == MappingStatus.PROVISIONAL
+    assert source.mapping.observability != Observability.DIRECT
+    assert source.mapping.observability != Observability.UNKNOWN
+    assert source.visual != CellVisual.UNKNOWN
+    # Ancestor reader propagation stays only for the confirmed-cell rule.
+    for ancestor in (c for c in cells if c.reader_id != "refoss_main_panel_lights_ct1"):
+        assert ancestor.power.estimated_power_w is None
 
 
 def test_confirmed_mapping_confirmed_numeric_keeps_direct_visual() -> None:
@@ -270,17 +294,31 @@ def test_provisional_or_reasoned_numeric_never_surfaces() -> None:
             90.0,
             unavailable_reason="scene_estimate",
         ),
-        _estimate(
-            "nonident",
-            90.0,
-            ident=IdentifiabilityStatus.NON_IDENTIFIABLE,
-        ),
     ):
-        cells = _project("prov", est, EdgeLifecycleV3.PROVISIONAL) if est.subject_id == "prov" else []
-        if not cells:
-            cells = _project(est.subject_id, est, EdgeLifecycleV3.PROVISIONAL)
+        cells = _project(est.subject_id, est, EdgeLifecycleV3.PROVISIONAL)
         if cells:
             assert all(c.power.estimated_power_w is None for c in cells), est.subject_id
+    # A duck estimate claiming NON_IDENTIFIABLE despite a point (the contract
+    # forbids constructing this) must still be suppressed by the projection.
+    duck = SimpleNamespace(
+        subject_id="nonident",
+        subject_kind="device",
+        point_w=90.0,
+        bounds={"lower_w": 0.0, "upper_w": 90.0, "basis": "posterior"},
+        status="estimated",
+        identifiability="non_identifiable",
+        group_id=None,
+        method="joint_delta",
+        provisional=False,
+        unavailable_reason=None,
+        source_reader_ids=["refoss_main_panel_lights_ct1"],
+        evidence_refs=[],
+        versions=ACTIVE,
+        updated_at=NOW,
+    )
+    cells = _project_duck("nonident", duck, EdgeLifecycleV3.PROVISIONAL)
+    assert cells
+    assert all(c.power.estimated_power_w is None for c in cells)
 
 
 def test_group_member_never_carries_a_point_even_with_a_duck_value() -> None:

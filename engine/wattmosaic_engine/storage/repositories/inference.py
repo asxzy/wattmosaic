@@ -347,6 +347,9 @@ class InferenceRepository(Repository):
                     iso(utcnow()),
                 ),
             )
+            # A newly published snapshot invalidates the shared matrix current
+            # view (grid and drills must refetch together, dev.46 A2).
+            self.db._matrix_view_cache = None
         return True
 
     def latest_snapshot(self) -> dict[str, Any] | None:
