@@ -67,6 +67,7 @@ def _reading(reader_id: str, value_w: float, at: datetime) -> ReaderMeasurement:
         phase="l1",
         measurement_type=MeasurementType.INSTANTANEOUS,
         measurement_basis="monitor_reported",
+        calibration_version="test",
         quality_flags=[QualityFlag.PRIMED],
         sequence=1,
     )

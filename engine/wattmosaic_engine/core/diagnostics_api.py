@@ -4,8 +4,10 @@ Owned by D5 after X03 (retention and storage health)."""
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any
@@ -341,12 +343,32 @@ class DiagnosticsApiMixin:
         }
 
     def quality_report(self) -> DataQualityReport:
-        if self.latest_quality is None:
-            return self._evaluate_quality()
-        return self.latest_quality
+        report = self.latest_quality
+        if report is None:
+            report = self._evaluate_quality()
+        elif not hasattr(self, "_last_endpoint_coverage"):
+            self._refresh_endpoint_coverage(report)
+        return report
 
-    def quality(self) -> DataQualityReport:
-        return self.quality_report()
+    def _refresh_endpoint_coverage(self, report: DataQualityReport) -> None:
+        try:
+            endpoints = self.db.repos.entities.endpoints(enabled_only=True)
+        except Exception:  # noqa: BLE001 - coverage is additive
+            endpoints = []
+        self._last_endpoint_coverage = self._endpoint_coverage(endpoints, report, {})
+
+    def quality(self) -> dict[str, Any]:
+        """Quality report plus additive endpoint coverage counts (dev.51)."""
+        report = self.quality_report()
+        payload = report.model_dump(mode="json")
+        coverage = getattr(self, "_last_endpoint_coverage", None)
+        if not isinstance(coverage, Mapping):
+            self._refresh_endpoint_coverage(report)
+            coverage = getattr(self, "_last_endpoint_coverage", None)
+        if isinstance(coverage, Mapping):
+            payload["endpoints_enabled"] = coverage.get("enabled")
+            payload["endpoints_with_sample"] = coverage.get("with_current_reading")
+        return payload
 
     @staticmethod
     def _jsonable(value: Any) -> Any:
@@ -422,6 +444,13 @@ class DiagnosticsApiMixin:
         # Item 191: /diagnostics carries the same top-level ``learning`` block
         # as /status (chloe's review).
         report["learning"] = self._learning_block()
+        coverage = getattr(self, "_last_endpoint_coverage", None)
+        if not isinstance(coverage, Mapping):
+            with contextlib.suppress(Exception):
+                self.quality_report()
+            coverage = getattr(self, "_last_endpoint_coverage", None)
+        if isinstance(coverage, Mapping):
+            report["endpoints"] = dict(coverage)
         return report
 
     def metrics(self) -> str:

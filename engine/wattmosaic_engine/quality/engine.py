@@ -523,6 +523,7 @@ class DataQualityEngine:
         energy_window: EnergyWindow | None = None,
         energy_health: Mapping[str, EnergyHealth] | None = None,
         log_events: bool | None = None,
+        endpoint_states: Mapping[str, str] | None = None,
     ) -> DataQualityReport:
         """Score every channel in ``window`` (power) and ``energy_window``.
 
@@ -536,9 +537,11 @@ class DataQualityEngine:
         energy_health = energy_health or {}
         unavailable_set = set(unavailable or ())
         channel_config = dict(channels or {})
+        state_overrides = dict(endpoint_states or {})
         issues: list[str] = []
         channels: dict[str, dict[str, Any]] = {}
         scores: list[float] = []
+        had_value = False
         defects_to_log: list[tuple[str, str, str, str]] = []
 
         power_channels = {name: ch for name, ch in window.channels.items() if not ch.is_energy}
@@ -559,7 +562,14 @@ class DataQualityEngine:
             ch_health = health.get(name) or health.get(ch.entity_id or "")
             cfg = channel_config.get(name)
             result = self._score_power_channel(
-                name, ch, ch_health, cfg, unavailable_set, issues, overlap_map.get(name, ())
+                name,
+                ch,
+                ch_health,
+                cfg,
+                unavailable_set,
+                issues,
+                overlap_map.get(name, ()),
+                endpoint_state=state_overrides.get(name),
             )
             status = (
                 QualityStatus.MISSING
@@ -588,8 +598,9 @@ class DataQualityEngine:
                 "fresh": ch.fresh,
                 "issues": list(result.issues),
             }
+            scores.append(result.score)
             if ch.value_w is not None:
-                scores.append(result.score)
+                had_value = True
             defects_to_log.extend((name, code, detail, sev) for code, sev, detail in result.defects)
 
         # -- energy domain -------------------------------------------------- #
@@ -623,8 +634,9 @@ class DataQualityEngine:
                     "fresh": ch.available and not ch.is_stale,
                     "issues": list(result.issues),
                 }
+                scores.append(result.score)
                 if ch.value_kwh is not None:
-                    scores.append(result.score)
+                    had_value = True
                 defects_to_log.extend((name, code, detail, sev) for code, sev, detail in result.defects)
 
         # Defensive path: energy-typed channels found inside a power window.
@@ -651,12 +663,13 @@ class DataQualityEngine:
                 "fresh": ch.available and not ch.is_stale,
                 "issues": list(result.issues),
             }
+            scores.append(result.score)
             if ch.value_w is not None:
-                scores.append(result.score)
+                had_value = True
 
         overall = sum(scores) / len(scores) if scores else 0.0
         overall, rec_issues = self._apply_reconciliation(reconciliation, overall, issues, channels)
-        if not scores and (power_channels or energy_channels):
+        if not had_value and (power_channels or energy_channels):
             _issue(
                 issues,
                 None,
@@ -690,6 +703,8 @@ class DataQualityEngine:
         unavailable: set[str],
         issues: list[str],
         overlap_codes: tuple[tuple[str, str], ...] = (),
+        *,
+        endpoint_state: str | None = None,
     ) -> _ChannelScore:
         t = self.thresholds
         result = _ChannelScore(name)
@@ -698,6 +713,33 @@ class DataQualityEngine:
 
         # 1. Missing / unavailable
         if ch.value_w is None:
+            if endpoint_state == "missing":
+                result.penalize(
+                    t.missing_penalty,
+                    "sensor_missing",
+                    "entity absent in Home Assistant",
+                    severity="warning",
+                    issues=issues,
+                )
+                return result
+            if endpoint_state == "unknown":
+                result.penalize(
+                    t.missing_penalty,
+                    "sensor_unknown",
+                    "HA reports state unknown",
+                    severity="warning",
+                    issues=issues,
+                )
+                return result
+            if endpoint_state == "unavailable":
+                result.penalize(
+                    t.missing_penalty,
+                    "sensor_unavailable",
+                    "HA reports state unavailable",
+                    severity="warning",
+                    issues=issues,
+                )
+                return result
             code = "sensor_unavailable" if is_unavailable else "missing_sample"
             result.penalize(t.missing_penalty, code, "no sample in window", severity="warning", issues=issues)
             return result

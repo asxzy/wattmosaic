@@ -31,6 +31,7 @@ from ..contracts import (
     HAEvent,
     JointInferenceResult,
     MeasurementEvent,
+    QualityStatus,
     ReaderMeasurement,
     ReaderResidualPoint,
     VersionTriple,
@@ -61,6 +62,7 @@ from ..realtime.step_journal import StepJournal, reading_skew_s
 from ..realtime.step_matching import StepMatcher
 from ..realtime.windows import WindowCollector
 from ..residual.reader_residual import ReaderResidualEngine, UnknownPriorModel
+from ..synchronization.aligner import AlignedChannel, ChannelHealth
 from ..versioning.service import VersionService
 from .discovery_api import TOPOLOGY_BOOTSTRAP_WAIT_S
 from .executors import BackgroundExecutor
@@ -414,6 +416,25 @@ class RuntimeMixin:
         if v3_readings:
             self.samples_persisted += self.db.repos.samples.insert_readings(v3_readings)
 
+    def _ha_state_kind(self, entity_id: str) -> str | None:
+        """Classify one declared entity from the HA source, or ``None``.
+
+        ``None`` means no positive evidence either way (the source is not
+        primed yet, or a test double carries no state classification), so the
+        endpoint keeps the dev.49 semantics rather than being called absent.
+        """
+        source = getattr(self, "hasource", None)
+        if source is None:
+            return None
+        getter = getattr(source, "entity_state_kind", None)
+        if not callable(getter):
+            return None
+        try:
+            kind = getter(entity_id)
+        except Exception:  # noqa: BLE001 - classification is best effort
+            return None
+        return str(kind) if kind else None
+
     def _evaluate_quality(self) -> DataQualityReport:
         """Score every reader in :class:`ReaderStateStore` against its declaration.
 
@@ -423,6 +444,10 @@ class RuntimeMixin:
         snapshot's ``stale_sources`` were computed from an empty report.  Build
         the quality window from the store's held/stale/missing state, sigma,
         cadence and quality flags instead.
+
+        dev.51: an enabled endpoint that never produced a sample was absent from
+        the window entirely.  Every enabled endpoint is now a channel, with the
+        HA state kind (present/unavailable/unknown/absent) deciding the reason.
         """
         now = self._clock()
         window, health = reader_state_quality_inputs(
@@ -430,8 +455,9 @@ class RuntimeMixin:
             now,
             stale_after_s=self.config.stale_after_s,
         )
+        endpoint_states: dict[str, str] = {}
         try:
-            endpoints = self.db.repos.entities.endpoints()
+            endpoints = self.db.repos.entities.endpoints(enabled_only=True)
             revisions = {
                 str(row["endpoint_id"]): self.db.repos.entities.revisions(row["endpoint_id"])
                 for row in endpoints
@@ -441,18 +467,100 @@ class RuntimeMixin:
                 for row in endpoints
             )
         except Exception:  # noqa: BLE001 - quality must run without declarations
+            endpoints = []
             configs = {}
+        channels = dict(window.channels)
+        health_map = dict(health)
+        for row in endpoints:
+            endpoint_id = str(row.get("endpoint_id") or "")
+            if not endpoint_id or endpoint_id in channels:
+                continue
+            entity_id = row.get("entity_id")
+            kind = self._ha_state_kind(str(entity_id)) if entity_id else None
+            if kind is not None:
+                # No HA evidence (None) keeps the dev.49 missing_sample reason.
+                endpoint_states[endpoint_id] = "missing" if kind == "missing" else kind
+            channels[endpoint_id] = AlignedChannel(
+                channel=endpoint_id,
+                value_w=None,
+                age_seconds=None,
+                quality=QualityStatus.MISSING.value,
+                repeated=False,
+                state_timestamp=None,
+                received_at=None,
+                entity_id=entity_id or endpoint_id,
+            )
+            health_map[endpoint_id] = ChannelHealth(
+                channel=endpoint_id,
+                entity_id=entity_id or endpoint_id,
+                missing=True,
+                stale=True,
+                quality=QualityStatus.MISSING.value,
+            )
+        coverage_window = replace(window, channels=channels)
         report = self.quality_engine.evaluate(
-            window,
-            health,
+            coverage_window,
+            health_map,
             channels=configs,
             reconciliation=self.latest_reconciliation,
             unavailable=self.hasource.unavailable_entities,
             energy_window=None,
             energy_health=None,
+            endpoint_states=endpoint_states,
+        )
+        self._last_endpoint_coverage = self._endpoint_coverage(
+            endpoints, report, channels
         )
         self.latest_quality = report
         return report
+
+    def _endpoint_coverage(
+        self,
+        endpoints: Sequence[Any],
+        report: DataQualityReport,
+        channels: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Honest per-enabled-endpoint coverage summary for /quality and /diagnostics."""
+        rows: dict[str, Mapping[str, Any]] = {}
+        for row in endpoints:
+            endpoint_id = str(row.get("endpoint_id") or "")
+            if not endpoint_id:
+                continue
+            if "enabled" in row and not row.get("enabled"):
+                continue
+            rows[endpoint_id] = row
+        with_sample = 0
+        missing_entries: list[dict[str, Any]] = []
+        for endpoint_id in sorted(rows):
+            entry = report.channels.get(endpoint_id) or {}
+            value = entry.get("value_w") if isinstance(entry, Mapping) else None
+            status = str(entry.get("status") or "missing") if isinstance(entry, Mapping) else "missing"
+            if value is not None and status not in ("missing",):
+                with_sample += 1
+                continue
+            reason = "missing_sample"
+            issues = entry.get("issues") if isinstance(entry, Mapping) else None
+            if isinstance(issues, (list, tuple)):
+                for line in issues:
+                    text = str(line)
+                    for code in ("sensor_missing", "sensor_unavailable", "sensor_unknown", "missing_sample"):
+                        if code in text:
+                            reason = code
+                            break
+            row = rows[endpoint_id]
+            missing_entries.append(
+                {
+                    "endpoint_id": endpoint_id,
+                    "display_name": row.get("display_name") or endpoint_id,
+                    "reason": reason,
+                }
+            )
+        return {
+            "enabled": len(rows),
+            "with_current_reading": with_sample,
+            "stale_or_missing": len(rows) - with_sample,
+            "missing": missing_entries,
+        }
 
     async def _quality_loop(self) -> None:
         while not self._stopping:
