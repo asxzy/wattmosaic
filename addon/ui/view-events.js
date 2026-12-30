@@ -12,10 +12,12 @@
    ========================================================================== */
 
 import {
+  badge,
   card,
   el,
   emptyState,
   get,
+  label,
   render,
   state,
   statusBadge,
@@ -115,11 +117,14 @@ function _groupCell(row, index) {
   ]);
 }
 
-// dev.51 item 8: an upcoming engine may mark a stored group as primed-only
-// (additive fields; older payloads do not carry them).  When present, the row
-// must not read as plain Confirmed.
+// dev.51 item 8: the engine marks a primed-only group with the grouping reason
+// ``primed_only_evidence`` (new groups are already UNRESOLVED; legacy stored
+// CONFIRMED primed-only rows are presented as UNRESOLVED by /events).  Keep
+// the additive fallbacks for payloads from an intermediate build.  When
+// matched, the row must not read as plain Confirmed.
 function _primedOnly(row) {
   const g = row && typeof row === 'object' ? row : {};
+  if (_list(g.grouping_reasons).map(String).includes('primed_only_evidence')) return true;
   if (g.primed_only === true || g.primed === true) return true;
   if (g.confirmation_basis === 'primed_only' || g.evidence_state === 'primed') return true;
   return false;
@@ -237,12 +242,19 @@ function eventsTableCard(rows, filter) {
       _groupCell(group, offset + index),
       el('td', { class: 'num' }, group.revision === null || group.revision === undefined ? '—' : String(group.revision)),
       el('td', {}, _primedOnly(group)
-        ? el('span', {}, [
-            statusBadge(group.status || 'unknown'),
-            ' ',
-            el('span', { class: 'stat-hint events-primed-note' },
-              'primed evidence only — not confirmed'),
-          ])
+        ? (_eventStatus(group) === 'unresolved'
+          ? el('span', {}, [
+              statusBadge(group.status || 'unknown'),
+              ' ',
+              el('span', { class: 'stat-hint events-primed-note' },
+                'primed evidence only — not confirmed'),
+            ])
+          : el('span', {}, [
+              badge('Not confirmed', 'warn', { dot: true }),
+              ' ',
+              el('span', { class: 'stat-hint events-primed-note' },
+                `primed evidence only — stored status ${label(group.status || 'unknown')}`),
+            ]))
         : statusBadge(group.status || 'unknown')),
       el('td', {}, opened),
       el('td', {}, closed),

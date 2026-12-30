@@ -297,6 +297,10 @@ function debugTraceModel({ events, detail, samples, runtime, health, labels } = 
     readerDeltas: _list(latest.reader_deltas),
     revisions: _list(d.revisions),
     records: _list(d.records),
+    // dev.51: additive attribution summary from /events/{group_id}; also on
+    // each record's result.  Older payloads omit it and keep the DOM-derived
+    // fallback in _debugAttributionBlock.
+    confirmedBasis: _confirmedBasis(d, _list(d.records)),
     evidence: _list(d.event_evidence),
     haEvents: _list(d.ha_events),
     members: _list(d.members),
@@ -548,20 +552,51 @@ function _debugRevisionFoot(model) {
   return _debugRevisionState(model).foot;
 }
 
+// The additive ``confirmed_basis`` summary (detail top level, or the newest
+// record's result): {readers, step_w, candidate_devices, reason}.  Returns
+// null when the payload predates dev.51.
+function _confirmedBasis(detail, records) {
+  const d = _obj(detail);
+  const top = d.confirmed_basis;
+  if (top && typeof top === 'object' && !Array.isArray(top)) return top;
+  const newest = _debugLatestRecord(records);
+  const result = _obj(newest && newest.result);
+  const fromRecord = result.confirmed_basis;
+  return fromRecord && typeof fromRecord === 'object' && !Array.isArray(fromRecord)
+    ? fromRecord : null;
+}
+
+const _BASIS_REASON_TEXT = {
+  no_mapped_candidate: 'no mapped candidate device matched this step',
+  ambiguous_candidate: 'the candidate device match is ambiguous',
+  no_numeric_estimate: 'candidate devices were evaluated but none produced a numeric estimate',
+};
+
+const _basisReasonText = (reason) => {
+  const code = String(reason || '').trim();
+  if (!code) return null;
+  return _BASIS_REASON_TEXT[code] || code.replace(/_/g, ' ');
+};
+
 // dev.51 item 8: a group whose stored evidence is primed-only (no finalized
 // row, no Home Assistant events) is not confirmed even when the stored status
-// says so.  Read purely from the stored rows.
+// says so.  The engine marks the group with the grouping reason
+// ``primed_only_evidence`` (new groups are UNRESOLVED; legacy stored CONFIRMED
+// rows are presented as UNRESOLVED).  Read purely from the stored rows.
 function _debugConfirmationState(model) {
   const evidence = model.evidence;
   const ha = model.haEvents;
   const flagsOf = (row) => _list(_obj(row).quality_flags).map(String);
   const finalizedRows = evidence.filter((row) => _obj(row).finalized === true);
-  const primedOnly = evidence.length > 0 && ha.length === 0
+  const reasonPrimed = _list(model.latest && model.latest.grouping_reasons)
+    .map(String).includes('primed_only_evidence');
+  const evidencePrimed = evidence.length > 0 && ha.length === 0
     && finalizedRows.length === 0
     && evidence.every((row) => flagsOf(row).includes('primed'));
+  const primedOnly = reasonPrimed || evidencePrimed;
   const storedStatus = String(model.status || 'unknown');
   const confirmed = storedStatus.toLowerCase() === 'confirmed' && !primedOnly;
-  return { primedOnly, confirmed, storedStatus, evidence, finalizedRows };
+  return { primedOnly, reasonPrimed, evidencePrimed, confirmed, storedStatus, evidence, finalizedRows };
 }
 
 const _preciseW = (value) => (value === null || value === undefined || value === ''
@@ -582,25 +617,50 @@ function _debugAttributionBlock(model, confirmation) {
   const latest = model.latest;
   const record = _debugLatestRecord(model.records);
   const result = _obj(record && record.result);
-  const deltas = model.readerDeltas;
-  const stepped = deltas.map((row) => {
-    const delta = _obj(row);
-    const ev = _evidenceForDelta(delta, model);
-    const evObj = _obj(ev);
-    const value = delta.delta_w !== null && delta.delta_w !== undefined
-      ? Number(delta.delta_w)
-      : (evObj.delta_w !== null && evObj.delta_w !== undefined ? Number(evObj.delta_w) : null);
-    const sigma = delta.sigma_w !== null && delta.sigma_w !== undefined ? Number(delta.sigma_w)
-      : (evObj.sigma_w !== null && evObj.sigma_w !== undefined ? Number(evObj.sigma_w) : null);
-    const finalized = evObj.finalized === true;
-    const reader = _debugReader(delta.reader_id, model);
-    return { reader, value, sigma, finalized };
-  }).filter((row) => row.value !== null && Number.isFinite(row.value));
+  const basis = model.confirmedBasis && typeof model.confirmedBasis === 'object'
+    ? model.confirmedBasis : null;
+
+  // Prefer the engine's additive confirmed_basis (dev.51): readers with their
+  // finalized flag and evidence ref, the summed step_w, candidate devices
+  // considered and the reason no numeric estimate was produced.  Fall back to
+  // the rows in the detail when the payload predates it.
+  let stepped;
+  if (basis && Array.isArray(basis.readers)) {
+    stepped = basis.readers.map((row) => {
+      const r = _obj(row);
+      const value = r.delta_w !== null && r.delta_w !== undefined ? Number(r.delta_w) : null;
+      const sigma = r.sigma_w !== null && r.sigma_w !== undefined ? Number(r.sigma_w) : null;
+      return {
+        reader: _debugReader(r.reader_id, model),
+        value,
+        sigma,
+        finalized: r.finalized === true,
+        evidenceRef: r.evidence_ref || null,
+      };
+    }).filter((row) => row.value !== null && Number.isFinite(row.value));
+  } else {
+    const deltas = model.readerDeltas;
+    stepped = deltas.map((row) => {
+      const delta = _obj(row);
+      const ev = _evidenceForDelta(delta, model);
+      const evObj = _obj(ev);
+      const value = delta.delta_w !== null && delta.delta_w !== undefined
+        ? Number(delta.delta_w)
+        : (evObj.delta_w !== null && evObj.delta_w !== undefined ? Number(evObj.delta_w) : null);
+      const sigma = delta.sigma_w !== null && delta.sigma_w !== undefined ? Number(delta.sigma_w)
+        : (evObj.sigma_w !== null && evObj.sigma_w !== undefined ? Number(evObj.sigma_w) : null);
+      const finalized = evObj.finalized === true;
+      const reader = _debugReader(delta.reader_id, model);
+      return { reader, value, sigma, finalized };
+    }).filter((row) => row.value !== null && Number.isFinite(row.value));
+  }
 
   const deviceEstimates = _list(result.device_estimates);
   const groupEstimates = _list(result.group_estimates);
   const candidates = _list(result.candidates).map((row) => _obj(row));
-  const deviceCandidates = candidates.filter((c) => String(c.subject_kind || '').toLowerCase() === 'device');
+  const deviceCandidates = basis && Array.isArray(basis.candidate_devices)
+    ? basis.candidate_devices.map((row) => _obj(row))
+    : candidates.filter((c) => String(c.subject_kind || '').toLowerCase() === 'device');
   const unknownCandidates = candidates.filter((c) => String(c.subject_kind || '').toLowerCase() === 'unknown_scope');
 
   const lines = [];
@@ -616,6 +676,11 @@ function _debugAttributionBlock(model, confirmation) {
       ...parts.map((p, i) => [i ? '; ' : '', ...p]),
       '.',
     ]));
+    const stepW = basis ? basis.step_w : null;
+    if (stepW !== null && stepW !== undefined && Number.isFinite(Number(stepW))) {
+      lines.push(el('p', { class: 'stat-hint debug-attribution-step' },
+        `Summed step: ${_preciseW(stepW)}.`));
+    }
   } else {
     lines.push(el('p', { class: 'stat-hint debug-attribution-readers' },
       'No reader delta was published for this group, so no step is attributed.'));
@@ -626,6 +691,15 @@ function _debugAttributionBlock(model, confirmation) {
       `Attributed to ${deviceEstimates.length} device estimate${deviceEstimates.length === 1 ? '' : 's'}`
       + `${groupEstimates.length ? ` and ${groupEstimates.length} group estimate${groupEstimates.length === 1 ? '' : 's'}` : ''}`
       + `${deviceCandidates.length ? ` from ${deviceCandidates.length} candidate device${deviceCandidates.length === 1 ? '' : 's'}.` : '.'}`));
+  } else if (basis) {
+    const reasonText = _basisReasonText(basis.reason);
+    const named = deviceCandidates.length
+      ? ` Candidate device${deviceCandidates.length === 1 ? '' : 's'} considered: ${deviceCandidates.map((c) => _debugDevice(c.subject_id, model)).join(', ')}.`
+      : '';
+    const why = reasonText
+      ? `No device estimate was produced: ${reasonText}; no watts were invented.${named}`
+      : `No device estimate was produced in this revision${named || '.'}`;
+    lines.push(el('p', { class: 'stat-hint debug-attribution-candidates' }, why));
   } else {
     const why = deviceCandidates.length
       ? `Candidate devices were evaluated (${deviceCandidates.map((c) => _debugDevice(c.subject_id, model)).join(', ')}) but none produced a device estimate in this revision (${_text(record && record.reason, 'no reason recorded')}).`
@@ -1107,11 +1181,18 @@ function _recordBlock(record, index, model = null) {
     const candidates = _list(result.candidates).map((row) => _obj(row));
     const deviceCandidates = candidates.filter((c) => String(c.subject_kind || '').toLowerCase() === 'device');
     const unknownCandidates = candidates.filter((c) => String(c.subject_kind || '').toLowerCase() === 'unknown_scope');
-    const why = unknowns.length || unknownCandidates.length
-      ? ` No mapped candidate device matched this step; ${unknowns.length || unknownCandidates.length} unknown-scope estimate${(unknowns.length || unknownCandidates.length) === 1 ? '' : 's'} published instead.`
-      : (candidates.length
-        ? ` ${candidates.length} candidate${candidates.length === 1 ? '' : 's'} were evaluated (${deviceCandidates.length} device) with no device estimate.`
-        : '');
+    const recBasis = result.confirmed_basis && typeof result.confirmed_basis === 'object'
+      && !Array.isArray(result.confirmed_basis) ? result.confirmed_basis : null;
+    const basisReason = recBasis ? _basisReasonText(recBasis.reason) : null;
+    const unknownCount = unknowns.length || unknownCandidates.length;
+    const why = basisReason
+      ? ` ${basisReason[0].toUpperCase()}${basisReason.slice(1)}`
+        + `${unknownCount ? `; ${unknownCount} unknown-scope estimate${unknownCount === 1 ? '' : 's'} published instead` : ''}.`
+      : (unknownCount
+        ? ` No mapped candidate device matched this step; ${unknownCount} unknown-scope estimate${unknownCount === 1 ? '' : 's'} published instead.`
+        : (candidates.length
+          ? ` ${candidates.length} candidate${candidates.length === 1 ? '' : 's'} were evaluated (${deviceCandidates.length} device) with no device estimate.`
+          : ''));
     body.push(el('p', { class: 'stat-hint debug-record-attribution' },
       `No device estimate was produced in this revision.${why}`));
   } else {

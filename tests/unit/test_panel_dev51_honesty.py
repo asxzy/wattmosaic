@@ -278,23 +278,25 @@ def _render_quality_program(live: dict) -> str:
 
 def test_quality_never_claims_all_configured_readers_are_audited() -> None:
     _require_node()
-    for version, _readers, total in (("dev49", 10, 45), ("dev50", 40, 45)):
+    # dev.51 engine semantics: a stale channel that still carries a value has
+    # a sample (status != missing), so dev50's 30 good + 7 stale = 37 of 45,
+    # and 8 enabled endpoints have no current reading (3 missing audited + 5
+    # enabled endpoints outside the audit).
+    for version, audited, with_reading, unread in (
+        ("dev49", 10, 3, 42),
+        ("dev50", 40, 37, 8),
+    ):
         live = _live_api(version)
         out = run_esm(_render_quality_program(live), shim=_SHIM)
         visible = out["visible"]
         assert "Audits every configured reader" not in visible, visible[:1500]
         assert "including readers with no sample in the window" not in visible, visible[:1500]
         # N of M enabled endpoints have a current reading, from the payload.
-        assert f" of {total} enabled endpoints" in visible, visible[:1500]
+        assert " of 45 enabled endpoints" in visible, visible[:1500]
         assert visible.count("enabled endpoints") >= 1, visible[:1500]
-        if version == "dev49":
-            assert "10 of 45 enabled endpoints" in visible, visible[:1500]
-            assert "3 have a current reading" in visible or "3 of 45" in visible, visible[:1500]
-            assert "35" in visible, visible[:1500]
-        else:
-            assert "40 of 45 enabled endpoints" in visible, visible[:1500]
-            assert "30 have a current reading" in visible or "30 of 45" in visible, visible[:1500]
-            assert "5" in visible, visible[:1500]
+        assert f"{audited} of 45 enabled endpoints" in visible, visible[:1500]
+        assert f"{with_reading} have a current reading" in visible, visible[:1500]
+        assert f"{unread} enabled endpoints have no current reading" in visible, visible[:1500]
 
 
 def test_quality_shows_absent_endpoint_issues_with_reason() -> None:
@@ -316,8 +318,12 @@ def test_quality_score_card_uses_additive_endpoint_counts() -> None:
         "timestamp": "2026-12-30T06:32:13Z",
         "overall_score": 0.857,
         "endpoints_enabled": 45,
-        "endpoints_with_sample": 40,
-        "channels": {f"ch{i}": {"value_w": 10.0, "status": "good", "score": 1.0} for i in range(40)},
+        "endpoints_with_sample": 37,
+        "channels": {
+            **{f"ch{i}": {"value_w": 10.0, "status": "good", "score": 0.98} for i in range(30)},
+            **{f"st{i}": {"value_w": 0.0, "status": "stale", "score": 0.33} for i in range(7)},
+            **{f"mi{i}": {"value_w": None, "status": "missing", "score": 0.0} for i in range(3)},
+        },
         "issues": [],
     }
     program = (
@@ -326,9 +332,45 @@ def test_quality_score_card_uses_additive_endpoint_counts() -> None:
         + "console.log(JSON.stringify({ text: card.textContent }));\n"
     )
     out = run_esm(program, shim=_SHIM)
-    assert "40 of 45 enabled endpoints have a current reading" in out["text"], out["text"]
-    assert "5 enabled endpoints have no current reading" in out["text"], out["text"]
+    assert "37 of 45 enabled endpoints have a current reading" in out["text"], out["text"]
+    assert "8 enabled endpoints have no current reading" in out["text"], out["text"]
+    assert "40 channels audited (37 measured this cycle)" in out["text"], out["text"]
+    # dev.51 score = mean of ALL audited channels, including the 3 missing.
+    assert "mean of all 40 audited channels" in out["text"], out["text"]
+    assert "including 3 channels with no value" in out["text"], out["text"]
+    assert "not part of the score" not in out["text"], out["text"]
+    assert "the channel audit here covers 40 of 45 enabled endpoints" in out["text"], out["text"]
     assert "Audits every configured reader" not in out["text"], out["text"]
+
+
+def test_quality_dev50_payload_falls_back_to_value_and_status_and_old_score_rule() -> None:
+    """A dev.50 payload has no additive counts: stale-with-value is a sample
+    (37/45, not 30) and its score excluded missing channels, so the old score
+    explanation stays for that shape."""
+    _require_node()
+    report = {
+        "timestamp": "2026-12-30T06:32:13Z",
+        "overall_score": 0.857,
+        "channels": {
+            **{f"ch{i}": {"value_w": 10.0, "status": "good", "score": 0.98, "fresh": True} for i in range(30)},
+            **{f"st{i}": {"value_w": 0.0, "status": "stale", "score": 0.33, "fresh": False} for i in range(7)},
+            **{f"mi{i}": {"value_w": None, "status": "missing", "score": 0.0, "fresh": False} for i in range(3)},
+        },
+        "issues": [],
+    }
+    program = (
+        "import { qualityScoreCard } from './view-quality.js';\n"
+        + f"const report = {lit(report)};\n"
+        + "const card = qualityScoreCard(report, { endpointCounts: { enabled: 45, audited: 40, withReading: 37, additive: false } });\n"
+        + "console.log(JSON.stringify({ text: card.textContent }));\n"
+    )
+    out = run_esm(program, shim=_SHIM)
+    assert "40 of 45 enabled endpoints are covered by the audit (37 have a current reading)" in out["text"], out["text"]
+    assert "8 enabled endpoints have no current reading" in out["text"], out["text"]
+    assert "mean of the 37 channels that reported a value" in out["text"], out["text"]
+    assert "3 channels with no value" in out["text"], out["text"]
+    assert "not part of the score" in out["text"], out["text"]
+    assert "counts only channels with a sample or a reported issue" in out["text"], out["text"]
 
 
 # --------------------------------------------------------------------------- #
@@ -748,6 +790,154 @@ def test_debug_primed_only_group_is_not_shown_confirmed() -> None:
     # must be described as not confirmed, whatever the stored status says.
     assert "not confirmed" in visible.lower(), visible[:2500]
     assert "primed" in visible.lower(), visible[:2500]
+
+
+def test_debug_confirmed_basis_drives_attribution_step_and_reason() -> None:
+    """Engine /events/{id} adds confirmed_basis: readers with finalized deltas
+    and evidence refs, summed step_w, candidate devices and a reason code."""
+    _require_node()
+    detail = _confirmed_attribution_detail()
+    basis = {
+        "readers": [
+            {"reader_id": "refoss_main_panel_l1", "delta_w": 131.469, "sigma_w": 18.0506,
+             "completeness": "complete", "finalized": True,
+             "evidence_ref": {"kind": "event_evidence", "id": "evd-mev-60895fde3a6ad78b-20261230T062834598966Z"}},
+            {"reader_id": "refoss_main_panel_l2", "delta_w": 44.633, "sigma_w": 23.4659,
+             "completeness": "complete", "finalized": True,
+             "evidence_ref": {"kind": "event_evidence", "id": "evd-mev-1d587def7c849f53-20261230T062834599890Z"}},
+        ],
+        "step_w": 131.469 + 44.633,
+        "candidate_devices": [],
+        "reason": "no_mapped_candidate",
+    }
+    detail["confirmed_basis"] = basis
+    detail["records"][-1]["result"]["confirmed_basis"] = basis
+    out = _debug_render(_debug_api(detail), detail["group_id"])
+    visible = out["visible"]
+    assert "Confirmed on reader deltas" in visible, visible[:3500]
+    assert "Summed step: 176.10 W" in visible, visible[:3500]
+    assert "no mapped candidate device matched this step" in visible.lower(), visible[:3500]
+    assert "no watts were invented" in visible.lower(), visible[:3500]
+    # The record row uses the engine reason rather than guessing from rows.
+    record_part = visible[visible.index("Device estimates"):]
+    assert "No mapped candidate device matched this step" in record_part, record_part[:800]
+
+
+def test_debug_confirmed_basis_ambiguous_and_no_numeric_estimate_reasons() -> None:
+    _require_node()
+    for reason, phrase in (
+        ("ambiguous_candidate", "candidate device match is ambiguous"),
+        ("no_numeric_estimate", "none produced a numeric estimate"),
+    ):
+        detail = _confirmed_attribution_detail()
+        basis = {
+            "readers": [],
+            "step_w": None,
+            "candidate_devices": [{"subject_kind": "device", "subject_id": "dev_x",
+                                   "sources": ["ha_state", "prior_mapping"], "filtered": False,
+                                   "filter_reason": None, "match": "ambiguous" if reason == "ambiguous_candidate" else "unmatched"}],
+            "reason": reason,
+        }
+        detail["confirmed_basis"] = basis
+        detail["records"][-1]["result"]["confirmed_basis"] = basis
+        out = _debug_render(_debug_api(detail), detail["group_id"])
+        assert phrase in out["visible"].lower(), (reason, out["visible"][:2500])
+
+
+def test_debug_primed_only_evidence_grouping_reason_is_not_confirmed() -> None:
+    """The engine marks primed-only groups with grouping_reasons
+    'primed_only_evidence' (new groups are UNRESOLVED; legacy stored CONFIRMED
+    rows are presented UNRESOLVED by the read route)."""
+    _require_node()
+    detail = _live_event_detail("grp-8e704d2b5479e104")
+    detail = copy.deepcopy(detail)
+    detail["status"] = "unresolved"
+    detail["latest_group"]["status"] = "unresolved"
+    detail["latest_group"]["grouping_reasons"] = ["primed_only_evidence"]
+    out = _debug_render(_debug_api(detail), detail["group_id"])
+    visible = out["visible"]
+    assert "Not confirmed" in visible, visible[:2500]
+    assert "primed evidence only" in visible.lower(), visible[:2500]
+    # An engine-normalised unresolved status no longer reads as stored confirmed.
+    assert "stored confirmed" not in visible.lower(), visible[:2500]
+
+
+def test_debug_primed_only_grouping_reason_marks_legacy_confirmed_not_confirmed() -> None:
+    _require_node()
+    detail = _live_event_detail("grp-8e704d2b5479e104")
+    detail = copy.deepcopy(detail)
+    detail["latest_group"]["grouping_reasons"] = ["primed_only_evidence"]
+    out = _debug_render(_debug_api(detail), detail["group_id"])
+    visible = out["visible"]
+    assert "Not confirmed" in visible, visible[:2500]
+    assert "primed evidence only" in visible.lower(), visible[:2500]
+
+
+def test_events_table_marks_primed_only_evidence_row_not_confirmed() -> None:
+    _require_node()
+    rows = [
+        {"group_id": "grp-primed-new", "revision": 1, "status": "unresolved",
+         "opened_at": "2026-12-30T06:23:18Z", "closed_at": "2026-12-30T06:26:01Z",
+         "sub_events": [], "reader_deltas": [], "grouping_reasons": ["primed_only_evidence"]},
+        {"group_id": "grp-primed-legacy", "revision": 1, "status": "confirmed",
+         "opened_at": "2026-12-30T06:20:00Z", "closed_at": "2026-12-30T06:22:00Z",
+         "sub_events": [], "reader_deltas": [], "grouping_reasons": ["primed_only_evidence"]},
+        {"group_id": "grp-normal", "revision": 1, "status": "confirmed",
+         "opened_at": "2026-12-30T06:10:00Z", "closed_at": "2026-12-30T06:12:00Z",
+         "sub_events": [], "reader_deltas": [], "grouping_reasons": ["temporal_overlap"]},
+    ]
+    api = {
+        "/events": rows,
+        "/matrix": {"rows": [], "columns": [], "cells": []},
+        "/endpoints": [],
+    }
+    program = (
+        _FETCH + _WALK
+        + "import { state } from './core.js';\n"
+        + "import { renderEvents } from './view-events.js';\n"
+        + f"Object.assign(__api, {lit(api)});\n"
+        + "state.matrix.showRawIds = false;\n"
+        + "const root = document.createElement('div'); document.body.append(root);\n"
+        + "await renderEvents(root, new AbortController().signal);\n"
+        + "const tbody = walk(root).filter((n) => n.tagName === 'tr' && n.children.length === 8 && n.children[0].tagName === 'td');\n"
+        + "console.log(JSON.stringify({ rows: tbody.map((r) => r.children.map((c) => c.textContent)) }));\n"
+    )
+    out = run_esm(program, shim=_SHIM)
+    by_group = {r[0]: r for r in out["rows"]}
+    # New engine shape: unresolved status + primed note, never plain Confirmed.
+    fresh = by_group["Group 1 grp-primed-new"]
+    assert "Unresolved" in fresh[2], fresh
+    assert "primed evidence only — not confirmed" in fresh[2], fresh
+    # Legacy stored CONFIRMED primed-only group: "Not confirmed", not "Confirmed".
+    legacy = by_group["Group 2 grp-primed-legacy"]
+    assert "Not confirmed" in legacy[2], legacy
+    assert "stored status Confirmed" in legacy[2], legacy
+    # A normal confirmed group keeps the plain status badge.
+    normal = by_group["Group 3 grp-normal"]
+    assert normal[2] == "Confirmed", normal
+    assert "primed" not in normal[2], normal
+
+
+def test_unknown_w_provenance_reads_engine_fields_with_group_and_versions() -> None:
+    _require_node()
+    ests = [
+        {"scope_reader_id": "refoss_main_panel_l1", "delta_w": 131.2,
+         "event_group_id": "grp-deee", "versions": {"topology_version_id": "topo-1882",
+         "mapping_version_id": "map-366", "model_set_id": "mset-bb7f"}},
+        {"scope_reader_id": "refoss_main_panel_l2", "delta_w": 44.48,
+         "event_group_id": "grp-deee", "versions": {"topology_version_id": "topo-1882",
+         "mapping_version_id": "map-366", "model_set_id": "mset-bb7f"}},
+    ]
+    snap = _recon_snapshot(175.68, ests)
+    program = (
+        _WALK
+        + "import { reconciliationCard } from './view-overview.js';\n"
+        + f"const snap = {lit(snap)};\n"
+        + "console.log(JSON.stringify({ text: reconciliationCard(snap.reconciliation, snap, null, null).textContent }));\n"
+    )
+    text = run_esm(program, shim=_SHIM)["text"]
+    assert "176 W from 2 reader scopes" in text, text[:1600]
+    assert "refoss_main_panel_l1 131.2 W" in text and "refoss_main_panel_l2 44.48 W" in text, text[:1600]
 
 
 def test_cell_drill_history_note_only_when_numeric_cell_differs_from_history() -> None:

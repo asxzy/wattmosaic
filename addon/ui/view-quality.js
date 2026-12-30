@@ -382,10 +382,9 @@ function qualityScoreCard(report, options = null) {
         + `${unread ? ` · ${unread} enabled endpoint${unread === 1 ? '' : 's'} have no current reading` : ''}`
         + ` · ${line}`;
     } else {
-      const unaudited = Math.max(0, endpointCounts.enabled - endpointCounts.audited);
       line = `${endpointCounts.audited} of ${endpointCounts.enabled} enabled endpoints are covered by the audit`
         + ` (${endpointCounts.withReading} have a current reading)`
-        + `${unaudited ? ` · ${unaudited} enabled endpoint${unaudited === 1 ? '' : 's'} have no current reading in this audit` : ''}`
+        + `${unread ? ` · ${unread} enabled endpoint${unread === 1 ? '' : 's'} have no current reading` : ''}`
         + ` · ${line}`;
     }
   }
@@ -394,13 +393,31 @@ function qualityScoreCard(report, options = null) {
   const staleLine = haDown
     ? 'This score is based on the last reading before Home Assistant disconnected.'
     : null;
-  // The score is the mean of the channels that published a value.  A channel
-  // with no sample is an open issue but is not part of that mean, so a high
-  // score beside open issues is not a contradiction.  Say that in one line
-  // using the payload's own counts.
-  const explain = measured > 0
-    ? `The score is the mean of the ${measured} channels that reported a value this cycle; ${missing} channel${missing === 1 ? '' : 's'} with no value ${missing === 1 ? 'is' : 'are'} listed as open issues but ${missing === 1 ? 'is' : 'are'} not part of the score.`
-    : 'No channel reported a value this cycle, so the score is 0%; every channel is listed as an open issue below.';
+  // dev.51: the engine now scores every audited channel, including channels
+  // with no value (missing scores 0 and lowers the overall score).  Older
+  // payloads omitted missing channels from the mean.  Say which rule the
+  // payload follows rather than carrying one stale sentence for both: the
+  // additive endpoint counts are the dev.51 marker.
+  const additiveCoverage = Boolean(endpointCounts && endpointCounts.additive === true);
+  let explain;
+  if (additiveCoverage) {
+    if (!channels.length) {
+      explain = 'No channels were audited this cycle.';
+    } else if (measured === 0) {
+      explain = 'No channel reported a value this cycle, so every audited channel scores 0 and the score is 0%; every channel is listed as an open issue below.';
+    } else if (missing > 0) {
+      explain = `The score is the mean of all ${channels.length} audited channels, including ${missing} channel${missing === 1 ? '' : 's'} with no value this cycle; a channel with no reading scores 0, so unread channels pull the score down.`;
+    } else {
+      explain = `The score is the mean of all ${channels.length} audited channels; every channel reported a value this cycle.`;
+    }
+  } else if (measured > 0) {
+    // dev.50 and earlier: the mean covered only channels that published a
+    // value; a channel with no sample was an open issue but outside the mean,
+    // so a high score beside open issues was not a contradiction.
+    explain = `The score is the mean of the ${measured} channels that reported a value this cycle; ${missing} channel${missing === 1 ? '' : 's'} with no value ${missing === 1 ? 'is' : 'are'} listed as open issues but ${missing === 1 ? 'is' : 'are'} not part of the score.`;
+  } else {
+    explain = 'No channel reported a value this cycle, so the score is 0%; every channel is listed as an open issue below.';
+  }
   const coverage = endpointCounts && endpointCounts.enabled > 0
     ? (endpointCounts.additive === true
       ? `Coverage: ${endpointCounts.withReading} of ${endpointCounts.enabled} enabled endpoints have a current reading`
@@ -408,9 +425,14 @@ function qualityScoreCard(report, options = null) {
           ? `; ${endpointCounts.enabled - endpointCounts.withReading} enabled endpoint${endpointCounts.enabled - endpointCounts.withReading === 1 ? '' : 's'} have no current reading and are listed below.`
           : '.'}`
       : `Coverage: ${endpointCounts.audited} of ${endpointCounts.enabled} enabled endpoints appear in this audit`
-        + `${endpointCounts.withReading < endpointCounts.audited ? `; ${endpointCounts.audited - endpointCounts.withReading} audited channels have no current reading` : ''}`
-        + `${endpointCounts.enabled > endpointCounts.audited ? `; ${endpointCounts.enabled - endpointCounts.audited} enabled endpoint${endpointCounts.enabled - endpointCounts.audited === 1 ? '' : 's'} have no current reading and are listed below.` : '.'}`)
+        + `${endpointCounts.withReading < endpointCounts.audited ? `; ${endpointCounts.audited - endpointCounts.withReading} audited channel${endpointCounts.audited - endpointCounts.withReading === 1 ? '' : 's'} have no current reading` : ''}`
+        + `${endpointCounts.enabled > endpointCounts.audited ? `; ${endpointCounts.enabled - endpointCounts.audited} enabled endpoint${endpointCounts.enabled - endpointCounts.audited === 1 ? '' : 's'} are not in this audit and are listed below` : ''}.`)
     : '';
+  const channelAuditNote = additiveCoverage && endpointCounts
+    ? (endpointCounts.audited >= endpointCounts.enabled
+      ? `the channel audit here covers every enabled endpoint (${endpointCounts.audited} audited).`
+      : `the channel audit here covers ${endpointCounts.audited} of ${endpointCounts.enabled} enabled endpoints.`)
+    : 'the channel audit here counts only channels with a sample or a reported issue.';
   return el('section', { class: 'card', style: 'margin-bottom:16px' }, [
     el('div', { class: 'card-body' }, [
       el('div', { class: 'score-dial' }, [
@@ -433,27 +455,36 @@ function qualityScoreCard(report, options = null) {
       ]),
     ]),
     el('div', { class: 'card-foot' },
-      `${coverage ? `${coverage} ` : ''}The Overview stat is the latest snapshot score; the channel audit here counts only channels with a sample or a reported issue. Values here are the raw reader readings the engine audited, not the engine’s published device estimate: a plug channel reading and its device estimate are two different published facts, not disagreeing views of one value.`),
+      `${coverage ? `${coverage} ` : ''}The Overview stat is the latest snapshot score; ${channelAuditNote} Values here are the raw reader readings the engine audited, not the engine’s published device estimate: a plug channel reading and its device estimate are two different published facts, not disagreeing views of one value.`),
   ]);
 }
 
 // dev.51: endpoint coverage counts from the payload when present, otherwise
 // derived from /endpoints (enabled endpoints) and the channels that carry a
 // reading.  Never claims all configured readers were audited.
+function _finiteCount(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
 function _qualityEndpointCounts(report, options = null) {
   const data = report || {};
   const opts = options && typeof options === 'object' ? options : {};
   const channelList = Object.values(data.channels || {});
   const hasValue = (ch) => Boolean(ch) && ((ch.value_w !== null && ch.value_w !== undefined)
     || (ch.value_kwh !== null && ch.value_kwh !== undefined));
-  const isCurrent = (ch) => hasValue(ch)
-    && (ch.fresh === true || (ch.fresh !== false && (ch.status === 'good' || ch.status === undefined)));
+  // Engine semantics (dev.51): an endpoint has a current sample when it has a
+  // value AND its channel status is not `missing`.  A stale channel with a
+  // value still counts (stale is a reported issue, not an unread endpoint).
+  const isCurrent = (ch) => hasValue(ch) && String(ch.status || '').toLowerCase() !== 'missing';
   const audited = channelList.length;
-  const withReading = channelList.filter(isCurrent).length;
-  const additive = Number.isFinite(Number(data.endpoints_with_sample))
-    || Number.isFinite(Number(data.endpoints_enabled));
-  let enabled = Number.isFinite(Number(data.endpoints_enabled))
-    ? Number(data.endpoints_enabled)
+  const derivedWithReading = channelList.filter(isCurrent).length;
+  const reportedEnabled = _finiteCount(data.endpoints_enabled);
+  const reportedWithSample = _finiteCount(data.endpoints_with_sample);
+  const additive = reportedEnabled !== null || reportedWithSample !== null;
+  const enabled = reportedEnabled !== null
+    ? reportedEnabled
     : (opts.endpointIds && opts.endpointIds.size ? opts.endpointIds.size
       : (Array.isArray(opts.endpointList) ? opts.endpointList.filter((e) => !e || e.enabled !== false).length : 0));
   if (!enabled) return null;
@@ -461,12 +492,11 @@ function _qualityEndpointCounts(report, options = null) {
     return {
       enabled,
       audited,
-      withReading: Number.isFinite(Number(data.endpoints_with_sample))
-        ? Number(data.endpoints_with_sample) : withReading,
+      withReading: reportedWithSample !== null ? reportedWithSample : derivedWithReading,
       additive: true,
     };
   }
-  return { enabled, audited, withReading, additive: false };
+  return { enabled, audited, withReading: derivedWithReading, additive: false };
 }
 
 // dev.51: enabled endpoints with no current reading that the audit channels
@@ -563,10 +593,13 @@ async function renderQuality(root, signal) {
   ));
   root.append(qualityScoreCard(report, { haDown, endpointCounts }));
 
+  // dev.50 and earlier: an enabled endpoint outside the audit is also unread;
+  // add the audited channels that lack a reading so the count is honest.
   const missingCount = !endpointCounts ? 0
     : (endpointCounts.additive === true
       ? Math.max(0, endpointCounts.enabled - endpointCounts.withReading)
-      : Math.max(0, endpointCounts.enabled - Math.max(endpointCounts.audited, endpointCounts.withReading)));
+      : Math.max(0, (endpointCounts.enabled - endpointCounts.audited)
+        + Math.max(0, endpointCounts.audited - endpointCounts.withReading)));
   const coverageNote = endpointCounts && missingCount > 0
     ? `${missingCount} enabled endpoint${missingCount === 1 ? '' : 's'} have no current reading; they are listed as issues below.`
     : null;
