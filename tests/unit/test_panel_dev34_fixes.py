@@ -484,11 +484,11 @@ def test_j2_phone_topbar_open_advanced_height_budget() -> None:
     out = _measure_topbar()
     assert out["pageErrors"] == [], out["pageErrors"]
     closed = out["closed"]
-    # Closed topbar stays at its 133 px two-row height (7 links + Advanced summary).
+    # Closed topbar stays at its 133 px two-row height (8 links + Advanced summary).
     assert closed["topbar"] == 133, closed
     assert closed["scrollW"] <= closed["innerW"], closed
     closed_links = [link for link in closed["links"] if link["visible"]]
-    assert len(closed_links) == 7, closed_links  # 6 primary tabs + Advanced summary
+    assert len(closed_links) == 8, closed_links  # 7 primary tabs + Advanced summary
     for link in closed_links:
         assert link["h"] >= 44, link
         assert link["inside"], link
@@ -497,10 +497,10 @@ def test_j2_phone_topbar_open_advanced_height_budget() -> None:
         assert snap["scrollW"] <= snap["innerW"], (route, snap)
         links = [link for link in snap["links"] if link["visible"]]
         names = [link["text"] for link in links]
-        for expected in ("Overview", "Devices", "Topology", "Matrix", "Data quality",
+        for expected in ("Overview", "Devices", "Events", "Topology", "Matrix", "Data quality",
                          "Help", "Advanced", "Diagnostics", "Debug"):
             assert any(t == expected or t.startswith(expected) for t in names), (route, names)
-        assert len(links) == 9, (route, links)
+        assert len(links) == 10, (route, links)
         for link in links:
             assert link["inside"], (route, link)
             assert link["h"] >= 44 and link["w"] >= 44, (route, link)

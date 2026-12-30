@@ -237,11 +237,17 @@ const duration = (seconds) => {
   return `${Math.floor(h / 24)}d ${h % 24}h`;
 };
 
+// dev.48: every panel timestamp is explicit UTC.  A bare local clock time
+// beside an engine stamp cannot be compared with the engine logs or with
+// another operator's screen, so the zone suffix is always printed and the
+// wall time is UTC regardless of the browser's locale.  (``ago`` keeps its
+// relative wording; only its future-clock fallback uses this.)
 const clock = (iso) => {
   if (!iso) return '—';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '—';
-  return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())} UTC`;
 };
 
 const ago = (iso) => {
@@ -790,7 +796,7 @@ function parseHash() {
   // ``#/discover`` has no view of its own: Discover lives on Topology, so the
   // link lands there instead of falling through to the Overview heading.
   if (section === 'discover') return { view: 'topology', deviceId: null };
-  const known = ['overview', 'devices', 'topology', 'quality', 'diagnostics', 'matrix', 'debug', 'help'];
+  const known = ['overview', 'devices', 'events', 'topology', 'quality', 'diagnostics', 'matrix', 'debug', 'help'];
   if (!known.includes(section)) return { view: 'overview', deviceId: null };
   const route = { view: section, deviceId: null };
   // dev.32 H1: a Help link may name a glossary entry to open at:
@@ -1149,6 +1155,9 @@ async function render(opts = {}) {
       switch (state.view) {
         case 'devices':
           await slots.renderDevices(root, signal);
+          break;
+        case 'events':
+          await slots.renderEvents(root, signal);
           break;
         case 'device':
           await slots.renderDevice(root, signal);

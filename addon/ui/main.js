@@ -9,6 +9,7 @@ import { slots } from './slots.js';
 import { applyRoute, el, get, hideBanner, notify, parseHash, pollTick, render, startPolling, state, stopPolling } from './core.js';
 import { renderOverview } from './view-overview.js';
 import { eventEvidenceCard, groupRangesCard, mappingMatrixCard, renderDevice, renderDevices, residualDecompositionCard, suspectedChangesCard, versionHistoryCard } from './view-devices.js';
+import { renderEvents } from './view-events.js';
 import { renderTopology, reviewTopologyEdges } from './view-topology.js';
 import { discoverWindowSelect, runDiscovery, topologyDiscoverSlot, topologyLearningBanner } from './view-discover.js';
 import { renderQuality } from './view-quality.js';
@@ -76,6 +77,7 @@ function wire() {
 Object.assign(slots, {
   renderOverview,
   renderDevices,
+  renderEvents,
   renderDevice,
   renderTopology,
   renderQuality,

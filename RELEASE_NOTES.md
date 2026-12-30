@@ -1,6 +1,20 @@
 # Release Notes
 
-## Unreleased — dev.48: balance honesty, bounded cell drills, stable placeholder stamps and mapping windows
+## Unreleased — dev.48: balance honesty, bounded cell drills, stable placeholder stamps, mapping windows, Events tab and UTC panel copy
+
+Contract **4.5.0** (additive: `CellDetail` gains `mapping_history_total` and `contradictions_total`).
+
+### Engine A — reconciliation read view, matrix totals, reader residual arithmetic
+
+Fix batch from the dev.47 functional-correctness review (Engine A).
+
+- **The `/snapshot` read view no longer fabricates `unknown_w: 0.0`.** When no unknown-load model/estimate exists, `reconciliation.unknown_w` stays `null`; the read view closes `residual_w = main_w - identified_w - group_w` when `unknown_w` is `null` (or `- unknown_w` when present), so the unmodelled gap stays visible in the residual. `balance_error_w` stays `null` while any term is `null`. Raw per-reader `residual_estimates` are untouched.
+- **`/matrix.physical_total` folds the same read view as `/snapshot`.** `MappingApiMixin._matrix_current_view` prefers `snapshot_v3()` (falling back to the persisted `_v3_snapshot()`), and its cache key includes `db._write_generation`; the grid total agrees with `/snapshot.reconciliation` (measured + identified + group + unknown (null) + residual).
+- **Per-reader residual totals are arithmetic: `measured - known - unknown`.** New shared `reader_residual_from_components` (`mapping/projection.py`) is used by `totals_from_snapshot`, `reader_totals_from_cells`, the reader detail and cell detail, replacing the duplicated derivation in `mapping/service.py`. A negative result (or stale reader) is `null`, never a negative load or fabricated `0.0`; `known_contrib_w` remains the sum of device/component cells (including measured cells).
+- **Tests and docs.** Added `tests/unit/test_engine_balance_dev48.py` (failing-first pins for the read-view null unknown, matrix/snapshot total agreement at live-shaped numbers, and the reader residual arithmetic); updated dev.46 balance pins (`test_identified_balance_dev46.py`, `test_z4_residual_and_model_set.py`, `test_matrix_numeric_dev46.py`); documented in `docs/api.md` §3.3, `docs/user_guide.md` §9 and `docs/interface_contracts.md`.
+
+### Engine B — bounded cell drills, placeholder updated_at, mapping valid_from
+
 
 Contract **4.5.0** (additive: `CellDetail` gains `mapping_history_total` and
 `contradictions_total`).
@@ -26,14 +40,18 @@ Contract **4.5.0** (additive: `CellDetail` gains `mapping_history_total` and
   block or a new cell takes the new observation time, and
   `timestamps.updated_at` still moves with each write.
 
-### Engine A — reconciliation read view, matrix totals, reader residual arithmetic
+### Panel — Events tab, UTC timestamps, stale history cue, totals labels, edge wording, freshness
 
-Fix batch from the dev.47 functional-correctness review (Engine A).
-
-- **The `/snapshot` read view no longer fabricates `unknown_w: 0.0`.** When no unknown-load model/estimate exists, `reconciliation.unknown_w` stays `null`; the read view closes `residual_w = main_w - identified_w - group_w` when `unknown_w` is `null` (or `- unknown_w` when present), so the unmodelled gap stays visible in the residual. `balance_error_w` stays `null` while any term is `null`. Raw per-reader `residual_estimates` are untouched.
-- **`/matrix.physical_total` folds the same read view as `/snapshot`.** `MappingApiMixin._matrix_current_view` prefers `snapshot_v3()` (falling back to the persisted `_v3_snapshot()`), and its cache key includes `db._write_generation`; the grid total agrees with `/snapshot.reconciliation` (measured + identified + group + unknown (null) + residual).
-- **Per-reader residual totals are arithmetic: `measured - known - unknown`.** New shared `reader_residual_from_components` (`mapping/projection.py`) is used by `totals_from_snapshot`, `reader_totals_from_cells`, the reader detail and cell detail, replacing the duplicated derivation in `mapping/service.py`. A negative result (or stale reader) is `null`, never a negative load or fabricated `0.0`; `known_contrib_w` remains the sum of device/component cells (including measured cells).
-- **Tests and docs.** Added `tests/unit/test_engine_balance_dev48.py` (failing-first pins for the read-view null unknown, matrix/snapshot total agreement at live-shaped numbers, and the reader residual arithmetic); updated dev.46 balance pins (`test_identified_balance_dev46.py`, `test_z4_residual_and_model_set.py`, `test_matrix_numeric_dev46.py`); documented in `docs/api.md` §3.3, `docs/user_guide.md` §9 and `docs/interface_contracts.md`.
+- **Events is a primary navigation tab (`#/events`).** New flat ES module `addon/ui/view-events.js` renders the newest 200 event groups returned by `GET /events`: clickable status count tiles for all five lifecycle states (unresolved, confirmed, detected, provisional, revised, zero counts included) plus All, a plain text search matching a raw group id or any sub-event/entity/reader-delta string, newest-first rows (`opened_at`) with plain `Group N` labels (raw group id hidden behind the Raw IDs switch), revision, `statusBadge`, explicit UTC opened/closed stamps (`—` when open), sub-event and reader-delta counts, and an *Open trace* link to `#/debug?group=<id>`. The first 50 rows paint directly with a `Showing latest 50 of N` hint and a disclosure for the rest while all 200 stay filterable; a filter that matches nothing offers to clear itself, and the exact empty-state copy is kept. A fetch failure goes through core's error state, never a silent empty list. Wired in `index.html` (after Devices), `core.js`, `slots.js` and `main.js`; not behind Advanced; `#/events` keeps the pinned `{view, deviceId: null}` route shape and a `#/events?status=&q=` deep link seeds the filter.
+- **Fully empty export coverage note.** `exportCoverageNote` now says `no stored inference results, learning observations or model versions are in this export yet.` when all three keys are present and empty arrays; a partial export keeps the existing `no stored inference results are in this export yet; it includes N learning observations and M model versions.` and an export that simply omits the learning keys keeps its empty note.
+- **Stale-plug history rows keep their rows and carry a cue.** When the reader is stale (`m.stale === true`), every stored record row in Mapping & model history shows `Stored record — reader stale` beside its status badge and a caption above the table says these saved records are history, not a fresh reading. Fresh readers keep the original copy.
+- **Every panel timestamp is explicit UTC.** `clock()` prints `HH:MM:SS UTC` (24 h UTC regardless of the browser's locale) and the device `_stamp` prints `YYYY-MM-DD HH:MM:SS UTC`; the Events opened/closed stamps use the same full UTC form. `ago()` keeps its relative wording. Pinned under `TZ=America/Chicago`.
+- **Matrix view stamp and totals hints.** The Mapping matrix card prints `Matrix view generated at YYYY-MM-DD HH:MM:SS UTC` from `physical_total`'s payload `generated_at` (raw ISO value in the title), Total's hint reads `Physical total (= mains: identified + residual)` and Residual's hint reads `Main − identified − group (− unknown when known) — same view as Reconciliation`; absent values still print `—`.
+- **Overview Matrix summary no longer claims "Same figures as Reconciliation" unconditionally.** It compares the matrix totals (measured + identified, group, unknown, residual and total, nulls treated as absent, 0.01 W tolerance) against the snapshot reconciliation and says `Total, group and residual match Reconciliation; the identified figure here excludes directly measured loads (reported separately as Measured).` only when they agree; when they disagree it says so and names the matrix `generated_at` stamp and the snapshot stamp so each read keeps its own provenance. The foot lines are unchanged.
+- **Topology edge wording and version history column.** The collapsed edge summary now reads `N non-conflicted edges in the live graph` instead of `N in force`, and the version history table column is `Edge ids in this version` with a foot note that the edge count is the ids recorded on that version while the live graph also carries provisional and conflicted evidence edges.
+- **Stale-numeric freshness clause.** A permanently confirmed numeric device estimate older than 24 h appends `(N day(s) ago — stored estimate, not refreshed by current readings)` to the hero's confirmed-record line; `numericFreshness(confirmed_at, now)` is exported for tests (23 h → no clause, 25 h → 1 day, 3 days → 3 days).
+- **No double punctuation in reason notes.** `_trimStop` trims a trailing `.`/`;` before the placeholder history note and the newest-event evidence line join their own punctuation, so a `shared_ct_mapping_unconfirmed` reason no longer yields `confirmed yet.;`.
+- **Docs/tests.** `docs/user_guide.md` §0.5 names the Events tab, puts Matrix with the primary tabs and states the panel timestamps are UTC; `tests/unit/test_panel_events_dev48.py` covers every item; `tests/unit/test_panel.py` nav pins include Events.
 
 ## Unreleased — dev.47: read-view balance closes even when no hydration merge occurs (dev.46 follow-up)
 
