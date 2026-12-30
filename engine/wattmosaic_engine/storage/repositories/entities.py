@@ -165,6 +165,104 @@ class EntitiesRepository(Repository):
         with self._lock:
             self._conn.execute("DELETE FROM measurement_endpoints WHERE endpoint_id = ?", (endpoint_id,))
 
+    def update_endpoint_entity_id(self, endpoint_id: str, entity_id: str | None) -> bool:
+        """Change only ``measurement_endpoints.entity_id`` for one endpoint.
+
+        Used by dev.50's post-rename reconciliation: Home Assistant renamed the
+        power entity, so the stored row kept a stale id and no live reading
+        resolved to it.  A rename does not change scope, panel, enabled state,
+        metadata or config revisions; only the entity reference is rewritten.
+        Returns ``True`` when a row changed (an unknown endpoint or an
+        unchanged id is a no-op).
+        """
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = self._conn.execute(
+                    "UPDATE measurement_endpoints SET entity_id = ? "
+                    "WHERE endpoint_id = ? AND COALESCE(entity_id, '') <> COALESCE(?, '')",
+                    (entity_id, str(endpoint_id), entity_id),
+                )
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+            return cursor.rowcount > 0
+
+    def repoint_discovery_power_links(self, old_entity_id: str, new_entity_id: str) -> int:
+        """Move discovery ``power_measurement`` links from an old entity to a new one.
+
+        When a panel renames its power entities, the discovery-declared
+        ``power_measurement`` link still names the old entity id.  Moving it to
+        the new entity keeps the candidate endpoint's link valid without
+        touching user/HA links, other roles, target, validity or ``declared_by``.
+        The old entity may not yet exist in ``ha_entities`` (an old name never
+        observed by this process), so the new row is inserted first.  Returns
+        the number of link rows moved; a missing old row is a no-op.
+        """
+        old = str(old_entity_id)
+        new = str(new_entity_id)
+        if not old or not new or old == new:
+            return 0
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = self._conn.execute(
+                    f"SELECT {', '.join(_LINK_COLUMNS)} FROM ha_entity_links "
+                    "WHERE entity_id = ? AND role = 'power_measurement' "
+                    "AND declared_by = 'discovery'",
+                    (old,),
+                ).fetchall()
+                moved = 0
+                for row in rows:
+                    current = dict(row)
+                    self._conn.execute(
+                        """INSERT OR IGNORE INTO ha_entities(
+                            entity_id, domain, ha_device_id, first_seen, last_seen)
+                        VALUES(?,?,?,?,?)""",
+                        (
+                            new,
+                            new.split(".", 1)[0],
+                            None,
+                            current["valid_from"],
+                            current["valid_from"],
+                        ),
+                    )
+                    self._conn.execute(
+                        """INSERT OR IGNORE INTO ha_entity_links(
+                            entity_id, target_kind, target_id, role, valid_from, valid_until, declared_by)
+                        VALUES(?,?,?,?,?,?,?)""",
+                        (
+                            new,
+                            current["target_kind"],
+                            current["target_id"],
+                            current["role"],
+                            current["valid_from"],
+                            current["valid_until"],
+                            current["declared_by"],
+                        ),
+                    )
+                    deleted = self._conn.execute(
+                        """DELETE FROM ha_entity_links
+                        WHERE entity_id = ? AND target_kind = ? AND target_id = ?
+                        AND role = ? AND valid_from = ? AND declared_by = 'discovery'""",
+                        (
+                            old,
+                            current["target_kind"],
+                            current["target_id"],
+                            current["role"],
+                            current["valid_from"],
+                        ),
+                    )
+                    moved += max(0, deleted.rowcount)
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+        if moved:
+            self._invalidate_caches(links=True, revisions=False)
+        return moved
+
     # -- endpoint configuration revisions (append-only) ------------------- #
 
     def revisions(self, endpoint_id: str) -> list[dict[str, Any]]:

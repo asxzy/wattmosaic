@@ -182,6 +182,13 @@ def _state_change(
     }
 
 
+def _resolver(entity_id: str) -> str | None:
+    object_id = entity_id.split(".", 1)[-1]
+    if object_id.endswith(("_power", "_energy")):
+        return FakeRevisionLookup._canonical(entity_id)
+    return None
+
+
 def _source(
     revisions: list[EndpointConfigRevision] | None,
     *,
@@ -189,12 +196,21 @@ def _source(
 ) -> tuple[HASource, list[ReaderMeasurement], list[HAEvent]]:
     readings: list[ReaderMeasurement] = []
     events: list[HAEvent] = []
+    revision_lookup = FakeRevisionLookup(revisions or [])
+    link_lookup = FakeLinkLookup(links)
     source = HASource(
         "http://ha.local:8123",
         "token",
-        revision_lookup=FakeRevisionLookup(revisions or []),
-        link_lookup=FakeLinkLookup(links),
+        revision_lookup=revision_lookup,
+        link_lookup=link_lookup,
         clock=lambda: RECEIVED,
+    )
+    # dev.50: power readings require a known endpoint; these helpers model an
+    # endpoint whose id matches the canonical entity name.
+    source.bind_ingestion(
+        revision_lookup=revision_lookup,
+        link_lookup=link_lookup,
+        reader_resolver=_resolver,
     )
     source._on_reading = readings.append  # type: ignore[assignment]
     source._on_ha_event = events.append  # type: ignore[assignment]

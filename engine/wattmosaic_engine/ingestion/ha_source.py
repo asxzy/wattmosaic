@@ -327,7 +327,12 @@ def _link_field(link: Any, name: str) -> Any:
 
 
 def _ct_id_for(entity_id: str) -> str:
-    """Stable CT id derived from the entity id (entity ids are unique)."""
+    """Stable CT id derived from the entity id (entity ids are unique).
+
+    Kept for the energy path, whose behaviour is intentionally unchanged; a
+    power entity must never reach it (dev.50: the fallback fabricated a reader
+    id for every power entity that was not a known endpoint).
+    """
     if "." in entity_id:
         return entity_id.split(".", 1)[1]
     return entity_id
@@ -1571,9 +1576,17 @@ class HASource:
         if numeric is not None and (is_power or (is_energy and self.include_energy)):
             # Z2: only the canonical P1 ReaderMeasurement is emitted.  The
             # removed 5 s solver's per-device event stream no longer exists.
+            # dev.50: a power entity that is not a known measurement endpoint
+            # (e.g. after an HA rename left a stale stored entity_id) must not
+            # emit a canonical reading under a fabricated reader id.
+            if is_power and reader_id is None:
+                self.stats["unowned_power_skipped"] = (
+                    self.stats.get("unowned_power_skipped", 0) + 1
+                )
+                return
             await self._emit_reading(
                 entity_id, raw_value, unit, new_state, fired_at, initial=initial,
-                reader_id=reader_id,
+                reader_id=reader_id, allow_derived_reader=is_energy and not is_power,
             )
             return
 
@@ -1587,12 +1600,25 @@ class HASource:
         *,
         initial: bool,
         reader_id: str | None = None,
+        allow_derived_reader: bool = False,
     ) -> ReaderMeasurement | None:
-        """Normalize one raw value into a canonical ReaderMeasurement (P1)."""
+        """Normalize one raw value into a canonical ReaderMeasurement (P1).
+
+        A power sample is emitted only for an entity that resolves to a known
+        measurement endpoint (dev.50).  Without one, an invented reader id can
+        only produce a quarantined NO_REVISION reading or masquerade as a real
+        reader; the HA-event path is the evidence for non-endpoints.  Energy
+        entities keep the legacy derivation (``allow_derived_reader``) so their
+        behaviour is unchanged.
+        """
         normalizer = self._normalizer
         if normalizer is None:
             return None
-        reader_id = reader_id or self.reader_for(entity_id) or _ct_id_for(entity_id)
+        reader_id = reader_id or self.reader_for(entity_id)
+        if reader_id is None:
+            if not allow_derived_reader:
+                return None
+            reader_id = _ct_id_for(entity_id)
         observed_at = (
             parse_state_timestamp(new_state.get("last_updated"))
             or parse_state_timestamp(new_state.get("last_changed"))

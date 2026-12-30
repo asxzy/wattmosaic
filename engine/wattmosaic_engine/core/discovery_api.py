@@ -32,6 +32,7 @@ from ..ingestion.discovery import (
     discover_candidate_endpoints,
     links_for_candidate_endpoints,
 )
+from ..ingestion.endpoint_reconcile import reconcile_endpoint_entities
 
 log = logging.getLogger("wattmosaic.main")
 
@@ -42,6 +43,9 @@ TOPOLOGY_BOOTSTRAP_WAIT_S = 30.0
 #: Minimum gap between discovery retries while none is configured.  Discovery is
 #: a full state scan, so retrying every inference cycle (5 s) would be wasteful.
 TOPOLOGY_RETRY_INTERVAL_S = 60.0
+#: Minimum gap between endpoint rename-reconciliation attempts (dev.50).  An HA
+#: rename is rare; a rename made after startup is picked up on a later pass.
+ENDPOINT_RECONCILE_INTERVAL_S = 300.0
 #: Grid and span of the aligned absolute series a history replay hands the
 #: structural pass (W2 "History replay"): the live structural memory's 30 s
 #: grid over the whole lookback, up to the memory's week (design §5 T5).  A
@@ -232,6 +236,137 @@ class DiscoveryApiMixin:
             "ct": sum(1 for e in endpoints if e.kind == EndpointKind.CT),
             "candidates": sum(1 for e in endpoints if not e.enabled),
         }
+
+    def _endpoint_rows(self) -> list[dict[str, Any]]:
+        try:
+            return list(self.db.repos.entities.endpoints())
+        except Exception:  # noqa: BLE001 - a read failure means "unknown", retry later
+            return []
+
+    def _all_endpoints_present_in_cache(self, rows: list[dict[str, Any]]) -> bool:
+        """Cheap no-op check: every stored entity_id is in the source's cache.
+
+        The HA source caches the last state snapshot and registries.  When every
+        endpoint's entity id is visible there, no reconciliation is needed and
+        the maintenance tick performs no RPC.  Absent/empty caches return False
+        so a still-connecting source is not mistaken for "all present".
+        """
+        hasource = getattr(self, "hasource", None)
+        if hasource is None:
+            return False
+        states = getattr(hasource, "_states_cache", None)
+        registries = getattr(hasource, "_registries_cache", None)
+        present: set[str] = set()
+        if isinstance(states, (list, tuple)) and states:
+            present.update(
+                str(state.get("entity_id"))
+                for state in states
+                if isinstance(state, Mapping) and state.get("entity_id")
+            )
+        if isinstance(registries, Mapping):
+            entries = registries.get("entities")
+            if isinstance(entries, (list, tuple)) and entries:
+                present.update(
+                    str(entry.get("entity_id"))
+                    for entry in entries
+                    if isinstance(entry, Mapping) and entry.get("entity_id")
+                )
+        if not present:
+            return False
+        return all(
+            row.get("entity_id") and str(row["entity_id"]) in present for row in rows
+        )
+
+    async def reconcile_endpoint_entities(
+        self, *, wait_connected_s: float = 0.0
+    ) -> dict[str, Any]:
+        """Reconcile stored endpoint entity ids after Home Assistant renames.
+
+        Discovery runs once; if HA later renames a panel's power entities, the
+        stored ``entity_id`` goes stale and its readings stop resolving.  This
+        pass proposes conservative rebindings (:mod:`.endpoint_reconcile`),
+        updates only ``entity_id``, and moves discovery power links from the old
+        entity id to the new one.  It is idempotent, skips when every endpoint
+        is present, and never fails startup.
+        """
+        config = getattr(self, "config", None)
+        if config is not None and not getattr(config, "topology_bootstrap", True):
+            return {"skipped": "topology bootstrap disabled by configuration", "rebound": 0}
+        self._last_endpoint_reconcile_attempt = time.monotonic()
+        rows = self._endpoint_rows()
+        if not rows:
+            return {"skipped": "no measurement endpoints configured", "rebound": 0}
+        if self._all_endpoints_present_in_cache(rows):
+            return {"rebound": 0, "unresolved": []}
+        if wait_connected_s > 0:
+            waiter = getattr(getattr(self, "hasource", None), "wait_connected", None)
+            if waiter is not None:
+                try:
+                    await maybe_await(waiter(wait_connected_s))
+                except Exception as exc:  # noqa: BLE001 - never block startup
+                    log.debug("waiting for Home Assistant failed: %s", exc)
+        try:
+            states = await self.hasource.state_snapshot()
+            registries = await self.hasource.registries()
+        except Exception as exc:  # noqa: BLE001 - never block startup
+            log.debug("endpoint rename reconciliation skipped: %s", exc)
+            return {"error": f"{type(exc).__name__}: {exc}", "rebound": 0}
+        clock = getattr(self, "_clock", None)
+        now = clock() if callable(clock) else None
+        result = reconcile_endpoint_entities(rows, states, registries, now=now)
+        entities = getattr(getattr(self.db, "repos", None), "entities", None)
+        rebounded = 0
+        for item in result.rebound:
+            if entities is not None and entities.update_endpoint_entity_id(
+                item.endpoint_id, item.new_entity_id
+            ):
+                entities.repoint_discovery_power_links(
+                    item.old_entity_id, item.new_entity_id
+                )
+                rebounded += 1
+        unresolved = [item.as_dict() for item in result.unresolved]
+        if rebounded:
+            details = {"rebound": rebounded, "unresolved": unresolved}
+            self.db.log_system_event(
+                "info",
+                "discovery",
+                "endpoint entity ids reconciled after HA rename",
+                details,
+            )
+            log.info(
+                "reconciled %d endpoint entity id(s) after HA rename (%d unresolved)",
+                rebounded,
+                len(unresolved),
+            )
+        return {"rebound": rebounded, "unresolved": unresolved}
+
+    async def _reconcile_endpoint_entities(
+        self, *, wait_connected_s: float = 0.0
+    ) -> dict[str, Any]:
+        """Internal hook name used by runtime tests and the maintenance path."""
+        return await self.reconcile_endpoint_entities(wait_connected_s=wait_connected_s)
+
+    async def maybe_reconcile_endpoint_entities(self) -> dict[str, Any] | None:
+        """Maintenance-rate-limited endpoint rename reconciliation.
+
+        A cheap no-op when no endpoints exist or every stored entity id is
+        already present in the source cache; otherwise at most once per
+        :data:`ENDPOINT_RECONCILE_INTERVAL_S`.
+        """
+        config = getattr(self, "config", None)
+        if config is not None and not getattr(config, "topology_bootstrap", True):
+            return None
+        rows = self._endpoint_rows()
+        if not rows:
+            return None
+        if self._all_endpoints_present_in_cache(rows):
+            return {"rebound": 0, "unresolved": []}
+        now = time.monotonic()
+        last = float(getattr(self, "_last_endpoint_reconcile_attempt", 0.0) or 0.0)
+        if now - last < ENDPOINT_RECONCILE_INTERVAL_S:
+            return None
+        self._last_endpoint_reconcile_attempt = now
+        return await self.reconcile_endpoint_entities()
 
     async def maybe_bootstrap_topology(self) -> dict[str, Any] | None:
         """Retry discovery while none is configured, at most once per interval.
