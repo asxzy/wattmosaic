@@ -62,6 +62,18 @@ published row. Storage migration v036 adds the derived
 table (backfilled, maintained on record insert, pruned with the parent record)
 that `device_records_from_v3` reads via `(subject_id, created_at DESC)`.
 
+dev.46 (no contract or schema change): `unavailable_reason` gains the additive
+value `stale_reader_measurement` for a `measured`/`direct_reading` estimate whose
+single source reader is currently stale or missing (`stale_sources` or a
+non-live `system_quality.channels` status). Such a row is published as UNKNOWN
+with `point_w: null`, non-negativity bounds, `insufficient_evidence`, method
+`none`, and is not counted in `reconciliation.identified_w`; fresh measured
+plugs (including 0.0 W) are unchanged, and estimated (model/delta) lights whose
+reader is stale stay estimated. The read view's `reconciliation` counts every
+published non-stale ESTIMATED/MEASURED device point once and closes
+`residual_w = main_w - identified_w - group_w - unknown_w` when `unknown_w` is
+known.
+
 ## 1. Ownership map
 
 | Module | Owner | Files |

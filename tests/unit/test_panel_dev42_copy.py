@@ -558,7 +558,9 @@ def test_topology_history_uses_neutral_fallback_labels() -> None:
     )
     out = run_esm(program, shim=_SHIM)
     rows = {r[1]: r for r in out["rows"]}
-    assert rows["1"][5] == "Automatic" and rows["1"][6] == "Automated update", rows["1"]
+    # Dev.46 finding 6: a null created_by/summary with no change event is a
+    # structural inference update, not an "Automatic" human action.
+    assert rows["1"][5] == "Structural inference update" and rows["1"][6] == "No configuration change recorded", rows["1"]
     assert rows["2"][5] == "Change event recorded" and rows["2"][6] == "Change event recorded", rows["2"]
     assert rows["3"][5] == "owner" and rows["3"][6] == "Manual edit", rows["3"]
     assert "evidence changed" not in out["text"], out["text"]

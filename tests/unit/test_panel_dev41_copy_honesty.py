@@ -621,10 +621,11 @@ def test_topology_version_history_card_is_ordered_bounded_and_plain() -> None:
     assert out["detailsCount"] == 4, out["detailsCount"]
     assert out["by"][0] == "Change event recorded", out["by"]
     # Dev.42: neutral fallback labels when the payload carries no creator or
-    # summary; never assume "evidence changed".
-    assert all(by == "Automatic" for by in out["by"][1:]), out["by"]
+    # summary; never assume "evidence changed".  Dev.46 finding 6: rows without
+    # a change event read as a structural inference update, never "Automatic".
+    assert all(by == "Structural inference update" for by in out["by"][1:]), out["by"]
     assert out["summary"][0] == "Change event recorded", out["summary"]
-    assert out["summary"][1] == "Automated update", out["summary"]
+    assert out["summary"][1] == "No configuration change recorded", out["summary"]
     assert "topo-10" not in out["visible"], out["visible"]
     assert "topo-10" in out["text"], "raw version id stays in the DOM behind Raw IDs"
 

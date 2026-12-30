@@ -107,6 +107,14 @@ class Database:
         # generation so /devices and /snapshot do not rescan evidence per read.
         self._estimate_read_cache: dict[str, Any] | None = None
         self._estimate_read_generation: tuple[int, int] | None = None
+        # Matrix read cache (dev.46): decoded cell history / built MatrixService
+        # keyed on this generation and reset_generation.  Bumped by the only
+        # cell writers (MappingRepository.upsert_cells / remove_cells) and by
+        # reset(); direct SQL writers in tests bypass it, so tests that mutate
+        # the tables directly construct fresh facades/services as before.
+        self._matrix_cell_generation: int = 0
+        self._matrix_service_cache: dict[str, Any] | None = None
+        self._matrix_history_cache: dict[tuple[Any, ...], list[Any]] | None = None
         # Pooled read-only connections for ``_reader`` (see READER_POOL_SIZE).
         # ``_reader_lock`` guards the bookkeeping only -- never a query, so a
         # long scan never blocks a probe.
@@ -504,6 +512,9 @@ class Database:
             # A reset replaces the whole database under this object: caches
             # built from the old file would serve rows that no longer exist.
             self._reset_generation += 1
+            self._matrix_cell_generation += 1
+            self._matrix_service_cache = None
+            self._matrix_history_cache = None
             self.invalidate_latest_results()
 
         return {

@@ -38,11 +38,25 @@ class DiagnosticsApiMixin:
             self._integrity_ok = False
             self._integrity_error = f"{type(exc).__name__}: {exc}"
             report = {"integrity": self._integrity_error}
+        self._integrity_report = report
         if self._integrity_ok is False:
             log.error("database integrity check failed: %s", self._integrity_error)
         else:
             log.info("database integrity check passed")
         return report
+
+    def _cached_integrity_report(self) -> dict[str, Any] | None:
+        """The full startup integrity report, without rescanning the file.
+
+        ``verify_integrity`` runs once at startup; ``/diagnostics`` reuses that
+        verdict (a second ``PRAGMA integrity_check`` on a multi-GB file took
+        15 s on the live install).  When no scan has happened yet (a bare
+        ``EngineCore`` in a test), run it once and cache it.
+        """
+        cached = getattr(self, "_integrity_report", None)
+        if isinstance(cached, dict) and cached:
+            return cached
+        return self.verify_integrity()
 
     def health(self) -> HealthResponse:
         ha_connected = self.hasource.connected
@@ -401,6 +415,7 @@ class DiagnosticsApiMixin:
             aligner=self.aligner,
             quality=self.quality_engine,
             core=self,
+            integrity_report=self._cached_integrity_report(),
         )
         # Adapter self-description (never credentials).
         report["inference_backend"] = self.inference_backend_status()

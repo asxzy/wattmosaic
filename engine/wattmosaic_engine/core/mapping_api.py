@@ -69,16 +69,49 @@ class MappingApiMixin:
             built_columns, built_rows = self._matrix_trees(versions)
         else:
             built_columns, built_rows = (), ()
-        return MatrixService(
+        columns_arg = columns if columns is not None else built_columns
+        rows_arg = rows if rows is not None else built_rows
+        mapping_version_id = self._matrix_version_id()
+        db = getattr(self, "db", None)
+        cache_key: tuple[Any, ...] | None = None
+        if db is not None and columns is None and rows is None:
+            try:
+                cache_key = (
+                    str(versions.get("topology_version_id") or ""),
+                    str(versions.get("mapping_version_id") or ""),
+                    str(versions.get("model_set_id") or ""),
+                    id(columns_arg),
+                    id(rows_arg),
+                    mapping_version_id,
+                    id(getattr(self, "topology_view", None)),
+                    id(self._clock),
+                    int(getattr(db, "_matrix_cell_generation", 0)),
+                    int(getattr(db, "_reset_generation", 0)),
+                )
+            except Exception:  # noqa: BLE001 - caching is best-effort
+                cache_key = None
+        if cache_key is not None and db is not None:
+            cached = db._matrix_service_cache
+            if (
+                isinstance(cached, dict)
+                and cached.get("key") == cache_key
+                and isinstance(cached.get("service"), MatrixService)
+            ):
+                return cached["service"]
+        placed = self._matrix_placed_device_ids(versions)
+        service = MatrixService(
             source,
-            columns=columns if columns is not None else built_columns,
-            rows=rows if rows is not None else built_rows,
+            columns=columns_arg,
+            rows=rows_arg,
             topology_view=getattr(self, "topology_view", None),
-            mapping_version_id=self._matrix_version_id(),
+            mapping_version_id=mapping_version_id,
             versions=versions,
             clock=self._clock,
-            placed_device_ids=self._matrix_placed_device_ids(versions),
+            placed_device_ids=placed,
         )
+        if cache_key is not None and db is not None:
+            db._matrix_service_cache = {"key": cache_key, "service": service}
+        return service
 
     def _matrix_placed_device_ids(self, versions: Mapping[str, Any] | None = None) -> frozenset[str]:
         """Device ids the active panel tree places (item 190).

@@ -412,6 +412,28 @@ function debugEventGroupsCard(model) {
     const group = _obj(row);
     const id = _text(group.group_id, '');
     const selected = id !== '' && id === model.groupId;
+    // Dev.46 finding 8: the list row and the loaded trace detail can disagree
+    // (the group list was read before the detail, or the detail lags the
+    // list).  Never silently prefer one: show both statuses and say which is
+    // newer, keeping the stored list status and the detail status separate.
+    const listStatus = String(group.status || 'unknown');
+    const detailStatusRaw = selected && model.hasDetail && model.status !== null
+      && model.status !== undefined ? String(model.status) : null;
+    const detailStatus = detailStatusRaw ? String(detailStatusRaw) : null;
+    const statusChanged = selected && detailStatus !== null
+      && detailStatus.toLowerCase() !== listStatus.toLowerCase();
+    const statusCell = statusChanged
+      ? el('td', {}, [
+          statusBadge(listStatus),
+          ' → ',
+          statusBadge(detailStatus),
+          ' ',
+          el('span', { class: 'stat-hint debug-status-detail' },
+            detailStatus !== null && listStatus !== detailStatus
+              ? `detail status (${detailStatus}) differs from the list status (${listStatus})`
+              : ''),
+        ])
+      : el('td', {}, statusBadge(listStatus));
     return el('tr', {}, [
       el('td', { class: selected ? 'debug-group-cell' : null }, [
         el('button', {
@@ -431,7 +453,7 @@ function debugEventGroupsCard(model) {
         selected ? badge('Selected', 'accent') : null,
       ]),
       el('td', { class: 'num' }, _text(group.revision)),
-      el('td', {}, statusBadge(group.status || 'unknown')),
+      statusCell,
       el('td', {}, _instant(group.opened_at)),
       el('td', {}, group.closed_at ? _instant(group.closed_at) : '—'),
       el('td', { class: 'num' }, String(_list(group.sub_events).length)),
