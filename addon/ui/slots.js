@@ -11,6 +11,7 @@ export const slots = {
   discoveryGeneration: 0,
   renderOverview: null,
   renderDevices: null,
+  renderEvents: null,
   renderDevice: null,
   renderTopology: null,
   renderQuality: null,

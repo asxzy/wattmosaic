@@ -124,7 +124,7 @@ async def test_panel_nav_includes_matrix_link(trusted: TestClient) -> None:
     assert len(matrix) == 1, f"expected exactly one static Matrix nav link, got {matrix}"
     # It must sit alongside the other links, not replace one, and be outside
     # the Advanced disclosure so it is visible on first paint.
-    for name in ("overview", "devices", "topology", "quality", "diagnostics", "debug"):
+    for name in ("overview", "devices", "events", "topology", "quality", "diagnostics", "debug"):
         assert any(f'data-nav="{name}"' in link for link in links), (
             f"nav lost its {name} link"
         )
@@ -162,7 +162,7 @@ async def test_panel_nav_keeps_matrix_primary_and_diagnostics_debug_in_advanced(
     without_advanced = nav_html.replace(details.group(0), "")
     # Primary tabs are direct links in the listed order; Matrix is one of them.
     primary = (
-        "overview", "devices", "topology", "matrix", "quality", "help",
+        "overview", "devices", "events", "topology", "matrix", "quality", "help",
     )
     positions = [without_advanced.index(f'data-nav="{name}"') for name in primary]
     assert positions == sorted(positions), "primary tabs must keep their order"

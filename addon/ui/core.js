@@ -790,7 +790,7 @@ function parseHash() {
   // ``#/discover`` has no view of its own: Discover lives on Topology, so the
   // link lands there instead of falling through to the Overview heading.
   if (section === 'discover') return { view: 'topology', deviceId: null };
-  const known = ['overview', 'devices', 'topology', 'quality', 'diagnostics', 'matrix', 'debug', 'help'];
+  const known = ['overview', 'devices', 'events', 'topology', 'quality', 'diagnostics', 'matrix', 'debug', 'help'];
   if (!known.includes(section)) return { view: 'overview', deviceId: null };
   const route = { view: section, deviceId: null };
   // dev.32 H1: a Help link may name a glossary entry to open at:
@@ -1149,6 +1149,9 @@ async function render(opts = {}) {
       switch (state.view) {
         case 'devices':
           await slots.renderDevices(root, signal);
+          break;
+        case 'events':
+          await slots.renderEvents(root, signal);
           break;
         case 'device':
           await slots.renderDevice(root, signal);
