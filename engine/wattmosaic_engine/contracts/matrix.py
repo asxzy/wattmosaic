@@ -328,12 +328,25 @@ class RowNode(Model):
 
 
 class ReaderColumnSummary(Model):
-    """Per-reader totals; never summed across readers (design §8)."""
+    """Per-reader totals; never summed across readers (design §8).
+
+    Contract 4.5.0 (additive, dev.54 F3): ``known_contributions`` lists the
+    device/component cells that make up ``known_contrib_w`` with each entry's
+    stamp, and ``known_contributions_estimated`` is ``True`` when every entry
+    is estimated, ``False`` when any is measured, or ``None`` when there is
+    nothing to classify (or the payload predates these fields).
+    """
 
     measured_w: float | None = None
     known_contrib_w: float | None = None
     residual_w: float | None = None
     unknown_w: float | None = None
+    #: ``{row_kind, row_id, estimated_power_w, measurement_status, updated_at}``
+    #: per device/component cell with a point (measured and estimated).
+    known_contributions: list[dict[str, Any]] = Field(default_factory=list)
+    #: ``True`` when every known contribution is estimated, ``False`` when any
+    #: is measured, ``None`` when there are no contributions.
+    known_contributions_estimated: bool | None = None
 
 
 class PhysicalTotal(Model):

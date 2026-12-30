@@ -1,5 +1,18 @@
 # Release Notes
 
+## Unreleased — dev.54: stale read freshness, current-generation contradictions, known-contribution detail
+
+### Engine
+
+- **F1 — `/snapshot`, `/devices` and `/devices/{id}` decay stale freshness by real age.** A stored estimate kept the freshness it had when it was computed, so the live humidifier (39 h old) served `confidence.freshness 0.9897` on the device reads while the matrix cell had already decayed to `4.63e-207`. The presentation read views now decay `confidence.freshness` as `exp(-age_s / 300.0)` against the snapshot `computed_at` (the core clock only when no snapshot instant exists), capped by the stored value (never increased) and touching no other field: other confidence components, `updated_at`, watts, bounds and versions pass through unchanged; an age-zero or missing-freshness estimate is returned as the same object. Persisted snapshot rows, assembled estimates and the stored-estimate cache stay raw. The dev.46 identity pin is updated to stamp its estimates fresh at the snapshot instant so the no-decay identity still holds (a genuinely stale estimate copies by design).
+- **F2 — cell-drill contradictions describe only the current mapping generation.** `GET /matrix/cells/{row}/{reader}` counted every stored status change as a current contradiction (`retired -> *` for vanity/air handler, thousands of `confirmed -> provisional` for laundry, old-version cells under `map-78` while active is `map-366`). A contradiction now requires the row's mapping version to equal the rendered cell's mapping generation (and the active mapping version), the rendered cell not to be retired, the row to be non-retired, and the row's own `updated_at` to be at or after the rendered cell's `mapping.valid_from`; a retired or old-provenance rendered cell reports zero contradictions. `mapping_history`, `mapping_history_total`, `contradictions` entries' shape and the raw SQLite history rows are unchanged; the SQL read stays bounded (`COUNT(*)` plus `LIMIT`, narrow columns) and the in-memory `StoreCellSource` mirrors the same filter.
+- **F3 — reader totals carry the additive known-contribution detail (contract 4.5.0 additive).** `ReaderColumnSummary` gains `known_contributions: list[dict] = []` (entries `{row_kind, row_id, estimated_power_w, measurement_status, updated_at}` for every device/component cell with a point, measured and estimated; residual and unknown-profile cells excluded, `updated_at` a UTC `Z`-form ISO stamp) and `known_contributions_estimated: bool | None = None` (`True` when every entry is estimated, `False` when any is measured, `None` when there are no contributions). `reader_totals_from_cells` builds them and `totals_from_snapshot` propagates them, so the panel's grid note can say *Estimated contribution 117 W (from 2026-12-28) exceeds the measured reading 4.30 W by 112 W — residual not reported*. `ReaderDetail.known_contributions` keeps its four-key shape and schemas are regenerated under contract 4.5.0.
+
+### Tests
+
+- New failing-first pins: `tests/unit/test_engine_stale_freshness_dev54.py` (4), `tests/unit/test_matrix_history_contradictions_dev54.py` (7), `tests/unit/test_matrix_reader_known_contributions_dev54.py` (7).
+- Updated pin: `tests/unit/test_identified_balance_dev46.py` closed-snapshot identity case now stamps the persisted estimates fresh at the snapshot instant so the identity check still pins the no-decay path.
+
 ## Unreleased — dev.53: honest endpoint coverage counts and residual basis labelling
 
 ### Engine

@@ -18,14 +18,11 @@ unknown-profile cells are not known contributions.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-from typing import Any
+from datetime import UTC, datetime
 
 from wattmosaic_engine import contracts
 from wattmosaic_engine.contracts import (
     EstimateStatus,
-    MappingStatus,
-    Observability,
     ReaderColumnSummary,
 )
 from wattmosaic_engine.mapping.projection import reader_totals_from_cells
@@ -34,10 +31,9 @@ from wattmosaic_engine.mapping.service import MatrixService
 from tests.unit.test_humidifier_cell_consistency_dev52 import (
     HUMIDIFIER,
     HUMIDIFIER_READER,
-    OTHER_READER,
     _live_snapshot,
-    _stored_cells,
     _service,
+    _stored_cells,
 )
 from tests.unit.test_matrix_numeric_dev46 import (
     ACTIVE,
@@ -48,7 +44,7 @@ from tests.unit.test_matrix_numeric_dev46 import (
 )
 
 HUMIDIFIER_W = 116.67149999999992
-STAMPED = datetime(2026, 12, 28, 22, 3, 6, tzinfo=timezone.utc)
+STAMPED = datetime(2026, 12, 28, 22, 3, 6, tzinfo=UTC)
 ENTRY_KEYS = {
     "row_kind",
     "row_id",
