@@ -55,7 +55,7 @@ from wattmosaic_engine.runtime.interfaces import (
 )
 
 from .projection import materialise_cells
-from .store import CellKey, MatrixStore
+from .store import CellKey, MatrixStore, stable_mapping_window
 
 __all__: list[str] = ["MatrixUpdater"]
 
@@ -120,6 +120,21 @@ class MatrixUpdater:
         # group-level cell").
         cells.extend(self._group_cells(result, operator, versions, at))
         changed = [cell for cell in cells if self.store.key(cell) in affected]
+        # Dev.48: an update that does not change the mapping block keeps the
+        # existing mapping window (valid_from/valid_until); a mapping status/
+        # observability/relation/group change or a new cell takes ``at``.
+        changed = [
+            stable_mapping_window(
+                cell,
+                (
+                    previous.base
+                    if (previous := self.store._cells.get(self.store.key(cell)))
+                    is not None
+                    else None
+                ),
+            )
+            for cell in changed
+        ]
 
         new_edges = self._new_confirmed_edges(result, operator, map_view, matches)
         mapping_changed = bool(new_edges)

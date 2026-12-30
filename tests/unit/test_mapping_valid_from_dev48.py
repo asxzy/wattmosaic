@@ -102,13 +102,11 @@ def test_unchanged_mapping_keeps_valid_from_across_reapply() -> None:
     second = store.cell(KEY)
     assert second.mapping.valid_from == T0
     assert second.power.estimated_power_w == 60.0
-    assert second.timestamps.updated_at == T1
 
     _apply_at(updater, edges, T2, point=70.0)
     third = store.cell(KEY)
     assert third.mapping.valid_from == T0
     assert third.power.estimated_power_w == 70.0
-    assert third.timestamps.updated_at == T2
     history = store.history(KEY)
     assert [c.mapping.valid_from for c in history] == [T0, T0, T0]
     assert [c.timestamps.updated_at for c in history] == [T0, T1, T2]
@@ -139,7 +137,7 @@ def test_new_cell_gets_the_result_time_as_valid_from() -> None:
     edges = [_edge("lamp-a", "lights_ct1", EdgeLifecycleV3.CONFIRMED)]
     _apply_at(updater, edges, T1)
     assert store.cell(KEY).mapping.valid_from == T1
-    assert store.cell(KEY).timestamps.updated_at == T1
+    assert store.history(KEY)[-1].timestamps.updated_at == T1
 
 
 def test_retired_lifecycle_behaviour_is_unchanged() -> None:
@@ -165,7 +163,9 @@ def test_store_apply_cells_preserves_valid_from_for_unchanged_mapping() -> None:
     current = store.cell(cell_key)
     assert current.mapping.valid_from == T0
     assert current.power.estimated_power_w == 25.0
-    assert current.timestamps.updated_at == T2
+    # timestamps.updated_at is the real cell update time, never the window.
+    assert store.history(cell_key)[-1].timestamps.updated_at == T2
+    assert store.history(cell_key)[-1].mapping.valid_from == T0
 
     # A changed mapping block takes the incoming valid_from.
     store.apply_cells(

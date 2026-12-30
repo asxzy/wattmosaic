@@ -386,7 +386,14 @@ class MatrixPayload(Model):
 
 
 class CellDetail(Model):
-    """Cell drill-down: history, event groups and evidence references."""
+    """Cell drill-down: history, event groups and evidence references.
+
+    Contract 4.5.0 (additive): ``mapping_history`` carries the newest bounded
+    slice of stored history (chronological order) and ``contradictions`` the
+    newest bounded slice of status changes; ``mapping_history_total`` and
+    ``contradictions_total`` report the full counts the slices were taken
+    from so a bounded payload never hides how much history exists.
+    """
 
     cell: MappingCell
     mapping_history: list[MappingCell] = Field(default_factory=list)
@@ -395,6 +402,12 @@ class CellDetail(Model):
     confidence_components: ConfidenceVectorV3 | None = None
     uncertainty_reasons: list[str] = Field(default_factory=list)
     contradictions: list[dict[str, Any]] = Field(default_factory=list)
+    #: Total stored history rows for this cell (``len(mapping_history)`` when
+    #: the history fits under the bound; 0 on an empty detail).
+    mapping_history_total: int = 0
+    #: Total status-change contradictions found in the stored history (the
+    #: serialized ``contradictions`` list holds only the newest slice).
+    contradictions_total: int = 0
 
 
 class ReaderDetail(Model):

@@ -29,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from collections import deque
 from collections.abc import Mapping as MappingABC
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -78,6 +79,13 @@ __all__: list[str] = [
 ]
 
 _FIXED_ORIGIN = datetime(2026, 1, 1, tzinfo=UTC)
+
+#: dev.48: a cell drill serializes only the newest bounded slices of the
+#: append-only history and of the derived status-change contradictions; the
+#: additive ``mapping_history_total`` / ``contradictions_total`` fields report
+#: the full counts (contract 4.5.0).
+MAPPING_HISTORY_LIMIT = 50
+CONTRADICTIONS_LIMIT = 200
 
 #: Reader quality statuses that mean the reader is not a live evidence source
 #: right now (kept local so ``mapping`` never imports the quality engine).
@@ -1192,24 +1200,29 @@ class MatrixService:
             uncertainty.append("no point estimate (absent, not zero)")
         if cell.power.bounds is None:
             uncertainty.append("no justified bounds")
-        contradictions: list[dict[str, Any]] = []
+        contradictions_total = 0
+        recent_contradictions: deque[dict[str, Any]] = deque(maxlen=CONTRADICTIONS_LIMIT)
         for previous in cells[:-1]:
             if str(previous.mapping.mapping_status) != str(cell.mapping.mapping_status):
-                contradictions.append(
+                recent_contradictions.append(
                     {
                         "at": previous.timestamps.updated_at.isoformat(),
                         "from": str(previous.mapping.mapping_status),
                         "to": str(cell.mapping.mapping_status),
                     }
                 )
+                contradictions_total += 1
+        contradictions = list(recent_contradictions)
         return CellDetail(
             cell=cell,
-            mapping_history=history,
+            mapping_history=list(history[-MAPPING_HISTORY_LIMIT:]),
+            mapping_history_total=len(history),
             event_groups=event_groups,
             evidence_refs=list(cell.provenance.evidence_refs),
             confidence_components=cell.confidence,
             uncertainty_reasons=uncertainty,
             contradictions=contradictions,
+            contradictions_total=contradictions_total,
         )
 
     def reader_detail(

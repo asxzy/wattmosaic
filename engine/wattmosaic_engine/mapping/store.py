@@ -71,6 +71,50 @@ class _StepClock:
         return now
 
 
+def _mapping_identity(cell: MappingCell) -> tuple[Any, ...]:
+    """The mapping block fields whose change starts a new validity window."""
+
+    def text(value: Any) -> Any:
+        if value is None:
+            return None
+        return str(getattr(value, "value", value))
+
+    mapping = cell.mapping
+    return (
+        text(mapping.mapping_status),
+        text(mapping.observability),
+        text(mapping.relation_type),
+        cell.group_id,
+    )
+
+
+def stable_mapping_window(
+    cell: MappingCell, previous: MappingCell | None
+) -> MappingCell:
+    """Carry the previous ``mapping.valid_from``/``valid_until`` when unchanged.
+
+    Dev.48: every recomputed cell is stamped with the new observation time,
+    which made an unchanged mapping look like a brand-new mapping start.  When
+    the mapping block (status, observability, relation type, group) is the same
+    as the previous stored cell, the previous window is kept.  A changed
+    mapping block or a new cell keeps the incoming window.  ``timestamps`` are
+    never touched here (``updated_at`` is the real cell update time).
+    """
+    if previous is None or _mapping_identity(cell) != _mapping_identity(previous):
+        return cell
+    old = previous.mapping
+    new = cell.mapping
+    if new.valid_from == old.valid_from and new.valid_until == old.valid_until:
+        return cell
+    return cell.model_copy(
+        update={
+            "mapping": new.model_copy(
+                update={"valid_from": old.valid_from, "valid_until": old.valid_until}
+            )
+        }
+    )
+
+
 @dataclass(frozen=True)
 class _CellState:
     """The mutable-free state behind one current cell."""
@@ -237,6 +281,9 @@ class MatrixStore:
             key = self.key(cell)
             previous = self._cells.get(key)
             if previous is not None:
+                # Dev.48 defense in depth: an unchanged mapping block keeps its
+                # original validity window even when a caller stamped a new one.
+                cell = stable_mapping_window(cell, previous.base)
                 event_ids = list(previous.event_ids)
                 sample_count = previous.sample_count
                 last_matched_at = previous.last_matched_at

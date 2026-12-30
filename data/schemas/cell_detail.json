@@ -676,7 +676,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "Cell drill-down: history, event groups and evidence references.",
+  "description": "Cell drill-down: history, event groups and evidence references.\n\nContract 4.5.0 (additive): ``mapping_history`` carries the newest bounded\nslice of stored history (chronological order) and ``contradictions`` the\nnewest bounded slice of status changes; ``mapping_history_total`` and\n``contradictions_total`` report the full counts the slices were taken\nfrom so a bounded payload never hides how much history exists.",
   "properties": {
     "cell": {
       "$ref": "#/$defs/MappingCell"
@@ -728,6 +728,16 @@
       },
       "title": "Contradictions",
       "type": "array"
+    },
+    "mapping_history_total": {
+      "default": 0,
+      "title": "Mapping History Total",
+      "type": "integer"
+    },
+    "contradictions_total": {
+      "default": 0,
+      "title": "Contradictions Total",
+      "type": "integer"
     }
   },
   "required": [
@@ -736,5 +746,5 @@
   "title": "CellDetail",
   "type": "object",
   "$id": "https://wattmosaic.local/schemas/cell_detail.json",
-  "x-contract-version": "4.4.0"
+  "x-contract-version": "4.5.0"
 }

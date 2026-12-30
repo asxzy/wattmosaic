@@ -176,7 +176,9 @@ def test_large_history_is_bounded_to_newest_rows_with_totals() -> None:
     # 599 previous CONFIRMED rows differ from the current PROVISIONAL cell.
     assert detail.contradictions_total == rows - 1
     assert len(detail.contradictions) == CONTRADICTIONS_LIMIT == 200
-    assert detail.contradictions[0]["at"] == cells[0].timestamps.updated_at.isoformat()
+    assert detail.contradictions[0]["at"] == cells[
+        rows - 1 - CONTRADICTIONS_LIMIT
+    ].timestamps.updated_at.isoformat()
     # Newest entries of the contradiction scan are kept in order.
     assert detail.contradictions[-1]["at"] == cells[rows - 2].timestamps.updated_at.isoformat()
     assert all(c["to"] == "provisional" for c in detail.contradictions)
