@@ -263,8 +263,20 @@ class RuntimeMixin:
         # The first state snapshot arrives asynchronously from ``_prime()``;
         # waiting a bounded time here is what makes discovery see real entities
         # instead of an empty cache on a genuine fresh install.
+        had_endpoints = self._has_endpoints()
         await self.bootstrap_topology(wait_connected_s=TOPOLOGY_BOOTSTRAP_WAIT_S)
         # Discovery may have created endpoints the list also matches.
+        self._apply_disabled_sensors()
+        # dev.50: if HA renamed power entities since discovery, rebind the
+        # stored endpoint entity ids.  When endpoints already existed bootstrap
+        # skipped its wait, so wait for the first connection here (bounded).
+        try:
+            await self.reconcile_endpoint_entities(
+                wait_connected_s=TOPOLOGY_BOOTSTRAP_WAIT_S if had_endpoints else 0.0
+            )
+        except Exception:  # noqa: BLE001 - reconciliation must not stop startup
+            log.exception("endpoint entity reconciliation failed")
+        # A rebound entity may change which endpoints the disabled list matches.
         self._apply_disabled_sensors()
         if start_loops:
             self._tasks = [
@@ -6397,6 +6409,12 @@ class RuntimeMixin:
                 await self.maybe_bootstrap_topology()
             except Exception:  # noqa: BLE001
                 log.exception("endpoint discovery retry failed")
+            try:
+                # dev.50: pick up an HA rename after startup (rate-limited; a
+                # cheap no-op when every stored entity id is present).
+                await self.maybe_reconcile_endpoint_entities()
+            except Exception:  # noqa: BLE001
+                log.exception("endpoint entity reconciliation failed")
             try:
                 await asyncio.wait_for(self._stop_event.wait(), MAINTENANCE_INTERVAL_S)
                 return

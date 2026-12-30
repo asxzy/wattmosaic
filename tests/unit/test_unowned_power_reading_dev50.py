@@ -48,7 +48,7 @@ class _Links:
         self.links = links or []
 
     def links_for_entity(self, entity_id: str, at: datetime | str | None = None) -> list[Any]:
-        return [l for l in self.links if l.entity_id == entity_id]
+        return [link for link in self.links if link.entity_id == entity_id]
 
 
 def _state(
@@ -106,7 +106,7 @@ async def test_unknown_power_entity_emits_no_reading_and_keeps_stats() -> None:
         resolver={"sensor.renamed_boiler_power": "panel_boiler"},
         links=[
             HaEntityLink(
-                entity_id="sensor.renamed_boiler_power",
+                entity_id="sensor.old_boiler_power",
                 target_kind="device",
                 target_id="pd_boiler",
                 role="load_state",  # type: ignore[arg-type]

@@ -272,6 +272,8 @@ class EngineCore(
         #: Monotonic timestamp of the last discovery attempt, so retries are
         #: rate-limited to ``TOPOLOGY_RETRY_INTERVAL_S``.
         self._last_topology_attempt = 0.0
+        #: Monotonic timestamp of the last endpoint rename-reconciliation attempt.
+        self._last_endpoint_reconcile_attempt = 0.0
         self.component_status: dict[str, ComponentStatus] = {}
         self.runtime_errors: list[dict[str, Any]] = []
         self._stopping = False

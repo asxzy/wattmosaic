@@ -21,11 +21,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from wattmosaic_engine.config.settings import EngineConfig
 from wattmosaic_engine.contracts import HaEntityLink
 from wattmosaic_engine.ingestion.endpoint_reconcile import reconcile_endpoint_entities
 from wattmosaic_engine.ingestion.ha_source import HASource
 from wattmosaic_engine.main import EngineCore
-from wattmosaic_engine.config.settings import EngineConfig
 from wattmosaic_engine.storage.database import Database
 
 T0 = datetime(2026, 12, 30, 12, 0, 0, tzinfo=UTC)
@@ -159,7 +159,7 @@ def test_ambiguous_candidate_is_left_unresolved() -> None:
     ]
 
 
-def test_no_candidate_is_unresolved_and_distinct_endpoints_cannot_share_a_target() -> None:
+def test_no_candidate_is_unresolved_while_a_unique_suffix_matches() -> None:
     endpoints = [
         {
             "endpoint_id": "panel_a_alpha",
@@ -189,22 +189,18 @@ def test_no_candidate_is_unresolved_and_distinct_endpoints_cannot_share_a_target
             "enabled": True,
         },
     ]
-    # ``panel_a_alpha_dup`` ends with the stem ``alpha_dup``? no; both
-    # ``alpha`` and ``alpha_dup`` match ``kitchen_alpha_power`` only for the
-    # first, while ``server_kitchen_alpha_dup_power`` matches both at a token
-    # boundary.  The shared target must be refused for both.
     registry = {
-        "entities": [
-            {"entity_id": "sensor.kitchen_alpha_dup_power", "device_id": "p1"},
-            {"entity_id": "sensor.kitchen_alpha_dup_power", "device_id": "p1"},
-        ],
+        "entities": [{"entity_id": "sensor.kitchen_alpha_power", "device_id": "p1"}],
         "devices": [{"id": "p1", "name": "Panel A"}],
     }
     result = reconcile_endpoint_entities(endpoints, [], registry, now=T0)
-    assert result.rebound == ()
-    reasons = {i["endpoint_id"]: i["reason"] for i in result.unresolved}
-    assert reasons["panel_a_alpha"] == "ambiguous_candidate"  # two entities in pool
-    assert reasons["panel_a_missing"] == "no_candidate"
+    assert _rebound_map(result) == {
+        "panel_a_alpha": "sensor.kitchen_alpha_power",
+    }
+    assert {i["endpoint_id"]: i["reason"] for i in result.unresolved} == {
+        "panel_a_alpha_dup": "no_candidate",
+        "panel_a_missing": "no_candidate",
+    }
 
 
 def test_duplicate_target_between_two_missing_endpoints_is_refused() -> None:
@@ -457,15 +453,15 @@ def test_repository_update_changes_only_entity_id_and_repoints_discovery_links(
         )
         assert moved == 1
         new_links = entities.links_for_entity("sensor.new_boiler_power", at=T0)
-        assert [(l["target_id"], l["role"], l["declared_by"]) for l in new_links] == [
+        assert [(link["target_id"], link["role"], link["declared_by"]) for link in new_links] == [
             ("pd_from_ha_p1", "power_measurement", "discovery")
         ]
         # The user's link stays on the old entity id and other entities are untouched.
         old_links = entities.links_for_entity("sensor.old_boiler_power", at=T0)
-        assert [(l["target_id"], l["role"], l["declared_by"]) for l in old_links] == [
+        assert [(link["target_id"], link["role"], link["declared_by"]) for link in old_links] == [
             ("pd_user", "load_state", "user")
         ]
-        assert [l["target_id"] for l in entities.links_for_entity("sensor.other_plug_power")] == [
+        assert [link["target_id"] for link in entities.links_for_entity("sensor.other_plug_power")] == [
             "pd_other"
         ]
         # Idempotent: a second call finds nothing left to repoint.
@@ -559,7 +555,8 @@ def test_runtime_without_repository_or_cache_is_a_safe_noop() -> None:
     core._stopping = False
     core.db = type("_DB", (), {})()  # no repos attribute at all
     assert asyncio.run(core.maybe_reconcile_endpoint_entities()) is None
-    assert asyncio.run(core._reconcile_endpoint_entities()) is None  # noqa: SLF001
+    result = asyncio.run(core._reconcile_endpoint_entities())  # noqa: SLF001
+    assert result["rebound"] == 0
 
 
 def test_cacheless_test_source_still_reconciles(tmp_path: Path) -> None:
@@ -586,9 +583,21 @@ async def test_reading_endpoint_after_rebound_uses_new_entity_id(tmp_path: Path)
     config = EngineConfig(database_path=str(path), ha_token="x")
     db = Database(path)
     try:
-        core = EngineCore(config, db, clock=lambda: T0)
+        now = [T0]
+        core = EngineCore(config, db, clock=lambda: now[0])
         _seed(db, endpoints)
-        core.hasource = HASource.from_config(config)
+        source = HASource.from_config(config)
+        source._clock = lambda: now[0]  # noqa: SLF001
+        core.hasource = source
+
+        async def _snapshot() -> list[dict[str, Any]]:
+            return list(states)
+
+        async def _registries() -> dict[str, Any]:
+            return dict(registry)
+
+        source.state_snapshot = _snapshot  # type: ignore[method-assign]
+        source.registries = _registries  # type: ignore[method-assign]
         core._wire_v3_services()  # noqa: SLF001
         result = await core._reconcile_endpoint_entities()  # noqa: SLF001
         assert result["rebound"] == 30
@@ -598,15 +607,17 @@ async def test_reading_endpoint_after_rebound_uses_new_entity_id(tmp_path: Path)
         async def on_reading(reading: Any) -> None:
             readings.append(reading)
 
-        source = core.hasource
         source._on_reading = on_reading  # noqa: SLF001
         source._on_ha_event = lambda _e: None  # noqa: SLF001
+        # Advance past the endpoint resolver's 30 s TTL so it reloads the
+        # rebound endpoint mapping, as it would in a running engine.
+        now[0] = T0 + timedelta(seconds=60)
         await source._handle_state(  # noqa: SLF001
             {
                 "entity_id": "sensor.server_room_boiler_power",
                 "state": "12.5",
                 "attributes": {"unit_of_measurement": "W", "device_class": "power"},
-                "last_updated": T0.isoformat(),
+                "last_updated": now[0].isoformat(),
                 "context": {"id": "ctx"},
             }
         )
