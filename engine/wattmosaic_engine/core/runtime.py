@@ -2738,7 +2738,9 @@ class RuntimeMixin:
                 try:
                     # ``close`` enqueues an OP_FINALIZE to the P4 sink, which
                     # marks the single live row FINAL in place.
-                    self.window_collector.close(delta.reader_id)
+                    self.window_collector.close(
+                        delta.reader_id, close_at=group.closed_at
+                    )
                 except Exception:  # noqa: BLE001 - bookkeeping must not stop publish
                     log.debug("evidence finalize on group close failed", exc_info=True)
         self._persist_ha_events(engine.ha_events(group.group_id))

@@ -20,24 +20,16 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
 
 import pytest
 from wattmosaic_engine.config.settings import EngineConfig
 from wattmosaic_engine.contracts import (
-    Bounds,
     CandidateHypothesis,
-    ConfidenceVectorV3,
-    DeviceEstimate,
-    EstimateStatus,
     EventEvidence,
     EventGroup,
     EventGroupStatus,
     EventInferenceRecord,
     EvidenceRef,
-    HAEvent,
-    IdentifiabilityStatus,
-    InferenceMethod,
     JointInferenceResult,
     MatchState,
     MeasurementEvent,
@@ -292,6 +284,7 @@ def _confirmed_result(group_id: str) -> JointInferenceResult:
                 subject_kind="unknown_scope",
                 subject_id=reader,
                 sources=["unknown_scope"],
+                evidence_terms={"A": -0.693},
             )
             for reader in (L1, L2)
         ],

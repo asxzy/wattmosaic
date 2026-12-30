@@ -308,6 +308,17 @@ class EvidenceRepository(Repository):
             values.append(0)
         placeholders = ", ".join("?" for _ in names)
         updates = ", ".join(f"{name}=excluded.{name}" for name in names if name != "evidence_id")
+        if "finalized" in names:
+            # A finalized row is never demoted back to provisional by a late
+            # in-place revise, and its clamped window_end (<= group closed_at)
+            # is not pushed back out by a stale open-window copy (dev.51 F3).
+            updates = updates.replace(
+                "finalized=excluded.finalized",
+                "finalized=CASE WHEN finalized=1 OR excluded.finalized=1 THEN 1 ELSE 0 END",
+            ).replace(
+                "window_end=excluded.window_end",
+                "window_end=CASE WHEN finalized=1 THEN window_end ELSE excluded.window_end END",
+            )
         if has_revision:
             updates += ", revision=revision+1"
         with self._lock:
@@ -370,9 +381,12 @@ class EvidenceRepository(Repository):
         # are preserved; the in-memory copy in ``evidence`` may be stale.  If no
         # post-sample ever arrived the row does not exist yet -- insert FINAL.
         with self._lock:
+            # Persist the (possibly clamped) window_end together with the FINAL
+            # flag: the open window wrote onset+post_s, which can lie past the
+            # group's closed_at (dev.51 F3).
             cur = self._conn.execute(
-                "UPDATE event_evidence SET finalized=1 WHERE evidence_id=?",
-                (evidence.evidence_id,),
+                "UPDATE event_evidence SET finalized=1, window_end=? WHERE evidence_id=?",
+                (iso(evidence.window_end), evidence.evidence_id),
             )
             inserted = cur.rowcount == 0
         if inserted:

@@ -30,20 +30,18 @@ from wattmosaic_engine.contracts import (
     EventGroup,
     EventGroupStatus,
     EvidenceRef,
+    MeasurementEvent,
     QualityFlag,
     ReaderDelta,
+    ReaderMeasurement,
+    StepClass,
     SubEvent,
     SubEventKind,
     VersionTriple,
 )
 from wattmosaic_engine.main import EngineCore
-from wattmosaic_engine.realtime.windows import WindowCollector
-from wattmosaic_engine.contracts import (
-    MeasurementEvent,
-    ReaderMeasurement,
-    StepClass,
-)
 from wattmosaic_engine.realtime.reader_state import ReaderStateStore
+from wattmosaic_engine.realtime.windows import WindowCollector
 from wattmosaic_engine.storage.database import Database
 from wattmosaic_engine.storage.repositories.evidence import EvidenceRepository
 
@@ -365,7 +363,7 @@ def test_close_clamps_window_end_to_closed_at_and_persists_it(tmp_path: Path) ->
     store = ReaderStateStore()
     state = {"failed": 0}
     metadata: dict[str, dict[str, Any]] = {}
-    from wattmosaic_engine.realtime.windows import OP_FINALIZE, OP_SUPERSEDE, OP_KEY
+    from wattmosaic_engine.realtime.windows import OP_FINALIZE, OP_KEY, OP_SUPERSEDE
 
     def sink(batch: Any) -> None:
         try:
