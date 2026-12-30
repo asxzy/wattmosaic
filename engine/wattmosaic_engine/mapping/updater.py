@@ -157,8 +157,10 @@ class MatrixUpdater:
         # A mapping lifecycle change (confirmed -> retired/rejected, or a
         # relocation) removes the projection entry for an existing cell, so
         # the stale CONFIRMED cell must be retired/cleared through the store
-        # (item 30).  Cells of subjects absent from this result stay untouched.
-        retired = self._retire_stale_cells(result, set(written), at)
+        # (item 30).  Dev.49: only cells on readers covered by this update's
+        # operator are in scope; a group-scoped update on one reader must not
+        # retire a stored cell on a reader the operator never observed.
+        retired = self._retire_stale_cells(result, set(written), at, operator)
         return MatrixDelta(
             upserted=written, retired=tuple(retired), reason="apply"
         )
@@ -168,14 +170,29 @@ class MatrixUpdater:
         result: JointInferenceResult,
         written: set[CellKey],
         at: datetime,
+        operator: ObservationOperator | None = None,
     ) -> list[CellKey]:
-        """Retire existing device/component cells of result subjects that are
-        no longer produced by the current operator/mapping projection."""
+        """Retire covered device/component cells no longer produced.
+
+        A cell is retired only when it is genuinely in this update's affected
+        scope: its reader is a row of ``operator`` (the group-scoped operator
+        of this update), its subject appears in ``result``, and the current
+        projection produced no replacement cell for it.  Cells on readers that
+        are not operator rows are untouched (dev.49: an unrelated event on
+        another reader must not drop the humidifier cell).
+        """
         subjects = self._subjects_in_result(result)
+        covered_readers = (
+            {str(row.reader_id) for row in operator.rows}
+            if operator is not None
+            else {str(row[2]) for row in written}
+        )
         stale: list[CellKey] = []
         for key in sorted(list(self.store._cells)):
-            row_kind, row_id, _reader = key
+            row_kind, row_id, reader = key
             if row_kind not in ("device", "component"):
+                continue
+            if str(reader) not in covered_readers:
                 continue
             if (str(row_kind), str(row_id)) not in subjects:
                 continue

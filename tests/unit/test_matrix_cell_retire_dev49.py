@@ -330,6 +330,7 @@ def test_group_component_ancestor_and_unrelated_cells_are_unchanged() -> None:
     group_key = ("group", "grp-1", HUMIDIFIER_READER)
     assert component_key in store._cells
     assert group_key in store._cells
+    component_before = store.cell(component_key)
 
     # Now a lights-only group-scoped update whose result mentions every
     # subject: only cells on the operator's row (lights_ct3) are affected.
@@ -351,6 +352,6 @@ def test_group_component_ancestor_and_unrelated_cells_are_unchanged() -> None:
     assert store.cell(unrelated_key) == unrelated_before
     assert store.cell(ancestor_key).power.estimated_power_w == ancestor_before.power.estimated_power_w
     assert component_key in store._cells
-    assert store.cell(component_key).power.estimated_power_w == 30.0
+    assert store.cell(component_key) == component_before
     assert group_key in store._cells
     assert store.cell(group_key).power.estimated_power_w == 30.0
