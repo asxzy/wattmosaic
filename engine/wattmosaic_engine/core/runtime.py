@@ -530,16 +530,49 @@ class RuntimeMixin:
                 continue
             rows[endpoint_id] = row
         with_sample = 0
+        stale_count = 0
+        missing_count = 0
+        stale_entries: list[dict[str, Any]] = []
         missing_entries: list[dict[str, Any]] = []
         for endpoint_id in sorted(rows):
             entry = report.channels.get(endpoint_id) or {}
             value = entry.get("value_w") if isinstance(entry, Mapping) else None
             status = str(entry.get("status") or "missing") if isinstance(entry, Mapping) else "missing"
-            if value is not None and status not in ("missing",):
+            fresh_raw = entry.get("fresh") if isinstance(entry, Mapping) else None
+            # dev.53 E6: "current reading" means the channel is good AND fresh,
+            # exactly what /quality reports.  A stale held value (fresh false)
+            # is not a current reading; it is counted under stale, never hidden
+            # inside with_current_reading.
+            is_fresh = bool(fresh_raw) if fresh_raw is not None else status == "good"
+            row = rows[endpoint_id]
+            if value is not None and status == "good" and is_fresh:
                 with_sample += 1
                 continue
-            reason = "missing_sample"
             issues = entry.get("issues") if isinstance(entry, Mapping) else None
+            if value is not None and status != "missing":
+                stale_count += 1
+                stale_reason = "stale_sample"
+                if isinstance(issues, (list, tuple)):
+                    for line in issues:
+                        text = str(line)
+                        for code in ("stale_sample", "age_high", "repeated_sample", "timestamp_skew"):
+                            if code in text:
+                                stale_reason = code
+                                break
+                stale_entries.append(
+                    {
+                        "endpoint_id": endpoint_id,
+                        "display_name": row.get("display_name") or endpoint_id,
+                        "status": status,
+                        "reason": stale_reason,
+                        "age_seconds": (
+                            entry.get("age_seconds") if isinstance(entry, Mapping) else None
+                        ),
+                    }
+                )
+                continue
+            missing_count += 1
+            reason = "missing_sample"
             if isinstance(issues, (list, tuple)):
                 for line in issues:
                     text = str(line)
@@ -547,7 +580,6 @@ class RuntimeMixin:
                         if code in text:
                             reason = code
                             break
-            row = rows[endpoint_id]
             missing_entries.append(
                 {
                     "endpoint_id": endpoint_id,
@@ -558,7 +590,10 @@ class RuntimeMixin:
         return {
             "enabled": len(rows),
             "with_current_reading": with_sample,
-            "stale_or_missing": len(rows) - with_sample,
+            "stale": stale_count,
+            "missing_count": missing_count,
+            "stale_or_missing": stale_count + missing_count,
+            "stale_endpoints": stale_entries,
             "missing": missing_entries,
         }
 

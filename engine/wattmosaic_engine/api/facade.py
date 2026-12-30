@@ -304,7 +304,13 @@ class StubFacade(NullFacade):
         return []
 
     def residual_components(self, *, hours: float = 24.0, limit: int = 500) -> dict[str, Any]:
-        return {"window_hours": float(hours), "count": 0, "components": []}
+        return {
+            "window_hours": float(hours),
+            "count": 0,
+            "components": [],
+            "basis_kind": "signed_residual",
+            "aggregation": "newest_rows_in_window",
+        }
 
     def models(self, device_id: str) -> dict[str, Any]:
         return {"device_id": device_id, "active": None, "versions": []}
