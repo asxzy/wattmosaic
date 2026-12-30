@@ -1964,6 +1964,26 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.51 — 2026-12-30 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- Merge asxzy/dev51-panel-honesty (dev.51)
+- fix(panel): align quality, events and debug with dev.51 engine payloads
+- Merge asxzy/dev51-engine-consistency (dev.51)
+- Merge asxzy/dev51-engine-events (dev.51)
+- Merge asxzy/dev51-engine-stale (dev.51)
+- feat(quality): report unread enabled endpoints in quality, stale_sources and diagnostics
+- fix(events): reconcile reader_deltas with finalized evidence, guard primed-only confirmation, clamp window_end at close, state confirmed basis
+- fix(engine): dev.51 consistency — unknown_w provenance, placeholder and matrix snapshot stamps
+- test(quality): dev.51 unread endpoint coverage failing-first pins
+- test(events): dev51 failing-first coverage for finalized deltas, primed-only confirmation, window clamp and confirmed attribution
+- fix(panel): dev.51 honesty caveats, coverage, versions and attribution copy
+- test(dev51): failing regressions for unknown_w provenance, placeholder and matrix snapshot stamps
+- test(panel): dev.51 honesty failing-first tests (D items 1-9)
+
 ## v0.3.0-dev.50 — 2026-12-30 (development channel)
 
 Automatic development build.
