@@ -21,17 +21,28 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
 from wattmosaic_engine.contracts import (
     EventEvidence,
+    EventGroup,
     EventGroupStatus,
+    EvidenceRef,
     HAEvent,
     MeasurementBasis,
     MeasurementEvent,
     MeasurementType,
+    ReaderDelta,
     ReaderMeasurement,
     StepClass,
+    SubEvent,
+    SubEventKind,
     VersionTriple,
 )
+from wattmosaic_engine.electrical.operator import (
+    build_observation_operator,
+    clear_operator_cache,
+)
+from wattmosaic_engine.inference.orchestrator import infer_group
 from wattmosaic_engine.realtime.grouping import (
     EVIDENCE_NOT_FINALIZED_REASON,
     GroupingEngine,
@@ -44,8 +55,18 @@ from wattmosaic_engine.realtime.windows import (
     EvidenceBatch,
     WindowCollector,
 )
+from wattmosaic_engine.runtime.interfaces import UnknownPrior
 from wattmosaic_engine.storage.database import Database
 from wattmosaic_engine.storage.repositories.evidence import EvidenceRepository
+
+from tests.support.fakes import (
+    FakeMapping,
+    FakeModelSet,
+    FakeResidual,
+    FakeTopology,
+    InMemoryHistory,
+    InMemoryMatchStore,
+)
 
 T0 = datetime(2026, 12, 30, 9, 0, 0, tzinfo=UTC)
 CADENCE_S = 15.7
@@ -543,3 +564,77 @@ def test_harness_numeric_group_finalizes_evidence_and_confirms_after_tick(
         assert any(g.group_id == group.group_id for g in closed)
     finally:
         harness.close()
+
+
+# --------------------------------------------------------------------------- #
+# (d) Numeric unknown_w only from a CONFIRMED group
+# --------------------------------------------------------------------------- #
+
+
+def test_provisional_numeric_group_publishes_no_numeric_unknown() -> None:
+    """The accuracy_v3 gate floor rests on this: a PROVISIONAL group is not
+    settled evidence, so its unknown scopes stay absent (delta_w None), while
+    the same CONFIRMED group keeps its numeric estimate."""
+    eid = "evd-mev-fridge-provisional"
+    reader = "ct_b"
+
+    def group(status: EventGroupStatus) -> EventGroup:
+        return EventGroup(
+            group_id="grp-fridge-provisional",
+            revision=1,
+            status=status,
+            opened_at=T0,
+            closed_at=T0,
+            sub_events=[
+                SubEvent(
+                    sub_event_id="se-fridge",
+                    kind=SubEventKind.READER_STEP,
+                    ref=EvidenceRef(kind="event_evidence", id=eid),
+                    observed_at=T0,
+                    timestamp_uncertainty_s=3.0,
+                )
+            ],
+            reader_deltas=[
+                ReaderDelta(
+                    reader_id=reader,
+                    delta_w=150.0,
+                    sigma_w=1.0,
+                    completeness="complete",
+                    evidence_ref=EvidenceRef(kind="event_evidence", id=eid),
+                )
+            ],
+            grouping_reasons=["reader_comovement"],
+            versions=VT,
+        )
+
+    clear_operator_cache()
+    operator = build_observation_operator(
+        FakeTopology.from_tree({"ct_main": {reader: {}}}),
+        FakeMapping.from_pairs({}),
+        None,
+        ("ct_main", reader),
+        (),
+        T0,
+    )
+
+    def infer(status: EventGroupStatus) -> Any:
+        return infer_group(
+            group(status),
+            operator,
+            FakeModelSet.fixed({}),
+            FakeResidual(
+                UnknownPrior(scope_reader_id=reader, mu_w=0.0, sigma_w=50.0, lambda_u=0.25)
+            ),
+            InMemoryHistory(),
+            InMemoryMatchStore(),
+            VT,
+            lambda: T0,
+        )
+
+    provisional = infer(EventGroupStatus.PROVISIONAL)
+    assert provisional.status == EventGroupStatus.PROVISIONAL
+    assert all(u.delta_w is None for u in provisional.unknown_estimates)
+
+    confirmed = infer(EventGroupStatus.CONFIRMED)
+    by_scope = {u.scope_reader_id: u.delta_w for u in confirmed.unknown_estimates}
+    assert by_scope[reader] == pytest.approx(149.985, abs=0.01)
