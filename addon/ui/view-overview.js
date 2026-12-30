@@ -1428,7 +1428,7 @@ function reconciliationCard(recon, snapshot = null, matrix = null, tree = null) 
     ? el('p', { class: 'stat-hint overview-residual-note', style: 'margin-top:10px' },
         `Measured residual ${watts(residual)}` +
         `${residualShare !== undefined ? ` (${percent(residualShare, 1)} of mains)` : ''} — ` +
-        `not yet attributed to any device; not split into unknown loads (no numeric unknown load is published right now), so Unknown loads stays ${UNKNOWN_NOT_KNOWN}.`)
+        `not yet attributed to any device; not split into unknown loads, so Unknown loads stays not yet known.`)
     : null;
   const explanations = (r.explanation || []).length
     ? r.explanation
@@ -1470,7 +1470,7 @@ function reconciliationCard(recon, snapshot = null, matrix = null, tree = null) 
               el('li', {}, [
                 el('span', { class: 'marker', 'aria-hidden': 'true' }, '·'),
                 el('span', {}, item === 'no_unknown_load_model'
-                  ? 'Unknown loads: no numeric unknown load is published right now — numeric unknown loads come only from a settled confirmed event; nothing is split into unknown loads and nothing is shown as 0.'
+                  ? 'Unknown loads: numeric unknown loads come only from a settled confirmed event; nothing is split into unknown loads and nothing is shown as 0.'
                   : titleCase(item)),
               ])
             )
@@ -1674,9 +1674,21 @@ function overviewResidualDecomposition(payload, maps = null) {
     }
     return raw;
   };
-  const basisText = (basis) => {
-    const b = String(basis || 'unknown');
-    if (b === 'unknown') return 'Basis: unknown — no residual model yet';
+  // dev.54 F5: a component's `basis: "unknown"` means the residual itself is
+  // unexplained load, not that no basis metadata exists.  When the payload
+  // (top level or component) names the basis kind as a signed residual, say
+  // so in the row instead of claiming "no residual model yet"; legacy
+  // payloads without basis_kind keep the old wording.
+  const basisText = (component) => {
+    const c = component && typeof component === 'object' ? component : {};
+    const b = String(c.basis || 'unknown');
+    const kindRaw = _absent(c.basis_kind) ? (_absent(data.basis_kind) ? null : String(data.basis_kind)) : String(c.basis_kind);
+    if (b === 'unknown') {
+      if (kindRaw && kindRaw !== 'unknown') {
+        return `Basis: ${kindRaw.replace(/_/g, ' ')} — unexplained load (basis_kind ${kindRaw})`;
+      }
+      return 'Basis: unknown — no residual model yet';
+    }
     return `Basis: ${label(b)}`;
   };
   const latest = components.slice(0, 25);
@@ -1690,7 +1702,7 @@ function overviewResidualDecomposition(payload, maps = null) {
         watts(c && c.baseline_w),
         watts(c && c.dynamic_w),
         watts(c && c.noise_sigma_w),
-        basisText(c && c.basis),
+        basisText(c),
       ];
     }
     const estimator = c && (c.baseline_estimator || c.estimator);
@@ -1760,8 +1772,21 @@ function overviewResidualDecomposition(payload, maps = null) {
     const aggText = aggregation === 'newest_rows_in_window'
       ? ' (newest rows in the window)'
       : (aggregation ? ` (${aggregation.replace(/_/g, ' ')})` : '');
+    // dev.54 F6: name the window duration and row count the engine published
+    // (window_hours 24.0, count 500); absent fields leave the line unchanged.
+    const windowHours = _absent(data.window_hours) ? null : Number(data.window_hours);
+    const count = _absent(data.count) ? null : Number(data.count);
+    const windowBits = [];
+    if (windowHours !== null && Number.isFinite(windowHours) && windowHours > 0) {
+      const hours = Number.isInteger(windowHours) ? String(windowHours) : String(Number(windowHours.toFixed(2)));
+      windowBits.push(`last ${hours} h`);
+    }
+    if (count !== null && Number.isFinite(count) && count > 0) {
+      windowBits.push(`${count} row${count === 1 ? '' : 's'}`);
+    }
+    const windowText = windowBits.length ? ` — ${windowBits.join(', ')}` : '';
     basisLines.push(el('p', { class: 'stat-hint overview-decomp-basis' },
-      `Basis: ${basisKind.replace(/_/g, ' ')}${aggText}.`));
+      `Basis: ${basisKind.replace(/_/g, ' ')}${aggText}${windowText}.`));
   }
   const definition = _absent(data.definition) ? null : String(data.definition);
   if (definition) {

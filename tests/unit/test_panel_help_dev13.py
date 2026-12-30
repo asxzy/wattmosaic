@@ -300,8 +300,10 @@ def test_device_detail_unknown_state_explains_terms_and_gives_next_step() -> Non
     assert "Estimate (v3)" not in out["headings"], out["headings"]
     assert any("v3" in str(h).lower() for h in out["headings"]) is False, out["headings"]
     assert "estimate format" not in lower
-    # dev.34 J5: plain footnote wording; the old jargon sentence is gone.
-    assert "status and bounds come from the engine’s latest reading for this load" in lower, text[:1200]
+    # dev.34 J5 + dev.54 F10: plain footnote wording; on a page with no
+    # estimate it says no estimate was published, not "latest reading".
+    assert "no estimate yet — the engine has not published a numeric estimate for this load." in lower, text[:1200]
+    assert "status and bounds come from the engine’s latest reading for this load" not in lower, text[:1200]
     assert "latest estimate for this load" not in lower, text[:1200]
     # A working in-panel Help link sits on the detail page.
     help_links = [link for link in out["links"] if link["href"] == "#/help"]

@@ -370,10 +370,24 @@ function qualityScoreCard(report, options = null) {
   const tone = score >= 0.85 ? 'ok' : score >= 0.6 ? 'warn' : 'bad';
   const channels = Object.values(data.channels || {});
   const issues = Array.isArray(data.issues) ? data.issues : [];
-  const measured = channels.filter((ch) =>
-    ch && ((ch.value_w !== null && ch.value_w !== undefined)
-      || (ch.value_kwh !== null && ch.value_kwh !== undefined))).length;
-  const missing = Math.max(0, channels.length - measured);
+  const hasValue = (ch) => Boolean(ch) && ((ch.value_w !== null && ch.value_w !== undefined)
+    || (ch.value_kwh !== null && ch.value_kwh !== undefined));
+  // dev.54 F9: a channel with a stored value is not necessarily a current
+  // reading (a stale floor-heating channel holds value_w 0.0 with fresh false
+  // and status stale).  Count a current reading separately when the channel
+  // carries the status/fresh fields; older fixtures without them keep the
+  // dev.51 value-based count.
+  const hasStatus = channels.some((ch) => ch && (ch.fresh !== undefined || ch.status !== undefined));
+  const isCurrent = (ch) => hasValue(ch)
+    && String((ch && ch.status) || '').toLowerCase() !== 'missing'
+    && String((ch && ch.status) || '').toLowerCase() !== 'stale'
+    && (ch && ch.fresh !== undefined ? ch.fresh !== false : true);
+  const storedValue = channels.filter((ch) => hasValue(ch)).length;
+  const currentValue = hasStatus ? channels.filter(isCurrent).length : storedValue;
+  // Legacy (non-additive) payloads score by "channels with a value"; the
+  // additive branch (dev.51+) counts current readings separately.
+  const measured = endpointCounts && endpointCounts.additive === true ? currentValue : storedValue;
+  const missing = Math.max(0, channels.length - storedValue);
   let line = `${channels.length} channels audited (${measured} measured this cycle) · score ${percent(score, 0)} · ${ago(data.timestamp)}`;
   if (endpointCounts && endpointCounts.enabled > 0) {
     const unread = Math.max(0, endpointCounts.enabled - endpointCounts.withReading);
@@ -385,10 +399,16 @@ function qualityScoreCard(report, options = null) {
       if (endpointCounts.missing !== null && endpointCounts.missing !== undefined) {
         split.push(`${endpointCounts.missing} missing`);
       }
+      // dev.54 F9: separate current readings from channels that merely hold
+      // a stored value; a stale channel is never called "measured this cycle".
+      const storedOnly = Math.max(0, storedValue - currentValue);
+      const channelBits = [`${currentValue} with a current reading`];
+      if (storedOnly > 0) channelBits.push(`${storedValue} with a stored value`);
+      const channelLine = `${channels.length} channels audited (${channelBits.join(', ')}) · score ${percent(score, 0)} · ${ago(data.timestamp)}`;
       line = `${endpointCounts.withReading} of ${endpointCounts.enabled} enabled endpoints have a current reading`
         + `${split.length ? ` · ${split.join(' · ')}` : ''}`
         + `${!split.length && unread ? ` · ${unread} enabled endpoint${unread === 1 ? '' : 's'} have no current reading` : ''}`
-        + ` · ${line}`;
+        + ` · ${channelLine}`;
     } else {
       line = `${endpointCounts.audited} of ${endpointCounts.enabled} enabled endpoints are covered by the audit`
         + ` (${endpointCounts.withReading} have a current reading)`
@@ -411,7 +431,7 @@ function qualityScoreCard(report, options = null) {
   if (additiveCoverage) {
     if (!channels.length) {
       explain = 'No channels were audited this cycle.';
-    } else if (measured === 0) {
+    } else if (storedValue === 0) {
       explain = 'No channel reported a value this cycle, so every audited channel scores 0 and the score is 0%; every channel is listed as an open issue below.';
     } else if (missing > 0) {
       explain = `The score is the mean of all ${channels.length} audited channels, including ${missing} channel${missing === 1 ? '' : 's'} with no value this cycle; a channel with no reading scores 0, so unread channels pull the score down.`;
