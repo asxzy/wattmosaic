@@ -491,7 +491,7 @@ def test_overview_e_unknown_residual_has_no_unit_and_quality_is_snapshot_labelle
     unknown = cards[2]
     assert unknown["value"] == "1,724W", unknown
     assert unknown["units"] == ["W"], unknown
-    assert "Not yet attributed to any device; no unknown-load model is configured" in unknown["hint"], unknown
+    assert "Not yet attributed to any device; no numeric unknown load is published right now" in unknown["hint"], unknown
     quality = cards[4]
     assert "98%" in quality["value"], quality
     assert "snapshot" in quality["hint"].lower(), quality
@@ -499,7 +499,7 @@ def test_overview_e_unknown_residual_has_no_unit_and_quality_is_snapshot_labelle
     hero = out["hero"]
     assert "Measured residual" in hero
     assert "Unknown residual" not in hero
-    assert "not attributed to any device — no unknown-load model" in hero
+    assert "not attributed to any device — no numeric unknown load is published right now" in hero
     assert "Snapshot quality 98%" in hero
 
 

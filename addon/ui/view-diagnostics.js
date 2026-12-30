@@ -632,6 +632,26 @@ const _ENDPOINT_REASON_TEXT = {
   missing_sample: 'no sample in the interval',
 };
 
+// dev.53 E6: stale endpoint reasons (the sample exists but is not current).
+const _ENDPOINT_STALE_REASON_TEXT = {
+  stale_sample: 'stale sample',
+  age_high: 'sample too old',
+  repeated_sample: 'repeated sample',
+  timestamp_skew: 'timestamp skew',
+};
+
+function _endpointRows(items, whyOf) {
+  return items.map((item) => {
+    const ep = item && typeof item === 'object' ? item : {};
+    const id = ep.endpoint_id || ep.reader_id || ep.id || '';
+    const name = ep.display_name || ep.label || id || 'endpoint';
+    return el('tr', {}, [
+      el('td', {}, [name, id ? el('span', {}, ' ', _rawIdSpan(id)) : null]),
+      el('td', {}, whyOf(ep)),
+    ]);
+  });
+}
+
 function endpointCoverageCard(endpoints) {
   if (!endpoints || typeof endpoints !== 'object') return null;
   const enabled = Number(endpoints.enabled);
@@ -641,36 +661,55 @@ function endpointCoverageCard(endpoints) {
   const staleOrMissing = Number.isFinite(Number(endpoints.stale_or_missing))
     ? Number(endpoints.stale_or_missing) : null;
   const missing = Array.isArray(endpoints.missing) ? endpoints.missing : [];
+  // dev.53 E6: with_current_reading counts good+fresh only; stale and missing
+  // are separate counts and stale endpoints are listed with their reason.
+  const hasSplit = endpoints.stale !== undefined || endpoints.missing_count !== undefined
+    || Array.isArray(endpoints.stale_endpoints);
+  const staleCount = Number.isFinite(Number(endpoints.stale)) ? Number(endpoints.stale) : null;
+  const missingCount = Number.isFinite(Number(endpoints.missing_count))
+    ? Number(endpoints.missing_count) : missing.length;
+  const staleList = Array.isArray(endpoints.stale_endpoints) ? endpoints.stale_endpoints : [];
   const parts = [`${enabled} enabled endpoints`];
   if (withReading !== null) parts.push(`${withReading} have a current reading`);
-  if (staleOrMissing !== null) parts.push(`${staleOrMissing} stale or missing`);
+  if (hasSplit) {
+    if (staleCount !== null) parts.push(`${staleCount} stale`);
+    if (Number.isFinite(missingCount)) parts.push(`${missingCount} missing`);
+  } else if (staleOrMissing !== null) {
+    parts.push(`${staleOrMissing} stale or missing`);
+  }
   const summary = parts.join(' · ');
-  const rows = missing.slice(0, 60).map((item) => {
-    const ep = item && typeof item === 'object' ? item : {};
-    const id = ep.endpoint_id || ep.reader_id || ep.id || '';
-    const name = ep.display_name || ep.label || id || 'endpoint';
-    const reason = String(ep.reason || ep.code || '').trim();
-    const reasonText = _ENDPOINT_REASON_TEXT[reason]
-      || (reason ? reason.replace(/_/g, ' ') : 'no current reading');
-    return el('tr', {}, [
-      el('td', {}, [name, id ? el('span', {}, ' ', _rawIdSpan(id)) : null]),
-      el('td', {}, reasonText),
-    ]);
+  const reasonTextOf = (reason, fallback) => {
+    const code = String(reason || '').trim();
+    return _ENDPOINT_REASON_TEXT[code] || (code ? code.replace(/_/g, ' ') : fallback);
+  };
+  const staleRows = _endpointRows(staleList.slice(0, 60), (ep) => {
+    const code = String(ep.reason || ep.code || '').trim();
+    const reasonText = _ENDPOINT_STALE_REASON_TEXT[code]
+      || (code ? code.replace(/_/g, ' ') : 'stale sample');
+    const age = Number(ep.age_seconds);
+    const ageText = Number.isFinite(age) && age >= 0
+      ? ` (age ${age >= 3600 ? `${Math.round(age / 360) / 10} h` : (age >= 60 ? `${Math.round(age / 6) / 10} min` : `${Math.round(age)} s`)})`
+      : '';
+    return `stale: ${code ? code.replace(/_/g, ' ') : reasonText}${ageText}`;
   });
-  return card('Endpoint coverage', [
-    el('p', { class: 'stat-hint', style: 'margin-bottom:10px' }, summary),
-    rows.length
-      ? el('div', { class: 'table-wrap' }, [
-          el('table', { class: 'data' }, [
-            el('thead', {}, el('tr', {}, [
-              el('th', {}, 'Endpoint'),
-              el('th', {}, 'Why there is no current reading'),
-            ])),
-            el('tbody', {}, rows),
-          ]),
-        ])
-      : el('p', { class: 'stat-hint' }, 'Every enabled endpoint has a current reading.'),
-  ], { flush: true });
+  const missingRows = _endpointRows(missing.slice(0, 60), (ep) =>
+    reasonTextOf(ep.reason || ep.code, 'no current reading'));
+  const tableFor = (title, rows) => el('div', { class: 'table-wrap' }, [
+    el('div', { class: 'stat-label', style: 'margin:10px 0 4px' }, title),
+    el('table', { class: 'data' }, [
+      el('thead', {}, el('tr', {}, [
+        el('th', {}, 'Endpoint'),
+        el('th', {}, 'Why there is no current reading'),
+      ])),
+      el('tbody', {}, rows),
+    ]),
+  ]);
+  const body = [el('p', { class: 'stat-hint', style: 'margin-bottom:10px' }, summary)];
+  const hasAny = staleRows.length || missingRows.length;
+  if (staleRows.length) body.push(tableFor('Stale endpoints (have a sample, not current)', staleRows));
+  if (missingRows.length) body.push(tableFor('Missing endpoints (no current sample)', missingRows));
+  if (!hasAny) body.push(el('p', { class: 'stat-hint' }, 'Every enabled endpoint has a current reading.'));
+  return card('Endpoint coverage', body, { flush: true });
 }
 
 function channelHealthCard(channels, aligner, qualityChannels = null, runtime = null) {

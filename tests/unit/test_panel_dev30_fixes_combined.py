@@ -485,12 +485,13 @@ def test_combined_overview_residual_story_and_hidden_versions(dev29: dict) -> No
         assert meter in recon, (meter, recon)
     assert "not expected to add up" in recon
     assert "Measured residual 2,329 W (99.6% of mains) — not yet attributed to any device" in recon
-    assert "Unknown loads" in recon and "not yet known — no unknown-load model" in recon
+    # dev.53 P6: honest wording — no numeric unknown load is published right now.
+    assert "Unknown loads" in recon and "not yet known — no numeric unknown load is published right now" in recon
     # dev.31 G1: with no published unknown model the tile leads with the
     # measured residual number (2,329 W), not an "Unknown residual" em dash.
     unknown = next(s for s in out["stats"] if s["label"] == "Measured residual")
     assert unknown["value"] == "2,329", unknown
-    assert "Not yet attributed to any device; no unknown-load model is configured, so it is not split into unknown loads (99.6% of mains)." in unknown["hint"]
+    assert "Not yet attributed to any device; no numeric unknown load is published right now, so it is not split into unknown loads (99.6% of mains)." in unknown["hint"]
     # Top consumers show reader residual rows with plain names, no lone Plug.
     top = out["top"]
     assert "Not yet attributed — reader residual" in top

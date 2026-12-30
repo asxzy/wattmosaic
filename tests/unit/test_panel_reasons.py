@@ -555,7 +555,7 @@ def test_absent_reason_turns_engine_facts_into_short_reasons() -> None:
     assert "group" in out["grouped"] and "unidentifiable" in out["grouped"]
     assert out["stale"] == "reader stale (last sample 8m)"
     assert out["staleBare"] == "reader stale (no recent sample)"
-    assert out["noModel"] == "no unknown-load model"
+    assert out["noModel"] == "no numeric unknown load published"
     assert out["invalid"] == "not learned yet"
     assert out["tier0"] == "not learned yet"
     assert out["evidenceTier0"] == "not learned yet"

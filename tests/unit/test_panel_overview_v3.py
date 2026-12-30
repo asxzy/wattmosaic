@@ -9,7 +9,7 @@ publishes:
 * Overview reads ``ReconciliationV3`` (``main_w``, ``identified_w``,
   ``group_w``, ``unknown_w``, ``residual_w``), ``snapshot.observed_at``,
   ``snapshot.system_quality`` and ``health.details.topology``;
-* ``unknown_w === null`` renders "not yet known — no unknown-load model";
+* ``unknown_w === null`` renders "not yet known — no numeric unknown load is published right now";
 * the Overview matrix summary uses ``/matrix``'s ``physical_total`` and
   ``reader_totals`` when fetched, and never claims "From GET /api/v1/matrix"
   when it did not;
@@ -128,7 +128,7 @@ def test_overview_reads_v3_reconciliation_snapshot_and_topology(live: dict[str, 
     )
     result = run_esm(program, shim=DOM_SHIM)
 
-    reason = "not yet known — no unknown-load model"
+    reason = "not yet known — no numeric unknown load is published right now"
     stats = result["stats"]
     hero = result["hero"]
     recon = result["recon"]
@@ -145,7 +145,7 @@ def test_overview_reads_v3_reconciliation_snapshot_and_topology(live: dict[str, 
     # dev.31 G1: no published unknown model -> Measured residual tile (not an
     # Unknown residual card) with one plain sentence in its hint.
     assert "Measured residual" in stats and "Unknown residual" not in stats, stats
-    assert "no unknown-load model" in stats, stats
+    assert "no numeric unknown load is published right now" in stats, stats
 
     # Hero: real main total, residual 2063.246 W, topology version/state,
     # Updated from observed_at (never a bare dash), snapshot quality.
@@ -159,7 +159,7 @@ def test_overview_reads_v3_reconciliation_snapshot_and_topology(live: dict[str, 
     assert "Topology v—" not in hero and "vtopo" not in hero, hero
     # The old all-dash hero must not survive.
     assert not re.search(r"Total incoming power\s*—", hero), hero
-    assert "not attributed to any device — no unknown-load model" in hero, hero
+    assert "not attributed to any device — no numeric unknown load is published right now" in hero, hero
 
     # Reconciliation card: main, identified 0.0 W, residual 2,063 W, share,
     # and the null-unknown explanation.

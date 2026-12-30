@@ -206,7 +206,7 @@ def test_i1_null_unknown_w_tile_keeps_measured_residual_and_w_after_poll() -> No
         assert tile["value"] == "20,258", (phase, tile)
         assert tile["units"] == ["W"], (phase, tile)
         assert tile["hint"] == (
-            "Not yet attributed to any device; no unknown-load model is configured, "
+            "Not yet attributed to any device; no numeric unknown load is published right now, "
             "so it is not split into unknown loads (100.0% of mains)."
         ), (phase, tile)
         assert "Not yet known" not in tile["value"] + tile["hint"], (phase, tile)
@@ -237,7 +237,7 @@ def test_i1_both_null_tile_is_em_dash_no_unit_and_no_contradictory_hint() -> Non
         assert tile["label"] == "Measured residual", (phase, tile)
         assert tile["value"] == "—", (phase, tile)
         assert tile["units"] == [], (phase, tile)
-        assert tile["hint"] == "Not yet attributed to any device; no unknown-load model is configured.", (phase, tile)
+        assert tile["hint"] == "Not yet attributed to any device; no numeric unknown load is published right now.", (phase, tile)
         assert "mains" not in tile["hint"], (phase, tile)
 
 

@@ -96,10 +96,12 @@ def test_overview_unknown_residual_prints_the_watt_unit_once(dev15: dict) -> Non
     assert "Measured residual 4,016 W (98.1% of mains)" in unknown["hint"], unknown
     # Absent unknown model (None, never 0): dev.31 G1 leads with the measured
     # residual (its published number with the W unit) and no unknown-load claim.
+    # dev.53 P6: the hint no longer claims a "no unknown-load model" cause the
+    # engine does not publish; it says no numeric unknown load is published.
     absent = next(c for c in out["absent"] if c["label"] == "Measured residual")
     assert absent["value"] == "4,016", absent
     assert absent["units"] == ["W"], absent
-    assert "no unknown-load model" in absent["hint"], absent
+    assert "no numeric unknown load is published right now" in absent["hint"], absent
     assert "Unknown residual" not in [c["label"] for c in out["absent"]]
 
 

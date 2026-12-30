@@ -181,7 +181,7 @@ def test_measured_residual_tile_leads_with_the_residual(dev30: dict) -> None:
     assert tile["units"] == ["W"], tile
     assert tile["tone"] == "warn", tile
     assert "Not yet attributed to any device" in tile["hint"], tile
-    assert "no unknown-load model is configured" in tile["hint"], tile
+    assert "no numeric unknown load is published right now" in tile["hint"], tile
     assert "not split into unknown loads" in tile["hint"], tile
     assert "99.6% of mains" in tile["hint"], tile
     assert "not yet known" not in tile["hint"], tile
@@ -206,8 +206,8 @@ def test_where_the_watts_went_replaces_unknown_legend_with_measured_residual() -
     assert any(i.startswith("Measured residual") and "2,512 W" in i for i in items), items
     assert not any(i.lstrip().startswith("Unknown") for i in items), items
     visible = out["visible"]
-    assert "not attributed to any device — no unknown-load model" in visible, visible
-    assert visible.count("no unknown-load model") == 1, visible
+    assert "not attributed to any device — no numeric unknown load is published right now" in visible, visible
+    assert visible.count("no numeric unknown load") == 1, visible
     assert "not yet known" not in visible, visible
 
 
@@ -245,14 +245,14 @@ def test_unknown_published_both_null_and_legacy_shapes() -> None:
     nil = next(s for s in out["nil"] if s["label"] == "Measured residual")
     assert nil["value"] == "—", nil
     assert nil["units"] == [], nil
-    assert nil["hint"] == "Not yet attributed to any device; no unknown-load model is configured.", nil
+    assert nil["hint"] == "Not yet attributed to any device; no numeric unknown load is published right now.", nil
     old = next(s for s in out["old"] if s["label"] == "Unknown residual")
     assert old["value"] == "600", old
     assert old["units"] == ["W"], old
     assert old["hint"] == "Never redistributed", old
     assert any("Measured residual" in i and "—" in i for i in out["nilItems"]), out["nilItems"]
     assert not any(i.startswith("Unknown") for i in out["nilItems"]), out["nilItems"]
-    assert out["nilBreak"].count("no unknown-load model") == 1, out["nilBreak"]
+    assert out["nilBreak"].count("no numeric unknown load") == 1, out["nilBreak"]
     assert any("Measured residual" in i and "600 W" in i for i in out["oldItems"]), out["oldItems"]
 
 

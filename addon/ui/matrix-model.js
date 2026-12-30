@@ -62,6 +62,18 @@ function negativeResidualNote(row) {
   const m = Number(measured);
   const k = Number(known);
   if (!Number.isFinite(m) || !Number.isFinite(k) || k <= m) return null;
+  // dev.53 P4: when every known contribution is an estimated (not measured)
+  // value, say so: the stored estimate is what exceeds the measured reading.
+  const contribs = Array.isArray(t.known_contributions) ? t.known_contributions : [];
+  const estimatedOnly = contribs.length > 0 && contribs.every((c) =>
+    c && typeof c === 'object' && String(c.measurement_status || '').toLowerCase() === 'estimated');
+  if (estimatedOnly) {
+    const stamp = contribs.map((c) => c.updated_at || c.created_at)
+      .filter(Boolean).sort().pop() || null;
+    const stamped = stamp && !Number.isNaN(Date.parse(String(stamp)))
+      ? ` (from ${String(stamp).slice(0, 10)})` : '';
+    return `Estimated contribution ${watts(k)}${stamped} exceeds the measured reading ${watts(m)} by ${watts(k - m)} — residual not reported`;
+  }
   return `Known contributions exceed the measured reading by ${watts(k - m)} — residual not reported`;
 }
 

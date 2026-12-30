@@ -118,8 +118,8 @@ def test_overview_matrix_summary_matches_reconciliation_and_explains_zero_accoun
     assert "Identified —" not in matrix, matrix
     assert "Measured residual" in matrix and "2,085 W" in matrix, matrix
     assert "0.30 W" in reconcile and "Identified" in reconcile, reconcile
-    assert "Unknown loads" in matrix and "not yet known — no unknown-load model" in matrix, matrix
-    assert "not yet known — no unknown-load model" in reconcile, reconcile
+    assert "Unknown loads" in matrix and "not yet known — no numeric unknown load is published right now" in matrix, matrix
+    assert "not yet known — no numeric unknown load is published right now" in reconcile, reconcile
 
     stats = {s["label"]: s for s in out["stats"]}
     assert stats["Accounted for"]["value"] != "0%", stats["Accounted for"]

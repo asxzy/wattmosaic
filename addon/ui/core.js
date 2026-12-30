@@ -1380,7 +1380,7 @@ function residualStat(recon) {
       label: 'Measured residual',
       value: num(residual, 0),
       unit: 'W',
-      hint: `Not yet attributed to any device; no unknown-load model is configured, so it is not split into unknown loads${share}.`,
+      hint: `Not yet attributed to any device; no numeric unknown load is published right now, so it is not split into unknown loads${share}.`,
       tone: 'warn',
     };
   }
@@ -1388,7 +1388,7 @@ function residualStat(recon) {
     label: 'Measured residual',
     value: '—',
     unit: null,
-    hint: 'Not yet attributed to any device; no unknown-load model is configured.',
+    hint: 'Not yet attributed to any device; no numeric unknown load is published right now.',
     tone: 'warn',
   };
 }
