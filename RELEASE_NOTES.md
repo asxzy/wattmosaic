@@ -1,5 +1,19 @@
 # Release Notes
 
+## Unreleased — dev.57: exact device name decides rename matches; repair mis-linked live `load_state` links
+
+### Engine
+
+- **Exact device name now decides a renamed-entity match.** `reconcile_load_state_links` takes `device_names` (`physical_devices.name`, which equals the HA friendly/registry name) and scores an exact normalized device-name match against the live entity's friendly/registry/device name (string equality > stemmed token-set equality, score 1.0) as decisive; it no longer lets an "observed" entity outrank a name match, the containment-only acceptance path is removed, and observed candidates must clear name Jaccard ≥ 0.6. A bulk unlinked-state burst (more than 20 observed entities in the window) is ignored as evidence. Two candidates within the 0.05 margin stay `ambiguous_candidate` / untouched.
+- **`unlinked_ha_event_entities` returns only entities with a real toggle.** One bounded query, only `linked = 0` rows whose recent state change is `on→off` or `off→on`; `on→on`, `unavailable→on`, `off→off` bursts from HA relogins are no longer treated as rename evidence.
+- **Live wrong links are repaired append-only.** `reconcile_load_state_links` also runs a conservative repair pass over open `load_state` + device links whose live entity's name does not match the device's stored name: when exactly one unlinked live entity's name matches the device name exactly, the old link is closed at `max(now, valid_from + 1µs)`, a new link with the same target/role/`declared_by` is appended and the `ha_entities` row is ensured (`repoint_open_entity_link`); ties or no exact match stay untouched and are reported in `unresolved` (`name_mismatch_no_successor`). The cached quick path now checks name agreement too, so a correct cache is still a zero-RPC no-op.
+- **Fixes the dev.56 live mis-links:** 4 of the 13 links reconciled at the dev.56 startup (2026-12-31T05:48:28Z) pointed at the wrong room because a mass unlinked HA state burst (05:11:26Z / 05:15:26Z) made nearly every light "observed": Downstairs Hallway Lights → `light.gym_upstairs_hallway_east_pot_lights` (now `light.downstairs_hallway_downstairs_hallway_lights`), Upstairs Hallway East Pot Lights → `light.nook_nook_pot_lights` (now `light.gym_upstairs_hallway_east_pot_lights`), Master Ensuite Bathroom Pot Lights → `..._bathroom_vanity_lights` (now `light.master_ensuite_master_ensuite_bathroom_pot_lights`), Master Ensuite Bathroom Strip Lights → `light.hallway_hallway_bathroom_strip_light` (now `light.master_ensuite_master_ensuite_bathroom_strip_lights`). The toilet light and the other 8 correct links are unchanged.
+
+### Tests
+
+- New failing-first file: `tests/unit/test_link_reconcile_dev57.py` (19: 4 live regressions, strip plural vs singular look-alike, burst guard, toggle-only observation, containment rejection, ambiguous/no-match guards, toilet rename kept, `unlinked_ha_event_entities` burst exclusion, repair helper 4-link repoint + untouched correct links + tie/no-successor unresolved, runtime startup repair append-only + idempotent second pass + zero-RPC quick path, 11-device stale fixture keeps the toilet linked while repairing all 4 mis-links).
+- Targeted run with `test_stale_load_state_link_reconcile_dev56.py`, `test_live_shape_stale_link_reconcile_dev56.py`, `test_endpoint_reconcile_dev50.py` and `test_single_light_noise_isolation_dev55.py`: 76 passed; ruff clean on changed files. No contract, schema, panel, integration, addon or migration change.
+
 ## Unreleased — dev.56: reconcile renamed HA state-entity links (stale `load_state` links)
 
 ### Engine
