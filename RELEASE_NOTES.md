@@ -1,5 +1,15 @@
 # Release Notes
 
+## Unreleased — dev.59: pinned matrix drill replay decodes persisted snapshots with point bounds
+
+### Engine
+
+- **`?snapshot_id=` drill replay works after the captured view leaves the in-memory cache (dev.58 live verify).** `core/mapping_api.py` `_matrix_current_view` decoded the persisted `inference_snapshots` row with a bare `InferenceSnapshot.model_validate(row["payload"])`. Persisted MEASURED/IDENTIFIABLE estimates carry zero-width point `Bounds` whose private `Bounds._point` flag is not serialised, so validation raised (`a zero-width interval requires the private allow_point path`) and the broad fallback served the **current** view instead of the captured one: live dev.58 drills with the grid's `snapshot_id` returned a newer `generated_at` for 44/45 readers and 49 numeric field mismatches once the 1–2 entry view cache no longer held that view (toilet cell freshness 8.84e-31 grid vs 8.12e-31 drill). Replay now decodes through `SnapshotAssembler._decode_validated` (the shared `storage.repositories.inference.repair_point_bounds` gate used by `/snapshot` and the evidence reader); truly bad/unknown ids still fall back to the current view and never 500. No contract, schema or panel change.
+
+### Tests
+
+- New failing-first file: `tests/unit/test_engine_grid_drill_replay_point_bounds_dev59.py` (6: real `Database` + `InferenceRepository.put_snapshot`/`snapshot_by_id` decode with point-width device and group estimate bounds, evicted view cache, pinned reader/row/cell drills replay the old `generated_at`, totals, `known_contributions` and cell freshness vs the old `/matrix` grid; non-point snapshot regression guard; unknown/malformed ids fall back to current; HTTP route over `APIServer` with the real repository decode). Pre-fix run: 3 failed / 3 passed; with the fix 38 passed across the dev.59 + dev.58 grid/drill + matrix numeric + results-repository files; ruff clean.
+
 ## Unreleased — dev.58: matrix grid/drill parity, Debug and device honesty, unique `result_id`
 
 ### Engine
