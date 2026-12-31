@@ -805,7 +805,19 @@ function _debugAttributionBlock(model, confirmation) {
     const why = deviceCandidates.length
       ? `Candidate devices were evaluated (${deviceCandidates.map((c) => _debugDevice(c.subject_id, model)).join(', ')}) but none produced a device estimate in this revision (${_text(record && record.reason, 'no reason recorded')}).`
       : (unknownCandidates.length
-        ? `No mapped candidate device matched: only ${unknownCandidates.length} unknown-scope candidate${unknownCandidates.length === 1 ? '' : 's'} were evaluated, so no device estimate was produced and the step is published as unknown load${_list(result.unknown_estimates).length ? ` (${_list(result.unknown_estimates).length} unknown estimate${_list(result.unknown_estimates).length === 1 ? '' : 's'})` : ''}.`
+        ? (() => {
+          const unknownRows = _list(result.unknown_estimates);
+          const numericUnknowns = unknownRows.filter((row) => {
+            const u = _obj(row);
+            return [u.delta_w, u.point_w].some((v) => v !== null && v !== undefined
+              && v !== '' && Number.isFinite(Number(v)));
+          }).length;
+          const detailText = !unknownRows.length ? ''
+            : (numericUnknowns
+              ? ` (${numericUnknowns} numeric unknown estimate${numericUnknowns === 1 ? '' : 's'})`
+              : ` (${unknownRows.length} unknown placeholder${unknownRows.length === 1 ? '' : 's'} only)`);
+          return `No mapped candidate device matched: only ${unknownCandidates.length} unknown-scope candidate${unknownCandidates.length === 1 ? '' : 's'} were evaluated, so no device estimate was produced and the step is published as unknown load${detailText}.`;
+        })()
         : `No candidate device was recorded for this revision, so no device estimate was produced.`);
     lines.push(el('p', { class: 'stat-hint debug-attribution-candidates' }, why));
   }
@@ -869,8 +881,14 @@ function debugSelectedEventCard(model) {
     const primedWindow = confirmation.primedUnfinalized
       ? 'its evidence window is not finalized yet'
       : 'its evidence window is finalized, but a primed seed is not a measured switch';
+    // dev.55 item 3: the no-HA clause is count-aware; a primed group can hold
+    // Home Assistant events (the HA events table right below lists them).
+    const haCount = _list(model.haEvents).length;
+    const haClause = haCount === 0
+      ? 'and it has no Home Assistant events'
+      : `despite ${haCount} Home Assistant event${haCount === 1 ? '' : 's'}`;
     body.push(el('p', { class: 'stat-hint debug-primed-note' },
-      `Primed evidence only — this group's evidence is a primed seed, not a measured switch (${primedWindow}), and it has no Home Assistant events, so it is not confirmed.`));
+      `Primed evidence only — this group's evidence is a primed seed, not a measured switch (${primedWindow}), ${haClause}, so it is not confirmed.`));
   } else if (confirmation.confirmed) {
     if (confirmation.unfinalized) {
       body.push(el('p', { class: 'stat-hint debug-unfinalized-note' },
@@ -1325,18 +1343,36 @@ function _recordBlock(record, index, model = null) {
     // matched" when the record itself says the candidate match was ambiguous.
     const ambiguousDevices = deviceStates.filter((s) => s === 'ambiguous').length;
     const basisReason = recBasis ? _basisReasonText(recBasis.reason) : null;
-    const unknownCount = unknowns.length || unknownCandidates.length;
+    // dev.55 item 4: only a numeric unknown entry is a "published" estimate;
+    // an all-null unknown row (delta_w/point_w absent) is a placeholder only.
+    const unknownNumeric = unknowns.filter((row) => {
+      const u = _obj(row);
+      return [u.delta_w, u.point_w].some((v) => v !== null && v !== undefined
+        && v !== '' && Number.isFinite(Number(v)));
+    }).length;
+    const unknownRows = unknowns.length;
+    const unknownPlaceholders = unknownRows ? unknownRows - unknownNumeric : 0;
+    let unknownClause = '';
+    if (unknownNumeric) {
+      unknownClause = `; ${unknownNumeric} unknown-scope estimate${unknownNumeric === 1 ? '' : 's'} published instead`;
+    } else if (unknownRows) {
+      unknownClause = `; ${unknownRows} unknown-scope placeholder${unknownRows === 1 ? '' : 's'} only (no numeric estimate published)`;
+    } else if (unknownCandidates.length) {
+      unknownClause = `; ${unknownCandidates.length} unknown-scope candidate${unknownCandidates.length === 1 ? '' : 's'} evaluated, no numeric estimate published`;
+    }
     let why;
     if (basisReason) {
       why = ` ${basisReason[0].toUpperCase()}${basisReason.slice(1)}`
-        + `${unknownCount ? `; ${unknownCount} unknown-scope estimate${unknownCount === 1 ? '' : 's'} published instead` : ''}.`;
+        + `${unknownClause}.`;
     } else if (ambiguousDevices) {
       why = ` ${ambiguousDevices === deviceCandidates.length && ambiguousDevices > 0
         ? `Candidate device match is ambiguous (${deviceCandidates.map((c) => _debugDevice(c.subject_id, model)).join(', ')})`
         : `Candidate device match is mixed — ${ambiguousDevices} of ${deviceCandidates.length} candidate device${deviceCandidates.length === 1 ? '' : 's'} matched ambiguous`}`
-        + `${unknownCount ? `; ${unknownCount} unknown-scope estimate${unknownCount === 1 ? '' : 's'} published instead` : ''}.`;
-    } else if (unknownCount) {
-      why = ` No mapped candidate device matched this step; ${unknownCount} unknown-scope estimate${unknownCount === 1 ? '' : 's'} published instead.`;
+        + `${unknownClause}.`;
+    } else if (unknownNumeric || unknownRows) {
+      why = ` No mapped candidate device matched this step${unknownClause}.`;
+    } else if (unknownCandidates.length) {
+      why = ` No mapped candidate device matched this step${unknownClause}.`;
     } else if (candidates.length) {
       why = ` ${candidates.length} candidate${candidates.length === 1 ? '' : 's'} ${candidates.length === 1 ? 'was' : 'were'} evaluated (${deviceCandidates.length} device${deviceCandidates.length === 1 ? '' : 's'}) with no device estimate.`;
     } else {

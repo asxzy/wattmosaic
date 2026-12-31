@@ -361,7 +361,10 @@ def test_debug_historical_revision_ambiguous_candidate_is_not_no_mapped_candidat
     block = visible[visible.index("Device estimates"):]
     assert "No mapped candidate device matched this step" not in visible, visible[:4000]
     assert "candidate device match is ambiguous" in block.lower(), block[:800]
-    assert "1 unknown-scope estimate" in block, block[:800]
+    # dev.55 item 4: the record's only unknown entry is all-null (delta_w and
+    # point_w absent), so it is a placeholder only, never a published estimate.
+    assert "1 unknown-scope placeholder only (no numeric estimate published)" in block, block[:800]
+    assert "unknown-scope estimate" not in block, block[:800]
 
 
 def test_debug_historical_revision_without_device_candidates_still_says_no_mapped() -> None:
