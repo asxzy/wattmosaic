@@ -375,6 +375,11 @@ class MatrixPayload(Model):
     #: (``reader`` or ``reader: reason``).  A stale column's totals are null
     #: with its reason here -- never a fabricated 0 W (HB §18, AT-17).
     stale_sources: list[str] = Field(default_factory=list)
+    #: Published snapshot identity captured for this current view (additive,
+    #: contract 4.5.0).  Drills pass it back as ``?snapshot_id=`` so they fold
+    #: the exact frozen view the grid rendered, even after a newer publish;
+    #: ``None`` on historical ``at=`` views and older payloads.
+    snapshot_id: str | None = None
 
     @model_validator(mode="after")
     def _reader_leaves_are_unique(self) -> MatrixPayload:

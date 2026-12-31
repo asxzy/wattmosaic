@@ -87,23 +87,28 @@ async def cell_detail(request: web.Request) -> web.Response:
     row_id = request.match_info["row_id"]
     reader_id = request.match_info["reader_id"]
     row_kind = request.query.get("row_kind")
+    snapshot_id = request.query.get("snapshot_id") or None
     method = _method(request, "matrix_cell_detail")
-    payload = await _call(method, row_id, reader_id, row_kind=row_kind)
+    payload = await _call(
+        method, row_id, reader_id, row_kind=row_kind, snapshot_id=snapshot_id
+    )
     return _ok(payload)
 
 
 async def reader_detail(request: web.Request) -> web.Response:
     """``GET /matrix/readers/{id}`` — scope, totals and residual (never summed)."""
     reader_id = request.match_info["id"]
+    snapshot_id = request.query.get("snapshot_id") or None
     method = _method(request, "matrix_reader_detail")
-    return _ok(await _call(method, reader_id))
+    return _ok(await _call(method, reader_id, snapshot_id=snapshot_id))
 
 
 async def row_detail(request: web.Request) -> web.Response:
     """``GET /matrix/rows/{id}`` — operating state, profile and mapping history."""
     row_id = request.match_info["id"]
+    snapshot_id = request.query.get("snapshot_id") or None
     method = _method(request, "matrix_row_detail")
-    return _ok(await _call(method, row_id))
+    return _ok(await _call(method, row_id, snapshot_id=snapshot_id))
 
 
 async def mapping_summary(request: web.Request) -> web.Response:

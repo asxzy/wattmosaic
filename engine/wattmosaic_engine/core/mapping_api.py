@@ -464,37 +464,20 @@ class MappingApiMixin:
 
         return etag_for(self._matrix_version_id(), self.matrix_fingerprint())
 
-    def _matrix_current_view(self) -> tuple[Any, Any, tuple[str, ...]]:
-        """One captured current view shared by the grid and all drill-downs.
-
-        Keyed on the published snapshot identity, the active version triple and
-        the cell/write/reset generations (worker B's counters), so a cell write,
-        a new stored inference record (which can hydrate the ``/snapshot`` read
-        view), a reset or a new snapshot publish invalidates it.  Dev.48: the
-        snapshotted view is the same read view ``/snapshot`` serves
-        (:meth:`snapshot_v3`), so matrix ``physical_total`` and
-        ``/snapshot.reconciliation`` agree.  The captured snapshot
-        is a deep copy and the service clock is frozen to one instant: held or
-        mutated readings under the same snapshot can never change a drill
-        rendered from the same view, and grid and drill carry the same
-        ``generated_at`` (dev.46 A2).
-        """
+    def _matrix_view_entry(
+        self,
+        snapshot: Any,
+        versions: Mapping[str, Any],
+        *,
+        cell_generation: int,
+        write_generation: int,
+        reset_generation: int,
+    ) -> dict[str, Any]:
+        """Capture one frozen grid/drill view from a published snapshot."""
         import copy
         from datetime import datetime
 
         service = self._matrix_service()
-        try:
-            snapshot = self._current_snapshot_or_none()
-        except Exception:  # noqa: BLE001 - no snapshot yet: cell-only totals
-            snapshot = None
-        if snapshot is None:
-            return service, None, ()
-        versions = self._matrix_versions()
-        db = getattr(self, "db", None)
-        holder: Any = db if db is not None else self
-        cell_generation = int(getattr(db, "_matrix_cell_generation", 0)) if db is not None else 0
-        write_generation = int(getattr(db, "_write_generation", 0)) if db is not None else 0
-        reset_generation = int(getattr(db, "_reset_generation", 0)) if db is not None else 0
         cache_key = (
             str(getattr(snapshot, "snapshot_id", "") or ""),
             str(getattr(snapshot, "computed_at", "") or ""),
@@ -505,9 +488,6 @@ class MappingApiMixin:
             write_generation,
             reset_generation,
         )
-        cached = getattr(holder, "_matrix_view_cache", None)
-        if isinstance(cached, dict) and cached.get("key") == cache_key:
-            return cached["service"], cached["snapshot"], cached["roots"]
         try:
             captured = copy.deepcopy(snapshot)
         except Exception:  # noqa: BLE001 - uncopyable double: capture reference
@@ -535,10 +515,115 @@ class MappingApiMixin:
                 roots = tuple(root_readers(getattr(captured, "versions", None)))
             except Exception:  # noqa: BLE001 - unknown topology: no root residual
                 roots = ()
-        entry = {"key": cache_key, "service": frozen, "snapshot": captured, "roots": roots}
+        return {"key": cache_key, "service": frozen, "snapshot": captured, "roots": roots}
+
+    def _matrix_current_view(self, *, snapshot_id: str | None = None) -> tuple[Any, Any, tuple[str, ...]]:
+        """One captured current view shared by the grid and all drill-downs.
+
+        Keyed on the published snapshot identity, the active version triple and
+        the cell/write/reset generations (worker B's counters), so a cell write,
+        a new stored inference record (which can hydrate the ``/snapshot`` read
+        view), a reset or a new snapshot publish invalidates it.  Dev.48: the
+        snapshotted view is the same read view ``/snapshot`` serves
+        (:meth:`snapshot_v3`), so matrix ``physical_total`` and
+        ``/snapshot.reconciliation`` agree.  The captured snapshot
+        is a deep copy and the service clock is frozen to one instant: held or
+        mutated readings under the same snapshot can never change a drill
+        rendered from the same view, and grid and drill carry the same
+        ``generated_at`` (dev.46 A2).
+
+        Dev.58: ``db._matrix_view_entries`` keeps a bounded 1–2 entry cache of
+        captured views keyed on snapshot id (plus view generations).  The most
+        recent ``/matrix`` view is retained when a newer snapshot is published
+        so a drill carrying ``?snapshot_id=`` renders that exact frozen view;
+        an unknown/unresolvable id falls back to the current view (never 500).
+        """
+        versions = self._matrix_versions()
+        db = getattr(self, "db", None)
+        holder: Any = db if db is not None else self
+        cell_generation = int(getattr(db, "_matrix_cell_generation", 0)) if db is not None else 0
+        write_generation = int(getattr(db, "_write_generation", 0)) if db is not None else 0
+        reset_generation = int(getattr(db, "_reset_generation", 0)) if db is not None else 0
+        cached = getattr(holder, "_matrix_view_entries", None)
+        entries: list[dict[str, Any]] = list(cached) if isinstance(cached, (list, tuple)) else []
+
+        def _view_key(snap: Any) -> tuple[Any, ...]:
+            return (
+                str(getattr(snap, "snapshot_id", "") or ""),
+                str(getattr(snap, "computed_at", "") or ""),
+                str(versions.get("topology_version_id") or ""),
+                str(versions.get("mapping_version_id") or ""),
+                str(versions.get("model_set_id") or ""),
+                cell_generation,
+                write_generation,
+                reset_generation,
+            )
+
+        if snapshot_id:
+            stored = getattr(self, "_snapshot_by_id", None)
+            if callable(stored):
+                try:
+                    row = stored(snapshot_id)
+                except Exception:  # noqa: BLE001 - unresolvable id: current view
+                    row = None
+                if isinstance(row, Mapping) and isinstance(row.get("payload"), Mapping):
+                    try:
+                        from ..contracts import InferenceSnapshot
+
+                        requested = InferenceSnapshot.model_validate(row["payload"])
+                    except Exception:  # noqa: BLE001 - bad stored row: current view
+                        requested = None
+                    if requested is not None:
+                        key = _view_key(requested)
+                        for entry in entries:
+                            if entry.get("key") == key:
+                                return entry["service"], entry["snapshot"], entry["roots"]
+                        entry = self._matrix_view_entry(
+                            requested,
+                            versions,
+                            cell_generation=cell_generation,
+                            write_generation=write_generation,
+                            reset_generation=reset_generation,
+                        )
+                        self._store_matrix_view_entry(holder, entries, entry)
+                        return entry["service"], entry["snapshot"], entry["roots"]
+            # Also accept an exact cached entry (e.g. test doubles without DB
+            # storage), but only under the same live view generations.
+            for entry in entries:
+                if entry.get("key", (None,))[0] == snapshot_id and entry.get("key") == _view_key(
+                    entry["snapshot"]
+                ):
+                    return entry["service"], entry["snapshot"], entry["roots"]
+
+        try:
+            snapshot = self._current_snapshot_or_none()
+        except Exception:  # noqa: BLE001 - no snapshot yet: cell-only totals
+            snapshot = None
+        if snapshot is None:
+            return self._matrix_service(), None, ()
+        key = _view_key(snapshot)
+        for entry in entries:
+            if entry.get("key") == key:
+                return entry["service"], entry["snapshot"], entry["roots"]
+        entry = self._matrix_view_entry(
+            snapshot,
+            versions,
+            cell_generation=cell_generation,
+            write_generation=write_generation,
+            reset_generation=reset_generation,
+        )
+        self._store_matrix_view_entry(holder, entries, entry)
+        return entry["service"], entry["snapshot"], entry["roots"]
+
+    @staticmethod
+    def _store_matrix_view_entry(holder: Any, entries: list[dict[str, Any]], entry: dict[str, Any]) -> None:
+        """Keep at most 2 distinct captured views, newest last."""
+        same_key = entry.get("key")
+        kept = [old for old in entries if old.get("key") != same_key]
+        kept.append(entry)
         with suppress(Exception):  # read view still works uncached
-            holder._matrix_view_cache = entry  # type: ignore[attr-defined]
-        return frozen, captured, roots
+            holder._matrix_view_entries = kept[-2:]  # type: ignore[attr-defined]
+            holder._matrix_view_cache = entries[-1:] if entries else None  # type: ignore[attr-defined]
 
     def matrix_payload(self, query: Mapping[str, str] | None = None) -> Any:
         """The full typed matrix payload, filtered and paged from query params.
@@ -556,7 +641,13 @@ class MappingApiMixin:
         # The current view carries the published snapshot's stale readers, so a
         # null column total always comes with its reason (HB §18, AT-17).
         stale = list(getattr(snapshot, "stale_sources", None) or [])
-        return payload.model_copy(update={"stale_sources": stale}) if stale else payload
+        snapshot_id = str(getattr(snapshot, "snapshot_id", "") or "") or None
+        updates: dict[str, Any] = {}
+        if stale:
+            updates["stale_sources"] = stale
+        if snapshot_id is not None:
+            updates["snapshot_id"] = snapshot_id
+        return payload.model_copy(update=updates) if updates else payload
 
     def mapping_summary(self) -> dict[str, Any]:
         """Read-only summary of the active mapping (item 191).
@@ -619,6 +710,18 @@ class MappingApiMixin:
             stamp = datetime.fromisoformat(str(at).replace("Z", "+00:00"))
         return self._matrix_service().source.cells_as_of(stamp)
 
+    def _snapshot_by_id(self, snapshot_id: str) -> Any:
+        """The persisted inference snapshot with ``snapshot_id``, when available."""
+        db = getattr(self, "db", None)
+        repo = getattr(getattr(db, "repos", None), "inference", None)
+        getter = getattr(repo, "snapshot_by_id", None)
+        if not callable(getter):
+            return None
+        try:
+            return getter(snapshot_id)
+        except Exception:  # noqa: BLE001 - unresolvable id: fall back to current
+            return None
+
     def _current_snapshot_or_none(self) -> Any:
         """The ``/snapshot`` read view when available, else the persisted one.
 
@@ -644,27 +747,35 @@ class MappingApiMixin:
         except Exception:  # noqa: BLE001 - no published snapshot yet
             return None
 
-    def matrix_cell_detail(self, row_id: str, reader_id: str, *, row_kind: str | None = None) -> Any:
-        service, snapshot, _roots = self._matrix_current_view()
+    def matrix_cell_detail(
+        self,
+        row_id: str,
+        reader_id: str,
+        *,
+        row_kind: str | None = None,
+        snapshot_id: str | None = None,
+    ) -> Any:
+        service, snapshot, _roots = self._matrix_current_view(snapshot_id=snapshot_id)
         return service.cell_detail(
             row_id, reader_id, row_kind=row_kind, snapshot=snapshot
         )
 
-    def matrix_reader_detail(self, reader_id: str) -> Any:
+    def matrix_reader_detail(self, reader_id: str, *, snapshot_id: str | None = None) -> Any:
         """Reader drill-down rendered from the shared current view.
 
         The same captured snapshot and frozen clock as :meth:`matrix_payload`,
         so every reader total agrees with the grid and carries the same
-        ``generated_at``/versions (HB §19.4, dev.42).  With no snapshot
-        published yet it falls back to the cell-only totals.
+        ``generated_at``/versions (HB §19.4, dev.42).  A ``snapshot_id`` from
+        ``/matrix`` replays that exact frozen view (dev.58); an unknown id or
+        no snapshot yet falls back to the current view / cell-only totals.
         """
-        service, snapshot, roots = self._matrix_current_view()
+        service, snapshot, roots = self._matrix_current_view(snapshot_id=snapshot_id)
         return service.reader_detail(
             reader_id, snapshot=snapshot, root_reader_ids=roots
         )
 
-    def matrix_row_detail(self, row_id: str) -> Any:
-        service, snapshot, _roots = self._matrix_current_view()
+    def matrix_row_detail(self, row_id: str, *, snapshot_id: str | None = None) -> Any:
+        service, snapshot, _roots = self._matrix_current_view(snapshot_id=snapshot_id)
         return service.row_detail(row_id, snapshot=snapshot)
 
     # -- declarative writes (POST /mapping-edges) --------------------------- #

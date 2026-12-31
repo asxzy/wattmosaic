@@ -184,6 +184,18 @@ def _decay_cell_freshness(
         return cell
     if _is_fresh_direct_measured_cell(cell, snapshot):
         return cell
+    # Dev.58 F4a: an overlaid estimated cell's freshness was already decayed
+    # from the estimate's own ``updated_at``; the cell's older stored timestamp
+    # must not decay it a second time.
+    estimates = _confirmed_numeric_by_subject(snapshot)
+    est = estimates.get(str(cell.row_id))
+    if (
+        est is not None
+        and est[1] == str(cell.reader_id)
+        and str(getattr(getattr(cell, "power", None), "measurement_status", ""))
+        == str(getattr(est[0], "status", ""))
+    ):
+        return cell
     anchor = _as_utc(stamp) if isinstance(stamp, datetime) else _FIXED_ORIGIN
     age_s = max(0.0, (anchor - updated).total_seconds())
     decayed = math.exp(-age_s / _SYNTH_FRESH_TAU_S)
@@ -686,6 +698,28 @@ def _overlay_confirmed_numeric(
             "model_version_id": versions.model_set_id,
         }
         rebuilt = MappingCell.model_validate(data)
+        # Dev.58 F4a: an overlaid numeric estimated cell carries the estimate's
+        # own freshness, decayed by its real age against the snapshot instant
+        # (never increased by the overlay).  Synthesized cells already carry
+        # decayed freshness from ``_synthesize_cell`` and are not overlaid here;
+        # direct measured fresh cells are unaffected.
+        est_confidence = getattr(est, "confidence", None)
+        est_freshness = getattr(est_confidence, "freshness", None)
+        if isinstance(est_freshness, bool) or not isinstance(est_freshness, (int, float)):
+            est_freshness = None
+        est_updated = getattr(est, "updated_at", None)
+        if est_freshness is not None and isinstance(est_updated, datetime):
+            age_s = max(0.0, (_as_utc(stamp) - _as_utc(est_updated)).total_seconds())
+            decayed = math.exp(-age_s / _SYNTH_FRESH_TAU_S)
+            target = min(float(est_freshness), decayed)
+            stored_freshness = getattr(rebuilt.confidence, "freshness", None)
+            raise_freshness = not (
+                isinstance(stored_freshness, (int, float))
+                and not isinstance(stored_freshness, bool)
+                and target < float(stored_freshness)
+            )
+        else:
+            raise_freshness = False
         new_power = _cell_power(
             measurement_status=status,
             estimated_power_w=point,
@@ -695,7 +729,12 @@ def _overlay_confirmed_numeric(
             expected_profile_ref=rebuilt.power.expected_profile_ref,
             uncertainty_w=rebuilt.power.uncertainty_w,
         )
-        out.append(rebuilt.model_copy(update={"power": new_power}))
+        rebuilt = rebuilt.model_copy(update={"power": new_power})
+        if raise_freshness and not _is_fresh_direct_measured_cell(rebuilt, snapshot):
+            rebuilt = rebuilt.model_copy(
+                update={"confidence": rebuilt.confidence.model_copy(update={"freshness": target})}
+            )
+        out.append(rebuilt)
     if not synthesize:
         return out
     at = stamp if isinstance(stamp, datetime) else _FIXED_ORIGIN

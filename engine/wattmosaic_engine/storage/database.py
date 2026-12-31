@@ -118,6 +118,9 @@ class Database:
         # Shared current-view cache (A2): grid and drills keyed on snapshot id
         # + active versions + cell/reset generations.
         self._matrix_view_cache: dict[str, Any] | None = None
+        #: Bounded (1-2 entries) captured current views keyed on snapshot id,
+        #: so drills can replay the exact snapshot the grid published (dev.58).
+        self._matrix_view_entries: list[dict[str, Any]] = []
         # Pooled read-only connections for ``_reader`` (see READER_POOL_SIZE).
         # ``_reader_lock`` guards the bookkeeping only -- never a query, so a
         # long scan never blocks a probe.
@@ -523,6 +526,7 @@ class Database:
             self._matrix_service_cache = None
             self._matrix_history_cache = None
             self._matrix_view_cache = None
+            self._matrix_view_entries = []
             self.invalidate_latest_results()
 
         return {
