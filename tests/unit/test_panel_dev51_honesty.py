@@ -196,7 +196,13 @@ def test_reader_loss_caveat_shows_on_hero_estimate_and_why() -> None:
 def test_reader_loss_caveat_shows_in_matrix_cell_drill() -> None:
     _require_node()
     payload = _matrix_payload()
-    cell = next(c for c in payload["cells"] if c.get("row_kind") == "device")
+    # dev.55: only a numeric estimate gets the "Stored estimate" caveat; a
+    # null/unknown cell says "No current reading".  Use the published numeric
+    # measured plug cell for this pin.
+    cell = next(
+        c for c in payload["cells"]
+        if c.get("row_kind") == "device" and c["power"].get("estimated_power_w") is not None
+    )
     rid = cell["reader_id"]
     record = {"reader_id": rid, "active_power_w": 100.0, "observed_at": "2026-12-30T06:31:11Z"}
     snapshot_absent = {"computed_at": "2026-12-30T06:31:11Z", "reader_measurements": [], "stale_sources": []}
@@ -224,6 +230,31 @@ def test_reader_loss_caveat_shows_in_matrix_cell_drill() -> None:
     for key in ("absent", "nil", "stale"):
         assert "stored estimate" in out[key].lower() and "not live" in out[key].lower(), (key, out[key][:1200])
     assert "not live" not in out["fresh"], out["fresh"][:1200]
+
+
+def test_reader_loss_caveat_on_non_numeric_cell_says_no_current_reading() -> None:
+    _require_node()
+    payload = _matrix_payload()
+    cell = next(
+        c for c in payload["cells"]
+        if c.get("row_kind") == "device" and c["power"].get("estimated_power_w") is None
+    )
+    rid = cell["reader_id"]
+    snapshot_stale = {"computed_at": "2026-12-30T06:31:11Z",
+                      "reader_measurements": [{"reader_id": rid, "active_power_w": 100.0,
+                                               "observed_at": "2026-12-30T06:31:11Z"}],
+                      "stale_sources": [f"{rid}: missing_sample (no sample in window)"]}
+    program = (
+        _WALK
+        + "import { matrixCellDrill } from './matrix-drill.js';\n"
+        + f"const payload = {lit(payload)};\n"
+        + f"const cell = {lit(cell)};\n"
+        + f"const stale = {lit(snapshot_stale)};\n"
+        + "console.log(JSON.stringify({ text: matrixCellDrill(cell, payload, { devices: [], snapshot: stale, detail: null }).textContent }));\n"
+    )
+    text = run_esm(program, shim=_SHIM)["text"]
+    assert "No current reading — its source reader" in text, text[:1200]
+    assert "Stored estimate" not in text, text[:1200]
 
 
 def test_dev49_estimates_carry_the_caveat_and_dev50_does_not() -> None:

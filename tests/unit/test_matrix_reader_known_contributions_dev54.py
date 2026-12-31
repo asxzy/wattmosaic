@@ -218,7 +218,9 @@ def test_empty_reader_and_non_contribution_cells_leave_contributions_empty() -> 
     assert empty.known_contributions_estimated is None
 
 
-def test_reader_detail_contribution_entries_keep_their_four_key_shape() -> None:
+def test_reader_detail_contribution_entries_keep_their_five_key_shape() -> None:
+    # dev.55: the reader detail now carries the same 5-key entry (including
+    # ``updated_at``) as the grid totals.
     snapshot = _live_snapshot()
     reader = _service().reader_detail(HUMIDIFIER_READER, snapshot=snapshot)
     assert reader.known_contributions == [
@@ -227,6 +229,7 @@ def test_reader_detail_contribution_entries_keep_their_four_key_shape() -> None:
             "row_id": HUMIDIFIER,
             "estimated_power_w": HUMIDIFIER_W,
             "measurement_status": "estimated",
+            "updated_at": NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
     ]
     # Totals and detail agree on the known contribution watts.

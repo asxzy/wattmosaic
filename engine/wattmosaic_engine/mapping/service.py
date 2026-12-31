@@ -68,6 +68,7 @@ from .projection import (
     _estimate_is_confirmed_numeric,
     _estimate_source_reader,
     _estimate_status,
+    _known_contribution,
     physical_total_from_cells,
     reader_totals_from_cells,
     totals_from_snapshot,
@@ -97,6 +98,100 @@ CONTRADICTIONS_LIMIT = 200
 #: right now (kept local so ``mapping`` never imports the quality engine).
 _NO_EVIDENCE_READER_STATUSES = frozenset({"bad", "degraded", "stale", "missing"})
 _MODEL_SET_PLACEHOLDER = "mset-unknown"
+
+
+def _fresh_reader_measurements(snapshot: Any) -> set[str]:
+    """Readers with a finite live measurement and no stale quality right now."""
+    if snapshot is None:
+        return set()
+    stale = _active_stale_readers(snapshot)
+    quality = getattr(snapshot, "system_quality", None)
+    channels = (
+        quality.get("channels")
+        if isinstance(quality, MappingABC)
+        else getattr(quality, "channels", None)
+    ) or {}
+    out: set[str] = set()
+    for measurement in getattr(snapshot, "reader_measurements", None) or ():
+        reader = str(getattr(measurement, "reader_id", "") or "")
+        if not reader or reader in stale:
+            continue
+        value = getattr(measurement, "active_power_w", None)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        if not math.isfinite(float(value)):
+            continue
+        channel = channels.get(reader) if isinstance(channels, MappingABC) else None
+        if isinstance(channel, MappingABC) and channel.get("fresh") is False:
+            continue
+        out.add(reader)
+    return out
+
+
+def _is_fresh_direct_measured_cell(cell: Any, snapshot: Any) -> bool:
+    """A MEASURED direct cell whose reader is live in the published snapshot."""
+    if snapshot is None:
+        return False
+    power = getattr(cell, "power", None)
+    status = str(getattr(power, "measurement_status", "") or "")
+    if status != "measured":
+        return False
+    mapping = getattr(cell, "mapping", None)
+    observability = str(getattr(mapping, "observability", "") or "")
+    if observability != "direct":
+        return False
+    reader = str(getattr(cell, "reader_id", "") or "")
+    return bool(reader) and reader in _fresh_reader_measurements(snapshot)
+
+
+def _decay_cell_freshness(
+    cell: Any, stamp: datetime, *, snapshot: Any = None
+) -> Any:
+    """Decay a stored cell's freshness in the read view (dev.55 item 1).
+
+    Older-version / stale stored cells kept the freshness they had when they
+    were written; the current matrix view must not serve that value as live.
+    Freshness decays by the cell's real age against the matrix ``generated_at``
+    instant using ``exp(-age_s / 300.0)``, capped by the stored value (never
+    increased), and never changes another field or the stored row.  Historical
+    ``at=`` views and history slices are not passed through here.  A cell with
+    no usable timestamp or no numeric stored freshness is returned unchanged.
+    A genuinely fresh direct measured cell keeps its own live reading.
+    """
+    if cell is None:
+        return cell
+    timestamps = getattr(cell, "timestamps", None)
+    if timestamps is None:
+        return cell
+    updated = None
+    for name in ("updated_at", "last_observed_at", "first_observed_at"):
+        value = getattr(timestamps, name, None)
+        if isinstance(value, datetime):
+            updated = _as_utc(value)
+            break
+        if isinstance(value, str) and value.strip():
+            parsed = _as_utc_or_none(value)
+            if parsed is not None:
+                updated = parsed
+                break
+    if updated is None:
+        return cell
+    confidence = getattr(cell, "confidence", None)
+    if confidence is None:
+        return cell
+    stored = getattr(confidence, "freshness", None)
+    if isinstance(stored, bool) or not isinstance(stored, (int, float)):
+        return cell
+    if _is_fresh_direct_measured_cell(cell, snapshot):
+        return cell
+    anchor = _as_utc(stamp) if isinstance(stamp, datetime) else _FIXED_ORIGIN
+    age_s = max(0.0, (anchor - updated).total_seconds())
+    decayed = math.exp(-age_s / _SYNTH_FRESH_TAU_S)
+    if decayed >= float(stored):
+        return cell
+    return cell.model_copy(
+        update={"confidence": confidence.model_copy(update={"freshness": decayed})}
+    )
 
 
 def _active_stale_readers(snapshot: Any) -> set[str]:
@@ -1451,6 +1546,13 @@ class MatrixService:
                     all_cells, versions, snapshot, synthesize=True
                 )
             all_cells = self._neutralise_nonpoint_claims(all_cells)
+            # Dev.55 item 1: the current view never serves an unaged stored
+            # freshness; old cells decay against the matrix generated_at.
+            stamp = self._generated_at(snapshot)
+            all_cells = [
+                _decay_cell_freshness(cell, stamp, snapshot=snapshot)
+                for cell in all_cells
+            ]
 
         cells = self._filter_cells(all_cells, filters)
         if snapshot is not None and filters.at is None:
@@ -1620,6 +1722,9 @@ class MatrixService:
         )
         if cell is not None:
             cell = _nonpoint_claim_cell(cell)
+            cell = _decay_cell_freshness(
+                cell, self._generated_at(snapshot), snapshot=snapshot
+            )
         if cell is None:
             # Honest empty detail: no fabricated cell, no zero-valued estimate.
             now = self._clock()
@@ -1803,6 +1908,10 @@ class MatrixService:
                 if str(cell.reader_id) == str(reader_id)
             ]
         cells = self._neutralise_nonpoint_claims(cells)
+        cells = [
+            _decay_cell_freshness(cell, self._generated_at(snapshot), snapshot=snapshot)
+            for cell in cells
+        ]
         if snapshot is not None:
             totals: ReaderColumnSummary = totals_from_snapshot(
                 cells,
@@ -1832,12 +1941,7 @@ class MatrixService:
                     }
                 )
         known = [
-            {
-                "row_kind": str(cell.row_kind),
-                "row_id": cell.row_id,
-                "estimated_power_w": cell.power.estimated_power_w,
-                "measurement_status": str(cell.power.measurement_status),
-            }
+            _known_contribution(cell, float(cell.power.estimated_power_w))
             for cell in cells
             if cell.power.estimated_power_w is not None
             and cell.row_kind not in ("reader_residual", "unknown_profile")
@@ -1879,6 +1983,10 @@ class MatrixService:
             )
             cells = [cell for cell in cells if str(cell.row_id) == str(row_id)]
         cells = self._neutralise_nonpoint_claims(cells)
+        cells = [
+            _decay_cell_freshness(cell, self._generated_at(snapshot), snapshot=snapshot)
+            for cell in cells
+        ]
         readers = sorted({cell.reader_id for cell in cells})
         operating_state = next(
             (cell.power.operating_state for cell in cells if cell.power.operating_state is not None),

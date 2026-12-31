@@ -316,13 +316,15 @@ function _provenanceRows(prov, versions, skew) {
 // dev.53 P4: a cell carries its own timestamps and freshness (E1: synthesized
 // cells use the estimate's updated_at and exp(-age/300s)).  Show them so a
 // stale synthesized value cannot read as current; absent -> no rows.
-function _cellFreshnessRows(c) {
+function _cellFreshnessRows(c, opts = {}) {
   const cell = c && typeof c === 'object' ? c : {};
   const ts = cell.timestamps && typeof cell.timestamps === 'object' ? cell.timestamps : {};
   const iso = ts.updated_at || ts.last_observed_at || ts.first_observed_at || null;
   const conf = cell.confidence && typeof cell.confidence === 'object' ? cell.confidence : {};
   const fresh = typeof conf.freshness === 'number' && Number.isFinite(conf.freshness)
     ? conf.freshness : null;
+  const skew = opts && typeof opts === 'object' ? opts.skew : null;
+  const older = Boolean(skew && skew.skewed);
   const rows = [];
   if (iso) {
     const at = String(iso);
@@ -333,8 +335,19 @@ function _cellFreshnessRows(c) {
     const stale = fresh < 0.5;
     rows.push(['Freshness', el('span', {}, [
       percent(fresh, 0),
+      older ? el('span', {
+        class: 'matrix-drill-older',
+        title: 'Freshness decayed from a cell computed on older versions than the matrix header',
+      }, ' Older version') : null,
       stale ? el('span', { class: 'stat-hint matrix-cell-stale' },
         ' — not fresh (the stored value decays with age and is not a live reading)') : null,
+    ])]);
+  } else if (opts && opts.estimated === true) {
+    // dev.55 item 5: an estimated cell with no published freshness still says
+    // so (the device page shows 0%); shared unknown cells keep no row.
+    rows.push(['Freshness', el('span', {}, [
+      '—',
+      el('span', { class: 'stat-hint' }, ' — no freshness published for this cell'),
     ])]);
   }
   return rows;
@@ -521,7 +534,23 @@ function matrixCellDrill(cell, payload, context = null) {
     const readerLabel = (rid) => _oneLabel('reader', rid, maps).label;
     const loss = reporting.lossFor([String(c.reader_id)], readerLabel);
     if (!loss) return null;
-    return el('p', { class: 'stat-hint matrix-cell-reader-loss' }, loss.message);
+    let message = loss.message;
+    // dev.55 Chloe residual: only a numeric estimate is a "Stored estimate";
+    // a null/unknown cell has no current reading instead (not_reporting keeps
+    // its own sentence).  Mirrors labels.js lossFields(..., numeric).
+    if (!numericEstimate && !loss.not_reporting) {
+      const names = Array.isArray(loss.reader_labels) ? loss.reader_labels : [];
+      const joined = names.length === 1
+        ? names[0]
+        : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+      const subject = names.length === 1
+        ? `its source reader ${joined}`
+        : `its source readers ${joined}`;
+      message = names.length
+        ? `No current reading — ${subject} ${names.length === 1 ? 'has' : 'have'} no current reading.`
+        : 'No current reading — the source reader has no current reading.';
+    }
+    return el('p', { class: 'stat-hint matrix-cell-reader-loss' }, message);
   })();
   const published = {
     reasons: _publishedReasons(detail),
@@ -553,6 +582,7 @@ function matrixCellDrill(cell, payload, context = null) {
     if (String(mapping.mapping_status || '').toLowerCase() === 'suspected_change') {
       reasons.push('A recent configuration change makes this mapping suspect.');
     }
+    const freshnessRows = _cellFreshnessRows(c, { skew });
     return _drillShell(_titleWithRaw(title, rawParts), [
       offTreeCaveat,
       lossCaveat,
@@ -573,6 +603,12 @@ function matrixCellDrill(cell, payload, context = null) {
         ['Identifiability', 'Per-reader matrix cells only'],
         _groupRow(c.group_id),
       ]),
+      freshnessRows.length
+        ? el('div', {}, [
+            el('div', { class: 'stat-label', style: 'margin-top:10px' }, 'Cell timestamps & freshness'),
+            kv(freshnessRows),
+          ])
+        : null,
       _mappingHistoryNote(c, detail),
       el('div', { class: 'stat-label', style: 'margin-top:10px' }, 'Event groups'),
       kv([
@@ -639,10 +675,10 @@ function matrixCellDrill(cell, payload, context = null) {
       ['Identifiability', label(c.identifiability || 'unknown')],
       _groupRow(c.group_id),
     ]),
-    _cellFreshnessRows(c).length
+    _cellFreshnessRows(c, { skew, estimated: hasEstimate }).length
       ? el('div', {}, [
           el('div', { class: 'stat-label', style: 'margin-top:10px' }, 'Cell timestamps & freshness'),
-          kv(_cellFreshnessRows(c)),
+          kv(_cellFreshnessRows(c, { skew, estimated: hasEstimate })),
         ])
       : null,
     _mappingHistoryNote(c, detail),
@@ -913,6 +949,10 @@ function matrixReaderDrill(payload, readerId, detail = null) {
               c.estimated_power_w === null || c.estimated_power_w === undefined
                 ? '—' : watts(c.estimated_power_w),
               c.measurement_status ? ` · ${label(c.measurement_status)}` : '',
+              // dev.55 Chloe residual: say when the stored contribution was
+              // last observed when the engine supplies its own stamp.
+              c.updated_at && !Number.isNaN(Date.parse(String(c.updated_at)))
+                ? ` · from ${String(c.updated_at).slice(0, 10)}` : '',
             ]);
           }),
         ])

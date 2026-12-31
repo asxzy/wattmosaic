@@ -179,12 +179,15 @@ def test_cell_reader_and_row_drills_share_the_synthesized_cell() -> None:
 
     reader = service.reader_detail(HUMIDIFIER_READER, snapshot=snapshot)
     assert reader.known_contrib_w == pytest.approx(HUMIDIFIER_W)
+    # dev.55: the reader detail now carries the same 5-key entry (including
+    # ``updated_at``) as the grid totals.
     assert reader.known_contributions == [
         {
             "row_kind": "device",
             "row_id": HUMIDIFIER,
             "estimated_power_w": pytest.approx(HUMIDIFIER_W),
             "measurement_status": "estimated",
+            "updated_at": NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
     ]
     assert reader.measured_w == pytest.approx(4.282)

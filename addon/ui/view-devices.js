@@ -1632,10 +1632,15 @@ function deviceHero(device, result, model = null) {
             ? el('p', { class: 'stat-hint absent-reason', style: 'margin-top:4px;max-width:40ch' }, reason)
             : null,
           hasPower && model && model.confirmed_at && !notReporting
-            ? el('p', { class: 'stat-hint estimate-confirmed-note', style: 'margin-top:4px;max-width:52ch' },
-                `Confirmed numeric estimate — from the confirmed stored record at ${_stamp(model.confirmed_at)}`
-                + `${_v3MethodText(model.method) ? `, ${_v3MethodText(model.method)}` : ''}`
-                + `${numericFreshness(model.confirmed_at)}.`)
+            ? (String(model.status || '').toLowerCase() === 'measured'
+              && String(model.method || '').toLowerCase() === 'direct_reading'
+              ? el('p', { class: 'stat-hint estimate-confirmed-note estimate-measured-note', style: 'margin-top:4px;max-width:52ch' },
+                  `Directly measured reading — one reader sees this load alone, so the reading is the estimate (${_stamp(model.confirmed_at)}`
+                  + `${numericFreshness(model.confirmed_at)}).`)
+              : el('p', { class: 'stat-hint estimate-confirmed-note', style: 'margin-top:4px;max-width:52ch' },
+                  `Confirmed numeric estimate — from the confirmed stored record at ${_stamp(model.confirmed_at)}`
+                  + `${_v3MethodText(model.method) ? `, ${_v3MethodText(model.method)}` : ''}`
+                  + `${numericFreshness(model.confirmed_at)}.`))
             : null,
           hasPower && readerLoss
             ? el('p', { class: 'stat-hint absent-reason reader-loss-caveat', style: 'margin-top:4px;max-width:52ch' },
@@ -2957,6 +2962,9 @@ function v3DeviceModel(device, cells, records, models, endpoints) {
     name: _str(d.name) || _str(v3 && (v3.display_name || v3.subject_id)) || deviceId,
     status,
     has_estimate: hasEstimate,
+    // dev.55 item 2: the estimate's method (e.g. direct_reading) so the hero
+    // never calls a measured direct reading a confirmed stored estimate.
+    method: _str(estimate.method) || _str(d.method) || null,
     // dev.52 item 6: the record's own updated_at (never invented) so the
     // Estimate foot can say stored vs live.
     updated_at: _str(estimate.updated_at) || _str(d.updated_at) || _str(v3 && v3.updated_at) || null,
@@ -3293,7 +3301,7 @@ function v3DeviceEstimateCard(model) {
     ]),
     m.stale === true
       ? el('p', { class: 'stat-hint absent-reason stale-reason' },
-          `Reader stale — ${m.stale_reason || 'no recent sample'}. The stored value is not a fresh reading.`)
+          `Reader stale — ${m.stale_reason || 'no recent sample'}. This last stored value is not a fresh reading.`)
       : null,
     m.reader_loss_message
       ? el('p', { class: 'stat-hint absent-reason reader-loss-caveat' }, m.reader_loss_message)

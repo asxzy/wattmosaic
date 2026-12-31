@@ -752,6 +752,49 @@ class SnapshotMixin:
                 return now
         return None
 
+    def _fresh_direct_readers(self, snapshot: InferenceSnapshot | None) -> set[str]:
+        """Readers with a finite live reading the snapshot does not mark stale."""
+        if snapshot is None:
+            return set()
+        stale = self._stale_readers_in(snapshot)
+        quality = snapshot.system_quality
+        channels = getattr(quality, "channels", None) or {}
+        out: set[str] = set()
+        for measurement in snapshot.reader_measurements or ():
+            reader = str(getattr(measurement, "reader_id", "") or "")
+            if not reader or reader in stale:
+                continue
+            value = getattr(measurement, "active_power_w", None)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                continue
+            if not math.isfinite(float(value)):
+                continue
+            channel = channels.get(reader) if isinstance(channels, Mapping) else None
+            if isinstance(channel, Mapping) and channel.get("fresh") is False:
+                continue
+            out.add(reader)
+        return out
+
+    def _is_fresh_direct_measured(
+        self, estimate: DeviceEstimate, snapshot: InferenceSnapshot | None
+    ) -> bool:
+        """A genuinely fresh MEASURED direct reading is not aged like a model estimate.
+
+        Dev.55 item 2: a plug's direct reading is a live measurement of one
+        reader, so its freshness follows that reader's current reading, not
+        the age of the estimate row.  A stale/missing reader still decays and
+        is neutralised elsewhere; stored model estimates always decay.
+        """
+        status = str(getattr(estimate.status, "value", estimate.status))
+        if status != EstimateStatus.MEASURED.value:
+            return False
+        method = str(getattr(estimate.method, "value", estimate.method))
+        if method != InferenceMethod.DIRECT_READING.value:
+            return False
+        fresh = self._fresh_direct_readers(snapshot)
+        readers = [str(r) for r in (estimate.source_reader_ids or ())]
+        return bool(readers) and all(reader in fresh for reader in readers)
+
     def _decay_read_freshness(
         self,
         estimates: Sequence[DeviceEstimate],
@@ -780,6 +823,7 @@ class SnapshotMixin:
                 isinstance(updated, datetime)
                 and isinstance(stored, (int, float))
                 and not isinstance(stored, bool)
+                and not self._is_fresh_direct_measured(estimate, snapshot)
             ):
                 age_s = max(0.0, (anchor - self._read_as_utc(updated)).total_seconds())
                 decayed = math.exp(-age_s / self._READ_FRESH_TAU_S)
