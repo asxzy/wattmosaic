@@ -1142,11 +1142,15 @@ class EvidenceRepository(Repository):
         return [dict(row) for row in rows]
 
     def unlinked_ha_event_entities(self, *, limit: int = 500) -> list[str]:
-        """Distinct entities with recent unlinked ``ha_events_v3`` rows (dev.56).
+        """Distinct entities with a recent unlinked *toggle* event (dev.57).
 
         Used as observational evidence for renamed-entity reconciliation: a
         renamed light's events arrive ``linked=0`` because the link still
-        names the old entity id.  A missing table answers ``[]``.
+        names the old entity id.  Only a real behaviour-changing toggle
+        (``on`` -> ``off`` or ``off`` -> ``on``) counts: a mass relogin burst
+        of ``on`` -> ``on`` or ``unavailable`` -> ``on`` rows is not evidence
+        of a rename (dev.56 live regression).  One bounded query; a missing
+        table answers ``[]``.
         """
         try:
             bounded = max(1, min(int(limit), 5000))
@@ -1155,8 +1159,12 @@ class EvidenceRepository(Repository):
         try:
             with self._reader() as conn:
                 rows = conn.execute(
-                    "SELECT entity_id, MAX(observed_at) AS latest FROM ha_events_v3 "
-                    "WHERE linked = 0 GROUP BY entity_id ORDER BY latest DESC LIMIT ?",
+                    "SELECT entity_id, MAX(observed_at) AS latest "
+                    "FROM ha_events_v3 "
+                    "WHERE linked = 0 AND ("
+                    "  (from_state = 'on' AND to_state = 'off') OR "
+                    "  (from_state = 'off' AND to_state = 'on')"
+                    ") GROUP BY entity_id ORDER BY latest DESC LIMIT ?",
                     (bounded,),
                 ).fetchall()
         except sqlite3.OperationalError:
