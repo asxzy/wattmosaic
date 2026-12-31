@@ -1472,6 +1472,11 @@ class SnapshotMixin:
         reason = self._record_entry_reason(subject_id)
         if reason in self.CONCRETE_RECORD_REASONS:
             return reason
+        if reason is None and self._record_entry_is_scene(subject_id):
+            # Dev.62: a placeheld member of a multi-behavioural scene whose
+            # newest stored record carries the flat ``is_scene_estimate`` flag
+            # but no concrete reason is a scene step, not "not yet estimated".
+            return "multi_light_scene"
         return None
 
     def _stored_confirmed_estimate(
@@ -1600,14 +1605,19 @@ class SnapshotMixin:
         ``latest_inference_results``.  The reader is the legacy
         ``device_records_from_v3`` when a test monkeypatches/removes it (so the
         dev.43/dev.44 failure-degradation pins stay exact), otherwise the
-        subject-index-backed repository read.
+        subject-index-backed repository read.  Dev.62 adds the newest record's
+        flat ``is_scene_estimate`` flag to the same cached pass.
         """
+        state = self._estimate_read_state()
+        return state["estimates"], state["reasons"]
+
+    def _estimate_read_state(self) -> dict[str, Any]:
         db = getattr(self, "db", None)
         repos = getattr(db, "repos", None)
         evidence = getattr(repos, "evidence", None) if repos is not None else None
         reader = getattr(evidence, "device_records_from_v3", None)
         if not callable(reader):
-            return {}, {}
+            return {"estimates": {}, "reasons": {}, "scenes": {}}
         cache_generation = self._estimate_read_generation()
         if cache_generation is not None and db is not None:
             cached = getattr(db, "_estimate_read_cache", None)
@@ -1615,10 +1625,15 @@ class SnapshotMixin:
                 isinstance(cached, dict)
                 and getattr(db, "_estimate_read_generation", None) == cache_generation
             ):
-                return cached.get("estimates", {}), cached.get("reasons", {})
+                return {
+                    "estimates": cached.get("estimates", {}),
+                    "reasons": cached.get("reasons", {}),
+                    "scenes": cached.get("scenes", {}),
+                }
 
         estimates: dict[str, DeviceEstimate] = {}
         reasons: dict[str, str | None] = {}
+        scenes: dict[str, bool] = {}
         bulk = getattr(evidence, "subject_entries_newest_first", None)
         # Honour a test/injected replacement of ``device_records_from_v3``:
         # the class method is the default reader that may use the bulk helper.
@@ -1641,6 +1656,7 @@ class SnapshotMixin:
                 or not entries
             ):
                 reasons[subject] = None
+                scenes[subject] = False
                 continue
             newest = entries[-1]
             if isinstance(newest, Mapping):
@@ -1651,8 +1667,10 @@ class SnapshotMixin:
                     and reason != self.NOT_YET_ESTIMATED_REASON
                     else None
                 )
+                scenes[subject] = newest.get("is_scene_estimate") is True
             else:
                 reasons[subject] = None
+                scenes[subject] = False
             # ``entries`` is oldest-first; scan newest-first for the newest
             # confirmed numeric record.
             for entry in reversed(entries):
@@ -1665,9 +1683,13 @@ class SnapshotMixin:
                     estimates[subject] = estimate
                     break
         if cache_generation is not None and db is not None:
-            db._estimate_read_cache = {"estimates": estimates, "reasons": reasons}
+            db._estimate_read_cache = {
+                "estimates": estimates,
+                "reasons": reasons,
+                "scenes": scenes,
+            }
             db._estimate_read_generation = cache_generation
-        return estimates, reasons
+        return {"estimates": estimates, "reasons": reasons, "scenes": scenes}
 
     def _estimate_read_generation(self) -> tuple[int, int] | None:
         db = getattr(self, "db", None)
@@ -1685,7 +1707,11 @@ class SnapshotMixin:
         return self._estimate_read_maps()[0]
 
     def _record_entry_reason(self, subject_id: str) -> str | None:
-        return self._estimate_read_maps()[1].get(str(subject_id))
+        return self._estimate_read_state()["reasons"].get(str(subject_id))
+
+    def _record_entry_is_scene(self, subject_id: str) -> bool:
+        """Flat ``is_scene_estimate`` on the subject's newest stored record."""
+        return self._estimate_read_state()["scenes"].get(str(subject_id)) is True
 
     def _not_yet_estimated_estimates(
         self, exclude_ids: set[str] | None = None, snapshot: Any = None
