@@ -560,7 +560,7 @@
     },
     "JointInferenceResult": {
       "additionalProperties": false,
-      "description": "The typed handoff I7 -> M2/L4/D4/P6 (\u00a76).\n\n``result_id`` is a content hash of (group id, revision, versions, sorted\nestimates); it is independent of estimate list order so a replay is\nbyte-identical (AT-19).",
+      "description": "The typed handoff I7 -> M2/L4/D4/P6 (\u00a76).\n\n``result_id`` is a content hash of every content field of the result:\ngroup id, revision, version triple, status, sorted device/group/unknown\nestimate fingerprints, canonical candidates, sorted matches and sorted\nresidual watts. ``computed_at`` and ``result_id`` itself are excluded so a\nreplay is byte-identical (AT-19). Order of lists and dict keys never\nchanges the id.",
       "properties": {
         "result_id": {
           "title": "Result Id",
