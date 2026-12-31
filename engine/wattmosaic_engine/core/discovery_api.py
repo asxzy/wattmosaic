@@ -34,7 +34,13 @@ from ..ingestion.discovery import (
 )
 from ..ingestion.endpoint_reconcile import reconcile_endpoint_entities
 from ..ingestion.link_reconcile import (
+    live_entity_name_matches,
+)
+from ..ingestion.link_reconcile import (
     reconcile_load_state_links as _reconcile_load_state_links,
+)
+from ..ingestion.link_reconcile import (
+    repair_mismatched_load_state_links as _repair_mismatched_load_state_links,
 )
 
 log = logging.getLogger("wattmosaic.main")
@@ -392,7 +398,13 @@ class DiscoveryApiMixin:
         ]
 
     def _all_load_state_links_present_in_cache(self, rows: list[dict[str, Any]]) -> bool:
-        """Cheap no-op check: every open load_state link's entity is in cache."""
+        """Cheap no-op check for open load_state links (dev.56, extended dev.57).
+
+        Every open link's entity must be in the cached HA snapshot/registry
+        *and*, when the device has a stored name and the live entity's name is
+        known, the live entity's name must match that device name (so a live
+        mis-link is not hidden behind the presence shortcut).  No extra RPC.
+        """
         hasource = getattr(self, "hasource", None)
         if hasource is None:
             return False
@@ -415,7 +427,45 @@ class DiscoveryApiMixin:
                 )
         if not present:
             return False
-        return all(str(row.get("entity_id") or "") in present for row in rows)
+        if not all(str(row.get("entity_id") or "") in present for row in rows):
+            return False
+        device_names = self._load_state_device_names(rows)
+        if not device_names:
+            return True
+        for row in rows:
+            entity = str(row.get("entity_id") or "")
+            name = device_names.get(str(row.get("target_id") or ""), "")
+            if not name or entity not in present:
+                continue
+            if live_entity_name_matches(entity, name, states, registries) is False:
+                return False
+        return True
+
+    def _load_state_device_names(
+        self, rows: list[dict[str, Any]]
+    ) -> dict[str, str]:
+        """Stored ``physical_devices.name`` for targets of ``rows`` (dev.57)."""
+        entities = getattr(getattr(self.db, "repos", None), "entities", None)
+        lister = getattr(entities, "devices", None)
+        if not callable(lister):
+            return {}
+        wanted = {str(row.get("target_id") or "") for row in rows}
+        wanted.discard("")
+        if not wanted:
+            return {}
+        try:
+            devices = list(lister())
+        except Exception:  # noqa: BLE001 - a missing name just skips the check
+            return {}
+        names: dict[str, str] = {}
+        for device in devices:
+            if not isinstance(device, Mapping):
+                continue
+            device_id = str(device.get("device_id") or "")
+            name = device.get("name")
+            if device_id in wanted and name:
+                names[device_id] = str(name)
+        return names
 
     async def reconcile_load_state_links(
         self, *, wait_connected_s: float = 0.0
@@ -480,16 +530,33 @@ class DiscoveryApiMixin:
                     continue
                 candidate_links.setdefault(entity, set()).add(target)
         linked_ids = set(candidate_links)
+        device_names = self._load_state_device_names(rows)
         result = _reconcile_load_state_links(
             rows,
             states,
             registries,
             linked_entity_ids=linked_ids,
             unlinked_event_entities=unlinked_events,
+            device_names=device_names,
+            now=now,
+        )
+        # dev.57: repair a live link whose live entity name disagrees with the
+        # device's stored name when exactly one exact-name live entity exists.
+        open_link_entities = {
+            str(link.get("entity_id") or "")
+            for link in entities.links()
+            if link.get("valid_until") is None and link.get("entity_id")
+        }
+        repair = _repair_mismatched_load_state_links(
+            rows,
+            states,
+            registries,
+            device_names=device_names,
+            linked_entity_ids=linked_ids | open_link_entities,
             now=now,
         )
         reconciled = 0
-        for item in result.rebindings:
+        for item in (*result.rebindings, *repair.rebindings):
             if entities.repoint_open_entity_link(
                 item.old_entity_id,
                 item.new_entity_id,
@@ -501,7 +568,10 @@ class DiscoveryApiMixin:
                 ha_device_id=item.ha_device_id,
             ):
                 reconciled += 1
-        unresolved = [item.as_dict() for item in result.unresolved]
+        unresolved = [
+            item.as_dict() for item in (*result.unresolved, *repair.unresolved)
+        ]
+        unresolved.sort(key=lambda item: (item["entity_id"], item["target_id"]))
         if reconciled:
             details = {"reconciled": reconciled, "unresolved": unresolved}
             self.db.log_system_event(
