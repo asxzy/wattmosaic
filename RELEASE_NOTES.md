@@ -2073,6 +2073,20 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.55 — 2026-12-31 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.55 notes (single-light noise isolation, cell freshness consistency, Debug copy)
+- Merge asxzy/dev55-single-light-noise (dev.55 single-light noise isolation)
+- fix(inference): isolate single clean light CT step from reader noise
+- Merge asxzy/dev55-panel-residuals (dev.55 freshness + Debug residuals)
+- chore(panel): drop unused Debug unknown placeholder local
+- fix(panel): show decayed cell freshness, measured-reading copy and honest Debug counts
+- fix(engine): decay stored cell freshness in read view and keep fresh direct measured readings
+
 ## v0.3.0-dev.54 — 2026-12-30 (development channel)
 
 Automatic development build.
