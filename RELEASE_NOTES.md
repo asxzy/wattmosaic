@@ -2086,6 +2086,16 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.56 — 2026-12-31 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.56 notes (renamed HA state-entity link reconciliation)
+- Merge asxzy/dev56-stale-links (dev.56 stale renamed HA load_state link reconciliation)
+- fix(ingestion): reconcile stale load_state links after HA rename (dev.56)
+
 ## v0.3.0-dev.55 — 2026-12-31 (development channel)
 
 Automatic development build.
