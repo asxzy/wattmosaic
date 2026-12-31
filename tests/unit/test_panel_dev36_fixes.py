@@ -359,6 +359,7 @@ def test_unconfirmed_shared_circuit_history_does_not_claim_engine_never_ran() ->
         "/snapshot": {},
         "/diagnostics": {"models": {"available": True, "devices": {}, "subjects": []}},
         "/status": {"learning": {"promotion_readiness": {"subjects": []}}},
+        "/health": {},
         "/topology/tree": {"roots": []},
         f"/devices/{HUMIDIFIER}/records": [],
         f"/matrix/rows/{HUMIDIFIER}": [],

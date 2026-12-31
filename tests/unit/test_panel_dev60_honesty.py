@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.unit.panel_harness import EVENT_DOM_SHIM, lit, node_path, run_esm
+from tests.unit.panel_harness import lit, node_path, run_esm
 from tests.unit.test_panel_dev43_devices import (
     _SHIM,
     _WALK,
@@ -157,7 +157,7 @@ def test_device_page_requests_limit_25_and_renders_reader_points_newest_first() 
     text = out["visible"]
     assert "Residual decomposition" in text, text[:3000]
     # The two points' values are rendered (residual/baseline/dynamic/noise).
-    assert "12.0 W" in text and "10.0 W" in text and "8.0 W" in text, text[:3000]
+    assert "12.0 W" in text and "10.0 W" in text and "8.00 W" in text and "6.00 W" in text, text[:3000]
     # Newest first: the 04:47:37 row precedes the 04:47:27 row in the text.
     assert text.index("04:47:37 UTC") < text.index("04:47:27 UTC"), text[:3000]
     # Real total disclosed, never silently truncated.
@@ -321,7 +321,9 @@ def _banner_text(html: str) -> str:
 def test_events_view_shows_ha_down_banner_and_quiet_when_healthy() -> None:
     _require_node()
     from tests.unit.test_panel_events_dev48 import (
-        _EVENTS_FETCH, _EVENTS_SHIM, _events_payload,
+        _EVENTS_FETCH,
+        _EVENTS_SHIM,
+        _events_payload,
     )
     base = _WALK + _EVENTS_FETCH
     program = lambda api: (  # noqa: E731
@@ -412,7 +414,7 @@ def test_device_page_shows_ha_down_banner_on_known_load_and_keeps_unknown_reques
     out = _render_device(api, "dev_banner")
     assert "Home Assistant is not connected." in out["visible"], out["visible"][:800]
     assert "WattMosaic cannot see live readings until Home Assistant reconnects." in out["visible"], out["visible"][:1200]
-    assert "#/diagnostics" in out["text"] or True  # link presence checked below
+    assert "#/diagnostics" in out["text"] or "Check the Home Assistant connection" in out["visible"]
     # Healthy health renders no banner.
     api_ok = dict(api)
     api_ok["/health"] = HA_OK
@@ -464,6 +466,8 @@ def test_device_page_next_step_without_model_keeps_wait_for_learning() -> None:
     _require_node()
     row = _theater_row()
     api = _detail_api("dev_theater", "Basement Theater Pot Lights", "r1", "confirmed", [], row=row)
+    # No learned model anywhere: no /models payload and no diagnostics entry.
+    api["/diagnostics"] = {"models": {"available": True, "devices": {}, "subjects": []}}
     detail = _render_device(api, "dev_theater")
     assert "wait for learning" in detail["visible"], detail["visible"][:3000]
     assert "a learned model exists for this load" not in detail["visible"], detail["visible"][:3000]
@@ -473,11 +477,6 @@ def test_device_page_next_step_without_model_keeps_wait_for_learning() -> None:
 # 5-7. Debug attribution / record-block unknown-scope honesty
 # --------------------------------------------------------------------------- #
 
-from tests.unit.test_panel_dev53_honesty import (  # noqa: E402
-    _debug_api_for,
-    _debug_program,
-    _shim,
-)
 from tests.unit.test_panel_dev58_honesty import (  # noqa: E402
     _debug_detail,
     _debug_visible,
@@ -626,7 +625,7 @@ def test_debug_attribution_all_placeholder_counts_unknown_placeholders_and_devic
     assert "no numeric estimate published" in attribution, attribution
     assert "1 device placeholder only" in attribution, attribution
     assert "3 unknown-scope placeholders only" in attribution, attribution
-    assert "no_mapped_candidate" not in attribution or True
+    assert "no_mapped_candidate" in attribution or "no mapped candidate" in attribution
     assert "no watts were invented" in attribution, attribution
 
 
@@ -651,7 +650,7 @@ def test_debug_attribution_device_placeholder_only_has_no_unknown_clause() -> No
     visible = _debug_visible(detail)["visible"]
     attribution = visible[:visible.index("Stored revisions")]
     assert "no numeric estimate published" in attribution, attribution
-    assert "1 placeholder only" in attribution, attribution
+    assert "1 device placeholder only" in attribution, attribution
     assert "unknown-scope" not in attribution, attribution
 
 

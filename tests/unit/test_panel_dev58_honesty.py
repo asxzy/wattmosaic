@@ -693,10 +693,10 @@ def test_device_page_renders_residual_decomposition_scoped_to_source_reader() ->
     assert "Residual decomposition" in out["text"], out["text"][:3000]
     # The real reader-points shape renders residual/baseline/dynamic/noise and
     # discloses the cut with the true total (never silently the latest 25).
-    for value in ("12.0 W", "10.0 W", "8.0 W", "6.0 W", "1.00 W"):
+    for value in ("12.0 W", "10.0 W", "8.00 W", "6.00 W", "1.00 W"):
         assert value in out["text"], (value, out["text"][:3000])
     assert "Showing latest 2 of 33,346" in out["text"], out["text"][:3000]
-    assert "33,344 older points in this reader's series are not listed here — only the latest 25 are shown." in out["text"], out["text"][:3000]
+    assert "33,344 older points in this reader's series are not listed here — only the latest 2 are shown." in out["text"], out["text"][:3000]
     # The global 500-row component payload is never rendered for a reader query:
     # 33996 is the global count, not this reader's total.
     assert "33,996" not in out["text"], out["text"][:3000]

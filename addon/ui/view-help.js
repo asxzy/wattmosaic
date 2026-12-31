@@ -10,7 +10,8 @@
    to the in-panel place where that step happens.  Every link stays ``#/…``.
    ========================================================================== */
 
-import { card, el, parseHash } from './core.js';
+import { card, el, get, parseHash } from './core.js';
+import { renderStatusBanner, statusBanner } from './reasons.js';
 
 // Raw engine values (enum tokens, payload field names) are useful to someone
 // reading the API, but they are not the help an owner needs first.  Each
@@ -381,7 +382,16 @@ function renderHelpBody() {
   return [intro, el('div', { class: 'grid cols-2', style: 'margin-top:16px' }, [glossary, nextSteps])];
 }
 
-async function renderHelp(root, _signal) {
+async function renderHelp(root, signal) {
+  if (signal && signal.aborted) return;
+  // dev.60 item 3: read /health and /status so the shared HA-not-connected
+  // card sits under the page head, exactly like Overview/Devices/Events.
+  // Both are tolerant: an older engine or a failed read yields no banner.
+  const [health, status] = await Promise.all([
+    get('/health', signal).catch(() => null),
+    get('/status', signal).catch(() => null),
+  ]);
+  if (signal && signal.aborted) return;
   const model = helpModel();
   root.append(
     el('div', { class: 'page-head' }, [
@@ -391,6 +401,8 @@ async function renderHelp(root, _signal) {
       ]),
     ])
   );
+  const banner = renderStatusBanner(statusBanner(health, status, null, null, null));
+  if (banner) root.append(banner);
   root.append(...renderHelpBody());
   // dev.32 H1: a topical link (#/help?topic=excessive_noise) lands with that
   // glossary entry visible in the viewport.  An absent or unknown topic opens

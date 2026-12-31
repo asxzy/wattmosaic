@@ -849,10 +849,14 @@ function _debugAttributionBlock(model, confirmation) {
   }
 
   if (numericDevices.length || numericGroups.length) {
+    const devUnknownStats = _debugUnknownStats(result.unknown_estimates);
+    const devUnknownClause = devUnknownStats.numeric || devUnknownStats.total
+      ? `; ${_debugUnknownClause(devUnknownStats) || `${devUnknownStats.total} unknown-scope placeholder${devUnknownStats.total === 1 ? '' : 's'} only`}`
+      : '';
     lines.push(el('p', { class: 'stat-hint debug-attribution-candidates' },
       `Attributed to ${numericDevices.length} device estimate${numericDevices.length === 1 ? '' : 's'}`
       + `${numericGroups.length ? ` and ${numericGroups.length} group estimate${numericGroups.length === 1 ? '' : 's'}` : ''}`
-      + `${deviceCandidates.length ? ` from ${deviceCandidates.length} candidate device${deviceCandidates.length === 1 ? '' : 's'}.` : '.'}`));
+      + `${deviceCandidates.length ? ` from ${deviceCandidates.length} candidate device${deviceCandidates.length === 1 ? '' : 's'}` : ''}${devUnknownClause}.`));
   } else if (deviceEstimates.length || groupEstimates.length) {
     // Placeholder-only rows: name the candidates, never claim attribution.
     const placeholders = deviceEstimates.length + groupEstimates.length;
@@ -866,9 +870,15 @@ function _debugAttributionBlock(model, confirmation) {
       lines.push(el('p', { class: 'stat-hint debug-attribution-candidates' },
         `${unknownClause}; no device-level estimate was produced (${placeholders} device placeholder${placeholders === 1 ? '' : 's'} only${reasonText ? `: ${reasonText}` : ''}; no watts were invented for a device).`));
     } else {
+      // dev.60 item 7: name both sets of placeholders, each with its own
+      // count and wording, so the unknown rows are never folded into the
+      // device count.
+      const unknownPlaceholderClause = unknownStats.total
+        ? `; ${unknownStats.total} unknown-scope placeholder${unknownStats.total === 1 ? '' : 's'} only`
+        : '';
       lines.push(el('p', { class: 'stat-hint debug-attribution-candidates' },
         `${deviceCandidates.length || deviceEstimates.length} candidate device${(deviceCandidates.length || deviceEstimates.length) === 1 ? '' : 's'} named`
-        + `${named ? ` (${named})` : ''}; no numeric estimate published (${placeholders} placeholder${placeholders === 1 ? '' : 's'} only${reasonText ? `: ${reasonText}` : ''}; no watts were invented).`));
+        + `${named ? ` (${named})` : ''}; no numeric estimate published (${placeholders} device placeholder${placeholders === 1 ? '' : 's'} only${unknownPlaceholderClause}${reasonText ? `: ${reasonText}` : ''}; no watts were invented).`));
     }
   } else if (basis) {
     const reasonText = _basisReasonText(basis.reason);
@@ -1462,6 +1472,16 @@ function _recordBlock(record, index, model = null) {
       `No device estimate was produced in this revision.${why}`));
   } else {
     body.push(_deviceEstimatesTable(devices, model));
+    // dev.60 item 6: a revision with numeric device estimates can still carry
+    // unknown-scope rows; name them after the device table rather than hiding
+    // them below the fold in the unknown estimates table.
+    const tableUnknownStats = _debugUnknownStats(unknowns);
+    if (tableUnknownStats.numeric || tableUnknownStats.total) {
+      const tableUnknownClause = tableUnknownStats.numeric
+        ? _debugUnknownClause(tableUnknownStats)
+        : `${tableUnknownStats.total} unknown-scope placeholder${tableUnknownStats.total === 1 ? '' : 's'} only (no numeric estimate published)`;
+      body.push(el('p', { class: 'stat-hint debug-record-unknown-note' }, tableUnknownClause));
+    }
   }
 
   body.push(_heading('Group estimates'));

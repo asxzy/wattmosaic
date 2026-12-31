@@ -22,6 +22,7 @@ import {
   state,
   statusBadge,
 } from './core.js';
+import { renderStatusBanner, statusBanner } from './reasons.js';
 
 //: Statuses the summary card always shows, in lifecycle order.  "matching"
 //: is a transient internal state that an older engine may still report; it is
@@ -258,7 +259,7 @@ function eventsSummaryCard(rows, filter) {
   ]);
 }
 
-function eventsTableCard(rows, filter) {
+function eventsTableCard(rows, filter, coverageNote = null) {
   const filtered = _filteredGroups(rows, filter);
   const ordered = _newestFirst(filtered);
   const head = el('thead', {}, el('tr', {}, [
@@ -323,6 +324,9 @@ function eventsTableCard(rows, filter) {
   const shown = ordered.slice(0, ROW_LIMIT);
   const rest = ordered.slice(ROW_LIMIT);
   const body = [];
+  // dev.60 item 8: one coverage note under the table (visible even when the
+  // filter leaves no rows, since it describes how rows are read).
+  if (coverageNote) body.push(el('p', { class: 'stat-hint events-coverage-note' }, coverageNote));
   const activeStatus = filter.status !== 'all' ? filter.status : null;
   const activeQuery = String(filter.q || '').trim();
   if (activeStatus || activeQuery) {
@@ -410,12 +414,25 @@ function _adoptHashFilter() {
   }
 }
 
+// dev.60 item 8: the list is read once and each row carries the stored list
+// status; the newest detail (/events/{group}) can differ for a group that
+// closed after the list was taken.  One sentence says so — no per-row detail
+// fetch and no mismatch count.
+const EVENTS_COVERAGE_NOTE = (
+  'Each row shows the stored list status at the time the list was read; '
+  + 'open the trace to see the newest detail status, which can differ for a '
+  + 'group that closed after the list was taken.'
+);
+
 async function renderEvents(root, signal) {
   _adoptHashFilter();
-  const [eventsRaw, matrix, endpoints] = await Promise.all([
+  const [eventsRaw, matrix, endpoints, health, status] = await Promise.all([
     get('/events', signal),
     get('/matrix', signal).catch(() => null),
     get('/endpoints', signal).catch(() => null),
+    // dev.60 item 3: shared HA-not-connected status banner on /events too.
+    get('/health', signal).catch(() => null),
+    get('/status', signal).catch(() => null),
   ]);
   if (signal.aborted) return;
   if (matrix) state.lastMatrix = matrix;
@@ -427,9 +444,11 @@ async function renderEvents(root, signal) {
   }
   const filter = { status: _eventsView.status, q: _eventsView.q };
   root.append(eventsPageHead());
+  const banner = renderStatusBanner(statusBanner(health, status, null, null, null));
+  if (banner) root.append(banner);
   root.append(eventsSummaryCard(rows, filter));
   root.append(eventsFilterCard(filter));
-  root.append(eventsTableCard(rows, filter));
+  root.append(eventsTableCard(rows, filter, EVENTS_COVERAGE_NOTE));
 }
 
 export {

@@ -659,6 +659,7 @@ def test_h4_cybertruck_reader_ceiling_bounds_and_next_step(dev15: dict) -> None:
         "/snapshot": {},
         "/diagnostics": {"models": {"available": True, "devices": {}, "subjects": []}},
         "/status": {"learning": {"promotion_readiness": {"subjects": []}}},
+        "/health": {},
         "/topology/tree": None,
         f"/devices/{CYBERTRUCK_ID}/records": [], f"/matrix/rows/{CYBERTRUCK_ID}": matrix["cells"],
     }
