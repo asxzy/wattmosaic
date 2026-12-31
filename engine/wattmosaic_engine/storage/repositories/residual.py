@@ -16,7 +16,7 @@ from ...contracts import (
     ReaderResidualPoint,
     UnknownLoadProfileV3,
 )
-from ..repositories import Repository, enum_value, iso
+from ..repositories import Repository, as_utc, enum_value, iso
 
 #: Columns of ``reader_residual_series``, in INSERT order.  The point contract's
 #: fields map one-to-one; ``at`` is an ISO instant so the PK sorts chronologically.
@@ -142,6 +142,61 @@ class ResidualRepository(Repository):
         with self._lock:
             rows = self._conn.execute(query, params).fetchall()
         return [dict(row) for row in rows]
+
+    def series_tail(self, reader_id: str, limit: int) -> list[dict[str, Any]]:
+        """The newest ``limit`` residual points for one reader, oldest first.
+
+        dev.60: the live dev.59 reader series held 33,346-35,090 rows (7.5-8 MB
+        serialized) for one reader, so the device page's bounded ``limit``
+        must not load the whole series just to slice its tail.  Sign and nulls
+        are preserved (a missing residual is ``None``, never 0 W, HB §18).
+        """
+        wanted = max(1, int(limit))
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM ("
+                "SELECT * FROM reader_residual_series WHERE reader_id = ? "
+                "ORDER BY at DESC LIMIT ?"
+                ") ORDER BY at ASC",
+                (reader_id, wanted),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def series_stats(self, reader_id: str) -> dict[str, Any]:
+        """SQL aggregates behind the full-series diagnostic for one reader.
+
+        dev.60: ``assignment_diagnostics`` summed every point's absolute
+        residual/dynamic values to compute its shares.  These aggregates give
+        the same totals without materialising the (35k-row) series, plus the
+        true stored count and the newest observed instant.  Rows with a null
+        ``residual_w`` are counted in ``total`` but excluded from the sums and
+        from the observed count, exactly as ``assignment_diagnostics`` skips
+        them (HB §18).
+        """
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS total, "
+                "COALESCE(SUM(CASE WHEN residual_w IS NOT NULL THEN 1 ELSE 0 END), 0) "
+                "AS observed, "
+                "COALESCE(SUM(CASE WHEN residual_w IS NOT NULL "
+                "THEN ABS(residual_w) END), 0.0) AS total_abs_w, "
+                "COALESCE(SUM(CASE WHEN residual_w IS NOT NULL AND dynamic_w IS NOT NULL "
+                "THEN ABS(dynamic_w) END), 0.0) AS unexplained_abs_w, "
+                "COALESCE(SUM(CASE WHEN residual_w IS NOT NULL AND dynamic_w IS NOT NULL "
+                "THEN ABS(residual_w - dynamic_w) END), 0.0) AS steady_abs_w, "
+                "MAX(CASE WHEN residual_w IS NOT NULL THEN at END) AS last_observed_at "
+                "FROM reader_residual_series WHERE reader_id = ?",
+                (reader_id,),
+            ).fetchone()
+        last_at = row["last_observed_at"]
+        return {
+            "total": int(row["total"] or 0),
+            "observed": int(row["observed"] or 0),
+            "total_abs_w": float(row["total_abs_w"] or 0.0),
+            "unexplained_abs_w": float(row["unexplained_abs_w"] or 0.0),
+            "steady_abs_w": float(row["steady_abs_w"] or 0.0),
+            "last_observed_at": as_utc(last_at) if last_at is not None else None,
+        }
 
     def latest(self, reader_id: str) -> dict[str, Any] | None:
         """The most recent residual point for one reader, or ``None``."""

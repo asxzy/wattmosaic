@@ -74,6 +74,7 @@ def baseline_and_dynamic(
 
 
 __all__: list[str] = [
+    "assignment_diagnostics_from_totals",
     "baseline_and_dynamic",
     "signed_residual_w",
     "DEFAULT_PENALTY_SCALE",
@@ -347,16 +348,48 @@ def assignment_diagnostics(
             for p in by_reader[reader]
             if p.dynamic_w is not None
         )
-        if total <= _EPS:
-            shares: tuple[float | None, float | None, float | None] = (None, None, None)
-        else:
-            shares = (
-                min(1.0, unexplained / total),
-                min(1.0, max(0.0, 1.0 - (unexplained + steady) / total)),
-                min(1.0, steady / total),
+        out.append(
+            assignment_diagnostics_from_totals(
+                reader,
+                day_stamp,
+                total,
+                unexplained,
+                steady,
             )
-        out.append(AssignmentDiagnostics(reader, day_stamp, shares[0], shares[1], shares[2]))
+        )
     return tuple(out)
+
+
+def assignment_diagnostics_from_totals(
+    reader_id: str,
+    day: datetime,
+    total_abs_w: float,
+    unexplained_abs_w: float,
+    steady_abs_w: float,
+) -> AssignmentDiagnostics:
+    """The per-day shares from pre-summed absolute totals (dev.60).
+
+    Same arithmetic as :func:`assignment_diagnostics`, so the bounded residual
+    route can compute the diagnostic over the full series from SQL aggregates
+    without loading all 35k points.  It is used by that function too, which
+    keeps the two paths identical.
+    """
+    total = float(total_abs_w)
+    if total <= _EPS:
+        shares: tuple[float | None, float | None, float | None] = (None, None, None)
+    else:
+        shares = (
+            min(1.0, float(unexplained_abs_w) / total),
+            min(
+                1.0,
+                max(
+                    0.0,
+                    1.0 - (float(unexplained_abs_w) + float(steady_abs_w)) / total,
+                ),
+            ),
+            min(1.0, float(steady_abs_w) / total),
+        )
+    return AssignmentDiagnostics(reader_id, day, shares[0], shares[1], shares[2])
 
 
 # --------------------------------------------------------------------------- #
