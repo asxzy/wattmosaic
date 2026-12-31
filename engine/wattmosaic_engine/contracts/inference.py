@@ -154,9 +154,6 @@ class DeviceEstimate(Model):
     model_version_id: str | None = None
     updated_at: datetime
     provisional: bool = False
-    #: Why a subject has no point estimate despite a visible mapping/reading
-    #: (e.g. ``shared_ct_mapping_unconfirmed``).  Absent when honest watts were
-    #: published; never a fabricated number (HB §18).
     unavailable_reason: str | None = None
 
     @model_validator(mode="after")
@@ -189,7 +186,7 @@ class DeviceEstimate(Model):
             and ident is IdentifiabilityStatus.NON_IDENTIFIABLE
             and self.point_w is not None
         ):
-            raise ValueError("a non-identifiable group member must have point_w = None")
+            raise ValueError("a non-identifiable group member must not have a point")
 
         # Absent point => UNKNOWN status (group members are UNKNOWN too).
         if self.point_w is None and status is not EstimateStatus.UNKNOWN:
@@ -246,6 +243,36 @@ class UnknownEstimate(Model):
 # --------------------------------------------------------------------------- #
 
 
+def _enum_value(value: Any) -> Any:
+    """Enum values are equal to their strings (``str, Enum``), normalising to str."""
+    return value.value if isinstance(value, Enum) else value
+
+
+def _canonical(value: Any) -> str:
+    """Canonical, deterministic token for any content field (model, dict, list).
+
+    ``None``, booleans and numbers are kept distinct; dict keys and unsorted
+    collection tokens are sorted; ``computed_at``/``result_id`` are never
+    passed here, so replay at different instants stays byte-identical (AT-19).
+    """
+    value = _enum_value(value)
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        return value
+    if hasattr(value, "model_dump"):
+        return _canonical(value.model_dump(mode="python"))
+    if isinstance(value, dict):
+        return "{" + ",".join(f"{k}={_canonical(value[k])}" for k in sorted(value)) + "}"
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return "[" + ",".join(sorted(_canonical(v) for v in value)) + "]"
+    return str(value)
+
+
 def _estimate_fingerprint(estimate: Any) -> str:
     """Stable canonical fingerprint of one device estimate (model or dict)."""
     if isinstance(estimate, dict):
@@ -262,9 +289,12 @@ def _estimate_fingerprint(estimate: Any) -> str:
 class JointInferenceResult(Model):
     """The typed handoff I7 -> M2/L4/D4/P6 (§6).
 
-    ``result_id`` is a content hash of (group id, revision, versions, sorted
-    estimates); it is independent of estimate list order so a replay is
-    byte-identical (AT-19).
+    ``result_id`` is a content hash of every content field of the result:
+    group id, revision, version triple, status, sorted device/group/unknown
+    estimate fingerprints, canonical candidates, sorted matches and sorted
+    residual watts. ``computed_at`` and ``result_id`` itself are excluded so a
+    replay is byte-identical (AT-19). Order of lists and dict keys never
+    changes the id.
     """
 
     result_id: str
@@ -284,23 +314,14 @@ class JointInferenceResult(Model):
     @classmethod
     def _derive_result_id(cls, data: Any) -> Any:
         if isinstance(data, dict) and not data.get("result_id"):
-            versions = data.get("versions")
-            v_text = (
-                f"{getattr(versions, 'topology_version_id', versions)}|"
-                f"{getattr(versions, 'mapping_version_id', versions)}|"
-                f"{getattr(versions, 'model_set_id', versions)}"
-                if not isinstance(versions, dict)
-                else f"{versions.get('topology_version_id')}|{versions.get('mapping_version_id')}|"
-                f"{versions.get('model_set_id')}"
-            )
-            estimates = sorted(_estimate_fingerprint(e) for e in data.get("device_estimates", []))
-            canonical = "\0".join(
-                (
-                    str(data.get("event_group_id")),
-                    str(data.get("event_group_revision")),
-                    v_text,
-                    "\0".join(estimates),
-                )
+            # Full content hash, order-independent and deterministic.
+            # Excludes computed_at (replay determinism, AT-19) and result_id.
+            canonical = _canonical(
+                {
+                    key: value
+                    for key, value in data.items()
+                    if key not in ("result_id", "computed_at")
+                }
             )
             digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
             data = {**data, "result_id": f"res-{digest[:16]}"}
