@@ -171,17 +171,20 @@ def test_current_view_decay_applies_to_cell_reader_and_row_drills() -> None:
         computed_at=NOW,
     )
     service = MatrixService(_Source([stored]), versions=ACTIVE, clock=lambda: NOW)
-    expected = math.exp(-(150 * 3600) / TAU_S)
 
+    # Dev.60 F1: the older-version cell is neutralised to a non-numeric UNKNOWN
+    # cell, so the current view publishes no freshness for it (decay cannot be
+    # observed on a cell that publishes no confidence at all).  Stored rows and
+    # history stay raw with the aged stored freshness.
     grid = service.payload(snapshot=snapshot)
     grid_cell = next(c for c in grid.cells if c.row_id == stored.row_id)
-    assert grid_cell.confidence.freshness == pytest.approx(expected)
+    assert grid_cell.power.estimated_power_w is None
+    assert str(grid_cell.power.measurement_status) == "unknown"
+    assert grid_cell.confidence.freshness is None
 
     detail = service.cell_detail(stored.row_id, stored.reader_id, snapshot=snapshot)
-    assert detail.cell.confidence.freshness == pytest.approx(expected)
-    assert detail.cell.confidence.freshness == pytest.approx(
-        grid_cell.confidence.freshness
-    )
+    assert detail.cell.confidence.freshness is None
+    assert detail.confidence_components == detail.cell.confidence
     # History slices stay raw stored evidence.
     assert detail.mapping_history[-1].confidence.freshness == pytest.approx(STORED)
 
@@ -191,7 +194,7 @@ def test_current_view_decay_applies_to_cell_reader_and_row_drills() -> None:
     assert reader.known_contributions == []
 
     row = service.row_detail(stored.row_id, snapshot=snapshot)
-    assert row.cells[0].confidence.freshness == pytest.approx(expected)
+    assert row.cells[0].confidence.freshness is None
 
 
 def test_fresh_direct_measured_cell_is_not_over_decayed() -> None:
