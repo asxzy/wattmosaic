@@ -171,7 +171,7 @@ def test_reader_residual_limit_payload_carries_signed_residual_basis_kind() -> N
         # measurement basis (never rewritten to signed_residual).
         for got, want in zip(body["points"], points[35:], strict=True):
             assert set(got) == POINT_KEYS
-            assert got["basis"] == want.basis.value
+            assert got["basis"] == want.basis
         assert {p["basis"] for p in body["points"]} == {"ct_measured", "unknown"}
         assert all(p["basis"] != "signed_residual" for p in body["points"])
 
@@ -194,7 +194,7 @@ def test_reader_residual_full_series_payload_carries_signed_residual_basis_kind(
         _assert_diagnostics_match(_decode_diagnostics(body), _expected_diagnostics(points))
         for got, want in zip(body["points"], points, strict=True):
             assert set(got) == POINT_KEYS
-            assert got["basis"] == want.basis.value
+            assert got["basis"] == want.basis
         assert all(p["basis"] != "signed_residual" for p in body["points"])
 
     asyncio.run(scenario())

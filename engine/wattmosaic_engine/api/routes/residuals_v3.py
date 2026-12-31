@@ -46,6 +46,17 @@ def _coerce_point(value: Any) -> Any:
     return value
 
 
+#: dev.61 (Round 15 Chloe F1 MINOR): what every point's ``residual_w`` is.
+#: On dev.60 the reader-points payload had no top-level ``basis_kind``, so the
+#: panel's ``basisText()`` fell back to ``Basis: unknown — no residual model
+#: yet`` on all 350/350 rows while the global component-history branch named
+#: the basis (``signed_residual``).  Same literal as
+#: ``core.diagnostics_api.DiagnosticsApiMixin.RESIDUAL_BASIS_KIND`` and
+#: ``api.facade.StubFacade.residual_components``; the route stays pure
+#: transport and does not import ``core``.  The per-point ``basis`` field is
+#: the stored ``MeasurementBasis`` and stays untouched.
+READER_RESIDUAL_BASIS_KIND = "signed_residual"
+
 #: dev.60: the device page asks for its newest ~25 residual points, never the
 #: whole reader series (live dev.59: 33,346-35,090 rows / 7.5-8 MB per reader).
 READER_POINTS_MAX_LIMIT = 500
@@ -194,6 +205,10 @@ async def residuals_v3(request: web.Request) -> web.Response:
     payload = {
         "points": [_jsonable(p) for p in points],
         "points_total": points_total,
+        # dev.61 (Round 15 Chloe F1): additive top-level label so the device
+        # page's residual card names the basis instead of printing "unknown".
+        # Applies to every reader-branch response (bounded, full, empty).
+        "basis_kind": READER_RESIDUAL_BASIS_KIND,
         "unknown_prior": {
             "scope_reader_id": prior.scope_reader_id,
             "mu_w": prior.mu_w,
