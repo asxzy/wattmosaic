@@ -425,6 +425,14 @@ def _clean_single_behavioural_candidate(
     """
     if ha_events is None or ha_subjects is None:
         return None
+    # Unsettled evidence must never enter the numeric clean path: a primed-only
+    # group or a group whose basis evidence is not finalized stays unresolved /
+    # UNKNOWN (dev.51 F5, dev.52, dev.54 F4).
+    grouping_reasons = set(group.grouping_reasons)
+    if "primed_only_evidence" in grouping_reasons:
+        return None
+    if "evidence_not_finalized" in grouping_reasons:
+        return None
     behavioural: list[tuple[Any, HAEvent]] = []
     for sub, event in _ordered_sub_events(group, ha_events):
         kind = _name(sub.kind)
@@ -488,7 +496,12 @@ def _clean_single_behavioural_candidate(
         (item for item in group.reader_deltas if item.reader_id == reader_id),
         None,
     )
-    if rd is None or rd.delta_w is None or rd.completeness == "missing":
+    if rd is None or rd.delta_w is None:
+        return None
+    completeness = str(getattr(rd.completeness, "value", rd.completeness))
+    if completeness != "complete":
+        # A partial/missing window (pre_missing, post_pending, missing) is not a
+        # clean finalized measurement; keep the honest UNKNOWN (dev.55).
         return None
     delta = _finite(rd.delta_w)
     sigma = _finite(rd.sigma_w)
@@ -1373,7 +1386,7 @@ def infer_group(
     match_identifiable.update(
         e.subject_id
         for e in clean_devices
-        if e.identifiability is IdentifiabilityStatus.IDENTIFIABLE
+        if _name(e.identifiability) == IdentifiabilityStatus.IDENTIFIABLE.value
     )
     total = sum(abs(value) for value in match_points.values() if value is not None)
     for candidate in scored:
