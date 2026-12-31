@@ -803,7 +803,7 @@ function _reconciliation(recon, snapshot) {
 // numeric unknown load is published right now, not that the unknown part of
 // the mains is 0 W (P0-1, HB §18, dev.53 P6: never claim a cause the engine
 // does not publish).
-const UNKNOWN_NOT_KNOWN = 'not yet known — no numeric unknown load is published right now';
+const UNKNOWN_NOT_KNOWN = 'not yet known';
 
 // Which time the snapshot was observed; fall back to when it was computed.
 const _snapshotTime = (snapshot) => {
@@ -1038,7 +1038,7 @@ function reconciliationBreakdown(recon, snapshot = null) {
             ? el('span', {
                 class: 'stat-hint legend-note',
                 dataset: { reason: absentReason('matrix', { unknown_model: true }) },
-              }, 'not attributed to any device — no numeric unknown load is published right now')
+              }, 'not attributed to any device')
             : null,
         ])
       ),
@@ -1761,6 +1761,14 @@ function overviewResidualDecomposition(payload, maps = null) {
       el('summary', {}, countLine),
       el('div', { class: 'decomp-more-body' }, [tableFor(remaining)]),
     ]));
+  }
+  // dev.58 item 8a: the Overview table shows only the newest 25 components.
+  // Say how many rows in the published window are not listed here so a
+  // negative or small residual below the cut is never silently omitted.
+  const beyond = Number.isFinite(total) ? Math.max(0, total - latest.length) : 0;
+  if (beyond > 0) {
+    nodes.push(el('p', { class: 'stat-hint overview-decomp-cut' },
+      `${beyond} more row${beyond === 1 ? '' : 's'} in the window are not listed here — only the latest ${latest.length} of ${total} rows are shown; a row below the cut (including a negative residual) is not omitted from the engine's published list, just not listed in this table.`));
   }
   // dev.53 E7: the engine labels each residual row as a signed residual and
   // publishes the definition, aggregation window and note.  Show them as an

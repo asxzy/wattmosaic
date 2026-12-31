@@ -257,7 +257,7 @@ def test_unknown_device_id_issues_no_records_matrix_or_models_requests() -> None
     for known in (PLUG_ID, SOFFIT_EAST_ID, "dev_auto_media_room_basement_theater_pot_lights"):
         o = _render_device(known, api4)
         assert "Device not found" not in o["visible"], (known, o["visible"][:300])
-        bad = [p for p in o["requests"] if p.split("?")[0] not in set(api4)]
+        bad = [p for p in o["requests"] if p.split("?")[0] not in set(api4) and not p.startswith("/residuals?reader_id=")]
         assert bad == [], (known, bad)
 
 

@@ -118,8 +118,8 @@ def test_overview_matrix_summary_matches_reconciliation_and_explains_zero_accoun
     assert "Identified —" not in matrix, matrix
     assert "Measured residual" in matrix and "2,085 W" in matrix, matrix
     assert "0.30 W" in reconcile and "Identified" in reconcile, reconcile
-    assert "Unknown loads" in matrix and "not yet known — no numeric unknown load is published right now" in matrix, matrix
-    assert "not yet known — no numeric unknown load is published right now" in reconcile, reconcile
+    assert "Unknown loads" in matrix and "not yet known" in matrix, matrix
+    assert "not yet known" in reconcile, reconcile
 
     stats = {s["label"]: s for s in out["stats"]}
     assert stats["Accounted for"]["value"] != "0%", stats["Accounted for"]
@@ -964,10 +964,11 @@ def test_device_detail_unknown_estimate_uses_unavailable_reason_without_nan(live
     assert "shared_ct_mapping_unconfirmed" not in text, text
     assert "Shared CT mapping unconfirmed" in text or "shared CT mapping is not confirmed" in text.lower(), text
     assert "Not yet an estimate" in text or "not yet an estimate" in text, text
-    # Only the published confidence dimension is named.
+    # dev.58 item 5: an unknown/null-point page hides the confidence
+    # dimension rows entirely (no freshness or confidence % as if estimated).
     labels = [label for row in out["kvRows"] for label in row]
-    assert "Identifiability" in labels, labels
-    assert "100%" in text, text
+    assert "Identifiability score" not in labels, labels
+    assert "100%" not in text, text
     assert "Freshness" not in text, text
     assert "Measurement quality" not in text, text
 

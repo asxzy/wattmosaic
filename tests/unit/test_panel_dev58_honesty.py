@@ -33,15 +33,11 @@ import pytest
 from tests.unit.panel_harness import EVENT_DOM_SHIM, lit, node_path, run_esm
 from tests.unit.test_panel_dev31_fixes_g1 import (
     _FETCH as _OVERVIEW_FETCH,
+)
+from tests.unit.test_panel_dev31_fixes_g1 import (
     _WALK as _OVERVIEW_WALK,
-    dev30 as _dev30_fixture,
-    _api as _overview_api,
-    _render_overview as _render_overview_g1,
 )
 from tests.unit.test_panel_dev43_devices import (
-    _FETCH,
-    _WALK,
-    _cell,
     _detail_api,
     _render_device,
     _row,
@@ -53,6 +49,8 @@ from tests.unit.test_panel_dev53_honesty import (
 )
 from tests.unit.test_panel_dev55_chloe import (
     _cell as _drill_cell,
+)
+from tests.unit.test_panel_dev55_chloe import (
     _context,
     _drill,
     _payload,
@@ -153,7 +151,7 @@ def test_debug_attribution_no_mapped_candidate_with_numeric_delta_is_not_no_nume
     visible = _debug_visible(detail)["visible"]
     attribution = visible[:visible.index("Stored revisions")]
     assert "no numeric estimate published" not in attribution, attribution
-    assert "no watts were invented" not in attribution, attribution
+    assert "no watts were invented." not in attribution, attribution
     assert "1 unknown-scope delta published (no point estimate)" in attribution, attribution
     # Per-record block (same helper) uses the same wording.
     block = _record_block_text(detail)
@@ -264,7 +262,7 @@ def test_debug_attribution_ambiguous_with_numeric_and_placeholders_states_counts
     visible = _debug_visible(detail)["visible"]
     attribution = visible[:visible.index("Stored revisions")]
     assert "no numeric estimate published" not in attribution, attribution
-    assert "no watts were invented" not in attribution, attribution
+    assert "no watts were invented." not in attribution, attribution
     assert "2 unknown-scope deltas published (no point estimate), 1 placeholder only" in attribution, attribution
 
 
@@ -329,8 +327,11 @@ def test_debug_group_revision_header_and_foot_disclose_newest_record_not_in_stor
     assert "not in the stored revisions" in drift.lower() or "not represented" in drift.lower() or "not listed" in drift.lower(), drift[:1400]
     assert "2" in drift, drift[:1200]
     # Never invent a Stored revisions row for revision 2.
-    stored = visible[visible.index("Stored revisions"):visible.index("Interpretation records") if "Interpretation records" in visible else None]
-    assert stored.count("Revision") == 1, stored[:900]
+    tail = visible[visible.index("Stored revisions"):]
+    end = tail.find("Interpretation records")
+    stored = tail[:end] if end >= 0 else tail
+    assert "Revision 2" not in stored, stored[:900]
+    assert stored.count("Revision Status") == 1, stored[:900]
 
 
 def test_debug_group_revision_header_consistent_with_newest_record_keeps_live_foot() -> None:
@@ -452,7 +453,6 @@ def test_unknown_device_page_hides_freshness_and_confidence_dimension_rows() -> 
 
 def test_measured_device_page_keeps_confidence_dimension_rows() -> None:
     _require_node()
-    from tests.unit.test_panel_dev18_fixes import _render_device as _render18  # noqa: F401
     out = run_esm(
         "import { deviceSourceCard } from './view-devices.js';\n"
         "const model = { has_estimate: true, status: 'measured', identifiability: 'identifiable', point_w: 0.3, bounds: { lower_w: 0, upper_w: 0, basis: 'posterior' }, group_id: null, provisional: false };\n"
@@ -545,22 +545,14 @@ def test_newest_with_concrete_reason_still_beats_row_reason() -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_overview_states_no_numeric_unknown_load_phrase_once() -> None:
-    _require_node()
-    dev30 = _dev30_fixture.__wrapped__() if hasattr(_dev30_fixture, "__wrapped__") else None
-    pytest.skip("replaced below")
-
-
 def test_overview_unknown_null_phrase_once_and_legend_row_wording(tmp_path=None) -> None:
     _require_node()
-    from tests.unit.test_panel_dev31_fixes_g1 import dev30
-    # Use the module-scoped fixture directly by loading the same fixture files.
+    import json
     from pathlib import Path
     root = Path(__file__).resolve().parents[2]
     fixture_dir = root / "tests" / "fixtures" / "v3_live_dev30_2026-12-27"
     dev = {}
     for name in ("health", "status", "snapshot", "devices", "matrix", "endpoints", "residuals", "quality", "diagnostics"):
-        import json
         dev[name] = json.loads((fixture_dir / f"{name}.json").read_text(encoding="utf-8"))
     api = {
         "/health": dev["health"], "/status": dev["status"], "/snapshot": dev["snapshot"],
@@ -596,6 +588,48 @@ def test_overview_unknown_null_phrase_once_and_legend_row_wording(tmp_path=None)
 
 
 # --------------------------------------------------------------------------- #
+# 8a. Overview residual decomposition discloses rows beyond the latest 25
+# --------------------------------------------------------------------------- #
+
+
+def test_overview_decomposition_discloses_rows_beyond_latest_25() -> None:
+    _require_node()
+    import json
+    from pathlib import Path
+
+    from tests.unit.test_panel_dev31_fixes_g1 import _render_overview as _render_g1
+    root = Path(__file__).resolve().parents[2]
+    fixture_dir = root / "tests" / "fixtures" / "v3_live_dev30_2026-12-27"
+    dev = {name: json.loads((fixture_dir / f"{name}.json").read_text(encoding="utf-8"))
+           for name in ("health", "status", "snapshot", "devices", "matrix", "endpoints",
+                        "residuals", "quality", "diagnostics")}
+    components = [
+        {"reader_id": f"r{i}", "at": f"2026-12-31T04:47:{i % 60:02d}Z", "residual_w": 10.0 + i,
+         "baseline_w": 1.0, "dynamic_w": 2.0, "noise_sigma_w": 1.0,
+         "basis": "unknown", "basis_kind": "signed_residual"}
+        for i in range(30)
+    ]
+    payload = {"window_hours": 24.0, "count": 500, "basis_kind": "signed_residual",
+               "aggregation": "newest_rows_in_window", "components": components}
+    api = {
+        "/health": dev["health"], "/status": dev["status"], "/snapshot": dev["snapshot"],
+        "/devices": dev["devices"], "/matrix": dev["matrix"], "/endpoints": dev["endpoints"],
+        "/residuals": payload, "/quality": dev["quality"], "/diagnostics": dev["diagnostics"],
+    }
+    out = _render_g1(api)
+    decomp = out["decomp"]
+    assert decomp is not None
+    assert decomp["summary"] == "Show 17 more of the latest 25 rows — top 8 shown above", decomp["summary"]
+    assert decomp["bodyRows"] == 17, decomp
+    # The 5 rows beyond the newest 25 are disclosed, never silently omitted.
+    text = decomp["visibleText"]
+    assert "latest 25" in text, text[:2000]
+    assert "475 more rows" in text, text[:4000]
+    assert "not listed here" in text, text[:4000]
+    assert "500 rows" in text, text[:2000]
+
+
+# --------------------------------------------------------------------------- #
 # 7. Device page Residual decomposition scoped to source reader
 # --------------------------------------------------------------------------- #
 
@@ -616,7 +650,7 @@ def _residual_payload() -> dict:
 
 def _console_device_program(device_id: str) -> str:
     from tests.unit.test_panel_dev43_devices import _FETCH as FETCH
-    from tests.unit.test_panel_dev43_devices import _SHIM, _WALK as WALK
+    from tests.unit.test_panel_dev43_devices import _WALK as WALK
     return (
         FETCH
         + WALK

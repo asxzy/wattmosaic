@@ -352,7 +352,7 @@ def test_overview_hero_and_lists_show_reasons_and_labelled_ids() -> None:
         + "}));\n"
     )
     out = run_esm(program, shim=EVENT_DOM_SHIM)
-    assert "no numeric unknown load is published right now" in out["heroText"]
+    assert "not attributed to any device" in out["heroText"]
     # dev.31 G1: the Breakdown's Measured residual legend item carries the
     # no-numeric-unknown-load reason (the separate Unknown legend item is gone).
     assert out["unknownLegendReason"] == "no numeric unknown load published"

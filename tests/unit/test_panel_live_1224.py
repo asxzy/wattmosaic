@@ -499,7 +499,7 @@ def test_overview_e_unknown_residual_has_no_unit_and_quality_is_snapshot_labelle
     hero = out["hero"]
     assert "Measured residual" in hero
     assert "Unknown residual" not in hero
-    assert "not attributed to any device — no numeric unknown load is published right now" in hero
+    assert "not attributed to any device" in hero
     assert "Snapshot quality 98%" in hero
 
 

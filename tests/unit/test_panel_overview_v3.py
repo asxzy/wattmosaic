@@ -128,7 +128,7 @@ def test_overview_reads_v3_reconciliation_snapshot_and_topology(live: dict[str, 
     )
     result = run_esm(program, shim=DOM_SHIM)
 
-    reason = "not yet known — no numeric unknown load is published right now"
+    reason = "not yet known"
     stats = result["stats"]
     hero = result["hero"]
     recon = result["recon"]
@@ -159,7 +159,7 @@ def test_overview_reads_v3_reconciliation_snapshot_and_topology(live: dict[str, 
     assert "Topology v—" not in hero and "vtopo" not in hero, hero
     # The old all-dash hero must not survive.
     assert not re.search(r"Total incoming power\s*—", hero), hero
-    assert "not attributed to any device — no numeric unknown load is published right now" in hero, hero
+    assert "not attributed to any device" in hero, hero
 
     # Reconciliation card: main, identified 0.0 W, residual 2,063 W, share,
     # and the null-unknown explanation.

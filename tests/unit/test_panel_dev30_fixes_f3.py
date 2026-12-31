@@ -193,10 +193,10 @@ def test_unknown_residual_stat_leads_with_measured_residual_and_stays_absent(dev
     assert "not yet attributed to any device" in recon
     assert "not split into unknown loads" in recon
     assert "Unknown loads" in recon
-    assert "not yet known — no numeric unknown load is published right now" in recon
+    assert "not yet known" in recon
     matrix = out["Matrix summary"]["visible"]
     assert "Unknown loads" in matrix
-    assert "not yet known — no numeric unknown load is published right now" in matrix
+    assert "not yet known" in matrix
 
 
 def test_unknown_residual_with_a_value_keeps_its_single_watt_unit_and_never_redistributes() -> None:
