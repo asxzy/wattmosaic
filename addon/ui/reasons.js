@@ -645,8 +645,10 @@ function absentNextStep(context) {
   // Dev.41 item 1 + dev.42: an unconfirmed shared-circuit mapping is a mapping
   // blocker, not a learning one.  It names what is missing even when the
   // newest record is an identified OFF, because the circuit mapping still
-  // blocks a device-level estimate.
-  if (sharedMappingBlocker) {
+  // blocks a device-level estimate.  Dev.62: a stale reader cannot feed an
+  // estimate, so the stale-reader step below wins for a stale row on a
+  // shared-mapping cell; non-stale shared-mapping rows keep this branch.
+  if (sharedMappingBlocker && !stale) {
     return {
       text: 'What to do: this load shares a circuit with other loads and its mapping is not confirmed yet — this panel has no control to place or confirm it. Open Topology to see the circuit; wait for a clean single-load toggle or confirm the mapping.',
       href: '#/topology',
@@ -674,9 +676,10 @@ function absentNextStep(context) {
       linkText: 'Help',
     };
   }
-  // Dev.61: a stale reader cannot feed an estimate, so it is the action even
-  // when a learned model already exists for this load.  Checked before the
-  // learned-model branch so a stale reader is never told "no action needed".
+  // Dev.61 + dev.62: a stale reader cannot feed an estimate, so it is the
+  // action even when a learned model already exists or the row also carries
+  // the shared-mapping blocker.  Checked before the learned-model branch so a
+  // stale reader is never told "no action needed".
   if (stale) {
     return {
       text: 'What to do: check readers in Topology — a stale reader cannot feed an estimate.',

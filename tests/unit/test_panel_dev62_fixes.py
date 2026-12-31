@@ -23,7 +23,7 @@ from __future__ import annotations
 import pytest
 
 from tests.unit.panel_harness import EVENT_DOM_SHIM, lit, node_path, run_esm
-from tests.unit.test_panel_debug import _FETCH_STUB, _health, _large_debug_api
+from tests.unit.test_panel_debug import _FETCH_STUB, _large_debug_api
 from tests.unit.test_panel_dev43_devices import (
     _SHIM,
     _cell,
@@ -102,7 +102,9 @@ def test_stale_shared_mapping_device_page_points_to_readers_not_shared_mapping()
     _require_node()
     visible = _render_device(_shared_stale_api(), PLUG)["visible"]
     assert STALE_STEP in visible, visible[:3000]
-    assert SHARED_FRAGMENT not in visible, visible[:3000]
+    # The next step is the stale-reader step, not the shared-mapping one; the
+    # engine's own reason label stays visible elsewhere as a secondary hint.
+    assert "What to do: this load shares a circuit with other loads" not in visible, visible[:3000]
     assert "Stale reader" in visible, visible[:3000]
     assert "Reader stale — missing_sample" in visible, visible[:3000]
 
