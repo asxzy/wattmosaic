@@ -674,6 +674,16 @@ function absentNextStep(context) {
       linkText: 'Help',
     };
   }
+  // Dev.61: a stale reader cannot feed an estimate, so it is the action even
+  // when a learned model already exists for this load.  Checked before the
+  // learned-model branch so a stale reader is never told "no action needed".
+  if (stale) {
+    return {
+      text: 'What to do: check readers in Topology — a stale reader cannot feed an estimate.',
+      href: '#/topology',
+      linkText: 'Topology',
+    };
+  }
   // A learned model on a confirmed mapping is not waiting for training; say
   // the engine still has to tell this load apart from its reader's neighbours.
   if (ctx.has_model === true && mapping === 'confirmed' && unidentifiable) {
@@ -681,13 +691,6 @@ function absentNextStep(context) {
       text: 'What to do: no action needed — the circuit mapping is confirmed and a learned model exists for this load; the engine publishes a device estimate once it can tell this load apart from other loads on the reader.',
       href: '#/quality',
       linkText: 'Check Data quality',
-    };
-  }
-  if (stale) {
-    return {
-      text: 'What to do: check readers in Topology — a stale reader cannot feed an estimate.',
-      href: '#/topology',
-      linkText: 'Topology',
     };
   }
   if (mapping === 'conflicted' || status === 'conflicted') {
