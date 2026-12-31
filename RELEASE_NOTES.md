@@ -2123,6 +2123,27 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.58 — 2026-12-31 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- chore(schemas): regenerate result_id description after dev.58 full-content hash
+- docs(release): dev.58 notes (grid/drill snapshot parity, Debug/device honesty, full-content result_id)
+- Merge asxzy/dev58-panel-debug (dev.58 panel Debug/device/Overview/matrix honesty fixes)
+- fix(panel): dev.58 Debug attribution/revision honesty, matrix dash, device freshness/residual card, single overview unknown phrase
+- Merge asxzy/dev58-engine-grid-drill (dev.58 grid/drill snapshot parity + estimated cell freshness)
+- fix(matrix): pin grid/drill snapshot view and decay estimated cell freshness
+- test(panel): dev.58 failing-first honesty tests for Debug, Matrix drill, Devices, Overview, residual card
+- Merge asxzy/dev58-engine-state (dev.58 clear stale confidence on non-numeric UNKNOWN rows)
+- fix(engine): clear stale confidence on non-numeric UNKNOWN read rows (dev.58 F-A)
+- test(panel): failing-first dev.58 snapshot_id drills and dated residual note
+- Merge asxzy/dev58-engine-result-id (dev.58 result_id full-content hash)
+- fix(contracts): hash full result payload into result_id (dev.58 F8)
+- test(matrix): failing-first dev.58 grid/drill parity and estimated freshness
+- test(engine): pin dev.58 F-A empty confidence on non-numeric UNKNOWN read rows
+
 ## v0.3.0-dev.57 — 2026-12-31 (development channel)
 
 Automatic development build.
