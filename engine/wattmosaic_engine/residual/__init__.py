@@ -21,10 +21,12 @@ from .reader_residual import (
     ResidualPriorJob,
     UnknownPriorModel,
     assignment_diagnostics,
+    assignment_diagnostics_from_totals,
     estimate_unknown_prior,
 )
 
 __all__: list[str] = [
+    "assignment_diagnostics_from_totals",
     "DEFAULT_PENALTY_SCALE",
     "INITIAL_PENALTY_SCALE_FRACTION",
     "MAE_WINDOW_DAYS",

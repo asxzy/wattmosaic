@@ -6336,9 +6336,21 @@ class RuntimeMixin:
                     continue
         return events
 
-    def reader_residual_points(self, reader_id: str) -> list[Any]:
-        """T3: per-reader residual points from the S19 series (nulls preserved)."""
-        rows = self.db.repos.residual.series(reader_id)
+    def reader_residual_points(
+        self, reader_id: str, *, limit: int | None = None
+    ) -> list[Any]:
+        """T3: per-reader residual points from the S19 series (nulls preserved).
+
+        dev.60: ``limit`` returns only the newest ``limit`` points, still
+        oldest-first, via the bounded ``series_tail`` read.  The live dev.59
+        series held 33,346-35,090 rows (7.5-8 MB serialized) for one reader,
+        and the device page only renders the newest ~25.  Without ``limit``
+        the full series is returned as before.
+        """
+        if limit is None:
+            rows = self.db.repos.residual.series(reader_id)
+        else:
+            rows = self.db.repos.residual.series_tail(reader_id, int(limit))
         points: list[Any] = []
         for row in rows:
             from ..contracts import ReaderResidualPoint
@@ -6349,6 +6361,37 @@ class RuntimeMixin:
                 data["residual_w"] = float(data["residual_w"])
             points.append(ReaderResidualPoint(**data))
         return points
+
+    def reader_residual_series_info(self, reader_id: str) -> dict[str, Any]:
+        """Full-series count and diagnostic for one reader (dev.60).
+
+        Computed from SQL aggregates (:meth:`ResidualRepository.series_stats`)
+        so the bounded route can disclose the true total and keep diagnostics
+        over the FULL series without loading 35k rows for a 25-point page.
+        """
+        from ..residual.reader_residual import assignment_diagnostics_from_totals
+
+        stats = self.db.repos.residual.series_stats(reader_id)
+        diagnostics: list[Any] = []
+        last_at = stats.get("last_observed_at")
+        if stats.get("observed", 0) > 0 and last_at is not None:
+            parsed = (
+                last_at
+                if isinstance(last_at, datetime)
+                else datetime.fromisoformat(str(last_at).replace("Z", "+00:00"))
+            )
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=UTC)
+            diagnostics.append(
+                assignment_diagnostics_from_totals(
+                    reader_id,
+                    parsed,
+                    float(stats["total_abs_w"]),
+                    float(stats["unexplained_abs_w"]),
+                    float(stats["steady_abs_w"]),
+                )
+            )
+        return {"points_total": int(stats.get("total", 0)), "diagnostics": diagnostics}
 
     def residual_model(self) -> Any:
         """T3: the live ``ResidualModelView`` used by inference."""

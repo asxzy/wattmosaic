@@ -310,8 +310,8 @@ def test_route_uses_bounded_facade_hook_and_series_info_without_unbounded_read()
         assert body["points_total"] == 40
         assert body["limit"] == 5
         _assert_diagnostics_match(_decode_diagnostics(body), _expected_diagnostics(points))
-        # Only the bounded points read and the aggregate info read happened.
-        assert calls == [("points", 5), ("info", READER)]
+        # Only the aggregate info read and the bounded points read happened.
+        assert calls == [("info", READER), ("points", 5)]
 
     asyncio.run(scenario())
 
@@ -339,7 +339,39 @@ def test_route_falls_back_when_info_hook_is_absent() -> None:
         assert body["points_total"] == 40
         assert body["limit"] == 5
         _assert_diagnostics_match(_decode_diagnostics(body), _expected_diagnostics(points))
-        # The full series had to be read once to keep full-series diagnostics honest.
+        # Without an aggregate-info hook the full series is read once so the
+        # total and diagnostics stay honest over all 40 points.
+        assert calls == [None]
+
+    asyncio.run(scenario())
+
+
+def test_route_falls_back_when_info_hook_returns_no_total() -> None:
+    """An unusable info hook never causes a bounded-only read with short diagnostics."""
+    from wattmosaic_engine.api.facade import StubFacade
+
+    points = _series(40)
+    calls: list[int | None] = []
+
+    class UnusableInfoFacade(StubFacade):
+        def reader_residual_points(self, reader_id: str, *, limit: int | None = None):
+            calls.append(limit)
+            if reader_id != READER:
+                return []
+            return list(points) if limit is None else points[-limit:]
+
+        def reader_residual_series_info(self, reader_id: str) -> dict[str, Any]:
+            return {}  # no points_total: unusable
+
+    async def scenario() -> None:
+        status, body = await _get(
+            UnusableInfoFacade(), f"/api/v1/residuals?reader_id={READER}&limit=5"
+        )
+        assert status == 200
+        assert [_instant(p["at"]) for p in body["points"]] == [p.at for p in points[35:]]
+        assert body["points_total"] == 40
+        assert body["limit"] == 5
+        _assert_diagnostics_match(_decode_diagnostics(body), _expected_diagnostics(points))
         assert calls == [None]
 
     asyncio.run(scenario())
@@ -366,9 +398,10 @@ def test_repository_series_tail_and_stats_are_bounded_and_exact(tmp_path: Path) 
 
         tail = db.repos.residual.series_tail(READER, 5)
         assert [row["at"] for row in tail] == [
-            (T0 + timedelta(minutes=i)).astimezone(UTC).isoformat() for i in range(35, 40)
+            (T0 + timedelta(minutes=i)).astimezone(UTC).isoformat() for i in range(36, 41)
         ]
-        assert [row["residual_w"] for row in tail] == [p.residual_w for p in points[35:40]]
+        assert [row["residual_w"] for row in tail] == [p.residual_w for p in points[36:41]]
+        assert tail[-1]["residual_w"] is None
         assert all(row["reader_id"] == READER for row in tail)
 
         # Bounded read larger than the series returns everything oldest-first.
@@ -444,8 +477,9 @@ def test_runtime_bounded_reader_and_series_info_avoid_unbounded_series(
 
         monkeypatch.setattr(db.repos.residual, "series", _unbounded_forbidden)
         tail = core.reader_residual_points(READER, limit=5)
-        assert [p.at for p in tail] == [p.at for p in points[35:40]]
-        assert [p.residual_w for p in tail] == [p.residual_w for p in points[35:40]]
+        assert [p.at for p in tail] == [p.at for p in points[36:41]]
+        assert [p.residual_w for p in tail] == [p.residual_w for p in points[36:41]]
+        assert tail[-1].residual_w is None
 
         info = core.reader_residual_series_info(READER)
         assert info["points_total"] == 41
