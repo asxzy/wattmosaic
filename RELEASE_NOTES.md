@@ -2184,6 +2184,20 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.62 — 2026-12-31 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.62 notes (stale vs shared-mapping next step, scene placeholder reason, empty debug count node)
+- Merge dev.62 engine: scene placeholder reuses multi_light_scene from newest flat scene flag
+- Merge dev.62 panel: stale next step outranks shared-mapping branch; empty Debug records-count node omitted
+- fix(panel): stale next step outranks shared-mapping; empty Debug records count omitted
+- fix(devices): dev.62 scene placeholder reuses multi_light_scene from newest flat scene flag
+- test(panel): dev.62 failing-first stale-vs-shared next step and empty debug records count
+- test(devices): dev.62 failing-first scene placeholder reason tests
+
 ## v0.3.0-dev.61 — 2026-12-31 (development channel)
 
 Automatic development build.
