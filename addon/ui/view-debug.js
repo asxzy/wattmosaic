@@ -339,11 +339,12 @@ function _pagedRegion(key, items, renderItem, opts = {}) {
   const body = el('div', { class: 'debug-paged-body' });
   const more = el('div', { class: 'debug-paged-more' });
   // Dev.61: an optional pager disclosure line updates with the visible slice;
-  // callers that do not pass ``status`` keep the exact previous DOM.
-  const status = typeof opts.status === 'function'
-    ? el('p', { class: 'stat-hint debug-records-count' }) : null;
-  const region = el('div', { class: 'debug-paged', dataset: { debugPage: key } },
-    status ? [body, more, status] : [body, more]);
+  // callers that do not pass ``status`` keep the exact previous DOM.  Dev.62:
+  // the line is created lazily and removed while the status text is empty, so
+  // a group with ten or fewer records has no empty count node in the DOM.
+  const hasStatus = typeof opts.status === 'function';
+  let status = null;
+  const region = el('div', { class: 'debug-paged', dataset: { debugPage: key } }, [body, more]);
   const paint = () => {
     clear(body);
     for (const item of all.slice(0, shown)) body.append(item);
@@ -358,7 +359,19 @@ function _pagedRegion(key, items, renderItem, opts = {}) {
         },
       }, `Show ${DEBUG_PAGE_SIZE} more`));
     }
-    if (status) status.textContent = opts.status(shown, all.length) || '';
+    if (hasStatus) {
+      const text = opts.status(shown, all.length) || '';
+      if (text) {
+        if (!status) {
+          status = el('p', { class: 'stat-hint debug-records-count' });
+          region.append(status);
+        }
+        status.textContent = text;
+      } else if (status) {
+        status.remove();
+        status = null;
+      }
+    }
   };
   paint();
   return region;
