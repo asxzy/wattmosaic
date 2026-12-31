@@ -33,6 +33,9 @@ from ..ingestion.discovery import (
     links_for_candidate_endpoints,
 )
 from ..ingestion.endpoint_reconcile import reconcile_endpoint_entities
+from ..ingestion.link_reconcile import (
+    reconcile_load_state_links as _reconcile_load_state_links,
+)
 
 log = logging.getLogger("wattmosaic.main")
 
@@ -46,6 +49,9 @@ TOPOLOGY_RETRY_INTERVAL_S = 60.0
 #: Minimum gap between endpoint rename-reconciliation attempts (dev.50).  An HA
 #: rename is rare; a rename made after startup is picked up on a later pass.
 ENDPOINT_RECONCILE_INTERVAL_S = 300.0
+#: Minimum gap between stale ``load_state`` link reconciliation attempts
+#: (dev.56).  Shares the endpoint reconcile cadence; cheap no-op when present.
+LINK_RECONCILE_INTERVAL_S = 300.0
 #: Grid and span of the aligned absolute series a history replay hands the
 #: structural pass (W2 "History replay"): the live structural memory's 30 s
 #: grid over the whole lookback, up to the memory's week (design §5 T5).  A
@@ -367,6 +373,170 @@ class DiscoveryApiMixin:
             return None
         self._last_endpoint_reconcile_attempt = now
         return await self.reconcile_endpoint_entities()
+
+    def _load_state_link_rows(self) -> list[dict[str, Any]]:
+        """Open ``load_state`` device links plus their entity presence (dev.56)."""
+        entities = getattr(getattr(self.db, "repos", None), "entities", None)
+        if entities is None:
+            return []
+        try:
+            rows = list(entities.links())
+        except Exception:  # noqa: BLE001 - a read failure means "unknown"
+            return []
+        return [
+            row
+            for row in rows
+            if row.get("valid_until") is None
+            and str(row.get("role") or "") == "load_state"
+            and str(row.get("target_kind") or "device") == "device"
+        ]
+
+    def _all_load_state_links_present_in_cache(self, rows: list[dict[str, Any]]) -> bool:
+        """Cheap no-op check: every open load_state link's entity is in cache."""
+        hasource = getattr(self, "hasource", None)
+        if hasource is None:
+            return False
+        states = getattr(hasource, "_states_cache", None)
+        registries = getattr(hasource, "_registries_cache", None)
+        present: set[str] = set()
+        if isinstance(states, (list, tuple)) and states:
+            present.update(
+                str(state.get("entity_id"))
+                for state in states
+                if isinstance(state, Mapping) and state.get("entity_id")
+            )
+        if isinstance(registries, Mapping):
+            entries = registries.get("entities")
+            if isinstance(entries, (list, tuple)) and entries:
+                present.update(
+                    str(entry.get("entity_id"))
+                    for entry in entries
+                    if isinstance(entry, Mapping) and entry.get("entity_id")
+                )
+        if not present:
+            return False
+        return all(str(row.get("entity_id") or "") in present for row in rows)
+
+    async def reconcile_load_state_links(
+        self, *, wait_connected_s: float = 0.0
+    ) -> dict[str, Any]:
+        """Repoint stale ``load_state`` links after Home Assistant renames.
+
+        Mirrors :meth:`reconcile_endpoint_entities` (dev.50): conservative,
+        append-only, idempotent, a cheap no-op when every link is present, and
+        it never fails startup.
+        """
+        self._last_link_reconcile_attempt = time.monotonic()
+        rows = self._load_state_link_rows()
+        if not rows:
+            return {"skipped": "no open load_state links", "reconciled": 0}
+        if self._all_load_state_links_present_in_cache(rows):
+            return {"reconciled": 0, "unresolved": []}
+        if wait_connected_s > 0:
+            waiter = getattr(getattr(self, "hasource", None), "wait_connected", None)
+            if waiter is not None:
+                try:
+                    await maybe_await(waiter(wait_connected_s))
+                except Exception as exc:  # noqa: BLE001 - never block startup
+                    log.debug("waiting for Home Assistant failed: %s", exc)
+        try:
+            states = await self.hasource.state_snapshot()
+            registries = await self.hasource.registries()
+        except Exception as exc:  # noqa: BLE001 - never block startup
+            log.debug("load_state link reconciliation skipped: %s", exc)
+            return {"error": f"{type(exc).__name__}: {exc}", "reconciled": 0}
+        entities = getattr(getattr(self.db, "repos", None), "entities", None)
+        if entities is None:
+            return {"reconciled": 0, "unresolved": []}
+        unlinked_events: list[str] = []
+        evidence = getattr(getattr(self.db, "repos", None), "evidence", None)
+        reader = getattr(evidence, "unlinked_ha_event_entities", None)
+        if callable(reader):
+            try:
+                unlinked_events = list(reader())
+            except Exception:  # noqa: BLE001 - observation is optional evidence
+                unlinked_events = []
+        clock = getattr(self, "_clock", None)
+        now = clock() if callable(clock) else None
+        if now is None:
+            from ..contracts import utcnow
+
+            now = utcnow()
+        # A candidate is already linked when an *open* non-load_state link (or
+        # a load_state link other than the stale row itself) names it.
+        candidate_links: dict[str, set[str]] = {}
+        for link in entities.links():
+            if link.get("valid_until") is not None:
+                continue
+            entity = str(link.get("entity_id") or "")
+            target = str(link.get("target_id") or "")
+            role = str(link.get("role") or "")
+            for row in rows:
+                if (
+                    entity == str(row.get("entity_id") or "")
+                    and role == "load_state"
+                    and target == str(row.get("target_id") or "")
+                ):
+                    continue
+                candidate_links.setdefault(entity, set()).add(target)
+        linked_ids = set(candidate_links)
+        result = _reconcile_load_state_links(
+            rows,
+            states,
+            registries,
+            linked_entity_ids=linked_ids,
+            unlinked_event_entities=unlinked_events,
+            now=now,
+        )
+        reconciled = 0
+        for item in result.rebindings:
+            if entities.repoint_open_entity_link(
+                item.old_entity_id,
+                item.new_entity_id,
+                target_kind="device",
+                target_id=item.target_id,
+                role="load_state",
+                declared_by=item.declared_by,
+                at=now,
+                ha_device_id=item.ha_device_id,
+            ):
+                reconciled += 1
+        unresolved = [item.as_dict() for item in result.unresolved]
+        if reconciled:
+            details = {"reconciled": reconciled, "unresolved": unresolved}
+            self.db.log_system_event(
+                "info",
+                "discovery",
+                "load_state entity links reconciled after HA rename",
+                details,
+            )
+            log.info(
+                "reconciled %d load_state entity link(s) after HA rename (%d unresolved)",
+                reconciled,
+                len(unresolved),
+            )
+        return {"reconciled": reconciled, "unresolved": unresolved}
+
+    async def _reconcile_load_state_links(self) -> dict[str, Any]:
+        """Internal hook name used by runtime tests and the maintenance path."""
+        return await self.reconcile_load_state_links()
+
+    async def maybe_reconcile_load_state_links(self) -> dict[str, Any] | None:
+        """Maintenance-rate-limited stale ``load_state`` link reconciliation."""
+        config = getattr(self, "config", None)
+        if config is not None and not getattr(config, "topology_bootstrap", True):
+            return None
+        rows = self._load_state_link_rows()
+        if not rows:
+            return None
+        if self._all_load_state_links_present_in_cache(rows):
+            return {"reconciled": 0, "unresolved": []}
+        now = time.monotonic()
+        last = float(getattr(self, "_last_link_reconcile_attempt", 0.0) or 0.0)
+        if now - last < LINK_RECONCILE_INTERVAL_S:
+            return None
+        self._last_link_reconcile_attempt = now
+        return await self.reconcile_load_state_links()
 
     async def maybe_bootstrap_topology(self) -> dict[str, Any] | None:
         """Retry discovery while none is configured, at most once per interval.

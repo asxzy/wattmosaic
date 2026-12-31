@@ -280,6 +280,15 @@ class RuntimeMixin:
             log.exception("endpoint entity reconciliation failed")
         # A rebound entity may change which endpoints the disabled list matches.
         self._apply_disabled_sensors()
+        # dev.56: a renamed HA state entity leaves its device's load_state link
+        # stale, so every live toggle arrives unlinked.  Reconcile conservatively
+        # after endpoint reconciliation (the same first-connection wait applies).
+        try:
+            await self.reconcile_load_state_links(
+                wait_connected_s=TOPOLOGY_BOOTSTRAP_WAIT_S if had_endpoints else 0.0
+            )
+        except Exception:  # noqa: BLE001 - reconciliation must not stop startup
+            log.exception("load_state link reconciliation failed")
         if start_loops:
             self._tasks = [
                 asyncio.create_task(self._writer_loop(), name="wm-writer"),
@@ -6585,6 +6594,12 @@ class RuntimeMixin:
                 await self.maybe_reconcile_endpoint_entities()
             except Exception:  # noqa: BLE001
                 log.exception("endpoint entity reconciliation failed")
+            try:
+                # dev.56: pick up an HA entity rename after startup (rate-limited;
+                # a cheap no-op when every open load_state link is present).
+                await self.maybe_reconcile_load_state_links()
+            except Exception:  # noqa: BLE001
+                log.exception("load_state link reconciliation failed")
             try:
                 await asyncio.wait_for(self._stop_event.wait(), MAINTENANCE_INTERVAL_S)
                 return

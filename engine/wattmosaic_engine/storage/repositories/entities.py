@@ -772,6 +772,98 @@ class EntitiesRepository(Repository):
             self._invalidate_caches(revisions=False)
         return closed
 
+    def repoint_open_entity_link(
+        self,
+        old_entity_id: str,
+        new_entity_id: str,
+        *,
+        target_kind: str,
+        target_id: str,
+        role: str,
+        declared_by: str,
+        at: datetime | str,
+        ha_device_id: str | None = None,
+    ) -> bool:
+        """Move one open link to a renamed entity id (append-only, dev.56).
+
+        The old row is closed at ``max(at, valid_from + 1us)`` so the half-open
+        interval stays non-empty; a fresh row for ``new_entity_id`` with the
+        same target, role and ``declared_by`` is appended.  The new
+        ``ha_entities`` row is inserted when absent and preserves an existing
+        row.  Returns ``True`` when the new link was written and ``False`` when
+        it already existed (an idempotent replay).
+        """
+        instant = _coerce_time(at)
+        old = str(old_entity_id)
+        new = str(new_entity_id)
+        inserted = False
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = self._conn.execute(
+                    f"SELECT {', '.join(_LINK_COLUMNS)} FROM ha_entity_links "
+                    "WHERE entity_id = ? AND target_kind = ? AND target_id = ? "
+                    "AND role = ? AND valid_until IS NULL",
+                    (old, str(target_kind), str(target_id), str(role)),
+                ).fetchall()
+                for row in rows:
+                    start = _coerce_time(row["valid_from"])
+                    stamp = iso(max(instant, start + _MIN_LINK_INTERVAL))
+                    self._conn.execute(
+                        "UPDATE ha_entity_links SET valid_until = ? "
+                        "WHERE entity_id = ? AND target_kind = ? AND target_id = ? "
+                        "AND role = ? AND valid_from = ?",
+                        (
+                            stamp,
+                            old,
+                            str(target_kind),
+                            str(target_id),
+                            str(role),
+                            row["valid_from"],
+                        ),
+                    )
+                start_new = iso(instant)
+                self._conn.execute(
+                    """INSERT OR IGNORE INTO ha_entities(
+                        entity_id, domain, ha_device_id, first_seen, last_seen)
+                    VALUES(?,?,?,?,?)""",
+                    (
+                        new,
+                        new.split(".", 1)[0],
+                        ha_device_id,
+                        start_new,
+                        start_new,
+                    ),
+                )
+                if ha_device_id:
+                    self._conn.execute(
+                        "UPDATE ha_entities SET ha_device_id = ? "
+                        "WHERE entity_id = ? AND ha_device_id IS NULL",
+                        (ha_device_id, new),
+                    )
+                cursor = self._conn.execute(
+                    """INSERT OR IGNORE INTO ha_entity_links(
+                        entity_id, target_kind, target_id, role, valid_from, valid_until, declared_by)
+                    VALUES(?,?,?,?,?,?,?)""",
+                    (
+                        new,
+                        str(target_kind),
+                        str(target_id),
+                        str(role),
+                        start_new,
+                        None,
+                        str(declared_by),
+                    ),
+                )
+                inserted = cursor.rowcount > 0
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+        if rows or inserted:
+            self._invalidate_caches(revisions=False)
+        return inserted
+
     def open_entity_links(self, entity_id: str) -> list[dict[str, Any]]:
         """Every still-valid link of one entity (no clock, no memo)."""
         with self._reader() as conn:
