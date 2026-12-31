@@ -568,9 +568,15 @@ class MappingApiMixin:
                     row = None
                 if isinstance(row, Mapping) and isinstance(row.get("payload"), Mapping):
                     try:
-                        from ..contracts import InferenceSnapshot
+                        # Dev.59: persisted snapshots carry zero-width point
+                        # Bounds whose private ``_point`` flag is lost in JSON.
+                        # Decode through the same shared repair gate as
+                        # SnapshotAssembler._decode / the S16 reader, or the
+                        # validation raises and the drill falls back to the
+                        # current view instead of replaying the captured one.
+                        from .snapshot import SnapshotAssembler
 
-                        requested = InferenceSnapshot.model_validate(row["payload"])
+                        requested = SnapshotAssembler._decode_validated(dict(row["payload"]))
                     except Exception:  # noqa: BLE001 - bad stored row: current view
                         requested = None
                     if requested is not None:
