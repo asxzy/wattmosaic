@@ -1,5 +1,26 @@
 # Release Notes
 
+## Unreleased — dev.55: single-light noise isolation, cell freshness consistency, Debug copy
+
+### Engine
+
+- **Single light toggled amid concurrent reader noise is isolated without ambiguity.** An unconfirmed CANDIDATE mapping's own direct operator entry is no longer treated as a confirmed consumer in I2 term B (`_has_unconfirmed_direct_mapping`, `inference/evidence.py`), so a clean finalized numeric step on that light's mapped CT (+6.954 W sigma 1.0 in the live `grp-a7befe11ace1c816`) is solved by the clean single-candidate path instead of being hard-rejected as `sign_disagreement_confirmed_consumer_on` while six unrelated readers stepped; the clean path also rejects primed-only / evidence-not-finalized groups and non-complete deltas and compares the serialized match identifiability enum (`inference/orchestrator.py`). The linked light gets +6.954 W with confidence and one confirmed learning observation; the five other candidates stay UNKNOWN with no numeric watts and all unknown deltas `None`; honesty guards (two lights on one CT, missing step, unrelated-only step, primed, unfinalized, sign mismatch, zero-width, untouched shared-CT load, negative ancestor delta as penalty) are pinned.
+- **Stored matrix cell freshness decays in the read layer, and a fresh direct measured reading is not decayed.** `_decay_cell_freshness` decays any current-view cell's `confidence.freshness` against its own `timestamps.updated_at` (fallback last/first observed) and the matrix `generated_at` (`exp(-age_s/300)`, capped, never raised), applied to `payload()` (no `at=`), `cell_detail()`, `reader_detail()` and `row_detail()` cells without rewriting stored rows or history; old-version cells (20/47 in the dev.54 payload, 137–188 h old) no longer serve 0.775–0.9986 as current. `_is_fresh_direct_measured` keeps a fresh `status measured` / `method direct_reading` estimate at its stored freshness on `/snapshot`, `/devices` and `/devices/{id}` (the live 0.1 W plug stays 0.99897 instead of 44%); stale/missing direct readings and all stored estimates still decay (humidifier ~0).
+- **`ReaderDetail.known_contributions` entries now carry `updated_at`** via the shared `_known_contribution` builder, matching the grid `reader_totals` shape.
+
+### Panel
+
+- **Older-version cell drills show timestamp and not-fresh cue.** `_cellFreshnessRows` adds an `Older version` cue when the cell is skewed and renders `Freshness — — no freshness published for this cell` for an estimated cell with null freshness; the no-estimate drill branch now renders the "Cell timestamps & freshness" block before Event groups; reader drill contributions append `· from YYYY-MM-DD` when `updated_at` is parseable.
+- **Measured direct readings get measured wording.** `deviceHero` renders `Directly measured reading — one reader sees this load alone, so the reading is the estimate (… freshness)` for measured direct records; estimated records keep the "confirmed stored record" sentence. Stale-reader copy aligned to `This last stored value is not a fresh reading.`
+- **Debug primed-only note no longer denies Home Assistant events that exist.** The note says `despite N Home Assistant event(s)` when the group has events and keeps `and it has no Home Assistant events` only when empty (1 uses the singular).
+- **Debug counts numeric unknown estimates, not all-null placeholders.** `unknownNumeric` counts only finite numeric `delta_w`/`point_w`; all-null lists read `N unknown-scope placeholder(s) only (no numeric estimate published)`, mixed lists count numeric entries, candidate-only lists read `N unknown-scope candidate(s) evaluated, no numeric estimate published`; the same numeric-only wording is used by the attribution block.
+- **Non-numeric cell drills say `No current reading`** instead of `Stored estimate` (mirrors `labels.js` `lossFields(..., numeric)`), with plural readers and `not_reporting` text handled.
+
+### Tests
+
+- New failing-first files: `tests/unit/test_single_light_noise_isolation_dev55.py` (16), `tests/unit/test_engine_cell_freshness_dev55.py` (8), `tests/unit/test_engine_read_freshness_measured_dev55.py` (6), `tests/unit/test_matrix_reader_detail_contributions_dev55.py` (3), `tests/unit/test_panel_dev55_chloe.py` (5), `tests/unit/test_panel_dev55_freshness_debug.py` (19).
+- Updated pins: `test_matrix_reader_known_contributions_dev54.py` and `test_humidifier_cell_consistency_dev52.py` (five-key contribution entry with `updated_at`), `test_panel_dev51_honesty.py` (numeric measured cell for the old-freshness pin), `test_panel_dev54_minors.py` (all-null unknown row → placeholder wording).
+
 ## Unreleased — dev.54: stale read freshness, current-generation contradictions, known-contribution detail
 
 ### Engine
