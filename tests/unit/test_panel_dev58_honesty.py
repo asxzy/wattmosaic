@@ -19,9 +19,10 @@
 6. Overview repeats "no numeric unknown load is published right now" once,
    not four times; the legend says "not attributed to any device" and the
    reconciliation row says "not yet known".
-7. Device page fetches `/residuals?reader_id=<source reader>` after detail
-   loads and shows the Residual decomposition card when components are
-   present; absent reader or failed/empty fetch omits it quietly.
+7. Device page fetches `/residuals?reader_id=<source reader>&limit=25` after
+   detail loads and shows the Residual decomposition card from the real
+   reader-points shape; a components-only reader payload is omitted quietly
+   (dev.60 item 1), as are an absent reader or failed/empty fetch.
 
 Everything executes the shipped ES modules under node.
 """
@@ -636,15 +637,22 @@ def test_overview_decomposition_discloses_rows_beyond_latest_25() -> None:
 
 def _residual_payload() -> dict:
     return {
-        "window_hours": 24.0, "count": 2, "basis_kind": "signed_residual",
-        "components": [
-            {"reader_id": "r1", "at": "2026-12-31T04:47:37Z", "residual_w": 12.0,
-             "baseline_w": 10.0, "dynamic_w": 2.0, "noise_sigma_w": 1.0,
-             "basis": "unknown", "basis_kind": "signed_residual"},
-            {"reader_id": "r1", "at": "2026-12-31T04:47:27Z", "residual_w": 8.0,
-             "baseline_w": 6.0, "dynamic_w": 2.0, "noise_sigma_w": 1.0,
-             "basis": "unknown", "basis_kind": "signed_residual"},
+        "points": [
+            {"reader_id": "refoss_lights_ct_1", "at": "2026-12-31T04:47:27Z",
+             "residual_w": 8.0, "baseline_w": 6.0, "dynamic_w": 2.0,
+             "noise_sigma_w": 1.0, "topology_version_id": "topo-1",
+             "basis": "unknown"},
+            {"reader_id": "refoss_lights_ct_1", "at": "2026-12-31T04:47:37Z",
+             "residual_w": 12.0, "baseline_w": 10.0, "dynamic_w": 2.0,
+             "noise_sigma_w": 1.0, "topology_version_id": "topo-1",
+             "basis": "unknown"},
         ],
+        "points_total": 33346,
+        "limit": 25,
+        "basis_kind": "signed_residual",
+        "unknown_prior": {"scope_reader_id": "refoss_lights_ct_1", "mu_w": 0.0,
+                          "sigma_w": 1.0, "lambda_u": 1.0, "step_rate_per_h": 1.0},
+        "diagnostics": [],
     }
 
 
@@ -680,8 +688,41 @@ def test_device_page_renders_residual_decomposition_scoped_to_source_reader() ->
     program = _console_device_program("dev_res").replace("Object.assign(__api, API);", f"Object.assign(__api, {lit(api)});")
     out = run_esm(program, shim=_SHIM)
     assert any(req.startswith("/residuals?reader_id=") for req in out["requests"]), out["requests"]
-    assert "/residuals?reader_id=refoss_lights_ct_1" in out["requests"], out["requests"]
+    # dev.60 item 1: the device page asks for the bounded newest-25 points.
+    assert "/residuals?reader_id=refoss_lights_ct_1&limit=25" in out["requests"], out["requests"]
     assert "Residual decomposition" in out["text"], out["text"][:3000]
+    # The real reader-points shape renders residual/baseline/dynamic/noise and
+    # discloses the cut with the true total (never silently the latest 25).
+    for value in ("12.0 W", "10.0 W", "8.00 W", "6.00 W", "1.00 W"):
+        assert value in out["text"], (value, out["text"][:3000])
+    assert "Showing latest 2 of 33,346" in out["text"], out["text"][:3000]
+    assert "33,344 older points in this reader's series are not listed here — only the latest 2 are shown." in out["text"], out["text"][:3000]
+    # The global 500-row component payload is never rendered for a reader query:
+    # 33996 is the global count, not this reader's total.
+    assert "33,996" not in out["text"], out["text"][:3000]
+    assert out["consoleErrors"] == [], out["consoleErrors"]
+
+
+def test_device_page_reader_query_with_only_global_components_is_omitted() -> None:
+    _require_node()
+    from tests.unit.test_panel_dev43_devices import _SHIM
+    dev = _row("dev_global", "Global Residual Load", "")
+    dev["unavailable_reason"] = None
+    dev["source_reader_ids"] = ["refoss_lights_ct_1"]
+    api = _detail_api("dev_global", "Global Residual Load", "refoss_lights_ct_1", "confirmed", [], row=dev)
+    # The old static fixture served the global components payload for every
+    # reader query; the device page must not render other readers' components.
+    api["/residuals"] = {
+        "window_hours": 24.0, "count": 500, "basis_kind": "signed_residual",
+        "components": [{
+            "reader_id": "refoss_lights_ct_1", "at": "2026-12-31T04:47:37Z",
+            "residual_w": 12.0, "baseline_w": 10.0, "dynamic_w": 2.0,
+            "noise_sigma_w": 1.0, "basis": "unknown", "basis_kind": "signed_residual",
+        }],
+    }
+    program = _console_device_program("dev_global").replace("Object.assign(__api, API);", f"Object.assign(__api, {lit(api)});")
+    out = run_esm(program, shim=_SHIM)
+    assert "Residual decomposition" not in out["text"], out["text"][:3000]
     assert out["consoleErrors"] == [], out["consoleErrors"]
 
 
@@ -714,9 +755,9 @@ def test_device_page_failed_or_empty_residual_fetch_omits_card_quietly() -> None
     assert "Residual decomposition" not in out["text"], out["text"][:3000]
     assert out["consoleErrors"] == [], out["consoleErrors"]
 
-    # Empty components -> omitted too.
+    # Empty points -> omitted too.
     api2 = dict(api)
-    api2["/residuals"] = {"components": [], "count": 0}
+    api2["/residuals"] = {"points": [], "points_total": 0, "limit": 25}
     program2 = _console_device_program("dev_fail").replace("Object.assign(__api, API);", f"Object.assign(__api, {lit(api2)});")
     out2 = run_esm(program2, shim=_SHIM)
     assert "Residual decomposition" not in out2["text"], out2["text"][:3000]

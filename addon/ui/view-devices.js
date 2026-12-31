@@ -103,7 +103,7 @@ async function renderDevices(root, signal) {
     ])
   );
 
-  const banner = renderStatusBanner(statusBanner(health, status, snapshot, null, null));
+  const banner = _devicesStatusBanner(health, status, snapshot);
   if (banner) root.append(banner);
 
   if (!entries.length) {
@@ -810,7 +810,7 @@ async function renderDevice(root, signal) {
   // Both are fetched only for a known load.  A matrix-row-only load answers
   // 404 on /devices/{id}; it is resolved from the matrix row instead, so the
   // base lookup is only called when the id is listed in /devices.
-  const [base, v3data, tree, recentEvents] = await Promise.all([
+  const [base, v3data, tree, recentEvents, health] = await Promise.all([
     canLoadDetail
       ? fetchDevice(deviceId, signal, { diagnostics, status, list }).catch((err) => {
           if (err && err.name === 'AbortError') throw err;
@@ -818,7 +818,7 @@ async function renderDevice(root, signal) {
         })
       : Promise.resolve({ device: null, models: null, modelsError: null }),
     canLoadDetail
-      ? fetchDeviceV3(deviceId, signal, endpointsPayload).catch((err) => {
+      ? fetchDeviceV3(deviceId, signal, endpointsPayload, matrix).catch((err) => {
           if (err && err.name === 'AbortError') throw err;
           return { records: [], cells: [], endpoints: _endpointList(endpointsPayload) };
         })
@@ -834,6 +834,11 @@ async function renderDevice(root, signal) {
     knownUnplaced
       ? get(`/devices/${encodeURIComponent(deviceId)}/recent-events`, signal).catch(() => [])
       : Promise.resolve([]),
+    // dev.60 item 3: the shared HA-not-connected banner card on the known-load
+    // path; only requested for a known load so the unknown-id request pin holds.
+    canLoadDetail
+      ? get('/health', signal).catch(() => null)
+      : Promise.resolve(null),
   ]);
   if (signal.aborted) return;
   // dev.51: reader state for the freshness/loss caveat, fetched only for a
@@ -1228,9 +1233,13 @@ async function renderDevice(root, signal) {
   }
   const cellFacts = deviceCellFacts(cells, staleMap);
 
-  // dev.58 item 7: wire the residual decomposition card to the device page,
-  // scoped to this load's source reader.  Fetch only when a source reader is
-  // known; a missing/failed/empty payload omits the card with no console error.
+  // dev.58 item 7 + dev.60 item 1: wire the residual decomposition card to the
+  // device page, scoped to this load's source reader.  The engine returns the
+  // reader's residual POINTS for `?reader_id=`; without `limit` that series is
+  // unbounded (tens of thousands of rows), so ask for the newest 25.  A
+  // missing/failed/empty payload, or a reader query that only answers with the
+  // global 500-row `components` shape (old fixture / older engine), omits the
+  // card quietly — never render other readers' components on the device page.
   const sourceReaderCandidates = [
     ...(Array.isArray(device && device.source_reader_ids) ? device.source_reader_ids : []),
     ...(device && device.estimate && Array.isArray(device.estimate.source_reader_ids)
@@ -1242,12 +1251,12 @@ async function renderDevice(root, signal) {
   const sourceReaderId = sourceReaderCandidates.length ? sourceReaderCandidates[0] : null;
   let residualCard = null;
   if (sourceReaderId && !offTree) {
-    const residuals = await get('/residuals?reader_id=' + encodeURIComponent(sourceReaderId), signal)
-      .catch(() => null);
+    const residuals = await get(
+      '/residuals?reader_id=' + encodeURIComponent(sourceReaderId) + '&limit=25', signal
+    ).catch(() => null);
     if (signal.aborted) return;
-    const residualComponents = residuals && Array.isArray(residuals.components)
-      ? residuals.components : [];
-    if (residualComponents.length) {
+    const residualPoints = residuals && Array.isArray(residuals.points) ? residuals.points : [];
+    if (residualPoints.length) {
       residualCard = residualDecompositionCard(residuals, { devices: maps.devices, readers: maps.readers });
     }
   }
@@ -1280,6 +1289,12 @@ async function renderDevice(root, signal) {
       ]),
     ])
   );
+
+  // dev.60 item 3: the shared status banner (e.g. Home Assistant not
+  // connected) on the device detail page, same model as Overview/Devices.
+  // The render helper keeps this view to one direct statusBanner call
+  // (the shared-view wiring pin in test_panel_reasons).
+  if (canLoadDetail) root.append(_devicesStatusBanner(health, status, snapshot));
 
   const placementSentence = knownUnplaced
     ? `This load is linked to Home Assistant but not placed on the active topology yet — no power estimate can be published for it until it is placed on a circuit.`
@@ -1340,6 +1355,7 @@ async function renderDevice(root, signal) {
           mapping_status: cellFacts.mapping_status,
           unavailable_reason: model.unavailable_reason || (result && result.unavailable_reason),
           mapped,
+          has_model: Boolean(learned),
           is_scene_estimate: model.is_scene_estimate === true,
         });
     root.append(
@@ -1377,6 +1393,7 @@ async function renderDevice(root, signal) {
       mapping_status: cellFacts.mapping_status,
       unavailable_reason: model.unavailable_reason || (result && result.unavailable_reason),
       mapped,
+      has_model: Boolean(_learnedModelSummary(modelState)),
       is_scene_estimate: model.is_scene_estimate === true,
     });
     const learnedLine = _learnedModelBlockerLine(
@@ -2338,20 +2355,26 @@ async function downloadExport(deviceId) {
  * per-device watt.
  * ---------------------------------------------------------------------- */
 
-// GET /api/v1/residuals -> { window_hours, count, components: [...] }.
-// Two shapes are read without preference for a fabricated number:
-//   * contract 4.x: { reader_id, at, residual_w, baseline_w, dynamic_w,
-//     noise_sigma_w, basis }  — the residual model is named by ``basis``
-//     ("unknown" means no residual model exists yet);
-//   * legacy: { timestamp, residual_w, baseline_w, dynamic_w, noise_w,
-//     baseline_estimator, resolved, kind }.
+// GET /api/v1/residuals has three shapes, all read without inventing a number:
+//   * reader points (contract 4.5+, `?reader_id=<id>&limit=25`):
+//     { points: [ReaderResidualPoint], points_total, limit, unknown_prior,
+//     diagnostics } — the newest points, oldest first, for ONE reader;
+//   * global basis components (contract 4.x):
+//     { window_hours, count, components: [{ reader_id, at, residual_w,
+//     baseline_w, dynamic_w, noise_sigma_w, basis }] } — the residual model is
+//     named by ``basis`` ("unknown" means no residual model exists yet);
+//   * legacy components: { timestamp, residual_w, baseline_w, dynamic_w,
+//     noise_w, baseline_estimator, resolved, kind }.
 // A value the engine did not publish reads "—", never 0 W.  ``maps`` (optional)
 // resolves reader ids to their human labels; the raw id stays available.
 function residualDecompositionCard(payload, maps = null) {
   const data = payload || {};
+  const pointsShape = Array.isArray(data.points);
   const components = Array.isArray(data.components) ? data.components : [];
-  const total = _absent(data.count) ? components.length : Number(data.count);
-  const isBasisShape = components.some((c) => c && c.basis !== undefined);
+  const rawTotal = pointsShape ? data.points_total : data.count;
+  const shown = pointsShape ? data.points : components;
+  const total = _absent(rawTotal) ? shown.length : Number(rawTotal);
+  const isBasisShape = pointsShape || components.some((c) => c && c.basis !== undefined);
   const hasReaders = Boolean(maps && maps.readers);
   const counts = hasReaders ? (maps.counts || labelCounts(maps)) : null;
   const readerLabel = (id) => {
@@ -2365,12 +2388,12 @@ function residualDecompositionCard(payload, maps = null) {
     }
     // No human label: the short code stays visible, the raw id is hidden
     // behind Raw IDs (and in the title).
-    return el('span', { title: _rawTitle(shortId(raw) || '—', raw) }, [shortId(raw) || '— ', _rawIdSpan(raw)]);
+    return el('span', { title: _rawTitle(shortId(raw) || '—', raw), class: 'raw-id-fallback' }, [shortId(raw) || '— ', _rawIdSpan(raw)]);
   };
   // dev.54 F5 follow-up (F6 MINOR): same basis_kind-aware row wording as the
-  // Overview decomposition.  A component's `basis: "unknown"` is unexplained
-  // load, not "no residual model yet", when the payload names a basis kind;
-  // legacy payloads without basis_kind keep the old wording.
+  // Overview decomposition.  A row's `basis: "unknown"` is unexplained load,
+  // not "no residual model yet", when the payload names a basis kind; legacy
+  // payloads without basis_kind keep the old wording.
   const basisText = (component) => {
     const c = component && typeof component === 'object' ? component : {};
     const b = String(c.basis || 'unknown');
@@ -2385,54 +2408,95 @@ function residualDecompositionCard(payload, maps = null) {
     }
     return `Basis: ${label(b)}`;
   };
-  const rows = components.slice(0, 25).map((c) => {
-    if (isBasisShape) {
-      const at = c && (c.at || c.timestamp);
-      return [
+  // dev.60 item 1: reader points arrive oldest-first, newest 25 last, scoped
+  // to one reader.  Show the newest first; keep the Reader column only when
+  // the rows span more than one reader id.
+  let rows;
+  let pointsMultiReader = false;
+  if (pointsShape) {
+    const readerIds = new Set(data.points.map((p) => String((p && p.reader_id) || '')).filter(Boolean));
+    pointsMultiReader = readerIds.size > 1;
+    const ordered = data.points.slice().reverse().slice(0, 25);
+    rows = ordered.map((p) => {
+      const at = p && (p.at || p.timestamp);
+      const cells = [
         at ? clock(at) : '—',
-        readerLabel(c && c.reader_id),
+        watts(p && p.residual_w),
+        watts(p && p.baseline_w),
+        watts(p && p.dynamic_w),
+        watts(p && p.noise_sigma_w),
+        basisText(p),
+      ];
+      if (pointsMultiReader) cells.splice(1, 0, readerLabel(p && p.reader_id));
+      return cells;
+    });
+  } else {
+    rows = components.slice(0, 25).map((c) => {
+      if (isBasisShape) {
+        const at = c && (c.at || c.timestamp);
+        return [
+          at ? clock(at) : '—',
+          readerLabel(c && c.reader_id),
+          watts(c && c.residual_w),
+          watts(c && c.baseline_w),
+          watts(c && c.dynamic_w),
+          watts(c && c.noise_sigma_w),
+          basisText(c),
+        ];
+      }
+      const estimator = c && (c.baseline_estimator || c.estimator);
+      return [
+        c && c.timestamp ? clock(c.timestamp) : '—',
         watts(c && c.residual_w),
         watts(c && c.baseline_w),
         watts(c && c.dynamic_w),
-        watts(c && c.noise_sigma_w),
-        basisText(c),
+        watts(c && c.noise_w),
+        estimator ? String(estimator) : '—',
+        c && c.resolved === true ? 'Resolved' : 'Unresolved',
+        label((c && c.kind) || 'unknown'),
       ];
-    }
-    const estimator = c && (c.baseline_estimator || c.estimator);
-    return [
-      c && c.timestamp ? clock(c.timestamp) : '—',
-      watts(c && c.residual_w),
-      watts(c && c.baseline_w),
-      watts(c && c.dynamic_w),
-      watts(c && c.noise_w),
-      estimator ? String(estimator) : '—',
-      c && c.resolved === true ? 'Resolved' : 'Unresolved',
-      label((c && c.kind) || 'unknown'),
-    ];
-  });
-  const headings = isBasisShape
+    });
+  }
+  const headings = pointsShape
     ? [
         el('th', {}, 'Time'),
-        el('th', {}, 'Reader'),
+        ...(pointsMultiReader ? [el('th', {}, 'Reader')] : []),
         el('th', { class: 'num' }, 'Residual'),
         el('th', { class: 'num' }, 'Baseline'),
         el('th', { class: 'num' }, 'Dynamic'),
         el('th', { class: 'num' }, 'Noise'),
         el('th', {}, 'Basis'),
       ]
-    : [
-        el('th', {}, 'Time'),
-        el('th', { class: 'num' }, 'Residual'),
-        el('th', { class: 'num' }, 'Baseline'),
-        el('th', { class: 'num' }, 'Dynamic'),
-        el('th', { class: 'num' }, 'Noise'),
-        el('th', {}, 'Estimator'),
-        el('th', {}, 'State'),
-        el('th', {}, 'Kind'),
-      ];
-  const countLine = isBasisShape && components.length > rows.length
-    ? `Showing latest ${rows.length} of ${total}`
-    : (isBasisShape ? `Showing all ${rows.length} of ${total}` : null);
+    : (isBasisShape
+      ? [
+          el('th', {}, 'Time'),
+          el('th', {}, 'Reader'),
+          el('th', { class: 'num' }, 'Residual'),
+          el('th', { class: 'num' }, 'Baseline'),
+          el('th', { class: 'num' }, 'Dynamic'),
+          el('th', { class: 'num' }, 'Noise'),
+          el('th', {}, 'Basis'),
+        ]
+      : [
+          el('th', {}, 'Time'),
+          el('th', { class: 'num' }, 'Residual'),
+          el('th', { class: 'num' }, 'Baseline'),
+          el('th', { class: 'num' }, 'Dynamic'),
+          el('th', { class: 'num' }, 'Noise'),
+          el('th', {}, 'Estimator'),
+          el('th', {}, 'State'),
+          el('th', {}, 'Kind'),
+        ]);
+  // For reader points the total is the whole series (`points_total`), not
+  // the length of the returned page, so compare against that.
+  const countTotal = pointsShape ? num(total) : total;
+  const countLine = pointsShape
+    ? (total > rows.length
+      ? `Showing latest ${rows.length} of ${countTotal}`
+      : `Showing all ${rows.length} of ${countTotal}`)
+    : (isBasisShape && components.length > rows.length
+      ? `Showing latest ${rows.length} of ${countTotal}`
+      : (isBasisShape ? `Showing all ${rows.length} of ${countTotal}` : null));
   // P1-10: the decomposition history is a long table (25 rows on the live
   // payload, 500 in the window).  It starts behind a closed native disclosure
   // so the overview and device pages stay short; the rows are still in the
@@ -2445,8 +2509,19 @@ function residualDecompositionCard(payload, maps = null) {
         rows.map((cells) => el('tr', {}, cells.map((value) => el('td', {}, value))))),
     ]),
   ]);
+  // dev.60 item 1: the cut disclosure rides on the device card too.  The
+  // reader-points payload says how many rows exist in the whole series; when
+  // more points exist than the latest 25 shown here, name the count outside
+  // the closed disclosure so a row below the cut is never silently omitted.
+  const beyond = pointsShape && Number.isFinite(total) ? Math.max(0, total - rows.length) : 0;
+  const cutNote = beyond > 0
+    ? `${num(beyond)} older point${beyond === 1 ? '' : 's'} in this reader's series are not listed here — only the latest ${rows.length} are shown.`
+    : null;
   const body = rows.length
     ? el('div', {}, [
+        cutNote
+          ? el('p', { class: 'stat-hint decomp-cut-note-top' }, cutNote)
+          : null,
         el('details', { class: 'decomp-more' }, [
           el('summary', {}, countLine || `Show ${rows.length} residual observations`),
           el('div', { class: 'decomp-more-body' }, [table]),
@@ -3700,10 +3775,26 @@ function endpointScopeCard(model) {
 
 // Wire the v3 cards into the device detail view.  Called by renderDevice with
 // data from the payloads it already fetches plus the additive v3 routes.
-async function fetchDeviceV3(deviceId, signal, preloadedEndpoints = undefined) {
+// dev.60 item 2: a current /matrix payload may pin the published snapshot id;
+// carry it onto /matrix/rows/{id} exactly like the Matrix cell drills.  A
+// historical `at=` view or an old payload without snapshot_id keeps the plain URL.
+// dev.60 item 3: one statusBanner call shared by the Devices list and the
+// Device detail page (the shared-view wiring pin expects one call per view).
+function _devicesStatusBanner(health, status, snapshot) {
+  return renderStatusBanner(statusBanner(health, status, snapshot, null, null));
+}
+
+function _deviceSnapshotQuery(payload) {
+  const id = payload && typeof payload === 'object' ? payload.snapshot_id : null;
+  if (id === null || id === undefined || id === '') return '';
+  if (payload.at !== undefined && payload.at !== null) return '';
+  return `?snapshot_id=${encodeURIComponent(String(id))}`;
+}
+
+async function fetchDeviceV3(deviceId, signal, preloadedEndpoints = undefined, matrixPayload = undefined) {
   const [records, row, endpoints] = await Promise.all([
     get(`/devices/${encodeURIComponent(deviceId)}/records`, signal).catch(() => []),
-    get(`/matrix/rows/${encodeURIComponent(deviceId)}`, signal).catch(() => null),
+    get(`/matrix/rows/${encodeURIComponent(deviceId)}${_deviceSnapshotQuery(matrixPayload)}`, signal).catch(() => null),
     preloadedEndpoints !== undefined
       ? Promise.resolve(preloadedEndpoints)
       : get('/endpoints', signal).catch(() => null),
