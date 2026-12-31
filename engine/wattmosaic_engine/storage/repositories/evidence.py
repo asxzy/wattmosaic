@@ -1141,6 +1141,28 @@ class EvidenceRepository(Repository):
             return []
         return [dict(row) for row in rows]
 
+    def unlinked_ha_event_entities(self, *, limit: int = 500) -> list[str]:
+        """Distinct entities with recent unlinked ``ha_events_v3`` rows (dev.56).
+
+        Used as observational evidence for renamed-entity reconciliation: a
+        renamed light's events arrive ``linked=0`` because the link still
+        names the old entity id.  A missing table answers ``[]``.
+        """
+        try:
+            bounded = max(1, min(int(limit), 5000))
+        except (TypeError, ValueError):
+            bounded = 500
+        try:
+            with self._reader() as conn:
+                rows = conn.execute(
+                    "SELECT entity_id, MAX(observed_at) AS latest FROM ha_events_v3 "
+                    "WHERE linked = 0 GROUP BY entity_id ORDER BY latest DESC LIMIT ?",
+                    (bounded,),
+                ).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        return [str(row["entity_id"]) for row in rows if row["entity_id"]]
+
     def _ha_event_states(
         self, rows: Sequence[sqlite3.Row]
     ) -> dict[str, tuple[Any, Any]]:
