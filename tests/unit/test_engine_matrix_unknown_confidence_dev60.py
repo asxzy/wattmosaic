@@ -25,7 +25,7 @@ import asyncio
 import copy
 import json
 import math
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -34,8 +34,6 @@ import pytest
 from wattmosaic_engine.contracts import (
     CellEvents,
     CellMapping,
-    CellPower,
-    CellProvenance,
     CellTimestamps,
     CellVisual,
     ConfidenceVectorV3,
@@ -52,6 +50,7 @@ from wattmosaic_engine.mapping.service import (
     MatrixService,
     SqliteCellSource,
 )
+from wattmosaic_engine.storage.database import Database
 
 from tests.integration.test_matrix_api import (
     HEADERS,
@@ -329,10 +328,7 @@ def _live_stored_cells() -> tuple[list[MappingCell], dict[str, MappingCell]]:
         plug,
         group_numeric,
     ]
-    by_row = {
-        c.row_id: c
-        for c in (old_unknown, current_unknown, all_dims, off_tree, old_numeric, group_unknown)
-    }
+    by_row = {c.row_id: c for c in cells}
     return cells, by_row
 
 
@@ -715,9 +711,7 @@ def test_persisted_db_rows_and_historical_at_view_stay_raw(tmp_path: Path) -> No
         confidence=PLUG_CONFIDENCE,
         visual=CellVisual.DIRECTLY_MEASURED,
     )
-    db = __import__("wattmosaic_engine.storage.database", fromlist=["Database"]).Database(
-        tmp_path / "dev60_unknown_confidence.db"
-    )
+    db = Database(tmp_path / "dev60_unknown_confidence.db")
     try:
         db.repos.mapping.upsert_cells(
             [old_unknown, current_unknown, plug],

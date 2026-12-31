@@ -285,6 +285,41 @@ def _nonpoint_claim_cell(cell: MappingCell) -> MappingCell:
     return MappingCell.model_validate(data)
 
 
+def _clear_unknown_cell_confidence(cell: MappingCell) -> MappingCell:
+    """Publish ``ConfidenceVectorV3()`` on non-numeric UNKNOWN cells (dev.60 F1).
+
+    A cell with no point estimate and ``measurement_status == "unknown"`` is
+    not reporting a watt value, so carrying numeric ``confidence`` components
+    (a stale ``measurement_quality``, an ``event_association`` count from an
+    earlier provisional record or a decaying ``freshness``) claims confidence
+    in a number the engine is not publishing (HB §18 "absent is None",
+    DEC-19).  The guard matches the dev.58 snapshot rule exactly:
+    ``power.estimated_power_w is None`` and
+    ``str(power.measurement_status) == "unknown"``.  Every other field is left
+    verbatim — status, bounds, ``unavailable_reason``, categorical
+    identifiability, events, timestamps and provenance — and numeric
+    ``ESTIMATED`` / ``MEASURED`` rows are never touched.
+
+    Already-honest cells keep object identity, and the stored row is never
+    mutated.  Historical ``at=`` views and ``mapping_history`` slices are not
+    passed through here.
+    """
+    if cell is None:
+        return cell
+    power = getattr(cell, "power", None)
+    if power is None:
+        return cell
+    if (
+        power.estimated_power_w is not None
+        or str(power.measurement_status) != "unknown"
+    ):
+        return cell
+    empty = ConfidenceVectorV3()
+    if cell.confidence == empty:
+        return cell
+    return cell.model_copy(update={"confidence": empty})
+
+
 def _off_tree_cell(cell: MappingCell) -> MappingCell:
     """A current-view cell for a row outside the active topology tree.
 
@@ -1592,6 +1627,8 @@ class MatrixService:
                 _decay_cell_freshness(cell, stamp, snapshot=snapshot)
                 for cell in all_cells
             ]
+            # Dev.60 F1: a non-numeric UNKNOWN cell publishes no confidence.
+            all_cells = [_clear_unknown_cell_confidence(cell) for cell in all_cells]
 
         cells = self._filter_cells(all_cells, filters)
         if snapshot is not None and filters.at is None:
@@ -1764,6 +1801,7 @@ class MatrixService:
             cell = _decay_cell_freshness(
                 cell, self._generated_at(snapshot), snapshot=snapshot
             )
+            cell = _clear_unknown_cell_confidence(cell)
         if cell is None:
             # Honest empty detail: no fabricated cell, no zero-valued estimate.
             now = self._clock()
@@ -1951,6 +1989,7 @@ class MatrixService:
             _decay_cell_freshness(cell, self._generated_at(snapshot), snapshot=snapshot)
             for cell in cells
         ]
+        cells = [_clear_unknown_cell_confidence(cell) for cell in cells]
         if snapshot is not None:
             totals: ReaderColumnSummary = totals_from_snapshot(
                 cells,
@@ -2026,6 +2065,7 @@ class MatrixService:
             _decay_cell_freshness(cell, self._generated_at(snapshot), snapshot=snapshot)
             for cell in cells
         ]
+        cells = [_clear_unknown_cell_confidence(cell) for cell in cells]
         readers = sorted({cell.reader_id for cell in cells})
         operating_state = next(
             (cell.power.operating_state for cell in cells if cell.power.operating_state is not None),
