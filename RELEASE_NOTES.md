@@ -2169,6 +2169,20 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.61 — 2026-12-31 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.61 notes (reader residuals basis_kind, stale next step, debug records disclosure, events note placement)
+- merge: dev.61 panel stale next-step precedence, Debug records pager disclosure, Events coverage note placement
+- merge: dev.61 engine additive basis_kind=signed_residual on reader residual points
+- fix(panel): dev.61 stale next-step precedence, debug record truncation disclosure, events coverage note placement
+- test(panel): dev.61 failing-first tests (stale next-step precedence, debug records disclosure, events note placement)
+- fix(api): additive basis_kind signed_residual on reader residual payload (dev.61 Round 15 Chloe F1)
+- test(api): failing-first pins for reader residual payload basis_kind (dev.61 Round 15 Chloe F1)
+
 ## v0.3.0-dev.60 — 2026-12-31 (development channel)
 
 Automatic development build.
