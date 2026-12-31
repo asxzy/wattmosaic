@@ -471,6 +471,35 @@ def _observing_readers(
     return observing
 
 
+_UNCONFIRMED_MAPPING_LIFECYCLES = frozenset({"candidate", "provisional", "conflicted"})
+
+
+def _has_unconfirmed_direct_mapping(
+    operator: ObservationOperator | None,
+    columns: tuple[int, ...],
+) -> bool:
+    """Whether a candidate column's DIRECT operator entry is an unconfirmed mapping.
+
+    A confirmed mapping's direct entry carries no unconfirmed lifecycle; an
+    unconfirmed (CANDIDATE/PROVISIONAL/CONFLICTED) mapping keeps that lifecycle on
+    its own most-specific entry (empty topology path), so it must not be treated
+    as a confirmed consumer for the I2 sign-disagreement hard rejection.
+    """
+    if operator is None or not columns:
+        return False
+    wanted = set(columns)
+    for (_row, col), entry in operator.entries.items():
+        if col not in wanted:
+            continue
+        if getattr(entry, "edge_ids", ()):
+            continue
+        lifecycle = getattr(entry, "edge_lifecycle", None)
+        value = str(getattr(lifecycle, "value", lifecycle))
+        if value in _UNCONFIRMED_MAPPING_LIFECYCLES:
+            return True
+    return False
+
+
 def _term_b(
     group: EventGroup,
     candidate: CandidateHypothesis,
@@ -523,6 +552,12 @@ def _term_b(
     # candidate too).  Only those established sources can hard-reject.
     confirmed_sources = {"prior_mapping", "plug", "topology_visible", "device_group"}
     consumer = bool(sources & confirmed_sources)
+    # D2/dev.55: ``prior_mapping``/``topology_visible`` are generated from an
+    # unconfirmed CANDIDATE mapping too; only an actually confirmed mapping is a
+    # "confirmed consumer" that can be hard-rejected for a sign clash.  An
+    # unconfirmed candidate still takes the sign penalty, never the hard reject.
+    if consumer and _has_unconfirmed_direct_mapping(operator, columns):
+        consumer = False
     on_transition = (candidate.transition or "").lower() in ("on", "start", "open")
     clearly_negative = False
     for rd, d in disagreeing:
