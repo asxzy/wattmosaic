@@ -1351,7 +1351,6 @@ function _recordBlock(record, index, model = null) {
         && v !== '' && Number.isFinite(Number(v)));
     }).length;
     const unknownRows = unknowns.length;
-    const unknownPlaceholders = unknownRows ? unknownRows - unknownNumeric : 0;
     let unknownClause = '';
     if (unknownNumeric) {
       unknownClause = `; ${unknownNumeric} unknown-scope estimate${unknownNumeric === 1 ? '' : 's'} published instead`;
