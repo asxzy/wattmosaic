@@ -506,6 +506,35 @@ def test_live_theater_vanity_http_routes_agree_with_cleared_confidence(
         db.close()
 
 
+def test_matrix_current_view_shares_snapshot_v3_cleared_confidence(
+    tmp_path: Path,
+) -> None:
+    """Matrix current view folds ``snapshot_v3`` (dev.48); its cells agree."""
+    theater = _live_unknown(THEATER, freshness=LIVE_RAW_FRESHNESS, full_confidence=True)
+    vanity = _live_unknown(VANITY, freshness=LIVE_RAW_FRESHNESS, full_confidence=True)
+    core, db, _snap = _core_with(tmp_path, [theater, vanity])
+    try:
+        from wattmosaic_engine.mapping.projection import _estimate_confidence
+
+        # ``mapping_api._current_snapshot_or_none`` feeds ``snapshot_v3`` into
+        # the matrix current view, and ``projection`` copies each estimate's
+        # ``confidence`` into its cells verbatim.
+        current = core._current_snapshot_or_none()  # noqa: SLF001
+        assert current is not None
+        assert current.device_estimates == core.snapshot_v3().device_estimates
+        by_id = {e.subject_id: e for e in current.device_estimates}
+        for sid in (THEATER, VANITY):
+            est = by_id[sid]
+            assert est.point_w is None
+            matrix_conf = _estimate_confidence(est)
+            assert matrix_conf == ConfidenceVectorV3(), (sid, matrix_conf)
+            assert all(v is None for v in matrix_conf.model_dump().values())
+        # Raw snapshot rows still hold their original confidence.
+        assert _snap.device_estimates[0].confidence.measurement_quality == 0.98
+    finally:
+        db.close()
+
+
 # --------------------------------------------------------------------------- #
 # 2. UNKNOWN rows with an honest reason: confidence cleared, reason kept.
 # --------------------------------------------------------------------------- #
