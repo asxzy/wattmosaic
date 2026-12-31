@@ -2133,6 +2133,17 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.59 — 2026-12-31 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.59 notes (snapshot_id replay decodes point-bounds snapshots)
+- merge: dev.59 engine snapshot_id drill replay decodes persisted point-bounds snapshots
+- fix(matrix): decode persisted snapshot replay through shared point-bounds repair (dev.59)
+- test(matrix): dev.59 failing-first pinned drill replay of persisted point-bounds snapshots
+
 ## v0.3.0-dev.58 — 2026-12-31 (development channel)
 
 Automatic development build.
