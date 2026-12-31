@@ -266,6 +266,42 @@ def _neutralise_stale_measured(
     )
 
 
+def _clear_unknown_confidence(
+    estimates: Sequence[DeviceEstimate],
+) -> list[DeviceEstimate]:
+    """Publish ``ConfidenceVectorV3()`` on non-numeric UNKNOWN rows (dev.58 F-A).
+
+    A ``DeviceEstimate`` with ``status == UNKNOWN`` and ``point_w is None`` is
+    not reporting a watt value, so carrying numeric ``confidence`` components
+    (``measurement_quality``, ``identifiability`` and a decaying ``freshness``
+    from an earlier provisional record) claims confidence in a number the
+    engine is not publishing (HB §18 "absent is None", DEC-19).  Every other
+    field is left verbatim — including ``unavailable_reason`` (``None`` stays
+    ``None``), ``status``, ``point_w``, ``bounds``, categorical
+    ``identifiability`` and ``method`` — and numeric ``ESTIMATED`` / ``MEASURED``
+    rows are never touched.
+
+    Estimate objects are copied only when their confidence vector is not
+    already empty, so an already-honest read view preserves identity
+    (``view is snap``) and repeated reads are deterministic.  Persisted rows
+    and the base snapshot are never mutated.
+    """
+    empty = ConfidenceVectorV3()
+    out: list[DeviceEstimate] = []
+    for estimate in estimates:
+        if (
+            estimate.point_w is None
+            and estimate.status == EstimateStatus.UNKNOWN
+            and estimate.confidence != empty
+        ):
+            out.append(
+                estimate.model_copy(update={"confidence": ConfidenceVectorV3()})
+            )
+        else:
+            out.append(estimate)
+    return out
+
+
 def _reconcile_published(
     reconciliation: ReconciliationV3,
     devices: Sequence[DeviceEstimate],
@@ -823,6 +859,12 @@ class SnapshotMixin:
                 isinstance(updated, datetime)
                 and isinstance(stored, (int, float))
                 and not isinstance(stored, bool)
+                # Non-numeric UNKNOWN rows publish an empty confidence vector
+                # below (dev.58 F-A); skip decaying freshness nobody will see.
+                and not (
+                    estimate.point_w is None
+                    and estimate.status == EstimateStatus.UNKNOWN
+                )
                 and not self._is_fresh_direct_measured(estimate, snapshot)
             ):
                 age_s = max(0.0, (anchor - self._read_as_utc(updated)).total_seconds())
@@ -904,6 +946,8 @@ class SnapshotMixin:
         # Dev.54 F1: presentation freshness decays by real age against the
         # snapshot instant; the stored snapshot row and estimate cache stay raw.
         merged = self._decay_read_freshness(merged, snapshot)
+        # Dev.58 F-A: non-numeric UNKNOWN rows carry no per-estimate confidence.
+        merged = _clear_unknown_confidence(merged)
         merged_unchanged = len(merged) == len(base) and all(
             new is old for new, old in zip(merged, base, strict=False)
         )
@@ -1756,7 +1800,9 @@ class SnapshotMixin:
                 seen.add(key)
         # Dev.54 F1: /devices and /devices/{id} agree with /snapshot on the
         # decayed presentation freshness; the published snapshot is untouched.
-        return self._decay_read_freshness(estimates, snapshot)
+        decayed = self._decay_read_freshness(estimates, snapshot)
+        # Dev.58 F-A: non-numeric UNKNOWN rows carry no per-estimate confidence.
+        return _clear_unknown_confidence(decayed)
 
     def device_v3(self, device_id: str) -> DeviceEstimate:
         """One device estimate, or 404 when the snapshot has no such subject."""
