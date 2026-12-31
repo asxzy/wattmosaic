@@ -2153,6 +2153,23 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.60 — 2026-12-31 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.60 notes (UNKNOWN cell confidence cleared, bounded reader residuals, panel honesty minors)
+- merge: dev.60 panel reader-points residual card + Round 14 honesty minors
+- merge: dev.60 engine bounded GET /residuals?reader_id=&limit= (Round 14 F2)
+- merge: dev.60 engine clears confidence on non-numeric UNKNOWN matrix cells (Round 14 F1)
+- feat(residuals): bounded reader residual points for the device page (dev.60)
+- test(residuals): dev.60 failing-first bounded reader residual limit contract
+- fix(matrix): clear confidence on non-numeric UNKNOWN cells (dev.60 F1)
+- test(matrix): failing-first regressions for unknown cell confidence (dev.60)
+- fix(panel): dev.60 reader-points residual card, pinned device matrix row, HA-down banners, has_model next step, debug unknown counters, events coverage note
+- test(panel): dev.60 failing-first honesty tests (reader points, pinned row, banners, debug wording, events note)
+
 ## v0.3.0-dev.59 — 2026-12-31 (development channel)
 
 Automatic development build.
