@@ -506,6 +506,53 @@ function _debugLatestRecord(records) {
   return best;
 }
 
+// Shared unknown-scope row classification (dev.58 items 1-2).  A row is
+// numeric when it carries a finite delta_w OR a finite point_w; an all-null
+// row is a placeholder only.  A delta-only numeric row is a published delta
+// with no point estimate, never a "no numeric estimate" case.
+function _debugUnknownStats(unknowns) {
+  const rows = _list(unknowns).map((row) => _obj(row));
+  const finite = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+  let pointNumeric = 0;
+  let deltaOnly = 0;
+  let numeric = 0;
+  for (const u of rows) {
+    const hasPoint = finite(u.point_w);
+    const hasDelta = finite(u.delta_w);
+    if (hasPoint || hasDelta) {
+      numeric += 1;
+      if (hasPoint) pointNumeric += 1;
+      else deltaOnly += 1;
+    }
+  }
+  const placeholders = rows.length - numeric;
+  return {
+    total: rows.length,
+    numeric,
+    pointNumeric,
+    deltaOnly,
+    placeholders,
+    deltaOnlyAll: numeric > 0 && pointNumeric === 0,
+  };
+}
+
+// The shared wording clause for unknown-scope rows, no leading punctuation.
+// `includeDeltaQualifier` distinguishes the top Attribution block's
+// "delta(s) published (no point estimate)" from the compact per-record
+// clause, but both use the same counts and the same "delta" vs "estimate"
+// decision.
+function _debugUnknownClause(stats) {
+  if (!stats || !stats.numeric) return '';
+  const noun = stats.numeric === 1 ? '' : 's';
+  const numText = stats.deltaOnlyAll
+    ? `${stats.numeric} unknown-scope delta${noun} published (no point estimate)`
+    : `${stats.numeric} unknown-scope estimate${noun} published`;
+  if (stats.placeholders > 0) {
+    return `${numText}, ${stats.placeholders} placeholder${stats.placeholders === 1 ? '' : 's'} only`;
+  }
+  return numText;
+}
+
 // Compare the live group revision with what was actually interpreted.  A
 // group can advance a revision (an unresolved revision, or a later event) with
 // no matching record yet; saying "the latest stored revision is the live group
@@ -528,15 +575,39 @@ function _debugRevisionState(model) {
   const computedFor = Number.isFinite(storedEgr) ? storedEgr
     : (Number.isFinite(storedRev) ? storedRev : NaN);
   const hasStored = stored !== null && Number.isFinite(computedFor);
+  // dev.58 item 3: the rendered newest interpretation record must also agree
+  // with the header (live group revision) and with the Stored revisions
+  // table.  A record revision missing from the table (grp-1a68 shape) or a
+  // record revision differing from the header (grp-d780 / grp-e37d shapes)
+  // must not be papered over with an unqualified "live" foot.
+  const tableRevs = _list(model.revisions).map((row) => Number(_obj(row).revision))
+    .filter((n) => Number.isFinite(n));
+  const storedRevFinite = Number.isFinite(storedRev);
+  const recordNotInTable = storedRevFinite
+    && (tableRevs.length === 0 ? true : !tableRevs.includes(storedRev));
+  // The record counter can legitimately run ahead of the live group revision
+  // (dev.49 matching case: interp 5 computed for group rev 3 while live is 3).
+  // A record revision BEHIND the live/header revision with no drift (grp-d780:
+  // header 11, newest record 10 computed for 11) is the contradiction.
+  const recordBehindHeader = hasLive && storedRevFinite && storedRev < liveRev;
   const drift = hasLive && (!hasStored || computedFor !== liveRev);
-  const note = hasLive && !hasStored
+  const consistencyNote = hasStored && !drift && (recordNotInTable || recordBehindHeader)
+    ? (recordBehindHeader && recordNotInTable
+      ? `The newest interpretation record is revision ${storedRev}${storedStatus ? ` (${storedStatus})` : ''}; it is not in the stored revisions table and the latest group revision is ${liveRev}.`
+      : (recordNotInTable
+        ? `The newest interpretation record is revision ${storedRev}${storedStatus ? ` (${storedStatus})` : ''}; it is not in the stored revisions table${hasLive ? ` (live group revision ${liveRev})` : ''}.`
+        : `The newest interpretation record is revision ${storedRev}${storedStatus ? ` (${storedStatus})` : ''}; the latest group revision is ${liveRev}.`))
+    : null;
+  const baseNote = hasLive && !hasStored
     ? `No interpretation is stored for any revision yet (live group revision is ${liveRev}).`
     : (hasLive && hasStored && computedFor < liveRev
       ? `No interpretation stored for group revision ${liveRev} yet (latest stored record: revision ${storedRev}, computed for group revision ${computedFor}${storedStatus ? `, ${storedStatus}` : ''}).`
       : (hasLive && hasStored && computedFor > liveRev
         ? `The newest stored record was computed for group revision ${computedFor}${storedStatus ? ` (${storedStatus})` : ''} — the current live group revision is ${liveRev}.`
         : null));
-  const foot = drift
+  const note = [baseNote, consistencyNote].filter(Boolean).join(' ') || null;
+  const consistent = !recordNotInTable && !recordBehindHeader;
+  const foot = (drift || !consistent)
     ? 'Revisions are immutable; a stored record can lag the live group revision until inference writes the next interpretation.'
     : 'Revisions are immutable; the latest stored record is for the live group revision.';
   // dev.49: the group can advance status (promotion) without a new record;
@@ -789,33 +860,46 @@ function _debugAttributionBlock(model, confirmation) {
       ? deviceCandidates.map((c) => _debugDevice(c.subject_id, model)).join(', ')
       : '';
     const reasonText = basis ? _basisReasonText(basis.reason) : null;
-    lines.push(el('p', { class: 'stat-hint debug-attribution-candidates' },
-      `${deviceCandidates.length || deviceEstimates.length} candidate device${(deviceCandidates.length || deviceEstimates.length) === 1 ? '' : 's'} named`
-      + `${named ? ` (${named})` : ''}; no numeric estimate published (${placeholders} placeholder${placeholders === 1 ? '' : 's'} only${reasonText ? `: ${reasonText}` : ''}; no watts were invented).`));
+    const unknownStats = _debugUnknownStats(result.unknown_estimates);
+    const unknownClause = _debugUnknownClause(unknownStats);
+    if (unknownStats.numeric) {
+      lines.push(el('p', { class: 'stat-hint debug-attribution-candidates' },
+        `${unknownClause}; no device-level estimate was produced (${placeholders} device placeholder${placeholders === 1 ? '' : 's'} only${reasonText ? `: ${reasonText}` : ''}; no watts were invented for a device).`));
+    } else {
+      lines.push(el('p', { class: 'stat-hint debug-attribution-candidates' },
+        `${deviceCandidates.length || deviceEstimates.length} candidate device${(deviceCandidates.length || deviceEstimates.length) === 1 ? '' : 's'} named`
+        + `${named ? ` (${named})` : ''}; no numeric estimate published (${placeholders} placeholder${placeholders === 1 ? '' : 's'} only${reasonText ? `: ${reasonText}` : ''}; no watts were invented).`));
+    }
   } else if (basis) {
     const reasonText = _basisReasonText(basis.reason);
     const named = deviceCandidates.length
       ? ` Candidate device${deviceCandidates.length === 1 ? '' : 's'} considered: ${deviceCandidates.map((c) => _debugDevice(c.subject_id, model)).join(', ')}.`
       : '';
+    const unknownStats = _debugUnknownStats(result.unknown_estimates);
+    const unknownClause = _debugUnknownClause(unknownStats);
+    const placeholderClause = !unknownStats.numeric && unknownStats.total
+      ? `; ${unknownStats.total} unknown-scope placeholder${unknownStats.total === 1 ? '' : 's'} only (no numeric estimate published)`
+      : '';
     const why = reasonText
-      ? `No device estimate was produced: ${reasonText}; no watts were invented.${named}`
-      : `No device estimate was produced in this revision${named || '.'}`;
+      ? (unknownStats.numeric
+        ? `No device-level estimate was produced: ${reasonText}; ${unknownClause}; no watts were invented for a device.${named}`
+        : `No device estimate was produced: ${reasonText}; no watts were invented${placeholderClause}.${named}`)
+      : `No device estimate was produced in this revision${unknownStats.numeric ? `; ${unknownClause}` : placeholderClause}${named || '.'}`;
     lines.push(el('p', { class: 'stat-hint debug-attribution-candidates' }, why));
   } else {
     const why = deviceCandidates.length
       ? `Candidate devices were evaluated (${deviceCandidates.map((c) => _debugDevice(c.subject_id, model)).join(', ')}) but none produced a device estimate in this revision (${_text(record && record.reason, 'no reason recorded')}).`
       : (unknownCandidates.length
         ? (() => {
-          const unknownRows = _list(result.unknown_estimates);
-          const numericUnknowns = unknownRows.filter((row) => {
-            const u = _obj(row);
-            return [u.delta_w, u.point_w].some((v) => v !== null && v !== undefined
-              && v !== '' && Number.isFinite(Number(v)));
-          }).length;
-          const detailText = !unknownRows.length ? ''
-            : (numericUnknowns
-              ? ` (${numericUnknowns} numeric unknown estimate${numericUnknowns === 1 ? '' : 's'})`
-              : ` (${unknownRows.length} unknown placeholder${unknownRows.length === 1 ? '' : 's'} only)`);
+          const unknownStats = _debugUnknownStats(result.unknown_estimates);
+          const unknownClause = _debugUnknownClause(unknownStats);
+          const detailText = unknownStats.total === 0 ? ''
+            : (unknownStats.numeric
+              ? `; ${unknownClause}`
+              : ` (${unknownStats.total} unknown placeholder${unknownStats.total === 1 ? '' : 's'} only)`);
+          if (unknownStats.numeric) {
+            return `No mapped candidate device matched: only ${unknownCandidates.length} unknown-scope candidate${unknownCandidates.length === 1 ? '' : 's'} were evaluated, so no device-level estimate was produced${detailText}; no watts were invented for a device.`;
+          }
           return `No mapped candidate device matched: only ${unknownCandidates.length} unknown-scope candidate${unknownCandidates.length === 1 ? '' : 's'} were evaluated, so no device estimate was produced and the step is published as unknown load${detailText}.`;
         })()
         : `No candidate device was recorded for this revision, so no device estimate was produced.`);
@@ -865,7 +949,7 @@ function debugSelectedEventCard(model) {
   const body = [
     kv([
       ['Group id', _plainGroupText(model.groupId, model)],
-      ['Latest revision', _text(model.groupRevision)],
+      ['Latest group revision', _text(model.groupRevision)],
       ['Status', statusCell],
       ['Opened', _instant(latest.opened_at)],
       ['Closed', latest.closed_at ? _instant(latest.closed_at) : '—'],
@@ -1343,17 +1427,14 @@ function _recordBlock(record, index, model = null) {
     // matched" when the record itself says the candidate match was ambiguous.
     const ambiguousDevices = deviceStates.filter((s) => s === 'ambiguous').length;
     const basisReason = recBasis ? _basisReasonText(recBasis.reason) : null;
-    // dev.55 item 4: only a numeric unknown entry is a "published" estimate;
-    // an all-null unknown row (delta_w/point_w absent) is a placeholder only.
-    const unknownNumeric = unknowns.filter((row) => {
-      const u = _obj(row);
-      return [u.delta_w, u.point_w].some((v) => v !== null && v !== undefined
-        && v !== '' && Number.isFinite(Number(v)));
-    }).length;
-    const unknownRows = unknowns.length;
+    // dev.55 item 4 + dev.58 item 2: numeric = finite delta_w OR point_w;
+    // all-null rows are placeholders only.  Shared helper with Attribution.
+    const unknownStats = _debugUnknownStats(unknowns);
+    const unknownNumeric = unknownStats.numeric;
+    const unknownRows = unknownStats.total;
     let unknownClause = '';
     if (unknownNumeric) {
-      unknownClause = `; ${unknownNumeric} unknown-scope estimate${unknownNumeric === 1 ? '' : 's'} published instead`;
+      unknownClause = `; ${_debugUnknownClause(unknownStats)}`;
     } else if (unknownRows) {
       unknownClause = `; ${unknownRows} unknown-scope placeholder${unknownRows === 1 ? '' : 's'} only (no numeric estimate published)`;
     } else if (unknownCandidates.length) {

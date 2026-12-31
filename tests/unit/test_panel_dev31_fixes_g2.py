@@ -837,7 +837,7 @@ def test_normal_pd_from_ha_device_path_is_unchanged() -> None:
     assert out["requests"].count("/devices") == 1, out["requests"]
     assert f"/devices/{PLUG_ID}/records" in out["requests"]
     assert f"/matrix/rows/{PLUG_ID}" in out["requests"]
-    assert not any(PLUG_PLUG_ID in p for p in out["requests"]), out["requests"]
+    assert not any(PLUG_PLUG_ID in p for p in out["requests"] if not p.startswith("/residuals?reader_id=")), out["requests"]
     assert "Device not found" not in out["visible"]
     assert "Plug" in out["visible"] and "Measured" in out["visible"]
 

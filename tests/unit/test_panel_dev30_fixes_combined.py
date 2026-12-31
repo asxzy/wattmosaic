@@ -486,7 +486,7 @@ def test_combined_overview_residual_story_and_hidden_versions(dev29: dict) -> No
     assert "not expected to add up" in recon
     assert "Measured residual 2,329 W (99.6% of mains) — not yet attributed to any device" in recon
     # dev.53 P6: honest wording — no numeric unknown load is published right now.
-    assert "Unknown loads" in recon and "not yet known — no numeric unknown load is published right now" in recon
+    assert "Unknown loads" in recon and "not yet known" in recon
     # dev.31 G1: with no published unknown model the tile leads with the
     # measured residual number (2,329 W), not an "Unknown residual" em dash.
     unknown = next(s for s in out["stats"] if s["label"] == "Measured residual")

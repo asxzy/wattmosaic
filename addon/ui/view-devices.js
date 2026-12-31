@@ -1064,9 +1064,14 @@ async function renderDevice(root, signal) {
       Array.isArray(v3data.records) ? v3data.records : [],
       (r) => _timeValue(r && (r.created_at ?? r.timestamp ?? r.updated_at)),
     );
-    const newestWithReason = recordRowsForReason.find((r) => r && typeof r === 'object'
-      && (_str(r.unavailable_reason)
-        || _str(r.estimate && r.estimate.unavailable_reason)));
+    // dev.58 item 5: only the NEWEST stored record may explain this load.
+    // Searching past a newest record with no reason resurrected an older
+    // scene/negative record the newest record does not support.
+    const newestRecord = recordRowsForReason.find((r) => r && typeof r === 'object') || null;
+    const newestWithReason = newestRecord
+      && (_str(newestRecord.unavailable_reason)
+        || _str(newestRecord.estimate && newestRecord.estimate.unavailable_reason))
+      ? newestRecord : null;
     if (newestWithReason) {
       const recordEst = newestWithReason.estimate && typeof newestWithReason.estimate === 'object'
         ? newestWithReason.estimate : {};
@@ -1222,6 +1227,30 @@ async function renderDevice(root, signal) {
     model.active_model_version = `v${model.model_summary.version}`;
   }
   const cellFacts = deviceCellFacts(cells, staleMap);
+
+  // dev.58 item 7: wire the residual decomposition card to the device page,
+  // scoped to this load's source reader.  Fetch only when a source reader is
+  // known; a missing/failed/empty payload omits the card with no console error.
+  const sourceReaderCandidates = [
+    ...(Array.isArray(device && device.source_reader_ids) ? device.source_reader_ids : []),
+    ...(device && device.estimate && Array.isArray(device.estimate.source_reader_ids)
+      ? device.estimate.source_reader_ids : []),
+    ...(device && device.latest_result && Array.isArray(device.latest_result.source_reader_ids)
+      ? device.latest_result.source_reader_ids : []),
+  ].filter((v) => v !== null && v !== undefined && String(v) !== '')
+    .map((v) => String(v));
+  const sourceReaderId = sourceReaderCandidates.length ? sourceReaderCandidates[0] : null;
+  let residualCard = null;
+  if (sourceReaderId && !offTree) {
+    const residuals = await get('/residuals?reader_id=' + encodeURIComponent(sourceReaderId), signal)
+      .catch(() => null);
+    if (signal.aborted) return;
+    const residualComponents = residuals && Array.isArray(residuals.components)
+      ? residuals.components : [];
+    if (residualComponents.length) {
+      residualCard = residualDecompositionCard(residuals, { devices: maps.devices, readers: maps.readers });
+    }
+  }
   const result = device.latest_result || null;
   const topology = device.topology || null;
   const mapped = Boolean(placed && placed.has(String(deviceId))) && !offTree;
@@ -1425,6 +1454,7 @@ async function renderDevice(root, signal) {
   const versionCard = versionHistoryCard(topology, models, null, device.name || null);
   if (versionCard) mainCol.append(versionCard);
   if (device.configuration) mainCol.append(deviceConfigurationCard(device.configuration));
+  if (residualCard) mainCol.append(residualCard);
 
   sideCol.append(deviceSourceCard(result, model));
   sideCol.append(deviceTierCard(result, model));
@@ -2015,10 +2045,22 @@ function deviceSourceCard(result, model = null) {
   if (m) rows.push(['Source', badge(label(m.source), sourceTone(m.source))]);
   const method = m && m.method ? _v3MethodText(m.method) : null;
   if (method) rows.push(['Method', method]);
-  const vector = _confidenceVector(m && m.confidence);
+  // dev.58 item 5: a load with no honest device-level value (unknown / null
+  // point / no numeric estimate) must not print freshness or confidence
+  // dimension percentages as if it had an estimate.  Measured and estimated
+  // pages keep the vector.
+  const statusRaw = String(((m && m.status) || (model && model.status) || '')).toLowerCase();
+  const modelPoint = model && (model.point_w !== null && model.point_w !== undefined)
+    ? Number(model.point_w) : null;
+  const resultPoint = m && m.point_w !== null && m.point_w !== undefined ? Number(m.point_w) : null;
+  const numericPoint = Number.isFinite(modelPoint) || Number.isFinite(resultPoint);
+  const noHonestValue = statusRaw === 'unknown'
+    || (model && model.has_estimate === false)
+    || (!numericPoint && statusRaw !== 'measured' && statusRaw !== 'estimated');
+  const vector = noHonestValue ? [] : _confidenceVector(m && m.confidence);
   if (vector.length) {
     for (const [dim, value] of vector) rows.push([dim, value]);
-  } else if (m && typeof m.confidence === 'number') {
+  } else if (!noHonestValue && m && typeof m.confidence === 'number') {
     rows.push(['Confidence', percent(m.confidence, 0)]);
   }
   if (m && m.v3 === true) {
@@ -2028,7 +2070,8 @@ function deviceSourceCard(result, model = null) {
   }
   const confidenceIdent = m && m.confidence && typeof m.confidence === 'object'
     && typeof m.confidence.identifiability === 'number' ? m.confidence.identifiability : null;
-  const noteConfidenceIdent = confidenceIdent === 0
+  const noteConfidenceIdent = !noHonestValue
+    && confidenceIdent === 0
     && m.v3 === true
     && String(m.status || '').toLowerCase() === 'measured';
   if (noteConfidenceIdent) {

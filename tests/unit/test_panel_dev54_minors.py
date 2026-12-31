@@ -281,8 +281,9 @@ def test_reconciliation_shows_numeric_unknown_load_phrase_once() -> None:
         + "console.log(JSON.stringify({ text: reconciliationCard(recon, snap).textContent }));\n"
     )
     text = run_esm(program, shim=_shim())["text"]
-    assert text.count("no numeric unknown load is published right now") == 1, text
-    assert "Unknown loads" in text and "not yet known — no numeric unknown load is published right now" in text, text
+    assert "no numeric unknown load is published right now" not in text, text
+    assert "Unknown loads" in text and "not yet known" in text, text
+    assert "not yet known — no numeric unknown load is published right now" not in text, text
     assert "not split into unknown loads" in text, text
     assert "not yet attributed to any device" in text, text
     assert "nothing is split into unknown loads" in text.lower(), text

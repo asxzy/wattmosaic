@@ -621,7 +621,7 @@ def test_h4_unknown_id_zero_404s_and_known_pages_clean(dev15: dict, dev30: dict)
     plug = _render_device(PLUG_ID, api15)
     assert "Device not found" not in plug["visible"] and "Measured" in plug["visible"], plug["visible"][:500]
     assert not any(p.startswith("/models/") for p in plug["requests"]), plug["requests"]
-    assert [p for p in plug["requests"] if p.split("?")[0] not in set(api15)] == [], plug["requests"]
+    assert [p for p in plug["requests"] if p.split("?")[0] not in set(api15) and not p.startswith("/residuals?reader_id=")] == [], plug["requests"]
 
     api30 = _dev30_api(dev30)
     api30[f"/matrix/rows/{THEATER_ID}"] = [c for c in dev30["matrix"]["cells"] if c.get("row_id") == THEATER_ID]
@@ -669,7 +669,7 @@ def test_h4_cybertruck_reader_ceiling_bounds_and_next_step(dev15: dict) -> None:
     assert "reader’s own total" in vis and "confirmed on/off events" in vis, vis[:3000]
     assert "What to do:" in vis and "wait for learning" in vis, vis[:3000]
     assert "Bounds —" not in vis
-    assert [p for p in detail["requests"] if p.split("?")[0] not in set(api)] == [], detail["requests"]
+    assert [p for p in detail["requests"] if p.split("?")[0] not in set(api) and not p.startswith("/residuals?reader_id=")] == [], detail["requests"]
     program = (
         _FETCH + _WALK
         + "import { deviceEntries } from './labels.js';\n"

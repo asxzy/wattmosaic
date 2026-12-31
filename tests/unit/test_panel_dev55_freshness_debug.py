@@ -392,7 +392,7 @@ def test_debug_record_block_numeric_unknown_is_counted_as_published() -> None:
          "point_w": None, "sigma_w": 2.0, "profile_id": "unknown_scope"},
     ])
     block = _record_block_text(detail)
-    assert "1 unknown-scope estimate published instead" in block, block[:800]
+    assert "1 unknown-scope delta published (no point estimate)" in block, block[:800]
 
 
 def test_debug_record_block_mixed_unknowns_count_only_numeric_months() -> None:
@@ -408,7 +408,7 @@ def test_debug_record_block_mixed_unknowns_count_only_numeric_months() -> None:
          "sigma_w": None, "profile_id": None},
     ])
     block = _record_block_text(detail)
-    assert "3 unknown-scope estimates published instead" in block, block[:800]
+    assert "3 unknown-scope estimates published, 1 placeholder only" in block, block[:800]
     assert "placeholders only" not in block, block[:800]
 
 

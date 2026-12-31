@@ -206,8 +206,8 @@ def test_where_the_watts_went_replaces_unknown_legend_with_measured_residual() -
     assert any(i.startswith("Measured residual") and "2,512 W" in i for i in items), items
     assert not any(i.lstrip().startswith("Unknown") for i in items), items
     visible = out["visible"]
-    assert "not attributed to any device — no numeric unknown load is published right now" in visible, visible
-    assert visible.count("no numeric unknown load") == 1, visible
+    assert "not attributed to any device" in visible, visible
+    assert "no numeric unknown load" not in visible, visible
     assert "not yet known" not in visible, visible
 
 
@@ -252,7 +252,7 @@ def test_unknown_published_both_null_and_legacy_shapes() -> None:
     assert old["hint"] == "Never redistributed", old
     assert any("Measured residual" in i and "—" in i for i in out["nilItems"]), out["nilItems"]
     assert not any(i.startswith("Unknown") for i in out["nilItems"]), out["nilItems"]
-    assert out["nilBreak"].count("no numeric unknown load") == 1, out["nilBreak"]
+    assert "no numeric unknown load" not in out["nilBreak"], out["nilBreak"]
     assert any("Measured residual" in i and "600 W" in i for i in out["oldItems"]), out["oldItems"]
 
 

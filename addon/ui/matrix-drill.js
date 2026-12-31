@@ -346,8 +346,7 @@ function _cellFreshnessRows(c, opts = {}) {
     // dev.55 item 5: an estimated cell with no published freshness still says
     // so (the device page shows 0%); shared unknown cells keep no row.
     rows.push(['Freshness', el('span', {}, [
-      '—',
-      el('span', { class: 'stat-hint' }, ' — no freshness published for this cell'),
+      el('span', { class: 'stat-hint' }, '— no freshness published for this cell'),
     ])]);
   }
   return rows;
