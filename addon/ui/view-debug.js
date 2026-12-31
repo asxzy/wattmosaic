@@ -333,12 +333,17 @@ function debugTraceModel({ events, detail, samples, runtime, health, labels } = 
 
 const DEBUG_PAGE_SIZE = 10;
 
-function _pagedRegion(key, items, renderItem) {
+function _pagedRegion(key, items, renderItem, opts = {}) {
   const all = items.map(renderItem);
   let shown = Math.min(DEBUG_PAGE_SIZE, all.length);
   const body = el('div', { class: 'debug-paged-body' });
   const more = el('div', { class: 'debug-paged-more' });
-  const region = el('div', { class: 'debug-paged', dataset: { debugPage: key } }, [body, more]);
+  // Dev.61: an optional pager disclosure line updates with the visible slice;
+  // callers that do not pass ``status`` keep the exact previous DOM.
+  const status = typeof opts.status === 'function'
+    ? el('p', { class: 'stat-hint debug-records-count' }) : null;
+  const region = el('div', { class: 'debug-paged', dataset: { debugPage: key } },
+    status ? [body, more, status] : [body, more]);
   const paint = () => {
     clear(body);
     for (const item of all.slice(0, shown)) body.append(item);
@@ -353,6 +358,7 @@ function _pagedRegion(key, items, renderItem) {
         },
       }, `Show ${DEBUG_PAGE_SIZE} more`));
     }
+    if (status) status.textContent = opts.status(shown, all.length) || '';
   };
   paint();
   return region;
@@ -1513,7 +1519,18 @@ function debugRecordsCard(model) {
   return card(
     'Interpretation records',
     [
-      _pagedRegion('records', model.records, (record, index) => _recordBlock(record, index, model)),
+      _pagedRegion('records', model.records, (record, index) => _recordBlock(record, index, model), {
+        // Dev.61: the page shows the oldest ten records, so say how many newer
+        // revisions sit behind the button and confirm once all are shown.
+        status: (shown, total) => {
+          if (total <= DEBUG_PAGE_SIZE) return '';
+          const newer = total - shown;
+          if (newer > 0) {
+            return `Showing the oldest ${shown} of ${total} interpretation records; ${newer} newer revision${newer === 1 ? '' : 's'} ${newer === 1 ? 'is' : 'are'} behind Show ${DEBUG_PAGE_SIZE} more.`;
+          }
+          return `Showing all ${total} interpretation records.`;
+        },
+      }),
     ],
     {
       foot: 'Oldest interpretation revision first. Each record carries the estimates produced for that revision.',

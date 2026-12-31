@@ -694,6 +694,8 @@ function deviceCard(device, options = null) {
             mapped: d.mapped === true,
             has_model: Boolean(learnedEntry),
             is_scene_estimate: d.is_scene_estimate === true,
+            stale: d.stale === true,
+            stale_reason: d.stale_reason || null,
           }))
     : null;
 
@@ -1357,6 +1359,8 @@ async function renderDevice(root, signal) {
           mapped,
           has_model: Boolean(learned),
           is_scene_estimate: model.is_scene_estimate === true,
+          stale: model.stale === true || cellFacts.stale === true,
+          stale_reason: model.stale_reason || cellFacts.stale_reason || null,
         });
     root.append(
       emptyState(
@@ -1395,6 +1399,8 @@ async function renderDevice(root, signal) {
       mapped,
       has_model: Boolean(_learnedModelSummary(modelState)),
       is_scene_estimate: model.is_scene_estimate === true,
+      stale: model.stale === true || cellFacts.stale === true,
+      stale_reason: model.stale_reason || cellFacts.stale_reason || null,
     });
     const learnedLine = _learnedModelBlockerLine(
       _learnedModelSummary(modelState),

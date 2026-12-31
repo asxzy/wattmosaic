@@ -324,9 +324,6 @@ function eventsTableCard(rows, filter, coverageNote = null) {
   const shown = ordered.slice(0, ROW_LIMIT);
   const rest = ordered.slice(ROW_LIMIT);
   const body = [];
-  // dev.60 item 8: one coverage note under the table (visible even when the
-  // filter leaves no rows, since it describes how rows are read).
-  if (coverageNote) body.push(el('p', { class: 'stat-hint events-coverage-note' }, coverageNote));
   const activeStatus = filter.status !== 'all' ? filter.status : null;
   const activeQuery = String(filter.q || '').trim();
   if (activeStatus || activeQuery) {
@@ -352,6 +349,10 @@ function eventsTableCard(rows, filter, coverageNote = null) {
       ]));
     }
   }
+  // dev.60 item 8 + dev.61: one coverage note, below the table (and the older
+  // groups disclosure when present), or as the last line when the filter
+  // leaves no rows — it describes how rows are read, not the filter result.
+  if (coverageNote) body.push(el('p', { class: 'stat-hint events-coverage-note' }, coverageNote));
   return card('Event groups', body, { flush: false });
 }
 
