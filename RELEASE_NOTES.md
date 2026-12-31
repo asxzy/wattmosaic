@@ -2100,6 +2100,16 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.57 — 2026-12-31 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.57 notes (exact device-name rename matching, live link repair)
+- Merge asxzy/dev57-link-fix (dev.57 safer rename matcher + live load_state link repair)
+- fix(discovery): safer load_state rename matcher and live-link repair pass (dev.57)
+
 ## v0.3.0-dev.56 — 2026-12-31 (development channel)
 
 Automatic development build.
