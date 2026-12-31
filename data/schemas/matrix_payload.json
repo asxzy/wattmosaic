@@ -1081,6 +1081,18 @@
       },
       "title": "Stale Sources",
       "type": "array"
+    },
+    "snapshot_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Snapshot Id"
     }
   },
   "required": [

@@ -90,12 +90,25 @@ async function fetchMatrix(signal) {
 // uncertainty_reasons and contradictions the /matrix list omits (dev.37 item
 // 187).  A missing route or failed call returns null so the drill keeps its
 // honest local fallback instead of breaking.
-async function fetchCellDetail(rowId, readerId, signal) {
+// dev.58: a current /matrix payload may pin the exact published snapshot
+// identity.  Drills carry it back so they render that frozen view even after a
+// newer snapshot is published; historical `at=` views and old payloads omit it.
+function _snapshotQuery(payload) {
+  const id = payload && typeof payload === 'object' ? payload.snapshot_id : null;
+  if (id === null || id === undefined || id === '') return '';
+  if (payload.at !== undefined && payload.at !== null) return '';
+  return `?snapshot_id=${encodeURIComponent(String(id))}`;
+}
+
+async function fetchCellDetail(rowId, readerId, signal, payload) {
   const row = rowId === null || rowId === undefined ? '' : String(rowId);
   const reader = readerId === null || readerId === undefined ? '' : String(readerId);
   if (!row || !reader) return null;
   try {
-    const detail = await get(`/matrix/cells/${encodeURIComponent(row)}/${encodeURIComponent(reader)}`, signal);
+    const detail = await get(
+      `/matrix/cells/${encodeURIComponent(row)}/${encodeURIComponent(reader)}${_snapshotQuery(payload)}`,
+      signal
+    );
     return detail && typeof detail === 'object' ? detail : null;
   } catch {
     return null;
@@ -106,22 +119,22 @@ async function fetchCellDetail(rowId, readerId, signal) {
 // (GET /matrix/readers/{id}, GET /matrix/rows/{id}) which carry fresh totals /
 // cells with generated_at and versions.  Same catch -> null contract as the
 // cell detail: a missing route leaves the local matrix-list card in place.
-async function fetchReaderDetail(readerId, signal) {
+async function fetchReaderDetail(readerId, signal, payload) {
   const id = readerId === null || readerId === undefined ? '' : String(readerId);
   if (!id) return null;
   try {
-    const detail = await get(`/matrix/readers/${encodeURIComponent(id)}`, signal);
+    const detail = await get(`/matrix/readers/${encodeURIComponent(id)}${_snapshotQuery(payload)}`, signal);
     return detail && typeof detail === 'object' ? detail : null;
   } catch {
     return null;
   }
 }
 
-async function fetchRowDetail(rowId, signal) {
+async function fetchRowDetail(rowId, signal, payload) {
   const id = rowId === null || rowId === undefined ? '' : String(rowId);
   if (!id) return null;
   try {
-    const detail = await get(`/matrix/rows/${encodeURIComponent(id)}`, signal);
+    const detail = await get(`/matrix/rows/${encodeURIComponent(id)}${_snapshotQuery(payload)}`, signal);
     return detail && typeof detail === 'object' ? detail : null;
   } catch {
     return null;
@@ -757,7 +770,7 @@ async function renderMatrix(root, signal) {
   // re-renders the card in place with the published lists (dev.37 item 187).
   const requestCellDetail = (host, cell) => {
     const token = ++_cellDetailToken;
-    fetchCellDetail(cell && cell.row_id, cell && cell.reader_id, signal)
+    fetchCellDetail(cell && cell.row_id, cell && cell.reader_id, signal, payload)
       .then((detail) => {
         if (!detail || token !== _cellDetailToken || !host || host.hidden) return;
         _replaceDrillCard(host, matrixDrillDrawer('cell', {
@@ -777,7 +790,7 @@ async function renderMatrix(root, signal) {
   // closed host.
   const requestReaderDetail = (host, readerId) => {
     const token = ++_cellDetailToken;
-    fetchReaderDetail(readerId, signal)
+    fetchReaderDetail(readerId, signal, payload)
       .then((detail) => {
         if (!detail || token !== _cellDetailToken || !host || host.hidden) return;
         _replaceDrillCard(host, matrixDrillDrawer('reader', { payload, readerId, detail }));
@@ -786,7 +799,7 @@ async function renderMatrix(root, signal) {
   };
   const requestRowDetail = (host, rowId) => {
     const token = ++_cellDetailToken;
-    fetchRowDetail(rowId, signal)
+    fetchRowDetail(rowId, signal, payload)
       .then((detail) => {
         if (!detail || token !== _cellDetailToken || !host || host.hidden) return;
         _replaceDrillCard(host, matrixDrillDrawer('row', { payload, rowId, detail }));

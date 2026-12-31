@@ -34,16 +34,15 @@ from wattmosaic_engine.contracts import (
     MappingStatus,
     MatrixPayload,
     Observability,
-    VersionTriple,
 )
 
 from tests.unit.test_matrix_numeric_dev46 import (
     ACTIVE,
     NOW,
-    _Source,
     _cell,
     _estimate,
     _snapshot,
+    _Source,
 )
 
 # Live dev.55 shape (UTC).
@@ -118,6 +117,9 @@ def _toilet_estimate(*, freshness: float | None, updated_at: datetime) -> Any:
             "confidence": ConfidenceVectorV3(freshness=freshness),
         }
     )
+
+
+FRESH_EST_UPDATED = S1_COMPUTED - timedelta(seconds=100)
 
 
 def _toilet_stored_cell(*, freshness: float | None = None) -> Any:
@@ -268,14 +270,6 @@ def test_all_reader_totals_match_drills_under_the_grid_snapshot_id() -> None:
     facade._snapshot = s2
     assert grid.snapshot_id == S1_ID
 
-    fields = (
-        "measured_w",
-        "known_contrib_w",
-        "residual_w",
-        "unknown_w",
-        "known_contributions",
-        "known_contributions_estimated",
-    )
     for reader_id in readers:
         total = grid.reader_totals.get(reader_id)
         detail = facade.matrix_reader_detail(reader_id, snapshot_id=S1_ID)
@@ -342,18 +336,20 @@ def test_overlaid_estimated_cell_carries_decayed_estimate_freshness_everywhere()
 
 
 def test_overlaid_estimate_freshness_is_capped_and_never_increased() -> None:
-    fresh_est = _toilet_estimate(freshness=0.98, updated_at=S1_COMPUTED - timedelta(seconds=100))
+    fresh_est = _toilet_estimate(freshness=0.98, updated_at=FRESH_EST_UPDATED)
     s1 = _snapshot([fresh_est], readings={LIGHTS_READER: 204.409}, computed_at=S1_COMPUTED)
     facade = _MappingFacade([_toilet_stored_cell()])
     facade._snapshot = s1
     cell = next(c for c in facade.matrix_payload().cells if c.row_id == TOILET_ROW)
+    # Decay uses estimate.updated_at, not the stored cell's older timestamp.
     assert cell.confidence.freshness == pytest.approx(math.exp(-100.0 / TAU_S))
     assert cell.confidence.freshness < 0.98
 
 
-def test_overlaid_estimate_never_raises_lower_stored_freshness() -> None:
-    fresh_est = _toilet_estimate(freshness=0.98, updated_at=S1_COMPUTED - timedelta(seconds=100))
-    s1 = _snapshot([fresh_est], readings={LIGHTS_READER: 204.409}, computed_at=S1_COMPUTED)
+def test_stored_freshness_lower_than_decayed_estimate_stays_lower() -> None:
+    # A stored cell with freshness 0.1 beats a deeply decayed estimate
+    # (2.75e-211): the read view never raises freshness (dev.55 item 1).
+    s1, _ = _snapshot_pair()
     stored = _toilet_stored_cell(freshness=0.1)
     facade = _MappingFacade([stored])
     facade._snapshot = s1
@@ -371,7 +367,7 @@ def test_overlaid_estimated_cell_without_estimate_freshness_stays_null() -> None
 
 
 def test_synthesized_cell_is_not_double_decayed() -> None:
-    est = _toilet_estimate(freshness=0.98, updated_at=S1_COMPUTED - timedelta(seconds=100))
+    est = _toilet_estimate(freshness=0.98, updated_at=FRESH_EST_UPDATED)
     s1 = _snapshot([est], readings={LIGHTS_READER: 204.409}, computed_at=S1_COMPUTED)
     facade = _MappingFacade([])  # no stored cell -> synthesized
     facade._snapshot = s1

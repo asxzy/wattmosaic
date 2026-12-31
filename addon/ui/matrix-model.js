@@ -73,12 +73,17 @@ function negativeResidualNote(row) {
     c && typeof c === 'object' && String(c.measurement_status || '').toLowerCase() === 'estimated'))
     || (t.known_contributions_estimated === true && !contribs.some((c) =>
       c && typeof c === 'object' && String(c.measurement_status || '').toLowerCase() !== 'estimated'));
+  const stamp = contribs.map((c) => c && (c.updated_at || c.created_at))
+    .filter(Boolean).sort().pop() || null;
+  const stamped = stamp && !Number.isNaN(Date.parse(String(stamp)))
+    ? ` (from ${String(stamp).slice(0, 10)})` : '';
   if (estimatedOnly) {
-    const stamp = contribs.map((c) => c.updated_at || c.created_at)
-      .filter(Boolean).sort().pop() || null;
-    const stamped = stamp && !Number.isNaN(Date.parse(String(stamp)))
-      ? ` (from ${String(stamp).slice(0, 10)})` : '';
     return `Estimated contribution ${watts(k)}${stamped} exceeds the measured reading ${watts(m)} by ${watts(k - m)} — residual not reported`;
+  }
+  // dev.58: measured contributions get the same dated, arithmetic-open wording
+  // as estimated ones; only an entirely undated/absent payload stays generic.
+  if (contribs.length > 0 && stamped && t.known_contributions_estimated !== true) {
+    return `Measured contribution ${watts(k)}${stamped} exceeds the measured reading ${watts(m)} by ${watts(k - m)} — residual not reported`;
   }
   return `Known contributions exceed the measured reading by ${watts(k - m)} — residual not reported`;
 }

@@ -412,6 +412,25 @@ class InferenceRepository(Repository):
         result["payload"] = decode_payload(row["payload_json"])
         return result
 
+    def snapshot_by_id(self, snapshot_id: str) -> dict[str, Any] | None:
+        """A persisted snapshot by its id, with its payload decoded.
+
+        Used by the bounded matrix current-view cache to replay the exact
+        snapshot a ``/matrix`` response captured when a drill asks for it.
+        """
+        if not snapshot_id:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM inference_snapshots WHERE snapshot_id = ? ORDER BY id DESC LIMIT 1",
+                (str(snapshot_id),),
+            ).fetchone()
+        if row is None:
+            return None
+        result = dict(row)
+        result["payload"] = decode_payload(row["payload_json"])
+        return result
+
     def snapshot_as_of(self, at: datetime) -> dict[str, Any] | None:
         """The last persisted snapshot observed at or before ``at`` (HB §9.9).
 
