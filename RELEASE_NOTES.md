@@ -1,5 +1,21 @@
 # Release Notes
 
+## Unreleased — dev.61: reader residuals name their basis kind; stale-reader next step; Debug records pager disclosure; Events coverage note under the table
+
+### Engine
+
+- **Reader-points residual payloads carry `basis_kind: "signed_residual"` (Round 15 Chloe F1 MINOR).** Every `GET /api/v1/residuals?reader_id=<id>` response — bounded `limit=`, full series, and an unknown/empty reader (`200`, `points: []`) — now includes an additive top-level `"basis_kind": "signed_residual"`, matching the global no-`reader_id` components branch. Device-page residual cards read `data.basis_kind` and now print `Basis: signed residual — unexplained load` instead of `Basis: unknown — no residual model yet` (350/350 rows on the dev.60 payload). `points` (each point's own measurement `basis` stays as stored), `points_total`, `limit`, `unknown_prior`, `diagnostics`, the global components branch and the DB schema are unchanged; no contract or schema change.
+
+### Panel
+
+- **A stale reader's next step wins over a learned model (Round 15 Chloe F2 NIT).** The three `absentNextStep` calls on the device pages (Devices grid card, detail "No estimate yet" step, detail with no result power) now pass `stale` / `stale_reason`; in `reasons.js` the stale branch is evaluated before the `has_model` branch, so the 4 stale-reader plugs say `What to do: check readers in Topology — a stale reader cannot feed an estimate.` instead of `wait for learning` or `no action needed`. Fresh-reader `wait for learning` / `no action needed` wording is unchanged.
+- **Debug interpretation records pager discloses truncation (Round 15 Chloe F5 NIT).** On a group with more than 10 records the records card states `Showing the oldest 10 of N interpretation records; K newer revisions are behind Show 10 more.` and updates to `Showing all N interpretation records.` after expanding. Nothing changes for ≤10-record groups; `DEBUG_PAGE_SIZE`, row order, footer and other paged regions are unchanged.
+- **Events coverage note renders under the table (Round 15 Ben F3).** The single `events-coverage-note` paragraph now sits after the events table and older-groups disclosure (or last when a filter matches no rows), matching the spec and release-note wording. Text and single rendering are unchanged.
+
+### Tests
+
+- New failing-first files: `tests/unit/test_reader_residual_basis_kind_dev61.py` (6: 5 failed pre-fix with `KeyError: basis_kind`; bounded/full/unknown reader, one-arg stub facade, global branch regression, null/negative values), `tests/unit/test_panel_dev61_fixes.py` (8: 6 failed pre-fix; stale plug detail + grid next step, stale vs learned model precedence, fresh reader guards, 12-record Debug disclosure default → expanded, ≤10 no note, Events note document order + zero-row filter). No existing pins superseded.
+
 ## Unreleased — dev.60: UNKNOWN cells stop publishing confidence; bounded reader residuals for the device page; Round 14 honesty minors
 
 ### Engine
