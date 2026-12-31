@@ -1,5 +1,20 @@
 # Release Notes
 
+## Unreleased — dev.62: stale-reader next step wins on shared-mapping rows; scene placeholder reason on `/devices`; empty Debug records count node omitted
+
+### Engine
+
+- **A placeheld scene member reuses `multi_light_scene` from the newest record's flat scene flag (Round 16 Amara F1 MINOR / Ben NIT / Chloe N1 NIT).** The device read layer (the same cached newest-record pass that feeds `_concrete_record_reason`) now also records whether the newest stored record carries flat `is_scene_estimate: true`. A placed load with no concrete stored reason (`None`/`not_yet_estimated`) whose newest record is a scene now gets placeholder `unavailable_reason: "multi_light_scene"` on `GET /devices` and `GET /devices/{id}`, so the Master Bedroom Closet Light Devices card says `What to do: no action needed — several loads changed at once in one scene…` like its device page instead of `wait for learning` (1 of 38 cards fixed; the other 37 unchanged). A concrete stored reason (e.g. `shared_ct_mapping_unconfirmed` on scene siblings), a non-scene newest record, or a missing/failing/malformed read stays as before; the published snapshot and contract (4.5.0) are unchanged.
+
+### Panel
+
+- **A stale reader's next step outranks the shared-mapping blocker (Round 16 Amara F2 MINOR / Ben / Chloe / Dev).** In `absentNextStep` (`addon/ui/reasons.js`) the shared-mapping branch is gated with `!stale`, so the three loads whose only matrix cell is on the stale reader `refoss_main_panel_kitchen_plug_ct2` (`dev_auto_boiler_burner_flame`, `dev_auto_boiler_zone_1_heating`, `dev_auto_fan_socket_1`) now say `What to do: check readers in Topology — a stale reader cannot feed an estimate.` on the device page and Devices card instead of the shared-mapping step. Unplaced, scene, negative/OFF reasons and every non-stale shared-mapping pin are unchanged.
+- **Debug groups with 10 or fewer records no longer render an empty `.debug-records-count` paragraph (Dev observation).** `_pagedRegion` (`addon/ui/view-debug.js`) creates the status line only when its text is non-empty and removes it while empty; groups with more than 10 records keep the same truncation disclosure and update after `Show 10 more`.
+
+### Tests
+
+- New failing-first files: `tests/unit/test_devices_scene_placeholder_dev62.py` (8: 3 failed pre-fix with `not_yet_estimated` vs `multi_light_scene`; scene member on devices/device/HTTP, stored reason wins, live scene siblings keep shared reason, non-scene stays generic, newest ordering both ways, missing/failing/malformed read degrades), `tests/unit/test_panel_dev62_fixes.py` (7: 4 failed pre-fix; stale vs shared-mapping next step direct + stale shared-mapping device page + grid card, non-stale shared-mapping guard, scene/unplaced precedence guards, ≤10-record Debug group has no count node, 12-record disclosure unchanged). No existing pins superseded.
+
 ## Unreleased — dev.61: reader residuals name their basis kind; stale-reader next step; Debug records pager disclosure; Events coverage note under the table
 
 ### Engine
