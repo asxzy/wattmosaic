@@ -2202,6 +2202,23 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.63 — 2027-01-01 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.63 notes (implausible CT mapping withheld, unknown basis disclosure, Debug solver-split wording)
+- Merge dev.63 item 205: unknown-estimate own-delta/basis disclosure + Debug solver-split wording
+- Merge dev.63 panel: implausible CT mapping copy — device page/card, cell drill, next step (item 407)
+- Merge dev.63 engine: implausible CT guard, read-layer withholding, append-only repair (item 406)
+- fix(panel): explain implausible CT mapping instead of showing an estimate (item 407)
+- test(panel): pin dev63 implausible CT mapping copy
+- fix(engine): withhold and repair implausible CT class mappings (dev.63 item 406)
+- test(engine): pin implausible CT class contradiction (dev63)
+- fix(dev63): disclose own reader delta and solver-split basis on unknown rows; Debug side-by-side wording (item 205)
+- test(dev63): failing-first unknown-row own-delta/basis and Debug solver-split disclosure (item 205)
+
 ## v0.3.0-dev.62 — 2026-12-31 (development channel)
 
 Automatic development build.
