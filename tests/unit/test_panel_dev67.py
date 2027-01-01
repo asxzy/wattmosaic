@@ -22,22 +22,17 @@ Everything executes the real shipped ES modules under node.
 
 from __future__ import annotations
 
-import json
-
 import pytest
 
 from tests.unit.panel_harness import lit, node_path, run_esm
 from tests.unit.test_panel_dev43_matrix import (
     _SHIM,
     _base_api,
-    _payload,
     _reader_detail,
     _row_detail,
-    _run,
 )
 from tests.unit.test_panel_dev65 import (
     BAR,
-    BAR_LABEL,
     HINT,
     NOTE,
     REASON_WITH_LABEL,
@@ -86,6 +81,12 @@ if (!Node.prototype.closest) {
   };
 }
 """
+
+
+def _run(program: str) -> dict:
+    """Run a program with the P1 event/DOM shim (falling back to P2's shim)."""
+    shim = _P1_SHIM if "matrix-drill-host" in program else _SHIM
+    return run_esm(program, shim=shim)
 
 
 def _p1_program(api: dict, body: str) -> str:
@@ -315,10 +316,10 @@ def test_deep_link_row_reader_cell_still_opens_once_and_back_closes() -> None:
     out = _run(_p1_program(
         api,
         "const host = () => walk(root).find((n) => n.id === 'matrix-drill-host');\n"
-        "const mount = async (hash, expected) => {\n"
+        "const mount = async (hash) => {\n"
         "  __requests.length = 0;\n"
         "  location.hash = hash;\n"
-        "  state.matrix.drill = expected;\n"
+        "  state.matrix.drill = parseHash().drill;\n"
         "  root.children.length = 0;\n"
         "  await renderMatrix(root, new AbortController().signal);\n"
         "  await new Promise((r) => setTimeout(r, 180));\n"
@@ -326,13 +327,14 @@ def test_deep_link_row_reader_cell_still_opens_once_and_back_closes() -> None:
         "    hidden: host().hidden, text: visibleText(host()),\n"
         "    detailReqs: __requests.map((r) => r[1]).filter((p) => p.startsWith('/matrix/') && p !== '/matrix'),\n"
         "  };\n"
-        "const row = await mount('#/matrix/rows/pd_tv', parseHash().drill);\n"
+        "};\n"
+        "const row = await mount('#/matrix/rows/pd_tv');\n"
         "location.hash = '#/matrix'; applyRoute();\n"
         "await new Promise((r) => setTimeout(r, 180));\n"
         "const afterBack = { hidden: host().hidden, hash: location.hash };\n"
-        "const reader = await mount('#/matrix/readers/ct_main', parseHash().drill);\n"
+        "const reader = await mount('#/matrix/readers/ct_main');\n"
         "const cellHash = '#/matrix/cells/' + encodeURIComponent(" + lit(cell['row_id']) + ") + '/' + encodeURIComponent(" + lit(cell['reader_id']) + ");\n"
-        "const cellDrill = await mount(cellHash, parseHash().drill);\n"
+        "const cellDrill = await mount(cellHash);\n"
         "console.log(JSON.stringify({ row, afterBack, reader, cellDrill }));\n"
     ))
     assert out["row"]["hidden"] is False, out["row"]
@@ -392,17 +394,30 @@ import { neutraliseOffTreeCells } from './matrix-model.js';
 import { placedDeviceIds } from './labels.js';
 import { state } from './core.js';
 state.matrix.showRawIds = false;
-const payload = PAYLOAD;
-const devices = DEVICES;
-const tree = TREE;
+const payload = __PAYLOAD__;
+const devices = __DEVICES__;
+const tree = __TREE__;
 const neutral = neutraliseOffTreeCells(payload, placedDeviceIds(tree));
-const html = (n) => (n ? n.textContent : null);
-const rowUnplaced = matrixRowDrill(neutral, UNPLACED, null, devices);
-const rowOffTreeFlag = matrixRowDrill(neutral, OFFTREE_FLAG, null, devices);
-const rowPlaced = matrixRowDrill(neutral, PLACED, null, devices);
+const vis = (root) => {
+  const parts = [];
+  const hiddenOf = (n) => Boolean(n && (n.hidden === true || (n.attrs && n.attrs.hidden !== undefined)));
+  const rec = (n) => {
+    if (!n || hiddenOf(n)) return;
+    if (n instanceof Node) {
+      if (n.children && n.children.length) { for (const c of n.children) rec(c); }
+      else if (n._text) parts.push(String(n._text));
+    } else { parts.push(String(n)); }
+  };
+  rec(root);
+  return parts.join(' ');
+};
+const html = (n) => (n ? vis(n) : null);
+const rowUnplaced = matrixRowDrill(neutral, __UNPLACED__, null, devices);
+const rowOffTreeFlag = matrixRowDrill(neutral, __OFFTREE_FLAG__, null, devices);
+const rowPlaced = matrixRowDrill(neutral, __PLACED__, null, devices);
 const rowResidual = matrixRowDrill(neutral, 'plug_residual_reader', null, devices);
 const rowSummary = matrixRowDrill(neutral, 'summary', null, devices);
-const rowDrawer = matrixDrillDrawer('row', { payload: neutral, rowId: UNPLACED, detail: null, devices });
+const rowDrawer = matrixDrillDrawer('row', { payload: neutral, rowId: __UNPLACED__, detail: null, devices });
 const listMode = matrixRowDrill(neutral, null, null, devices);
 console.log(JSON.stringify({
   unplaced: html(rowUnplaced),
@@ -450,6 +465,13 @@ def _p2_payload() -> tuple[dict, list[dict], dict]:
         {"subject_kind": "device", "subject_id": "pd_tv", "display_name": "Television"},
     ]
     tree = _unplaced_tree(unplaced, off_tree_flag, placed_id=placed)
+    # The Television row is placed (it has a cell), so list mode stays free of
+    # the off-tree caveat; only the two unplaced/off-tree rows are in Unplaced.
+    tree["roots"].append({
+        "id": "device:pd_tv@ct_main", "kind": "device", "label": "Television",
+        "device_id": "pd_tv", "reader_id": "ct_main", "children": [],
+    })
+    tree["stats"]["devices"] += 1
     return payload, devices, tree
 
 
@@ -457,12 +479,12 @@ def test_zero_cell_unplaced_rows_drill_shows_generic_caveat() -> None:
     _require_node()
     payload, devices, tree = _p2_payload()
     program = (
-        _P2_PROGRAM.replace("PAYLOAD", lit(payload))
-        .replace("DEVICES", lit(devices))
-        .replace("TREE", lit(tree))
-        .replace("UNPLACED", lit("dev_auto_downstairs_hallway_basement_hallway_pot_lights"))
-        .replace("OFFTREE_FLAG", lit("dev_auto_gym_gym_pot_lights"))
-        .replace("PLACED", lit("dev_auto_main_floor_humidifier_running"))
+        _P2_PROGRAM.replace("__PAYLOAD__", lit(payload))
+        .replace("__DEVICES__", lit(devices))
+        .replace("__TREE__", lit(tree))
+        .replace("__UNPLACED__", lit("dev_auto_downstairs_hallway_basement_hallway_pot_lights"))
+        .replace("__OFFTREE_FLAG__", lit("dev_auto_gym_gym_pot_lights"))
+        .replace("__PLACED__", lit("dev_auto_main_floor_humidifier_running"))
     )
     out = _run(program)
     for name in ("unplaced", "offTreeFlag", "drawer"):

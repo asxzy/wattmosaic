@@ -1101,6 +1101,12 @@ function matrixRowDrill(payload, rowId, detail = null, devices = null) {
       label !== id ? el('span', { class: 'matrix-drill-title-raw', hidden: !rawOn }, id) : null,
     ]));
     if (!rcells.length) {
+      // dev.67: an unplaced (or off_tree) device row with no published cells
+      // keeps the off-tree caveat before the honest empty line, just like a
+      // row that has neutralised cells.  Placed rows, reader_residual rows
+      // and the summary row get no caveat.
+      const emptyCaveat = _offTreeCaveat({ row_id: id }, payload, devices, id);
+      if (emptyCaveat) body.append(emptyCaveat);
       body.append(el('p', { class: 'stat-hint' }, 'No cells published for this row.'));
     } else {
       body.append(...rowLine(rcells, id));
