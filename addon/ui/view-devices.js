@@ -340,8 +340,45 @@ function paintDeviceGrid(container, devices, options = null) {
   }
 }
 
-function _estimateAbsentReason(d) {
+// dev.63: implausible CT mapping copy helpers.  The declared reader label is
+// used verbatim (never a raw id); a blank/absent label falls back to the plain
+// phrase in reasons.js.  A declared lighting circuit names light/lamp/lighting;
+// any other declared label is a non-lighting circuit.
+const IMPLAUSIBLE_CT_REASON = 'implausible_ct_mapping';
+
+function _declaredReaderLabel(value) {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+function _isLightingReaderLabel(label) {
+  return /light|lamp|lighting/i.test(String(label || ''));
+}
+
+// A load is a light fixture when one of its linked entities is a light.* or
+// its published name names a light/lamp/lighting load.
+function _loadIsLight(name, entityIds = null) {
+  if (Array.isArray(entityIds)
+    && entityIds.some((eid) => /^light\./i.test(String(eid || '')))) return true;
+  return /(^|[^a-z])(light|lights|lamp|lamps|lighting)([^a-z]|$)/i.test(String(name || ''));
+}
+
+function _implausibleCtNote(readerLabel) {
+  const label = _declaredReaderLabel(readerLabel);
+  return label
+    ? `Mapped to ${label} — a declared non-lighting circuit; this light cannot be on it, so no wattage is shown.`
+    : 'Mapped to a declared non-lighting circuit; this light cannot be on it, so no wattage is shown.';
+}
+
+function _cardReaderLabel(d) {
+  const labels = (Array.isArray(d && d.reader_labels) ? d.reader_labels : [])
+    .map(_declaredReaderLabel).filter(Boolean);
+  if (!labels.length) return null;
+  return labels.find((l) => !_isLightingReaderLabel(l)) || labels[0];
+}
+
+function _estimateAbsentReason(d, readerLabel = null) {
   const facts = d || {};
+  const factsReaderLabel = _declaredReaderLabel(readerLabel || facts.reader_label);
   const cellCount = facts.cell_count === undefined || facts.cell_count === null
     ? null : Number(facts.cell_count);
   const ident = String(facts.identifiability || '').toLowerCase();
@@ -360,6 +397,14 @@ function _estimateAbsentReason(d) {
     || Boolean(facts.estimate && facts.estimate.is_scene_estimate === true);
   if (isScene) {
     return absentReason('card', { unavailable_reason: unavailable, is_scene_estimate: true });
+  }
+  // Dev.63: an implausible CT mapping is a class contradiction, not a shared
+  // provisional mapping; name the declared reader label.
+  if (unavailable === IMPLAUSIBLE_CT_REASON) {
+    return absentReason('card', {
+      unavailable_reason: unavailable,
+      reader_label: factsReaderLabel,
+    });
   }
   // Dev.42: a placed load on a provisional shared-circuit mapping names the
   // mapping blocker (matching the detail page) and still states plainly that
@@ -524,6 +569,7 @@ function deviceCard(device, options = null) {
   const entityIds = opts.entityMap instanceof Map
     ? (opts.entityMap.get(String(d.id)) || [])
     : [];
+  const cardReaderLabel = _cardReaderLabel(d);
   const offTree = d.off_tree === true;
   const cardSharedMapping = _sharedMappingBlocker(d, {
     mapping_status: d.mapping_status,
@@ -559,7 +605,7 @@ function deviceCard(device, options = null) {
   const reason = hasPower ? null
     : (knownUnplaced
       ? 'Not placed on the active topology yet — linked to Home Assistant, but no circuit mapping edge'
-      : (offTree ? 'Not placed on the active topology yet' : _estimateAbsentReason(d)));
+      : (offTree ? 'Not placed on the active topology yet' : _estimateAbsentReason(d, cardReaderLabel)));
   // A card shows the human name only.  Duplicate display names (three
   // "Plug" plugs, two "Soffit South" rows) are already disambiguated by
   // deviceEntries() with a short-id suffix; the raw device id stays in the
@@ -691,12 +737,23 @@ function deviceCard(device, options = null) {
             cell_status: d.cell_status,
             mapping_status: d.mapping_status,
             unavailable_reason: d.unavailable_reason,
+            reader_label: cardReaderLabel,
             mapped: d.mapped === true,
             has_model: Boolean(learnedEntry),
             is_scene_estimate: d.is_scene_estimate === true,
             stale: d.stale === true,
             stale_reason: d.stale_reason || null,
           }))
+    : null;
+  // Dev.63: one plain sentence for a light fixture on a declared non-lighting
+  // circuit.  Shown when the engine withheld the estimate as implausible, or
+  // when a light row sits on a non-lighting reader label with no wattage.
+  const implausibleNote = !hasPower
+    && !offTree
+    && _loadIsLight(d.name || name, entityIds)
+    && (String(d.unavailable_reason || '') === IMPLAUSIBLE_CT_REASON
+      || (Boolean(cardReaderLabel) && !_isLightingReaderLabel(cardReaderLabel)))
+    ? _implausibleCtNote(cardReaderLabel)
     : null;
 
   return el(
@@ -736,6 +793,9 @@ function deviceCard(device, options = null) {
           : null,
         nextStep
           ? el('div', { class: 'next-step stat-hint' }, nextStep.text)
+          : null,
+        implausibleNote
+          ? el('div', { class: 'dc-reason absent-reason stat-hint implausible-ct-note' }, implausibleNote)
           : null,
         d.operating_stage
           ? el('div', { class: 'stat-hint' }, `Stage: ${titleCase(d.operating_stage)}`)
@@ -971,6 +1031,31 @@ async function renderDevice(root, signal) {
     return text && text !== raw ? text : raw;
   };
   const model = v3DeviceModel(device, cells, v3data.records, models, endpoints);
+  // Dev.63: the declared reader label for this load's cells (verbatim from
+  // /endpoints or the matrix column, never a raw id), preferring one that is
+  // not a lighting circuit.  Carried on the model so hero, Why, next step and
+  // the observed-by note all name the same circuit.
+  const deviceReaderIds = [...new Set([
+    ...(model.observed_by || []).map((r) => r && r.reader_id),
+    ...cells.map((c) => c && c.reader_id),
+    ...(device && device.estimate && Array.isArray(device.estimate.source_reader_ids)
+      ? device.estimate.source_reader_ids : []),
+    ...(device && device.latest_result && Array.isArray(device.latest_result.source_reader_ids)
+      ? device.latest_result.source_reader_ids : []),
+  ].filter(Boolean).map(String))];
+  const deviceReaderLabels = deviceReaderIds.map((rid) => {
+    const text = displayLabel('reader', rid, maps, { duplicates: maps.counts || labelCounts(maps) });
+    return text && text !== rid ? text : null;
+  }).filter(Boolean);
+  model.reader_label = deviceReaderLabels.find((l) => !_isLightingReaderLabel(l))
+    || deviceReaderLabels[0] || null;
+  if (device && device.latest_result && typeof device.latest_result === 'object'
+    && String(device.latest_result.unavailable_reason || '') === IMPLAUSIBLE_CT_REASON) {
+    device.latest_result = {
+      ...device.latest_result,
+      unavailable_detail: _v3UnavailableText(IMPLAUSIBLE_CT_REASON, model),
+    };
+  }
   const deviceStale = staleForReaders(staleMap, [
     ...(model.observed_by || []).map((r) => r.reader_id),
     ...(device && device.latest_result && Array.isArray(device.latest_result.extra_reader_ids)
@@ -1322,7 +1407,7 @@ async function renderDevice(root, signal) {
       mapping_status: cellFacts.mapping_status,
       mapped,
       is_scene_estimate: model.is_scene_estimate === true,
-    });
+    }, model.reader_label);
     // P1-8: the absence is explained in plain words, with the technical term
     // kept as a secondary hint and a concrete "What to do" line that names the
     // place to act.  The matrix cell is explained as one load × one reader.
@@ -1356,6 +1441,7 @@ async function renderDevice(root, signal) {
           cell_status: cellFacts.status,
           mapping_status: cellFacts.mapping_status,
           unavailable_reason: model.unavailable_reason || (result && result.unavailable_reason),
+          reader_label: model.reader_label,
           mapped,
           has_model: Boolean(learned),
           is_scene_estimate: model.is_scene_estimate === true,
@@ -1396,6 +1482,7 @@ async function renderDevice(root, signal) {
       cell_count: model.observed_by ? model.observed_by.length : cellFacts.cell_count,
       mapping_status: cellFacts.mapping_status,
       unavailable_reason: model.unavailable_reason || (result && result.unavailable_reason),
+      reader_label: model.reader_label,
       mapped,
       has_model: Boolean(_learnedModelSummary(modelState)),
       is_scene_estimate: model.is_scene_estimate === true,
@@ -1657,6 +1744,7 @@ function deviceHero(device, result, model = null) {
   const reason = hasPower ? null : absentReason('card', {
     identifiability: (result && result.identifiability) || estimate.identifiability,
     unavailable_reason: (result && result.unavailable_reason) || estimate.unavailable_reason,
+    reader_label: (model && model.reader_label) || null,
     is_scene_estimate: (result && result.is_scene_estimate === true)
       || estimate.is_scene_estimate === true,
     decrease_w: decrease,
@@ -1671,7 +1759,7 @@ function deviceHero(device, result, model = null) {
     el('div', { class: 'card-body' }, [
       el('div', { class: 'detail-hero' }, [
         el('div', {}, [
-          el('div', { class: 'stat-label' }, 'Estimated power'),
+          el('div', { class: 'stat-label' }, hasPower ? 'Estimated power' : 'Power'),
           el('div', { class: 'big' }, [
             hasPower ? num(result.power_w, Math.abs(Number(result.power_w)) >= 100 ? 0 : 1) : '—',
             hasPower ? ' ' : null,
@@ -1923,6 +2011,7 @@ const _V3_REASON_LABELS = {
   off_transition_identified: 'Identified OFF — the switch-off was measured as a power decrease; the remaining load is unknown (never 0 W, never negative) until the next reading or steady estimate.',
   insufficient_evidence: 'Not enough evidence yet — the engine has not seen readings that separate this load.',
   no_model_for_device: 'No learned model for this device yet.',
+  implausible_ct_mapping: 'Implausible CT mapping — this light cannot be on a circuit declared as non-lighting; the reading is withheld as implausible.',
 };
 
 function _v3MethodText(method) {
@@ -1944,6 +2033,11 @@ function _v3UnavailableText(reason, model) {
   }
   if (reason === 'off_transition_identified') {
     return identifiedOffReason(model);
+  }
+  if (reason === IMPLAUSIBLE_CT_REASON) {
+    const label = _declaredReaderLabel(model && model.reader_label)
+      || 'a declared non-lighting circuit';
+    return `Implausible CT mapping — this light cannot be on a circuit declared as ${label}; the reading is withheld as implausible.`;
   }
   if (_V3_REASON_LABELS[reason]) return _V3_REASON_LABELS[reason];
   const ident = String((model && model.identifiability) || '').toLowerCase();
@@ -3185,7 +3279,23 @@ function observedByReadersCard(model, maps = null, staleMap = null) {
     }
     return el('span', { title: _rawTitle(text, raw) }, [text, _rawIdSpan(raw)]);
   };
-  return card('Observed by readers', rows.length ? rows.map((r) => {
+  // Dev.63: one plain note for a light load on a declared non-lighting
+  // circuit, next to the observed-by readers.  Shown when the engine withheld
+  // the reading as implausible, or when a light with no wattage sits on a
+  // non-lighting declared reader label.  Never a raw reader id.
+  const implausibleLabel = _declaredReaderLabel(model && model.reader_label);
+  const hasNumericPower = Boolean(model && model.point_w !== null && model.point_w !== undefined
+    && Number.isFinite(Number(model.point_w)) && model.has_estimate !== false);
+  const implausibleNote = model
+    && !hasNumericPower
+    && _loadIsLight(model.name || '')
+    && (String(model.unavailable_reason || '') === IMPLAUSIBLE_CT_REASON
+      || (Boolean(implausibleLabel) && !_isLightingReaderLabel(implausibleLabel)))
+    ? el('p', { class: 'stat-hint implausible-ct-note' }, _implausibleCtNote(implausibleLabel))
+    : null;
+  return card('Observed by readers', [
+    ...(implausibleNote ? [implausibleNote] : []),
+    ...(rows.length ? rows.map((r) => {
     const hit = staleOf(r.reader_id);
     const absent = notReportingOf(r.reader_id);
     const hidden = Boolean(hit) || absent;
@@ -3205,7 +3315,8 @@ function observedByReadersCard(model, maps = null, staleMap = null) {
             `Stale reader — ${hit.reason || 'no recent sample'}; its last stored value is not fresh.`)
         : null,
     ]);
-  }) : [el('p', { class: 'stat-hint' }, 'No matrix cell observes this device yet.')], {
+  }) : [el('p', { class: 'stat-hint' }, 'No matrix cell observes this device yet.')])],
+  {
     foot: 'A reader is an observation, not a device. Shared conductors are shown with their bounds, never a per-device watt.',
   });
 }
