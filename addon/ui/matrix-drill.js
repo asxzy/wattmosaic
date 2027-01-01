@@ -1009,6 +1009,19 @@ function _rowLabels(payload) {
   return out;
 }
 
+// row_id -> kind (e.g. device, reader_residual, summary) from payload.rows.
+function _rowKinds(payload) {
+  const out = new Map();
+  const walk = (nodes) => {
+    (Array.isArray(nodes) ? nodes : []).forEach((node) => {
+      if (node && node.row_id && node.kind) out.set(String(node.row_id), String(node.kind));
+      if (node && Array.isArray(node.children)) walk(node.children);
+    });
+  };
+  walk(payload && payload.rows);
+  return out;
+}
+
 function matrixRowDrill(payload, rowId, detail = null, devices = null) {
   const data = payload || {};
   const one = rowId !== undefined && rowId !== null && String(rowId) !== '';
@@ -1017,9 +1030,19 @@ function matrixRowDrill(payload, rowId, detail = null, devices = null) {
   const cells = detailCells || (Array.isArray(data.cells) ? data.cells : []);
   const maps = _drillLabels(data);
   const rowLabels = _rowLabels(data);
+  const rowKinds = _rowKinds(data);
   if (detailHit && detailHit.label && one) rowLabels.set(String(rowId), String(detailHit.label));
   const rowName = (id) => {
     const raw = String(id);
+    // dev.67 P4: a reader_residual row id is the raw reader id and the engine
+    // label is "<raw id> residual".  When that reader has a declared label,
+    // lead with "<label> residual" so the title reads like every other row;
+    // the raw id stays the quiet secondary line (visible only with Raw IDs).
+    // Device rows and the grid are untouched.
+    if (rowKinds.get(raw) === 'reader_residual') {
+      const reader = _oneLabel('reader', raw, maps);
+      if (!reader.isRaw && reader.label !== raw) return `${reader.label} residual`;
+    }
     if (rowLabels.has(raw)) return rowLabels.get(raw);
     const info = _oneLabel('device', raw, maps);
     return info.label;
@@ -1101,6 +1124,12 @@ function matrixRowDrill(payload, rowId, detail = null, devices = null) {
       label !== id ? el('span', { class: 'matrix-drill-title-raw', hidden: !rawOn }, id) : null,
     ]));
     if (!rcells.length) {
+      // dev.67: an unplaced (or off_tree) device row with no published cells
+      // keeps the off-tree caveat before the honest empty line, just like a
+      // row that has neutralised cells.  Placed rows, reader_residual rows
+      // and the summary row get no caveat.
+      const emptyCaveat = _offTreeCaveat({ row_id: id }, payload, devices, id);
+      if (emptyCaveat) body.append(emptyCaveat);
       body.append(el('p', { class: 'stat-hint' }, 'No cells published for this row.'));
     } else {
       body.append(...rowLine(rcells, id));

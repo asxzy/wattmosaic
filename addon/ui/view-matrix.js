@@ -13,7 +13,7 @@
    refetch only when the version changes.
    ========================================================================== */
 
-import { badge, card, clear, el, emptyState, get, label, render, statCard, state, watts } from './core.js';
+import { badge, card, clear, el, emptyState, get, label, parseHash, render, statCard, state, watts } from './core.js';
 import { applyFilters, cellView, cellProvenanceSkew, leafReaders, matrixObserveVersion, matrixContext, matrixObserveChange, matrixVersions, negativeResidualNote, neutraliseOffTreeCells, provenanceSkewSummary, rowTree } from './matrix-model.js';
 import { matrixApplyFilter, matrixCellsCard, matrixCompactCell, matrixHeaderRowEls, matrixHeaderTable, matrixLegend, matrixPivotCard, matrixTraceCard } from './matrix-cell.js';
 import { matrixDrillDrawer, matrixIdentifiabilityCard, matrixReaderDrill, matrixRowDrill, matrixSourceLedgerCard } from './matrix-drill.js';
@@ -841,9 +841,20 @@ async function renderMatrix(root, signal) {
   _wireEscape(drillHost);
 
   // A deep link such as #/matrix/readers/<id> or #/matrix/rows/<id> opens the
-  // matching drill as soon as the view renders.  The request is one-shot: a
-  // later Close or refresh does not reopen it.
-  const pending = dbg.drill;
+  // matching drill as soon as the view renders.  Dev.67: a plain Refresh (or a
+  // Diagnostic / Raw IDs toggle) re-renders without consuming a route drill,
+  // so when the one-shot request is spent the drawer is rebuilt from the
+  // current hash drill route while that hash is a drill.  Close and Escape
+  // clear the hash to #/matrix, so a later Refresh stays closed.
+  const hashDrill = (() => {
+    try {
+      const route = parseHash();
+      return route && route.view === 'matrix' && route.drill ? route.drill : null;
+    } catch {
+      return null;
+    }
+  })();
+  const pending = dbg.drill || hashDrill;
   dbg.drill = null;
   if (pending) {
     // A deep link is a fresh drill with no invoking node: drop any selector

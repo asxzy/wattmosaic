@@ -1183,6 +1183,15 @@ async function renderDevice(root, signal) {
       unavailable_detail: _v3UnavailableText(IMPLAUSIBLE_CT_REASON, model),
     };
   }
+  // Dev.67: the hero reads the implausible result built before
+  // model.reader_label was final, so its unavailable_detail (and the fallback
+  // result object) must be rebuilt with the labelled model too.
+  if (implausibleResult) {
+    implausibleResult = {
+      ...implausibleResult,
+      unavailable_detail: _v3UnavailableText(IMPLAUSIBLE_CT_REASON, model),
+    };
+  }
   const deviceStale = staleForReaders(staleMap, [
     ...(model.observed_by || []).map((r) => r.reader_id),
     ...(device && device.latest_result && Array.isArray(device.latest_result.extra_reader_ids)
