@@ -1899,6 +1899,29 @@ class SnapshotMixin:
         state = self._estimate_read_state()
         return state["estimates"], state["reasons"]
 
+    def _estimate_entry_needs_confirmed(
+        self, newest: Mapping[str, Any] | None
+    ) -> bool:
+        """Whether ``_estimate_read_state`` needs an older confirmed entry (dev.68).
+
+        A newest concrete blocker already wins (Rule A) and a newest entry that
+        is itself confirmed numeric is the estimate the scan would pick first,
+        so in both cases the older subject chain is never consumed.
+        """
+        if not isinstance(newest, Mapping):
+            return True
+        raw_reason = newest.get("unavailable_reason")
+        is_scene = newest.get("is_scene_estimate") is True
+        reason = self._normalized_record_reason(raw_reason, is_scene)
+        if self._record_entry_is_newest_concrete(newest, reason, is_scene):
+            return False
+        if not self._record_entry_is_confirmed_numeric(newest):
+            return True
+        try:
+            return self._estimate_from_stored_record(newest) is None
+        except Exception:  # noqa: BLE001 - optional optimisation never fails a read
+            return True
+
     def _estimate_read_state(self) -> dict[str, Any]:
         db = getattr(self, "db", None)
         repos = getattr(db, "repos", None)
@@ -1938,14 +1961,21 @@ class SnapshotMixin:
         original = getattr(type(evidence), "device_records_from_v3", None)
         if getattr(reader, "__func__", None) is not original:
             bulk = None
+        bulk_original = getattr(type(evidence), "subject_entries_newest_first", None)
+        bulk_supports_need = getattr(bulk, "__func__", None) is bulk_original
         for _kind, subject_id, _display_name in self._placed_subjects():
             subject = str(subject_id)
             try:
-                entries = (
-                    bulk(subject, max_rows=2000)
-                    if callable(bulk)
-                    else reader(subject, limit=2000)
-                )
+                if not callable(bulk):
+                    entries = reader(subject, limit=2000)
+                elif bulk_supports_need:
+                    entries = bulk(
+                        subject,
+                        max_rows=2000,
+                        need_confirmed=self._estimate_entry_needs_confirmed,
+                    )
+                else:
+                    entries = bulk(subject, max_rows=2000)
             except Exception:  # noqa: BLE001 - optional evidence never fails a read
                 entries = None
             if (
