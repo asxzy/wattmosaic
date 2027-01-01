@@ -170,6 +170,11 @@ EVIDENCE_WINDOW = 20  # round(1 / (1 - EVIDENCE_DECAY))
 #: bar.  A plug move still demotes it once the recent conflicts accumulate.
 KEEP_SUPPORT_STRUCTURAL = 2
 KEEP_CONFLICT_RATIO_STRUCTURAL = 0.15
+#: dev.67: an established STRUCTURAL edge stays STRUCTURAL while its recent
+#: conflict ratio is still well below the PROVISIONAL bound (0.34), even when
+#: rolling health is DEGRADED (live `l2 -> sub_l1` ratio 0.24-0.25).  A ratio
+#: of 0.30 or above (or a broken health window) demotes it normally.
+KEEP_CONFLICT_RATIO_ESTABLISHED = 0.30
 #: Topology versions are debounced: at most one inferred version per window,
 #: including transitions that remove an edge from STRUCTURAL (rapid flips are
 #: churn; a real configuration change goes through the workflow with an event).
@@ -219,6 +224,20 @@ def _wilson_bounds(conflict: float, decisive: float, z: float = CONFLICT_BOUND_Z
 def _value(item: Any) -> Any:
     """``use_enum_values=True`` contracts store enum *values*; accept both."""
     return getattr(item, "value", item) if item is not None else None
+
+
+def _weights(evidence: EdgeEvidence) -> tuple[float, float]:
+    """Recent decaying (support_w, conflict_w), falling back only for legacy rows.
+
+    Migration v029 seeds weights from lifetime counts when they are absent.
+    An existing weight pair with a legitimate zero on one side (the window is
+    all-support or all-conflict) is real recent evidence: replacing that zero
+    with the lifetime count re-injected thousands of old verdicts and made the
+    window swing 20/0 <-> 0/20 on a single fold (live dev.66 same_ac).
+    """
+    if evidence.support_w + evidence.conflict_w > 0.0:
+        return evidence.support_w, evidence.conflict_w
+    return float(evidence.support), float(evidence.conflict)
 
 
 def _relation(value: Any) -> str:
@@ -327,8 +346,14 @@ def _fold_verdict(
     support = verdict == "support"
     # Seed an unweighted legacy row from its lifetime counts before folding,
     # exactly as migration v029 does (support_w=support when no weight exists).
-    sw = evidence.support_w or float(evidence.support)
-    cw = evidence.conflict_w or float(evidence.conflict)
+    # A legitimate zero weight beside a positive one is recent evidence (the
+    # window decayed to all-conflict or all-support), not an unseeded row:
+    # falling back to the lifetime counts there re-injected thousands of old
+    # conflicts/supports and saturated the next fold (live dev.66 same_ac).
+    if evidence.support_w + evidence.conflict_w > 0.0:
+        sw, cw = evidence.support_w, evidence.conflict_w
+    else:
+        sw, cw = float(evidence.support), float(evidence.conflict)
     update: dict[str, Any] = {
         "support_w": EVIDENCE_DECAY * sw + (1.0 if support else 0.0),
         "conflict_w": EVIDENCE_DECAY * cw + (0.0 if support else 1.0),
@@ -1348,25 +1373,26 @@ class TopologyInferenceView:
                         changed = True
                     continue
                 analysis_at = str(detail.get("at") or "") if detail else ""
-                if analysis_at and analysis_at in (
-                    edge.evidence.last_support_at.isoformat()
-                    if edge.evidence.last_support_at is not None
-                    else None,
-                    edge.evidence.last_conflict_at.isoformat()
-                    if edge.evidence.last_conflict_at is not None
-                    else None,
+                analysis_dt = _parse_dt(analysis_at)
+                if analysis_dt is not None and analysis_dt in (
+                    edge.evidence.last_support_at,
+                    edge.evidence.last_conflict_at,
                 ):
                     continue
-                evidence_update = _fold_verdict(edge.evidence, kind, at=stamp)
+                # One detector run is one verdict: stamp it with the analysis
+                # time, not the fold clock, so a fold 300 s later (same hourly
+                # analysis) is the same run and is a no-op.
+                verdict_at = analysis_dt or stamp
+                evidence_update = _fold_verdict(edge.evidence, kind, at=verdict_at)
                 if kind == "support":
                     # One hourly detector run is one verdict.  Re-confirmation
                     # in a later analysis window is a second independent cause;
                     # a replayed summary within the window is not.
                     prior_support_at = edge.evidence.last_support_at
                     new_window = (
-                        analysis_at != ""
+                        analysis_dt is not None
                         and prior_support_at is not None
-                        and analysis_at != prior_support_at.isoformat()
+                        and analysis_dt != prior_support_at
                     )
                     causes = edge.evidence.independent_causes
                     if new_window:
@@ -2253,6 +2279,11 @@ class TopologyInferenceView:
                         }
                     )
 
+        # Rolling health BROKEN edges are known before the evidence rule: a
+        # broken incumbent must not count as retained STRUCTURAL while a clean
+        # rival is considered (dev.67: broken parent moves once).
+        broken: set[tuple[str, str]] = set(health.broken()) if health is not None else set()
+
         # (1) Evidence.
         proposed_lifecycles: dict[int, TopologyEdgeState] = {}
         for index, edge in enumerate(edges):
@@ -2279,6 +2310,7 @@ class TopologyInferenceView:
             if index in proposed_lifecycles
             and _value(edge.lifecycle) == _value(TopologyEdgeState.STRUCTURAL)
             and proposed_lifecycles[index] == TopologyEdgeState.STRUCTURAL
+            and (edge.source_endpoint_id, edge.target_endpoint_id) not in broken
         }
         for index, edge in enumerate(edges):
             if index not in proposed_lifecycles:
@@ -2331,7 +2363,6 @@ class TopologyInferenceView:
         # whose parent stopped following its child is no longer structural, and
         # a BROKEN edge never competes for a child (it must not win and demote
         # its rival).
-        broken: set[tuple[str, str]] = set(health.broken()) if health is not None else set()
         if health is not None and health.entries:
             reasons = dict(demotions(health, edges))
             if reasons:
@@ -2970,16 +3001,28 @@ class TopologyInferenceView:
         if edge.lifecycle in _DORMANT:
             return edge.lifecycle
         evidence = edge.evidence
-        sw = evidence.support_w or float(evidence.support)
-        cw = evidence.conflict_w or float(evidence.conflict)
+        sw, cw = _weights(evidence)
         total = sw + cw
-        ratio = evidence.conflict_ratio
+        ratio = cw / total if total > 0.0 else 0.0
         lower, _upper = _wilson_bounds(cw, total)
         if total >= MIN_EVENTS_CONFLICTED and lower > CONFLICT_RATIO_CONFLICTED:
             return TopologyEdgeState.CONFLICTED
         if sw >= MIN_SUPPORT_STRUCTURAL and ratio < CONFLICT_RATIO_STRUCTURAL and (
             evidence.independent_causes >= MIN_INDEPENDENT_CAUSES
             or edge.lifecycle == TopologyEdgeState.STRUCTURAL
+        ):
+            return TopologyEdgeState.STRUCTURAL
+        # Sticky hysteresis (dev.67): an inferred duplicate that is already
+        # STRUCTURAL does not alternate on a decaying-window swing.  It keeps
+        # STRUCTURAL while recent support holds and the point conflict ratio
+        # stays below the PROVISIONAL conflict bound; only a genuinely
+        # conflicted window (ratio >= 0.34, which reaches CONFLICTED above)
+        # demotes it.  This is an explicit state hysteresis, not a longer
+        # debounce.
+        if (
+            edge.lifecycle == TopologyEdgeState.STRUCTURAL
+            and sw >= KEEP_SUPPORT_STRUCTURAL
+            and ratio < KEEP_CONFLICT_RATIO_ESTABLISHED
         ):
             return TopologyEdgeState.STRUCTURAL
         if (
@@ -3018,10 +3061,9 @@ class TopologyInferenceView:
         # Use those counts as the initial weights -- exactly the migration's
         # rule for n <= EVIDENCE_WINDOW -- so the lifecycle is never decided
         # from an empty ledger when the counts say otherwise.
-        sw = evidence.support_w or float(evidence.support)
-        cw = evidence.conflict_w or float(evidence.conflict)
+        sw, cw = _weights(evidence)
         total = sw + cw
-        ratio = evidence.conflict_ratio
+        ratio = cw / total if total > 0.0 else 0.0
         key = (edge.source_endpoint_id, edge.target_endpoint_id, _CONTAINS)
         n_causes = len(causes.get(key, ()))
         declared = edge.declared_by == "user"
@@ -3105,11 +3147,20 @@ class TopologyInferenceView:
             and structural_lift_ok
             and _value(edge.lifecycle) == _value(TopologyEdgeState.STRUCTURAL)
             and sw >= KEEP_SUPPORT_STRUCTURAL
-            and lower < KEEP_CONFLICT_RATIO_STRUCTURAL
+            and (
+                lower < KEEP_CONFLICT_RATIO_STRUCTURAL
+                # dev.67: an established STRUCTURAL parent stays STRUCTURAL
+                # while live evidence is non-conflicted (ratio well below the
+                # PROVISIONAL bound) even when the rolling health is DEGRADED.
+                # A genuinely conflicted edge (>= KEEP_CONFLICT_RATIO_ESTABLISHED
+                # or broken health) falls through and moves once.
+                or ratio < KEEP_CONFLICT_RATIO_ESTABLISHED
+            )
         ):
             # E6 §2 hysteresis band, kept proportional: promotion needs
             # sw >= 3 with r <= 0.10, but an already-STRUCTURAL edge holds while
-            # sw >= 2 and r <= 0.15.  It still falls when recent conflicts
+            # sw >= 2 and r <= 0.15 (or, established, r <= 0.30 while healthy
+            # or only degraded).  It still falls when recent conflicts
             # accumulate, and the structural pass may demote it as transitive.
             return TopologyEdgeState.STRUCTURAL
         if declared:
