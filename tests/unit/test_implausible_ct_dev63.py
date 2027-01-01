@@ -25,7 +25,8 @@ Required behaviour pinned here:
    ``identifiability: insufficient_evidence``, ``method: none``, empty
    confidence, ``unavailable_reason: "implausible_ct_mapping"``), the reason
    wins over record/snapshot reasons, and ``/snapshot`` reconciliation excludes
-   the withheld watts while ``balance_error_w`` closes.
+   the withheld watts (honest ``unknown_w`` remains null, so ``balance_error_w``
+   stays null rather than fabricating a 0.0 unknown term).
 4. ``/matrix`` grid, cell detail and reader detail neutralise the contradicted
    cell (no numeric power, unknown measurement status, insufficient
    evidence, non-confirmed mapping status, empty confidence), add the
@@ -42,20 +43,14 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
 
 import pytest
+from wattmosaic_engine.config.settings import EngineConfig
 from wattmosaic_engine.contracts import (
     Bounds,
     CellEvents,
-    CellMapping,
-    CellPower,
-    CellProvenance,
-    CellTimestamps,
     CellVisual,
     ConfidenceVectorV3,
-    DataQualityReport,
     DeviceEstimate,
     EdgeEvidence,
     EdgeLifecycleV3,
@@ -63,7 +58,6 @@ from wattmosaic_engine.contracts import (
     EstimateStatus,
     EventGroupStatus,
     EvidenceRef,
-    HaEntityLink,
     IdentifiabilityStatus,
     InferenceMethod,
     InferenceSnapshot,
@@ -75,10 +69,7 @@ from wattmosaic_engine.contracts import (
     PhysicalDevice,
     ReaderMeasurement,
     ReconciliationV3,
-    RowKind,
-    VersionTriple,
 )
-from wattmosaic_engine.config.settings import EngineConfig
 from wattmosaic_engine.disaggregation.auto_placement import (
     LIGHT_FIXTURE_DOMAIN,
     LIGHTING_READER_MARKERS,
@@ -111,27 +102,25 @@ from tests.unit.test_estimate_visibility_dev44 import (
     SHOWER_GROUP,
     SHOWER_READER,
     VT,
-    _measured_plug_estimate,
     _snapshot,
 )
 from tests.unit.test_estimate_visibility_dev45 import (
-    T0 as NOW,
-)
-from tests.unit.test_estimate_visibility_dev45 import (
-    _confirmed_estimate,
-    _edge as _dev45_edge,
     _put,
 )
 from tests.unit.test_matrix_numeric_dev46 import (
-    ACTIVE,
-    NOW as MATRIX_NOW,
     _cell,
-    _estimate as _matrix_estimate,
-    _snapshot as _matrix_snapshot,
     _Source,
+)
+from tests.unit.test_matrix_numeric_dev46 import (
+    _estimate as _matrix_estimate,
+)
+from tests.unit.test_matrix_numeric_dev46 import (
+    _snapshot as _matrix_snapshot,
 )
 from tests.unit.test_off_transition_identified_dev39 import (
     _estimate as _record_estimate,
+)
+from tests.unit.test_off_transition_identified_dev39 import (
     _group,
     _record,
 )
@@ -145,7 +134,6 @@ from tests.unit.test_unmapped_auto_placement_dev40 import (
     _drain,
     _estimates,
     _in_force_for,
-    _reading,
     _toggle,
 )
 
@@ -445,12 +433,17 @@ def test_devices_withholds_shower_row_and_reason_wins_over_record_reason(
             db,
             1,
             [
-                _record_estimate(
-                    SHOWER,
-                    point_w=None,
-                    status=EstimateStatus.UNKNOWN,
-                    identifiability=IdentifiabilityStatus.INSUFFICIENT_EVIDENCE,
-                ).model_copy(update={"unavailable_reason": "shared_ct_mapping_unconfirmed"})
+                _shower_numeric_estimate().model_copy(
+                    update={
+                        "point_w": None,
+                        "bounds": Bounds(lower_w=0.0, upper_w=None, basis="non_negativity"),
+                        "status": EstimateStatus.UNKNOWN,
+                        "identifiability": IdentifiabilityStatus.INSUFFICIENT_EVIDENCE,
+                        "method": InferenceMethod.NONE,
+                        "confidence": ConfidenceVectorV3(),
+                        "unavailable_reason": "shared_ct_mapping_unconfirmed",
+                    }
+                )
             ],
             group_id=SHOWER_GROUP,
         )
@@ -510,7 +503,14 @@ def test_snapshot_withholds_shower_and_reconciles_without_its_watts(tmp_path: Pa
         recon = view.reconciliation
         assert recon.identified_w == pytest.approx(50.0)
         assert recon.residual_w == pytest.approx(50.0)
-        assert recon.balance_error_w == pytest.approx(0.0)
+        # Dev.48/51/contract: with no constrained unknown term published,
+        # unknown_w stays null and balance_error_w stays null (never a
+        # fabricated 0.0); the arithmetic still closes against mains.
+        assert recon.unknown_w is None
+        assert recon.balance_error_w is None
+        assert recon.main_w == pytest.approx(
+            recon.identified_w + (recon.group_w or 0.0) + recon.residual_w
+        )
         # Persisted snapshot row is untouched.
         assert core.snapshot_assembler.current is snapshot
         assert any(
@@ -757,31 +757,27 @@ def test_runtime_guard_allows_lighting_label_and_non_light_entity(tmp_path: Path
 
 
 def _shower_matrix_cell() -> MappingCell:
-    return MappingCell(
-        row_kind="device",
-        row_id=SHOWER,
-        reader_id=BAR_FRIDGE,
-        mapping=CellMapping(
-            observability=Observability.DIRECT,
-            relation_type="direct_endpoint",
-            mapping_status=MappingStatus.CONFIRMED,
-            valid_from=T0,
-        ),
-        power=CellPower(
-            measurement_status=EstimateStatus.MEASURED,
-            estimated_power_w=21.644,
-            bounds=Bounds._point(21.644, "posterior"),
-        ),
-        identifiability=IdentifiabilityStatus.IDENTIFIABLE,
-        event_association=CellEvents(matched_event_count=4, confirmed_match_count=2),
-        confidence=ConfidenceVectorV3(measurement_quality=0.9, freshness=0.5),
-        provenance=CellProvenance(
-            topology_version_id=VT.topology_version_id,
-            mapping_version_id=VT.mapping_version_id,
-            model_version_id=VT.model_set_id,
-        ),
-        timestamps=CellTimestamps(first_observed_at=T0, last_observed_at=T0, updated_at=T0),
+    """Stored CONFIRMED numeric shower cell on the declared non-lighting CT."""
+    base = _cell(
+        SHOWER,
+        BAR_FRIDGE,
+        power_w=21.644,
+        mapping_status=MappingStatus.CONFIRMED,
+        observability=Observability.DIRECT,
         visual=CellVisual.CONFIRMED_INFERRED,
+        status=EstimateStatus.MEASURED,
+        ident=IdentifiabilityStatus.IDENTIFIABLE,
+        versions=VT,
+    )
+    return base.model_copy(
+        update={
+            "event_association": CellEvents(
+                matched_event_count=4, confirmed_match_count=2
+            ),
+            "confidence": ConfidenceVectorV3(
+                measurement_quality=0.9, freshness=0.5
+            ),
+        }
     )
 
 
@@ -827,8 +823,8 @@ def test_matrix_grid_cell_and_reader_neutralise_contradicted_cell(tmp_path: Path
         assert reader.known_contributions == []
         # Stored current row + history are untouched.
         raw = db.repos.mapping.cells_as_of(T0 + timedelta(seconds=1))
-        stored = [c for c in raw if c.row_id == SHOWER and c.reader_id == BAR_FRIDGE]
-        assert stored and stored[0].power.estimated_power_w == pytest.approx(21.644)
+        stored = [c for c in raw if c["row_id"] == SHOWER and c["reader_id"] == BAR_FRIDGE]
+        assert stored and stored[0]["power_json"]["estimated_power_w"] == pytest.approx(21.644)
     finally:
         db.close()
 
@@ -887,7 +883,6 @@ def test_matrix_contradicted_cell_stored_numeric_cannot_resurrect_overlay() -> N
     snap = _matrix_snapshot(
         [_matrix_estimate(SHOWER, 21.644, reader=BAR_FRIDGE, versions=VT)],
         readings={BAR_FRIDGE: 100.0},
-        versions=VT,
     )
     payload = service.payload(snapshot=snap)
     view = next(c for c in payload.cells if c.row_id == SHOWER)

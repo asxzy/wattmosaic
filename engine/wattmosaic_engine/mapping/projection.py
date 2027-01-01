@@ -19,8 +19,8 @@ Key rules (design §8, DEC-19, DEC-27):
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 from collections.abc import Mapping as MappingABC
-from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -1128,6 +1128,7 @@ def totals_from_snapshot(
     *,
     root_reader_ids: Sequence[str] = (),
     column_reader_ids: Sequence[str] = (),
+    withheld_readers: Iterable[str] = (),
 ) -> tuple[dict[str, ReaderColumnSummary], PhysicalTotal]:
     """Per-reader and physical totals for the *current* matrix view.
 
@@ -1156,8 +1157,16 @@ def totals_from_snapshot(
 
     A stale reader keeps null measured and residual totals -- its reason lives
     in ``stale_sources`` -- never a held or fabricated 0 W (HB §18, AT-17).
+
+    ``withheld_readers`` (dev.63) names readers whose only local device cell
+    was withheld as an implausible CT class contradiction: its known watts are
+    absent (``known_contrib_w`` stays ``None``, no contribution entry), yet a
+    live measured reading still has its arithmetic residual derived as
+    ``measured - 0 - unknown`` -- the withheld watts are not identified, so
+    they remain unexplained on that circuit.
     """
     stale = _stale_readers(snapshot)
+    withheld = {str(r) for r in withheld_readers if r}
     readings: dict[str, float | None] = {}
     for measurement in _resolve(snapshot, "reader_measurements") or ():
         reader = _resolve(measurement, "reader_id")
@@ -1200,12 +1209,20 @@ def totals_from_snapshot(
             if residual_cells.get(reader) is not None
             else residuals.get(reader)
         )
+        if reader in withheld and known is None and measured is not None:
+            # A withheld contradiction cell publishes no known contribution,
+            # but the live measured reading keeps its arithmetic residual.
+            residual_value = reader_residual_from_components(
+                measured, 0.0, cell_totals.unknown_w, raw_residual
+            )
+        else:
+            residual_value = reader_residual_from_components(
+                measured, known, cell_totals.unknown_w, raw_residual
+            )
         totals[reader] = ReaderColumnSummary(
             measured_w=measured,
             known_contrib_w=known,
-            residual_w=reader_residual_from_components(
-                measured, known, cell_totals.unknown_w, raw_residual
-            ),
+            residual_w=residual_value,
             unknown_w=cell_totals.unknown_w,
             known_contributions=cell_totals.known_contributions,
             known_contributions_estimated=cell_totals.known_contributions_estimated,

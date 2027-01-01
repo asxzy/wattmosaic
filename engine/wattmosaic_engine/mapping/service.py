@@ -344,6 +344,34 @@ def _off_tree_cell(cell: MappingCell) -> MappingCell:
     return MappingCell.model_validate(data)
 
 
+def _implausible_ct_cell(cell: MappingCell) -> MappingCell:
+    """A current-view cell whose mapping is a declared CT class contradiction.
+
+    Dev.63 item 406: a light fixture mapped to a reader declared non-lighting
+    never publishes numeric watts or a confirmed mapping.  Read-time only:
+    stored rows and history are untouched (the ``at=`` view stays raw).  The
+    withheld cell keeps provenance, timestamps and event association for audit;
+    power, bounds, measurement status, identifiability, mapping status,
+    observability, visual and confidence are neutralised.
+    """
+    data = cell.model_dump()
+    mapping = dict(data.get("mapping") or {})
+    mapping["mapping_status"] = "unknown"
+    mapping["observability"] = "unknown"
+    mapping["relation_type"] = None
+    mapping["mapping_confidence"] = None
+    data["mapping"] = mapping
+    data["visual"] = "unknown"
+    data["identifiability"] = "insufficient_evidence"
+    power = dict(data.get("power") or {})
+    power["measurement_status"] = "unknown"
+    power["estimated_power_w"] = None
+    power["bounds"] = None
+    data["power"] = power
+    data["confidence"] = {}
+    return MappingCell.model_validate(data)
+
+
 #: Columns that may be used as SQL equality filters on ``matrix_cells``.  These
 #: mirror the S15 table's indexed scalar columns; a key outside this set is
 #: dropped before it reaches SQL.
@@ -664,6 +692,7 @@ def _overlay_confirmed_numeric(
     placed_device_ids: frozenset[str] = frozenset(),
     synthesize: bool = False,
     stamp: datetime | None = None,
+    withheld_keys: frozenset[tuple[str, str, str]] = frozenset(),
 ) -> list[MappingCell]:
     """Overlay current confirmed numeric estimates onto non-numeric cells.
 
@@ -687,10 +716,12 @@ def _overlay_confirmed_numeric(
     present: set[tuple[str, str, str]] = set()
     out: list[MappingCell] = []
     for cell in cells:
-        present.add((str(cell.row_kind), str(cell.row_id), str(cell.reader_id)))
+        key = (str(cell.row_kind), str(cell.row_id), str(cell.reader_id))
+        present.add(key)
         hit = estimates.get(str(cell.row_id))
         if (
             hit is None
+            or key in withheld_keys
             or str(cell.row_kind) not in ("device", "component")
             or cell.power.estimated_power_w is not None
             or str(cell.reader_id) in stale
@@ -780,6 +811,8 @@ def _overlay_confirmed_numeric(
             continue
         kind = _row_kind_for_subject(est)
         if (kind, subject, reader) in present:
+            continue
+        if (kind, subject, reader) in withheld_keys:
             continue
         try:
             cell = _synthesize_cell(est, reader, versions, at)
@@ -1436,6 +1469,7 @@ class MatrixService:
         versions: VersionTriple | MappingABC[str, Any] | None = None,
         clock: Any | None = None,
         placed_device_ids: Sequence[str] | frozenset[str] | None = None,
+        implausible_ct: MappingABC[tuple[str, str, str], str] | None = None,
     ) -> None:
         self.source = source
         self.columns = list(columns)
@@ -1449,10 +1483,48 @@ class MatrixService:
         self._placed_device_ids: frozenset[str] = frozenset(
             str(d) for d in (placed_device_ids or ()) if d
         )
+        #: Declared CT class contradictions (dev.63 item 406): a mapping from
+        #: ``(row_kind, row_id, reader_id)`` to the declared non-lighting label.
+        #: Empty means no contradiction metadata is known and every cell is
+        #: left exactly as before.
+        self._implausible_ct: dict[tuple[str, str, str], str] = {
+            (str(kind), str(subject), str(reader)): str(label)
+            for (kind, subject, reader), label in (implausible_ct or {}).items()
+            if str(kind) in ("device", "component") and str(label)
+        }
         self._column_reader_ids: tuple[str, ...] = tuple(
             str(getattr(leaf, "reader_id", ""))
             for leaf in _tree_leaves(self.columns, "reader")
             if getattr(leaf, "reader_id", "")
+        )
+        #: Stable digest of the contradiction metadata, for cache/view keys.
+        from ..electrical.ct_class import contradiction_digest
+
+        self._implausible_ct_digest = contradiction_digest(self._implausible_ct)
+
+    def _is_implausible_ct(self, cell: MappingCell) -> bool:
+        return (
+            str(cell.row_kind),
+            str(cell.row_id),
+            str(cell.reader_id),
+        ) in self._implausible_ct
+
+    def _neutralise_implausible_ct(
+        self, cells: Sequence[MappingCell]
+    ) -> list[MappingCell]:
+        if not self._implausible_ct:
+            return list(cells)
+        return [
+            _implausible_ct_cell(cell) if self._is_implausible_ct(cell) else cell
+            for cell in cells
+        ]
+
+    def _withheld_reader_ids(self, cells: Sequence[MappingCell]) -> frozenset[str]:
+        """Readers whose local contradiction cell withheld watts (dev.63)."""
+        if not self._implausible_ct:
+            return frozenset()
+        return frozenset(
+            str(cell.reader_id) for cell in cells if self._is_implausible_ct(cell)
         )
 
     def _is_off_tree(self, cell: MappingCell) -> bool:
@@ -1495,6 +1567,7 @@ class MatrixService:
             placed_device_ids=self._placed_device_ids,
             synthesize=synthesize,
             stamp=self._generated_at(snapshot),
+            withheld_keys=frozenset(self._implausible_ct),
         )
 
     # -- version metadata ---------------------------------------------------- #
@@ -1615,6 +1688,9 @@ class MatrixService:
         # historical ``at=`` view stays raw stored evidence.
         if filters.at is None:
             all_cells = self._neutralise_off_tree(all_cells)
+            # Dev.63 item 406: a declared CT class contradiction never shows
+            # numeric watts or a confirmed mapping in the current view.
+            all_cells = self._neutralise_implausible_ct(all_cells)
             if snapshot is not None:
                 all_cells = self._apply_snapshot_estimates(
                     all_cells, versions, snapshot, synthesize=True
@@ -1637,6 +1713,7 @@ class MatrixService:
                 snapshot,
                 root_reader_ids=root_reader_ids,
                 column_reader_ids=self._column_reader_ids,
+                withheld_readers=self._withheld_reader_ids(all_cells),
             )
         else:
             reader_totals = reader_totals_from_cells(
@@ -1768,6 +1845,7 @@ class MatrixService:
                 cell = self._neutralise_current_cells([current_cell], versions, snapshot)[0]
                 if self._is_off_tree(cell):
                     cell = _off_tree_cell(cell)
+                cell = self._neutralise_implausible_ct([cell])[0]
                 cell = self._apply_snapshot_estimates(
                     [cell], versions, snapshot, synthesize=True
                 )[0]
@@ -1785,6 +1863,8 @@ class MatrixService:
                 synthesized_current = cell is not None
         elif cell is not None and self._is_off_tree(cell):
             cell = _off_tree_cell(cell)
+        if cell is not None:
+            cell = self._neutralise_implausible_ct([cell])[0]
         # Dev.53 item E1: when the current view synthesizes the cell or the
         # stored history ends in a RETIRED row, those historical transitions
         # are history, not current contradictions.  The raw history slices and
@@ -1848,6 +1928,15 @@ class MatrixService:
             uncertainty.append("no point estimate (absent, not zero)")
         if cell.power.bounds is None:
             uncertainty.append("no justified bounds")
+        # Dev.63 item 406: a withheld class contradiction names the declared
+        # non-lighting circuit in plain English.
+        ct_label = self._implausible_ct.get(
+            (str(cell.row_kind), str(cell.row_id), str(cell.reader_id))
+        )
+        if ct_label:
+            from ..electrical.ct_class import uncertainty_reason
+
+            uncertainty.append(uncertainty_reason(ct_label))
         if window is not None:
             contradictions = list(window.contradictions)
             contradictions_total = window.contradictions_total
@@ -1973,6 +2062,7 @@ class MatrixService:
         if snapshot is not None and cells:
             cells = self._neutralise_current_cells(cells, versions, snapshot)
         cells = self._neutralise_off_tree(cells)
+        cells = self._neutralise_implausible_ct(cells)
         if snapshot is not None:
             # Synthesize even when the reader has no stored cell yet (dev.52):
             # an explicit reader filter keeps only this reader's cells.
@@ -1996,6 +2086,7 @@ class MatrixService:
                 snapshot,
                 root_reader_ids=root_reader_ids,
                 column_reader_ids=self._column_reader_ids,
+                withheld_readers=self._withheld_reader_ids(cells),
             )[0].get(str(reader_id), ReaderColumnSummary())
         else:
             totals = reader_totals_from_cells(
@@ -2053,6 +2144,7 @@ class MatrixService:
         if snapshot is not None and cells:
             cells = self._neutralise_current_cells(cells, versions, snapshot)
         cells = self._neutralise_off_tree(cells)
+        cells = self._neutralise_implausible_ct(cells)
         if snapshot is not None:
             # Synthesize even when the row has no stored cell yet (dev.52);
             # the explicit row filter keeps only this row's cells.

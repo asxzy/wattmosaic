@@ -929,6 +929,12 @@ class SnapshotMixin:
         stale = self._stale_readers_in(snapshot)
         if stale:
             merged = [_neutralise_stale_measured(e, stale) for e in merged]
+        # Dev.63 item 406: a subject whose active mapping places a light fixture
+        # on a declared non-lighting CT never publishes numeric watts.  Runs
+        # before reconciliation so the withheld point is not counted.
+        implausible = self._implausible_ct_map()
+        if implausible:
+            merged = self._withhold_implausible_estimates(merged, implausible)
         # Dev.46 A1 follow-up: the read view always closes the balance against
         # mains, even when the persisted snapshot already carries every
         # estimate and therefore needed no hydration merge above.  The root
@@ -1033,6 +1039,71 @@ class SnapshotMixin:
                 )
                 if str(status or "").lower() in ("bad", "degraded", "stale", "missing"):
                     out.add(str(reader))
+        return out
+
+    def _implausible_ct_map(self) -> dict[tuple[str, str, str], str]:
+        """Cells in a declared CT class contradiction (dev.63 item 406).
+
+        Reads the active mapping edges, endpoint labels and open HA links and
+        returns ``{(row_kind, subject_id, reader_id): declared_label}``.  Any
+        missing source or broken read degrades to an empty map (old behaviour);
+        this pure read never raises and is never cached, so an edge or link
+        write is observed immediately.
+        """
+        try:
+            version_getter = getattr(self, "_matrix_version_id", None)
+            version_id = version_getter() if callable(version_getter) else ""
+            from .ct_guard import implausible_ct_map
+
+            return implausible_ct_map(getattr(self, "db", None), version_id)
+        except Exception:  # noqa: BLE001 - metadata failure never classifies
+            return {}
+
+    @staticmethod
+    def _withheld_ct_estimate(estimate: DeviceEstimate) -> DeviceEstimate:
+        """Withhold a numeric estimate on a declared CT class contradiction."""
+        from ..electrical.ct_class import IMPLAUSIBLE_CT_REASON
+
+        return estimate.model_copy(
+            update={
+                "point_w": None,
+                "bounds": Bounds(lower_w=0.0, upper_w=None, basis="non_negativity"),
+                "status": EstimateStatus.UNKNOWN,
+                "identifiability": IdentifiabilityStatus.INSUFFICIENT_EVIDENCE,
+                "method": InferenceMethod.NONE,
+                "confidence": ConfidenceVectorV3(),
+                "source_reader_ids": [],
+                "provisional": False,
+                "unavailable_reason": IMPLAUSIBLE_CT_REASON,
+            }
+        )
+
+    def _withhold_implausible_estimates(
+        self,
+        estimates: Sequence[DeviceEstimate],
+        implausible: Mapping[tuple[str, str, str], str],
+    ) -> list[DeviceEstimate]:
+        """Apply the class-contradiction read-layer withholding to rows.
+
+        A contradicted row keeps its identity/display metadata and every other
+        field; only the watt claim, status/confidence and reason are withheld.
+        Classification is per (row_kind, subject) from the active mapping, so a
+        subject placed on a declared non-lighting reader cannot publish a
+        number from any stored snapshot/record.  Non-contradicted rows keep
+        object identity.
+        """
+        if not implausible:
+            return list(estimates)
+        flagged: set[tuple[str, str]] = {
+            (str(kind), str(subject_id)) for (kind, subject_id, _reader) in implausible
+        }
+        out: list[DeviceEstimate] = []
+        for estimate in estimates:
+            kind = str(getattr(estimate, "subject_kind", "") or "device")
+            if (kind, str(estimate.subject_id)) in flagged:
+                out.append(self._withheld_ct_estimate(estimate))
+            else:
+                out.append(estimate)
         return out
 
     def _neutralise_stale_estimates(
@@ -1824,6 +1895,12 @@ class SnapshotMixin:
                 estimates.append(estimate)
                 present.add(estimate.subject_id)
                 seen.add(key)
+        # Dev.63 item 406: withhold numeric rows whose active mapping is a
+        # declared CT class contradiction (snapshot, stored record or
+        # placeholder alike), with the class reason winning over any other.
+        implausible = self._implausible_ct_map()
+        if implausible:
+            estimates = self._withhold_implausible_estimates(estimates, implausible)
         # Dev.54 F1: /devices and /devices/{id} agree with /snapshot on the
         # decayed presentation freshness; the published snapshot is untouched.
         decayed = self._decay_read_freshness(estimates, snapshot)

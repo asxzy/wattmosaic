@@ -23,6 +23,8 @@ metadata; callers never crash on a metadata read.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Iterable, Mapping
 
 #: HA domain of a lighting fixture.
@@ -121,10 +123,10 @@ def subject_is_light_fixture(
     if not subject:
         return False
     if entity_ids_for_subject is not None:
-        for entity_id in entity_ids_for_subject.get(subject, ()) or ():
-            if is_light_fixture(entity_id):
-                return True
-        return False
+        return any(
+            is_light_fixture(entity_id)
+            for entity_id in (entity_ids_for_subject.get(subject, ()) or ())
+        )
     for row in entities or ():
         if not isinstance(row, Mapping):
             continue
@@ -169,6 +171,101 @@ def uncertainty_reason(label: str) -> str:
     )
 
 
+def contradiction_digest(
+    implausible: Mapping[tuple[str, str, str], str] | None,
+) -> str:
+    """Stable short digest of a contradiction map, for cache/view keys.
+
+    Empty maps digest to ``""`` so the no-contradiction path keeps the exact
+    pre-dev.63 cache behaviour.
+    """
+    if not implausible:
+        return ""
+    payload = {
+        f"{kind}|{subject}|{reader}": str(label)
+        for (kind, subject, reader), label in implausible.items()
+    }
+    blob = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+
+def _edge_fields(edge: object) -> tuple[str, str, str, str, object]:
+    """``(kind, lifecycle, subject_id, reader_id, valid_until)`` of one edge."""
+    if isinstance(edge, Mapping):
+        return (
+            str(edge.get("subject_kind") or ""),
+            str(edge.get("lifecycle") or ""),
+            str(edge.get("subject_id") or ""),
+            str(edge.get("endpoint_id") or ""),
+            edge.get("valid_until"),
+        )
+    lifecycle = getattr(edge, "lifecycle", None)
+    return (
+        str(getattr(edge, "subject_kind", "") or ""),
+        str(getattr(lifecycle, "value", lifecycle) or ""),
+        str(getattr(edge, "subject_id", "") or ""),
+        str(getattr(edge, "endpoint_id", "") or ""),
+        getattr(edge, "valid_until", None),
+    )
+
+
+def light_mapped_subjects(
+    entity_links: Iterable[object] | None,
+) -> set[tuple[str, str]]:
+    """``(target_kind, target_id)`` of subjects with an open ``light.*`` link."""
+    out: set[tuple[str, str]] = set()
+    for row in entity_links or ():
+        if not isinstance(row, Mapping):
+            continue
+        if row.get("valid_until") is not None:
+            continue
+        if not is_light_fixture(row.get("entity_id")):
+            continue
+        role = str(row.get("role") or "unknown")
+        if role not in ("load_state", "unknown"):
+            continue
+        kind = str(row.get("target_kind") or "device")
+        if kind not in ("device", "component"):
+            continue
+        subject = str(row.get("target_id") or "")
+        if subject:
+            out.add((kind, subject))
+    return out
+
+
+def contradiction_map(
+    edges: Iterable[object] | None,
+    reader_labels: Mapping[str, object] | None,
+    entity_links: Iterable[object] | None,
+) -> dict[tuple[str, str, str], str]:
+    """Build the read-layer contradiction map from raw storage rows.
+
+    Edge rows may be mapping repository dicts or ``MappingEdge`` contracts.
+    Only in-force device/component edges for a light-linked subject whose
+    reader has a declared non-blank non-lighting label are included.
+    """
+    light_subjects = light_mapped_subjects(entity_links)
+    if not light_subjects:
+        return {}
+    out: dict[tuple[str, str, str], str] = {}
+    hidden = ("rejected", "retired")
+    for edge in edges or ():
+        kind, lifecycle, subject, reader, valid_until = _edge_fields(edge)
+        if kind not in ("device", "component") or lifecycle in hidden or valid_until:
+            continue
+        if not subject or not reader or (kind, subject) not in light_subjects:
+            continue
+        label = class_contradiction_for_mapping(
+            subject_id=subject,
+            reader_id=reader,
+            is_light_subject=True,
+            reader_labels=reader_labels,
+        )
+        if label is not None:
+            out[(kind, subject, reader)] = label
+    return out
+
+
 __all__ = [
     "IMPLAUSIBLE_CT_REASON",
     "IMPLAUSIBLE_CT_UNCERTAINTY",
@@ -176,10 +273,13 @@ __all__ = [
     "LIGHT_FIXTURE_DOMAIN",
     "class_contradiction",
     "class_contradiction_for_mapping",
+    "contradiction_digest",
+    "contradiction_map",
     "declared_reader_label",
     "fixture_domain",
     "is_light_fixture",
     "is_non_lighting_declared_label",
+    "light_mapped_subjects",
     "subject_is_light_fixture",
     "uncertainty_reason",
 ]

@@ -94,11 +94,19 @@ ROLE_BRANCH = "branch"
 ROLE_OTHER = "other"
 
 #: A ``light.*`` fixture declared on a non-lighting circuit is a class
-#: contradiction.  The reader's declared label (and endpoint id) must contain
-#: one of these case-insensitive markers for a light fixture to be placed there;
-#: absent/blank metadata is never classified (see :func:`_non_lighting_refusal`).
-LIGHT_FIXTURE_DOMAIN = "light"
-LIGHTING_READER_MARKERS = ("light", "lamp", "lighting")
+#: contradiction.  The rule and its constants live in
+#: :mod:`wattmosaic_engine.electrical.ct_class` so the planner, the runtime
+#: adoption guard, the read layer and the repair pass share one predicate; the
+#: names stay importable from here for callers and tests that already do.
+from ..electrical.ct_class import (  # noqa: E402 - grouped with the constant block
+    LIGHT_FIXTURE_DOMAIN as LIGHT_FIXTURE_DOMAIN,
+)
+from ..electrical.ct_class import (  # noqa: E402
+    LIGHTING_READER_MARKERS as LIGHTING_READER_MARKERS,
+)
+from ..electrical.ct_class import (  # noqa: E402
+    class_contradiction as _class_contradiction,
+)
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
@@ -574,14 +582,13 @@ def _non_lighting_refusal(
 
     Returned as prose because the panel renders refusals verbatim, and as a
     refusal rather than ``unresolved`` because the ranking did identify the row.
+
+    The classification itself lives in
+    :func:`wattmosaic_engine.electrical.ct_class.class_contradiction` (dev.63
+    item 406) so every caller agrees; only the planner's prose stays here.
     """
-    if entity_id.partition(".")[0] != LIGHT_FIXTURE_DOMAIN:
-        return None
-    label = (reader_labels.get(reader_id) or "").strip()
-    if not label:
-        return None
-    declared = f"{label} {reader_id}".casefold()
-    if any(marker in declared for marker in LIGHTING_READER_MARKERS):
+    label = _class_contradiction(entity_id, reader_id, reader_labels)
+    if label is None:
         return None
     return (
         f"CT row {reader_id!r} is declared {label!r}, which is not a lighting "

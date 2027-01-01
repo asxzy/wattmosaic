@@ -289,6 +289,14 @@ class RuntimeMixin:
             )
         except Exception:  # noqa: BLE001 - reconciliation must not stop startup
             log.exception("load_state link reconciliation failed")
+        # dev.63 item 406: an in-force auto_placement edge that maps a light
+        # fixture to a declared non-lighting CT is a class contradiction; retire
+        # it append-only and promote a mapping version without it.  No-op when
+        # none contradict, so a healthy install never churns versions.
+        try:
+            self.retire_implausible_auto_placement_edges(at=self._clock())
+        except Exception:  # noqa: BLE001 - repair must not stop startup
+            log.exception("implausible CT auto-placement repair failed")
         if start_loops:
             self._tasks = [
                 asyncio.create_task(self._writer_loop(), name="wm-writer"),
@@ -1649,6 +1657,43 @@ class RuntimeMixin:
         except Exception:  # noqa: BLE001
             return None
         if not device_row or device_row.get("retired_at") is not None:
+            return None
+
+        # Dev.63 item 406: a ``light.*`` fixture is never auto-placed onto a
+        # declared non-lighting CT row (the same class rule the manual planner
+        # applies).  The guard runs before any edge/version write so a refusal
+        # leaves no candidate edge and no mapping bump.  Absent/blank labels or
+        # a broken metadata read leave the old placement behaviour unchanged.
+        from ..electrical.ct_class import (  # noqa: PLC0415
+            class_contradiction_for_mapping,
+            is_light_fixture,
+            subject_is_light_fixture,
+        )
+
+        try:
+            reader_labels = {
+                str(getattr(endpoint, "endpoint_id", "")): getattr(
+                    endpoint, "display_name", None
+                )
+                for endpoint in endpoints
+            }
+            links_getter = getattr(entities, "links", None)
+            entity_links = list(links_getter()) if callable(links_getter) else []
+        except Exception:  # noqa: BLE001 - metadata failure preserves old behaviour
+            reader_labels = {}
+            entity_links = []
+        is_light_subject = is_light_fixture(ha.entity_id) or subject_is_light_fixture(
+            subject_kind, subject_id, entity_links
+        )
+        if (
+            class_contradiction_for_mapping(
+                subject_id=subject_id,
+                reader_id=reader,
+                is_light_subject=is_light_subject,
+                reader_labels=reader_labels,
+            )
+            is not None
+        ):
             return None
 
         current = versions.current()
