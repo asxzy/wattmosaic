@@ -9,10 +9,13 @@ flat scene flag to ``multi_light_scene`` on the placeholder row, both on
 ``/devices`` (``devices_v3``) and ``/devices/{id}`` (``device_v3``) and the
 HTTP routes, without touching the published snapshot or the contract.
 
-Pinned boundaries: a concrete stored reason (e.g. ``shared_ct_mapping_unconfirmed``)
-always wins over the flat scene flag; a non-scene newest record with no reason
-stays ``not_yet_estimated``; newest-record ordering applies; a missing/failing
-repo or malformed entry degrades to ``not_yet_estimated``.
+Pinned boundaries: a non-scene concrete stored reason (e.g.
+``shared_ct_mapping_unconfirmed``) wins over the flat scene flag; a
+multi-light scene member carrying ``shared_ct_mapping_unconfirmed`` reads
+``multi_light_scene`` (dev.65 Rule C); a scene ``negative_estimate`` keeps
+``negative_estimate``; a non-scene newest record with no reason stays
+``not_yet_estimated``; newest-record ordering applies; a missing/failing repo
+or malformed entry degrades to ``not_yet_estimated``.
 """
 
 from __future__ import annotations
@@ -176,6 +179,11 @@ def test_scene_placeholder_reaches_http_devices_and_device(tmp_path: Path) -> No
 def test_scene_placeholder_member_with_stored_reason_keeps_it(
     tmp_path: Path,
 ) -> None:
+    """Dev.65 Rule C: a scene member's stored shared reason normalises to scene.
+
+    The stored entry still carries ``shared_ct_mapping_unconfirmed``; the
+    read layer maps newest scene + shared-CT reason to ``multi_light_scene``.
+    """
     core, db = _inventory_core(tmp_path)
     try:
         # All-unknown scene members carrying the concrete shared-CT reason.
@@ -184,12 +192,19 @@ def test_scene_placeholder_member_with_stored_reason_keeps_it(
         assert entry["is_scene_estimate"] is True
         assert entry["unavailable_reason"] == SHARED
         rows = _rows_by_id(core)
-        _assert_placeholder_shape(rows[PLACED_TOILET], reason=SHARED)
+        _assert_placeholder_shape(rows[PLACED_TOILET], reason=SCENE_MULTI_REASON)
     finally:
         db.close()
 
 
 def test_live_scene_shape_members_keep_shared_reason(tmp_path: Path) -> None:
+    """Dev.65 Rule C: live scene siblings read ``multi_light_scene``.
+
+    Every sibling of the live scene record carries stored
+    ``shared_ct_mapping_unconfirmed`` plus the flat scene flag; the read layer
+    normalises that to ``multi_light_scene`` while the strip negative row keeps
+    ``negative_estimate`` elsewhere.
+    """
     core, db = _inventory_core(tmp_path)
     try:
         _put_scene_ha_events(db)
@@ -198,7 +213,7 @@ def test_live_scene_shape_members_keep_shared_reason(tmp_path: Path) -> None:
         repo.put_record(_scene_record(_scene_estimates()))
         rows = _rows_by_id(core)
         for sibling in OTHER_SCENE_MEMBERS:
-            _assert_placeholder_shape(rows[sibling], reason=SHARED)
+            _assert_placeholder_shape(rows[sibling], reason=SCENE_MULTI_REASON)
     finally:
         db.close()
 

@@ -55,6 +55,28 @@ def _iso_value(value: Any) -> Any:
     return value
 
 
+def _parse_iso_instant(value: Any) -> datetime | None:
+    """Parse an ISO-8601 instant (or keep a datetime) as an aware UTC instant."""
+    from datetime import UTC
+
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
 def _is_toggle(event: Mapping[str, Any]) -> bool:
     before = str(event.get("from_state") or "").lower()
     after = str(event.get("to_state") or "").lower()
@@ -62,18 +84,22 @@ def _is_toggle(event: Mapping[str, Any]) -> bool:
 
 
 def _is_replaceable_placeholder(estimate: DeviceEstimate) -> bool:
-    """True for an honest placeholder row a stored numeric estimate may replace.
+    """True for an honest generic placeholder a stored numeric estimate may replace.
 
-    A placeholder has ``point_w is None``, ``status == UNKNOWN`` and one of the
-    known placeholder/blocker reasons (e.g. ``shared_ct_mapping_unconfirmed``,
-    ``not_yet_estimated``, ``negative_transition_published_as_unknown``).  An
-    UNKNOWN row with no placeholder reason (or a stale/missing-reader blocker)
-    is a real absent reading (AT-17, HB §18) and must never be replaced by an
-    older stored numeric record.
+    A placeholder has ``point_w is None``, ``status == UNKNOWN`` and the
+    generic ``not_yet_estimated`` reason.  An UNKNOWN row with no placeholder
+    reason (or a stale/missing-reader blocker) is a real absent reading (AT-17,
+    HB §18); a CONCRETE placeholder reason (e.g.
+    ``shared_ct_mapping_unconfirmed``, ``negative_estimate``,
+    ``multi_light_scene``) states that the newest stored interpretation record
+    is a concrete blocker (dev.65 Rule A).  Neither may be replaced by an older
+    stored numeric record.
     """
     return (
         estimate.point_w is None
         and estimate.status == EstimateStatus.UNKNOWN
+        and estimate.unavailable_reason
+        not in SnapshotMixin.CONCRETE_RECORD_REASONS
         and estimate.unavailable_reason
         in SnapshotMixin.PLACEHOLDER_REASONS
     )
@@ -926,6 +952,11 @@ class SnapshotMixin:
         )
         base = list(snapshot.device_estimates)
         merged = self._override_placeholder(base, confirmed)
+        # Dev.65 Rule A / F4: a published numeric row older than the subject's
+        # newest concrete stored record is demoted in the read view (never
+        # mutated in the stored snapshot), so no stale watt survives a newer
+        # concrete blocker.
+        merged = self._demote_numeric_over_newest_concrete(merged)
         stale = self._stale_readers_in(snapshot)
         if stale:
             merged = [_neutralise_stale_measured(e, stale) for e in merged]
@@ -1011,6 +1042,8 @@ class SnapshotMixin:
 
     #: Reason carried by a known linked device with no active mapping edge.
     UNPLACED_REASON = "unplaced_no_mapping_edge"
+    #: Reason carried by a multi-behavioural scene member placeholder (dev.62).
+    SCENE_REASON = "multi_light_scene"
     #: Reason carried by a placed load with no published estimate yet (dev.41).
     #: Additive string value of the existing optional ``unavailable_reason``
     #: field; no contract version bump.
@@ -1185,8 +1218,7 @@ class SnapshotMixin:
             return []
         try:
             mapping_repo = repos.mapping
-            version_id = self._matrix_version_id()
-            edges = mapping_repo.mapping_edges(version_id)
+            edges = mapping_repo.mapping_edges(self._matrix_version_id())
         except Exception:  # noqa: BLE001 - no mapping version yet
             edges = []
         mapped: set[str] = set()
@@ -1215,6 +1247,12 @@ class SnapshotMixin:
             bucket = linked.setdefault(target, [])
             if entity_id not in bucket:
                 bucket.append(entity_id)
+        # Dev.65 Rule B: an unplaced load whose carried estimate is classified as
+        # an implausible CT class contradiction keeps that reason instead of
+        # pretending it merely lacks a mapping edge.  Classification needs the
+        # raw/read-view estimate rows (the withheld read row has empty
+        # ``source_reader_ids`` and its mapping edge is retired).
+        implausible_subjects = self._unplaced_implausible_subjects(snapshot)
         out: list[dict[str, Any]] = []
         for row in sorted(device_rows or (), key=lambda r: str(r.get("device_id") or "")):
             if not isinstance(row, Mapping) or row.get("retired_at"):
@@ -1224,6 +1262,13 @@ class SnapshotMixin:
                 continue
             label = str(row.get("name") or "").strip() or device_id
             entities_for_device = sorted(linked[device_id])
+            from ..electrical.ct_class import IMPLAUSIBLE_CT_REASON
+
+            reason = (
+                IMPLAUSIBLE_CT_REASON
+                if device_id in implausible_subjects
+                else self.UNPLACED_REASON
+            )
             out.append(
                 {
                     "device_id": device_id,
@@ -1234,10 +1279,43 @@ class SnapshotMixin:
                         if include_toggles
                         else 0
                     ),
-                    "reason": self.UNPLACED_REASON,
+                    "reason": reason,
                 }
             )
         return out
+
+    def _unplaced_implausible_subjects(self, snapshot: Any = None) -> set[str]:
+        """Device ids whose carried estimate is a CT class contradiction (Rule B)."""
+        estimates: list[Any] = []
+        seen_ids: set[int] = set()
+        for source in (
+            snapshot,
+            self._raw_snapshot_or_none(),
+        ):
+            if source is None:
+                continue
+            for estimate in getattr(source, "device_estimates", ()) or ():
+                if id(estimate) in seen_ids:
+                    continue
+                seen_ids.add(id(estimate))
+                estimates.append(estimate)
+        if not estimates:
+            return set()
+        implausible = self._implausible_ct_map(estimates)
+        subjects: set[str] = set()
+        for kind, subject, _reader in implausible:
+            if str(kind) in ("device", "component"):
+                subjects.add(str(subject))
+        return subjects
+
+    def _raw_snapshot_or_none(self) -> Any:
+        getter = getattr(self, "_v3_snapshot", None)
+        if not callable(getter):
+            return None
+        try:
+            return getter()
+        except Exception:  # noqa: BLE001 - no published snapshot yet
+            return None
 
     def _recent_toggle_count(self, entity_ids: Sequence[str]) -> int:
         """Count recent on/off state changes of the device's linked entities."""
@@ -1361,7 +1439,9 @@ class SnapshotMixin:
                         evidence_refs=[],
                         versions=versions,
                         updated_at=now,
-                        unavailable_reason=self.UNPLACED_REASON,
+                        unavailable_reason=str(
+                            row.get("reason") or self.UNPLACED_REASON
+                        ),
                     )
                 )
             except Exception:  # noqa: BLE001 - honest absence, never a 500
@@ -1539,6 +1619,105 @@ class SnapshotMixin:
                 out.append(replacement)
         return out
 
+    @classmethod
+    def _normalized_record_reason(
+        cls, reason: Any, is_scene: bool
+    ) -> str | None:
+        """Read-layer reason for a subject's newest stored record (dev.65 Rule C).
+
+        * a generic/absent reason stays ``None`` (``not_yet_estimated`` is the
+          placeholder string, never a concrete record reason);
+        * a multi-light scene member carrying ``shared_ct_mapping_unconfirmed``
+          or no reason reads ``multi_light_scene`` (the scene blocker wins);
+        * a scene ``negative_estimate`` keeps ``negative_estimate`` (the strip
+          row of a scene);
+        * any other concrete reason stays as stored; a non-scene shared reason
+          keeps ``shared_ct_mapping_unconfirmed``.
+        """
+        text = reason if isinstance(reason, str) and reason else None
+        if text == cls.NOT_YET_ESTIMATED_REASON:
+            text = None
+        if is_scene and (
+            text is None
+            or text == "shared_ct_mapping_unconfirmed"
+            or text == cls.SCENE_REASON
+        ):
+            return cls.SCENE_REASON
+        return text
+
+    @classmethod
+    def _record_entry_is_newest_concrete(
+        cls, entry: Mapping[str, Any], reason: str | None, is_scene: bool
+    ) -> bool:
+        """True when the newest record states a concrete blocker (Rule A)."""
+        if reason in cls.CONCRETE_RECORD_REASONS:
+            return True
+        return is_scene is True
+
+    def _demote_numeric_over_newest_concrete(
+        self, estimates: Sequence[DeviceEstimate]
+    ) -> list[DeviceEstimate]:
+        """Read-view demotion of a numeric row older than a concrete record (F4).
+
+        The newest stored interpretation record is truth.  When a published /
+        carried numeric row is strictly older than the subject's newest concrete
+        stored record, the read view publishes the honest placeholder instead
+        (never a stale watt, never a mutation of the stored snapshot).  Rows
+        whose own ``updated_at`` is equal to or newer than the newest record
+        are kept.
+        """
+        try:
+            state = self._estimate_read_state()
+        except Exception:  # noqa: BLE001 - optional evidence never fails a read
+            return list(estimates)
+        concrete = state.get("newest_concrete") or {}
+        if not concrete:
+            return list(estimates)
+        stamps = state.get("newest_at") or {}
+        out: list[DeviceEstimate] = []
+        for estimate in estimates:
+            subject = str(getattr(estimate, "subject_id", "") or "")
+            if subject not in concrete:
+                out.append(estimate)
+                continue
+            record_stamp = _parse_iso_instant(stamps.get(subject))
+            row_stamp = _parse_iso_instant(getattr(estimate, "updated_at", None))
+            if row_stamp is None or record_stamp is None:
+                out.append(estimate)
+                continue
+            if row_stamp >= record_stamp:
+                out.append(estimate)
+                continue
+            if estimate.point_w is None:
+                out.append(estimate)
+                continue
+            raw_reason = concrete[subject]
+            reason = (
+                raw_reason
+                if isinstance(raw_reason, str) and raw_reason
+                else self.SCENE_REASON
+            )
+            out.append(
+                estimate.model_copy(
+                    update={
+                        "point_w": None,
+                        "bounds": Bounds(
+                            lower_w=0.0, upper_w=None, basis="non_negativity"
+                        ),
+                        "status": EstimateStatus.UNKNOWN,
+                        "identifiability": IdentifiabilityStatus.INSUFFICIENT_EVIDENCE,
+                        "method": InferenceMethod.NONE,
+                        "confidence": ConfidenceVectorV3(),
+                        "source_reader_ids": [],
+                        "evidence_refs": [],
+                        "provisional": False,
+                        "unavailable_reason": reason,
+                        "updated_at": record_stamp,
+                    }
+                )
+            )
+        return out
+
     def _concrete_record_reason(self, subject_id: str) -> str | None:
         """Concrete ``unavailable_reason`` on a subject's newest stored record.
 
@@ -1554,11 +1733,12 @@ class SnapshotMixin:
         reason = self._record_entry_reason(subject_id)
         if reason in self.CONCRETE_RECORD_REASONS:
             return reason
-        if reason is None and self._record_entry_is_scene(subject_id):
-            # Dev.62: a placeheld member of a multi-behavioural scene whose
-            # newest stored record carries the flat ``is_scene_estimate`` flag
-            # but no concrete reason is a scene step, not "not yet estimated".
-            return "multi_light_scene"
+        if self._record_entry_is_scene(subject_id):
+            # Dev.62/dev.65: a placeheld member of a multi-behavioural scene
+            # whose newest stored record carries the flat ``is_scene_estimate``
+            # flag (with or without a shared reason) is a scene step, not
+            # "not yet estimated".
+            return self.SCENE_REASON
         return None
 
     def _stored_confirmed_estimate(
@@ -1699,7 +1879,13 @@ class SnapshotMixin:
         evidence = getattr(repos, "evidence", None) if repos is not None else None
         reader = getattr(evidence, "device_records_from_v3", None)
         if not callable(reader):
-            return {"estimates": {}, "reasons": {}, "scenes": {}}
+            return {
+                "estimates": {},
+                "reasons": {},
+                "scenes": {},
+                "newest_at": {},
+                "newest_concrete": {},
+            }
         cache_generation = self._estimate_read_generation()
         if cache_generation is not None and db is not None:
             cached = getattr(db, "_estimate_read_cache", None)
@@ -1711,11 +1897,15 @@ class SnapshotMixin:
                     "estimates": cached.get("estimates", {}),
                     "reasons": cached.get("reasons", {}),
                     "scenes": cached.get("scenes", {}),
+                    "newest_at": cached.get("newest_at", {}),
+                    "newest_concrete": cached.get("newest_concrete", {}),
                 }
 
         estimates: dict[str, DeviceEstimate] = {}
         reasons: dict[str, str | None] = {}
         scenes: dict[str, bool] = {}
+        newest_at: dict[str, Any] = {}
+        newest_concrete: dict[str, str | bool] = {}
         bulk = getattr(evidence, "subject_entries_newest_first", None)
         # Honour a test/injected replacement of ``device_records_from_v3``:
         # the class method is the default reader that may use the bulk helper.
@@ -1742,17 +1932,24 @@ class SnapshotMixin:
                 continue
             newest = entries[-1]
             if isinstance(newest, Mapping):
-                reason = newest.get("unavailable_reason")
-                reasons[subject] = (
-                    reason
-                    if isinstance(reason, str)
-                    and reason != self.NOT_YET_ESTIMATED_REASON
-                    else None
-                )
-                scenes[subject] = newest.get("is_scene_estimate") is True
+                raw_reason = newest.get("unavailable_reason")
+                is_scene = newest.get("is_scene_estimate") is True
+                scenes[subject] = is_scene
+                reason = self._normalized_record_reason(raw_reason, is_scene)
+                reasons[subject] = reason
+                stamp = newest.get("created_at") or newest.get("updated_at")
+                if stamp is not None:
+                    newest_at[subject] = stamp
+                if self._record_entry_is_newest_concrete(newest, reason, is_scene):
+                    # Dev.65 Rule A: the newest stored interpretation record is
+                    # a concrete blocker; an older confirmed numeric record
+                    # must never surface over it.
+                    newest_concrete[subject] = reason or True
             else:
                 reasons[subject] = None
                 scenes[subject] = False
+            if subject in newest_concrete:
+                continue
             # ``entries`` is oldest-first; scan newest-first for the newest
             # confirmed numeric record.
             for entry in reversed(entries):
@@ -1769,9 +1966,17 @@ class SnapshotMixin:
                 "estimates": estimates,
                 "reasons": reasons,
                 "scenes": scenes,
+                "newest_at": newest_at,
+                "newest_concrete": newest_concrete,
             }
             db._estimate_read_generation = cache_generation
-        return {"estimates": estimates, "reasons": reasons, "scenes": scenes}
+        return {
+            "estimates": estimates,
+            "reasons": reasons,
+            "scenes": scenes,
+            "newest_at": newest_at,
+            "newest_concrete": newest_concrete,
+        }
 
     def _estimate_read_generation(self) -> tuple[int, int] | None:
         db = getattr(self, "db", None)
@@ -1891,6 +2096,9 @@ class SnapshotMixin:
             self._with_display_names(self._confirmed_stored_estimates()), snapshot
         )
         estimates = self._override_placeholder(estimates, confirmed)
+        # Dev.65 Rule A / F4: agree with snapshot_v3; a numeric row older than
+        # the newest concrete stored record is demoted on every surface.
+        estimates = self._demote_numeric_over_newest_concrete(estimates)
         estimates = self._neutralise_stale_estimates(estimates, snapshot)
         present = {estimate.subject_id for estimate in estimates}
         seen = {(estimate.subject_kind, estimate.subject_id) for estimate in estimates}

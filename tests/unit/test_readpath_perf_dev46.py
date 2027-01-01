@@ -438,6 +438,14 @@ def _diagnostics_fixture(tmp_path: Path) -> tuple[EngineCore, Database]:
 def test_toilet_shaped_device_detail_is_fast_and_decodes_bounded_entries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Dev.65 Rule A: the 300 newer concrete shared-CT rows block the older number.
+
+    The row shape pinned here is a concrete placeholder
+    (``shared_ct_mapping_unconfirmed``), so the read view is now an honest
+    placeholder instead of the older 6.8875 W; the bounded-decode performance
+    contract is unchanged and the numeric value is asserted on a fixture with
+    generic newer rows in the sibling test below.
+    """
     core, db = _diagnostics_fixture(tmp_path)
     try:
         entries: list[str] = []
@@ -453,7 +461,8 @@ def test_toilet_shaped_device_detail_is_fast_and_decodes_bounded_entries(
         started = time.perf_counter()
         toilet = core.device_v3(DOCK)
         elapsed = time.perf_counter() - started
-        assert toilet.point_w == pytest.approx(6.8875)
+        assert toilet.point_w is None
+        assert toilet.unavailable_reason == "shared_ct_mapping_unconfirmed"
         assert elapsed < 1.0, f"device_v3 took {elapsed:.3f}s"
         # One newest entry per placed subject (40), plus one confirmed entry for
         # the dock subject; never one entry per scanned row (~8k).

@@ -90,6 +90,54 @@ class MappingApiMixin:
 
         return contradiction_digest(implausible)
 
+    def _matrix_demoted_subjects(self, snapshot: Any = None) -> frozenset[tuple[str, str]]:
+        """Read-view subjects demoted to a concrete placeholder (dev.65 Rule A).
+
+        Derived from the ``/snapshot`` read view: a device/component row with
+        no numeric point, UNKNOWN status and a concrete reason states that the
+        newest stored interpretation record is truth, so any older stored
+        numeric matrix cell for that subject is neutralised in the current
+        view (never in the historical ``at=`` view or stored rows).
+        """
+        try:
+            if snapshot is None:
+                getter = getattr(self, "_current_snapshot_or_none", None)
+                snapshot = getter() if callable(getter) else None
+            if snapshot is None:
+                return frozenset()
+            from .snapshot import SnapshotMixin
+
+            concrete = SnapshotMixin.CONCRETE_RECORD_REASONS
+            out: set[tuple[str, str]] = set()
+            for estimate in getattr(snapshot, "device_estimates", ()) or ():
+                if getattr(estimate, "point_w", None) is not None:
+                    continue
+                status = getattr(estimate, "status", None)
+                status_text = str(getattr(status, "value", status) or "")
+                if status_text != "unknown":
+                    continue
+                if getattr(estimate, "unavailable_reason", None) not in concrete:
+                    continue
+                kind = str(getattr(estimate, "subject_kind", "") or "device")
+                subject = str(getattr(estimate, "subject_id", "") or "")
+                if subject and kind in ("device", "component"):
+                    out.add((kind, subject))
+            return frozenset(out)
+        except Exception:  # noqa: BLE001 - metadata failure never classifies
+            return frozenset()
+
+    @staticmethod
+    def _demoted_digest(demoted: frozenset[tuple[str, str]]) -> str:
+        if not demoted:
+            return ""
+        import hashlib
+
+        blob = json.dumps(
+            sorted(f"{kind}|{subject}" for kind, subject in demoted),
+            separators=(",", ":"),
+        )
+        return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
     def _matrix_service(self, *, columns: Any = None, rows: Any = None) -> MatrixService:
         """Build the read-only matrix service over the materialised view.
 
@@ -112,6 +160,8 @@ class MappingApiMixin:
         db = getattr(self, "db", None)
         implausible = self._matrix_implausible_ct(versions)
         implausible_digest = self._implausible_ct_digest(implausible)
+        demoted = self._matrix_demoted_subjects()
+        demoted_digest = self._demoted_digest(demoted)
         cache_key: tuple[Any, ...] | None = None
         if db is not None and columns is None and rows is None:
             try:
@@ -127,6 +177,7 @@ class MappingApiMixin:
                     int(getattr(db, "_matrix_cell_generation", 0)),
                     int(getattr(db, "_reset_generation", 0)),
                     implausible_digest,
+                    demoted_digest,
                 )
             except Exception:  # noqa: BLE001 - caching is best-effort
                 cache_key = None
@@ -149,6 +200,7 @@ class MappingApiMixin:
             clock=self._clock,
             placed_device_ids=placed,
             implausible_ct=implausible,
+            demoted_subjects=demoted,
         )
         if cache_key is not None and db is not None:
             db._matrix_service_cache = {"key": cache_key, "service": service}
@@ -528,6 +580,7 @@ class MappingApiMixin:
             write_generation,
             reset_generation,
             self._implausible_ct_digest(self._matrix_implausible_ct(versions)),
+            self._demoted_digest(self._matrix_demoted_subjects()),
         )
         try:
             captured = copy.deepcopy(snapshot)
@@ -549,6 +602,7 @@ class MappingApiMixin:
                 now = clock() if callable(clock) else None
         frozen = copy.copy(service)
         frozen._clock = lambda: now  # type: ignore[attr-defined]
+        frozen._demoted_subjects = self._matrix_demoted_subjects(captured)  # type: ignore[attr-defined]
         roots: tuple[str, ...] = ()
         root_readers = getattr(self, "_root_readers", None)
         if callable(root_readers):
@@ -591,6 +645,7 @@ class MappingApiMixin:
         implausible_digest = self._implausible_ct_digest(
             self._matrix_implausible_ct(versions)
         )
+        demoted_digest = self._demoted_digest(self._matrix_demoted_subjects())
 
         def _view_key(snap: Any) -> tuple[Any, ...]:
             return (
@@ -603,6 +658,7 @@ class MappingApiMixin:
                 write_generation,
                 reset_generation,
                 implausible_digest,
+                demoted_digest,
             )
 
         if snapshot_id:

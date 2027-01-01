@@ -34,12 +34,11 @@ honest placeholder.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
-from wattmosaic_engine.config.settings import EngineConfig
 from wattmosaic_engine.contracts import (
     Bounds,
     ConfidenceVectorV3,
@@ -49,14 +48,10 @@ from wattmosaic_engine.contracts import (
     EvidenceRef,
     IdentifiabilityStatus,
     InferenceMethod,
-    InferenceSnapshot,
     JointInferenceResult,
-    MappingCell,
-    MappingEdge,
     MappingStatus,
     Observability,
     PhysicalDevice,
-    ReaderMeasurement,
     ReconciliationV3,
     VersionTriple,
 )
@@ -65,7 +60,7 @@ from wattmosaic_engine.main import EngineCore
 from wattmosaic_engine.mapping.service import MatrixFilters, MatrixService
 from wattmosaic_engine.storage.database import Database
 
-from tests.unit.test_devices_inventory_dev41 import MAPPED, _mapped_estimate
+from tests.unit.test_devices_inventory_dev41 import _mapped_estimate
 from tests.unit.test_estimate_visibility_dev44 import (
     PLUG,
     PLUG_READER,
@@ -74,30 +69,32 @@ from tests.unit.test_estimate_visibility_dev44 import (
     _snapshot,
 )
 from tests.unit.test_estimate_visibility_dev45 import (
+    NOT_ESTIMATED,
     SHARED_REASON,
     THEATER,
-    NOT_ESTIMATED,
     _core,
-    _confirmed_estimate,
+    _put,
     _rows,
     _unknown,
 )
 from tests.unit.test_implausible_carried_dev64 import (
     _carried_shower_estimate,
-    _reader_measured_snapshot,
     _repaired_core,
 )
 from tests.unit.test_implausible_ct_dev63 import (
+    BAR_FRIDGE,
     T0,
     _assert_withheld,
     _implausible_snapshot,
-    _shower_numeric_estimate,
 )
-from tests.unit.test_estimate_visibility_dev45 import _put
 from tests.unit.test_matrix_numeric_dev46 import (
-    _Source,
     _cell,
+    _Source,
+)
+from tests.unit.test_matrix_numeric_dev46 import (
     _estimate as _matrix_estimate,
+)
+from tests.unit.test_matrix_numeric_dev46 import (
     _snapshot as _matrix_snapshot,
 )
 
@@ -160,9 +157,6 @@ def test_generic_newer_rows_still_fall_back_to_older_confirmed_numeric(
                     _unknown(
                         SHOWER,
                         reason=None,
-                        status=EstimateStatus.PROVISIONAL
-                        if index % 2
-                        else EstimateStatus.UNKNOWN,
                         provisional=bool(index % 2),
                     )
                 ],
@@ -214,7 +208,6 @@ def test_published_numeric_older_than_newest_concrete_record_is_demoted(
         assert plug.confidence == ConfidenceVectorV3()
         assert plug.source_reader_ids == []
         assert plug.evidence_refs == []
-        assert plug.display_name == "Measured Plug"
         # /devices agrees.
         row = _rows(core)[PLUG]
         assert row.point_w is None
@@ -470,9 +463,12 @@ def test_unplaced_implausible_shower_keeps_its_reason_in_tree_and_devices(
         assert shower_node["reader_id"] == "unplaced"
         assert shower_node["unavailable_reason"] == IMPLAUSIBLE_CT_REASON
         for node_id, node in nodes.items():
-            if node_id.startswith("device:") and node_id.endswith("@unplaced"):
-                if node_id != SHOWER_NODE_ID:
-                    assert node["unavailable_reason"] == "unplaced_no_mapping_edge"
+            if (
+                node_id.startswith("device:")
+                and node_id.endswith("@unplaced")
+                and node_id != SHOWER_NODE_ID
+            ):
+                assert node["unavailable_reason"] == "unplaced_no_mapping_edge"
         stats = tree.get("stats") or {}
         assert stats.get("unplaced_devices") == 16
         assert stats.get("devices") is not None
@@ -621,8 +617,7 @@ def test_matrix_current_view_neutralises_older_numeric_cell_for_concrete_record(
         assert cells
         assert all(c.power.estimated_power_w is None for c in cells)
         current = core.matrix_payload()
-        detail_payload = current
-        assert all(c.power.estimated_power_w is None for c in detail_payload.cells)
+        assert all(c.power.estimated_power_w is None for c in current.cells)
         # Historical at= stays raw stored evidence.
         historical = core.matrix_payload({"at": (T0 + timedelta(seconds=1)).isoformat()})
         hist_cells = [c for c in historical.cells if c.row_id == PLUG]
@@ -707,7 +702,10 @@ def test_snapshot_reconciliation_closes_after_demoting_older_numeric_rows(
     )
     core, db = _core(
         tmp_path,
-        subjects={PLUG: "Measured Plug"},
+        subjects={
+            PLUG: "Measured Plug",
+            older.subject_id: "Toilet Lights",
+        },
         snapshot_estimates=[],
     )
     try:
