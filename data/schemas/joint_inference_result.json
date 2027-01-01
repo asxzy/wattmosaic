@@ -588,7 +588,7 @@
     },
     "UnknownEstimate": {
       "additionalProperties": false,
-      "description": "An unmonitored/unknown-scope competitor on a branch row (HB \u00a78).\n\n``event_group_id`` and ``versions`` (contract 4.5.0, additive, optional)\nare used by snapshot provenance (`InferenceSnapshot.unknown_estimates`) to\nname the inference result and version triple that produced an unknown\nestimate; they stay ``None`` on solver results.",
+      "description": "An unmonitored/unknown-scope competitor on a branch row (HB \u00a78).\n\n``event_group_id`` and ``versions`` (contract 4.5.0, additive, optional)\nare used by snapshot provenance (`InferenceSnapshot.unknown_estimates`) to\nname the inference result and version triple that produced an unknown\nestimate; they stay ``None`` on solver results.\n\n``own_reader_delta_w`` and ``basis`` (dev.63, additive, optional, default\n``None``) disclose how a published ``delta_w`` relates to the scope's own\nmeasured reader step for the group/revision:\n\n* ``own_reader_delta_w`` \u2014 the scope's own numeric reader delta, or ``None``\n  when it has none (never a fabricated ``0.0``).\n* ``basis`` \u2014 ``\"own_step\"`` when ``delta_w`` matches that own delta,\n  ``\"solver_split\"`` when a numeric own delta exists and the published\n  ``delta_w`` differs (the solver's \u0394U split, the part of the reader's step\n  not explained by modelled loads), and ``None`` when there is no own delta\n  or no published ``delta_w`` (unresolved/placeholder rows).",
       "properties": {
         "scope_reader_id": {
           "title": "Scope Reader Id",
@@ -664,6 +664,30 @@
             }
           ],
           "default": null
+        },
+        "own_reader_delta_w": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Own Reader Delta W"
+        },
+        "basis": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Basis"
         }
       },
       "required": [

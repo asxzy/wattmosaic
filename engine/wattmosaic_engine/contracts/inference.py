@@ -227,6 +227,18 @@ class UnknownEstimate(Model):
     are used by snapshot provenance (`InferenceSnapshot.unknown_estimates`) to
     name the inference result and version triple that produced an unknown
     estimate; they stay ``None`` on solver results.
+
+    ``own_reader_delta_w`` and ``basis`` (dev.63, additive, optional, default
+    ``None``) disclose how a published ``delta_w`` relates to the scope's own
+    measured reader step for the group/revision:
+
+    * ``own_reader_delta_w`` — the scope's own numeric reader delta, or ``None``
+      when it has none (never a fabricated ``0.0``).
+    * ``basis`` — ``"own_step"`` when ``delta_w`` matches that own delta,
+      ``"solver_split"`` when a numeric own delta exists and the published
+      ``delta_w`` differs (the solver's ΔU split, the part of the reader's step
+      not explained by modelled loads), and ``None`` when there is no own delta
+      or no published ``delta_w`` (unresolved/placeholder rows).
     """
 
     scope_reader_id: str
@@ -236,6 +248,8 @@ class UnknownEstimate(Model):
     profile_id: str | None = None
     event_group_id: str | None = None
     versions: VersionTriple | None = None
+    own_reader_delta_w: float | None = None
+    basis: str | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -286,6 +300,32 @@ def _estimate_fingerprint(estimate: Any) -> str:
     )
 
 
+_UNKNOWN_DISCLOSURE_FIELDS = ("own_reader_delta_w", "basis")
+
+
+def _unknown_estimates_fingerprint_input(value: Any) -> Any:
+    """Unknown estimates without the dev.63 additive disclosure fields.
+
+    ``result_id`` is a content hash of the inference payload; the per-row
+    ``own_reader_delta_w`` / ``basis`` disclosure is presentation metadata and
+    must not change the id of an otherwise identical result.
+    """
+    if not isinstance(value, (list, tuple, set, frozenset)):
+        return value
+    out: list[Any] = []
+    for entry in value:
+        if hasattr(entry, "model_dump"):
+            entry = entry.model_dump(mode="python")
+        if isinstance(entry, dict):
+            entry = {
+                key: item
+                for key, item in entry.items()
+                if key not in _UNKNOWN_DISCLOSURE_FIELDS
+            }
+        out.append(entry)
+    return out
+
+
 class JointInferenceResult(Model):
     """The typed handoff I7 -> M2/L4/D4/P6 (§6).
 
@@ -316,13 +356,17 @@ class JointInferenceResult(Model):
         if isinstance(data, dict) and not data.get("result_id"):
             # Full content hash, order-independent and deterministic.
             # Excludes computed_at (replay determinism, AT-19) and result_id.
-            canonical = _canonical(
-                {
-                    key: value
-                    for key, value in data.items()
-                    if key not in ("result_id", "computed_at")
-                }
-            )
+            # Dev.63: the additive unknown-row disclosure fields
+            # (``own_reader_delta_w``, ``basis``) are excluded too, so existing
+            # result ids stay stable when only that disclosure is added.
+            content: dict[str, Any] = {}
+            for key, value in data.items():
+                if key in ("result_id", "computed_at"):
+                    continue
+                if key == "unknown_estimates":
+                    value = _unknown_estimates_fingerprint_input(value)
+                content[key] = value
+            canonical = _canonical(content)
             digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
             data = {**data, "result_id": f"res-{digest[:16]}"}
         return data
