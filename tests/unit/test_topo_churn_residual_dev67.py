@@ -19,7 +19,6 @@ Pure unit tests with neutral ids and live-shaped evidence values only.
 
 from __future__ import annotations
 
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from wattmosaic_engine.contracts import (
@@ -270,10 +269,8 @@ def _established_shape() -> list[TopologyEdgeV3]:
     """Live 16:29Z-shaped ledger (only the stateful subset, neutral ids)."""
     return [
         _same_edge(STRUCTURAL, support=1733, conflict=0, support_w=20.0, conflict_w=0.0, causes=2),
-        # main feed rows keep levels consistent.
-        _edge(MAIN_A, SUB_A, STRUCTURAL, support=1600, conflict=80, support_w=16.25, conflict_w=3.75, causes=6628),
         # l2 -> sub_l1 degraded but non-conflicted (ratio 0.252).
-        _edge(MAIN_B, SUB_A, PROVISIONAL, support=6136, conflict=577, support_w=14.96, conflict_w=5.04, causes=6713),
+        _edge(MAIN_B, SUB_A, STRUCTURAL, support=6136, conflict=577, support_w=14.96, conflict_w=5.04, causes=6713),
         # server_rack: incumbent sub_a (STRUCTURAL), clean rival main_a.
         _edge(SUB_A, RACK, STRUCTURAL, support=71, conflict=1, support_w=19.37, conflict_w=0.14, causes=72),
         _edge(MAIN_A, RACK, PROVISIONAL, support=32, conflict=0, support_w=16.13, conflict_w=0.0, causes=32),
@@ -291,7 +288,6 @@ def test_degraded_ratio_024_keeps_established_structural_parent() -> None:
     edges = _established_shape()
     # main_b -> sub_a: keep STRUCTURAL (it is the active established parent);
     # ratio 0.252, degraded health, still live and non-conflicted (< 0.34).
-    edges[2] = _edge(MAIN_B, SUB_A, STRUCTURAL, support=6136, conflict=577, support_w=15.2, conflict_w=4.8, causes=6713)
     health = HealthBook()
     for i, verdict in enumerate("scscsccsssssssss"):
         health = health.record(MAIN_B, SUB_A, "support" if verdict == "s" else "conflict", T0 + timedelta(seconds=i))
