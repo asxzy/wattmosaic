@@ -4185,7 +4185,7 @@ class RuntimeMixin:
         self._note_inference_run(getattr(result, "computed_at", now))
         if subjects:
             self._last_direct_w[reader] = float(reading.value)
-            self._ever_exclusive_readers.add(reader)
+            self._exclusive_readers().add(reader)
         self._last_steady_at[reader] = now
         self._publish_group_result(_steady_group(result, now), result, {"operator": operator})
 
@@ -4303,6 +4303,18 @@ class RuntimeMixin:
     #: untouched.  Coalesces rapid oscillation and ignores sub-1e-6 jitter.
     _steady_wake_debounce_s = 1.0
 
+    def _exclusive_readers(self) -> set[str]:
+        """The readers ever published as exclusive measured endpoints.
+
+        Lazily created so a test-double core built with ``object.__new__``
+        (skipping ``__init__``) still works on the steady publish/wake paths.
+        """
+        readers = getattr(self, "_ever_exclusive_readers", None)
+        if readers is None:
+            readers = set()
+            self._ever_exclusive_readers = readers
+        return readers
+
     def _canonical_held(self, at: datetime) -> dict[str, Any]:
         """Held readings with exclusive measured readers pinned to one truth.
 
@@ -4315,10 +4327,11 @@ class RuntimeMixin:
         reader keeps its raw held reading unchanged.
         """
         raw = self.reader_state.held_all(at)
-        if not self._ever_exclusive_readers:
+        exclusive_readers = self._exclusive_readers()
+        if not exclusive_readers:
             return raw
         held = dict(raw)
-        for reader in self._ever_exclusive_readers:
+        for reader in exclusive_readers:
             reading = raw.get(reader)
             if reading is None:
                 continue
@@ -4344,7 +4357,7 @@ class RuntimeMixin:
         excluded = self._excluded_readers()
         last_by_reader = dict(self._last_direct_w)
         candidates: list[str] = []
-        for reader in list(self._ever_exclusive_readers):
+        for reader in list(self._exclusive_readers()):
             if reader in excluded:
                 continue
             reading = self.reader_state.held(reader, at)
