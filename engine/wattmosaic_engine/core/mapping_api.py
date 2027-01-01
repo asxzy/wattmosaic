@@ -54,6 +54,23 @@ class MappingApiMixin:
 
     # -- /matrix v2 path (M3) ------------------------------------------------ #
 
+    def _matrix_implausible_ct(self, versions: Mapping[str, Any] | None = None) -> dict[tuple[str, str, str], str]:
+        """Declared CT class contradictions for the active mapping (dev.63)."""
+        try:
+            resolved = versions if versions is not None else self._matrix_versions()
+            version_id = str(resolved.get("mapping_version_id") or "")
+            from .ct_guard import implausible_ct_map
+
+            return implausible_ct_map(getattr(self, "db", None), version_id)
+        except Exception:  # noqa: BLE001 - metadata failure never classifies
+            return {}
+
+    @staticmethod
+    def _implausible_ct_digest(implausible: Mapping[tuple[str, str, str], str]) -> str:
+        from ..electrical.ct_class import contradiction_digest
+
+        return contradiction_digest(implausible)
+
     def _matrix_service(self, *, columns: Any = None, rows: Any = None) -> MatrixService:
         """Build the read-only matrix service over the materialised view.
 
@@ -74,6 +91,8 @@ class MappingApiMixin:
         rows_arg = rows if rows is not None else built_rows
         mapping_version_id = self._matrix_version_id()
         db = getattr(self, "db", None)
+        implausible = self._matrix_implausible_ct(versions)
+        implausible_digest = self._implausible_ct_digest(implausible)
         cache_key: tuple[Any, ...] | None = None
         if db is not None and columns is None and rows is None:
             try:
@@ -88,6 +107,7 @@ class MappingApiMixin:
                     id(self._clock),
                     int(getattr(db, "_matrix_cell_generation", 0)),
                     int(getattr(db, "_reset_generation", 0)),
+                    implausible_digest,
                 )
             except Exception:  # noqa: BLE001 - caching is best-effort
                 cache_key = None
@@ -109,6 +129,7 @@ class MappingApiMixin:
             versions=versions,
             clock=self._clock,
             placed_device_ids=placed,
+            implausible_ct=implausible,
         )
         if cache_key is not None and db is not None:
             db._matrix_service_cache = {"key": cache_key, "service": service}
@@ -487,6 +508,7 @@ class MappingApiMixin:
             cell_generation,
             write_generation,
             reset_generation,
+            self._implausible_ct_digest(self._matrix_implausible_ct(versions)),
         )
         try:
             captured = copy.deepcopy(snapshot)
@@ -547,6 +569,10 @@ class MappingApiMixin:
         cached = getattr(holder, "_matrix_view_entries", None)
         entries: list[dict[str, Any]] = list(cached) if isinstance(cached, (list, tuple)) else []
 
+        implausible_digest = self._implausible_ct_digest(
+            self._matrix_implausible_ct(versions)
+        )
+
         def _view_key(snap: Any) -> tuple[Any, ...]:
             return (
                 str(getattr(snap, "snapshot_id", "") or ""),
@@ -557,6 +583,7 @@ class MappingApiMixin:
                 cell_generation,
                 write_generation,
                 reset_generation,
+                implausible_digest,
             )
 
         if snapshot_id:

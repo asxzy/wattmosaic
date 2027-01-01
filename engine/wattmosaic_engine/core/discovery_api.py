@@ -1678,6 +1678,67 @@ class DiscoveryApiMixin:
         inserted = entities.add_entity_link(link)
         return bool(inserted or closed)
 
+    def retire_implausible_auto_placement_edges(self, *, at: datetime) -> str | None:
+        """Retire in-force auto edges that violate the CT class rule (dev.63).
+
+        A ``light.*`` fixture placed on a declared non-lighting CT is a class
+        contradiction (see :mod:`wattmosaic_engine.electrical.ct_class`).
+        Only contradicting ``auto_placement`` edges are retired append-only
+        via :meth:`VersionService.retire_auto_placement_mapping_edges`; a new
+        mapping version carrying every other active edge is proposed and
+        promoted.  Non-auto (user/inference) edges and non-contradicting auto
+        edges are preserved verbatim.  Returns the new mapping version id when
+        one was appended, else ``None`` (no contradiction or no version
+        service, so a repeated call is a true no-op with no version churn).
+        """
+        versions = getattr(self, "version_service", None)
+        db = getattr(self, "db", None)
+        if versions is None or db is None:
+            return None
+        active_id = versions.mapping_version_id()
+        if not active_id:
+            return None
+        from .ct_guard import implausible_ct_map
+
+        contradiction = implausible_ct_map(db, active_id)
+        if not contradiction:
+            return None
+        active_rows = list(db.repos.mapping.mapping_edges(active_id))
+        hidden = ("rejected", "retired")
+        retire_ids: list[str] = []
+        for row in active_rows:
+            if str(row.get("declared_by") or "") != "auto_placement":
+                continue
+            if row.get("valid_until") is not None:
+                continue
+            if str(row.get("lifecycle") or "") in hidden:
+                continue
+            key = (
+                str(row.get("subject_kind") or ""),
+                str(row.get("subject_id") or ""),
+                str(row.get("endpoint_id") or ""),
+            )
+            if key in contradiction:
+                retire_ids.append(str(row["mapping_edge_id"]))
+        if not retire_ids:
+            return None
+        retired = versions.retire_auto_placement_mapping_edges(
+            at=at, ids=sorted(retire_ids)
+        )
+        if not retired:
+            return None
+        dropped = {str(edge_id) for edge_id in retired}
+        carried = sorted(
+            {
+                str(row["mapping_edge_id"])
+                for row in active_rows
+                if str(row["mapping_edge_id"]) not in dropped
+            }
+        )
+        version_id = versions.propose_mapping_ids(carried, None)
+        versions.promote_mapping(version_id, "implausible ct repair")
+        return version_id
+
     def _retire_auto_placement_state(self, *, at: datetime) -> str | None:
         """Withdraw discovery's own prior auto-placement state, append-only.
 
