@@ -856,6 +856,11 @@ class RuntimeMixin:
         self.heartbeats = 0
         self._last_steady_at: dict[str, datetime] = {}
         self._last_direct_w: dict[str, float] = {}
+        #: Readers ever published as exclusive measured endpoints (dev.68).
+        #: Bounded by the declared endpoint count; lets the short wake check
+        #: skip non-exclusive circuit CTs (which keep the 3σ gate) and keeps a
+        #: just-retracted reader eligible to republish its next reading.
+        self._ever_exclusive_readers: set[str] = set()
         #: Groups I4 published as GROUP_IDENTIFIABLE (history-backed): group id
         #: -> member subject ids.  The steady pass measures an exclusive
         #: group's sum from its reader (DEC-22 established structure).
@@ -2057,13 +2062,39 @@ class RuntimeMixin:
         )
         sigma = {reader: self.reader_state.sigma(reader) for reader in reader_ids}
         topology_version_id = str(versions.topology_version_id)
-        points = [
+        # Dev.68: a directly measured exclusive reader's published surface never
+        # carries a negative residual.  The signed residual engine stays signed
+        # for non-exclusive/balance paths; only an exclusive reader (a plug or a
+        # group whose sum it measures) clamps its stored/snapshot residual at
+        # >= 0.0, and 0.0 when its published level is consistent.
+        parents = {
+            str(edge.source_endpoint_id)
+            for edge in topo_view.edges()
+            if str(getattr(edge.relation, "value", edge.relation)) == "contains"
+        }
+        exclusive_readers: set[str] = set()
+        for reader in reader_ids:
+            try:
+                subjects_for_reader, _group_id = self._steady_target(
+                    reader, map_view, parents
+                )
+            except Exception:  # noqa: BLE001 - classification failure: no clamp
+                subjects_for_reader = ()
+            if subjects_for_reader:
+                exclusive_readers.add(reader)
+        points = []
+        for point in ReaderResidualEngine(noise_sigma_w=sigma).update(
+            merged, usable, operator
+        ):
             # Stamp the D1 topology version (the operator's id is a cache hash).
-            point.model_copy(update={"topology_version_id": topology_version_id})
-            for point in ReaderResidualEngine(noise_sigma_w=sigma).update(
-                merged, usable, operator
-            )
-        ]
+            updates: dict[str, Any] = {"topology_version_id": topology_version_id}
+            if (
+                point.reader_id in exclusive_readers
+                and point.residual_w is not None
+                and float(point.residual_w) < 0.0
+            ):
+                updates["residual_w"] = 0.0
+            points.append(point.model_copy(update=updates))
         # Keep the latest point per reader under the current topology version;
         # a point computed under a superseded topology is no longer current.
         latest = {
@@ -2757,7 +2788,7 @@ class RuntimeMixin:
         # 3. Snapshot assembly and copy-on-write publish (D4).
         if has_claim and self.snapshot_assembler is not None:
             try:
-                held = self.reader_state.held_all(at)
+                held = self._canonical_held(at)
                 try:
                     residual_points = self._reader_residual_points(published, held, at)
                 except Exception:  # noqa: BLE001 - no residual claim, never a fake one
@@ -3712,24 +3743,35 @@ class RuntimeMixin:
     # -- steady loop / heartbeat ------------------------------------------ #
 
     async def _steady_loop(self) -> None:
-        """Debounced >3σ steady reads + a 60 s staleness-only heartbeat."""
+        """Prompt exclusive-level wake + debounced >3σ steady reads + 60 s heartbeat.
+
+        Dev.68: the loop wakes on the short bounded exclusive-reading debounce
+        so a measured plug change republishes promptly; the full steady pass
+        (group ticks + >3σ solve + staleness heartbeat) still runs only on
+        ``steady_heartbeat_s`` so the global heartbeat cadence is unchanged.
+        """
+        heartbeat_s = max(1.0, float(self.config.steady_heartbeat_s))
+        wake_s = max(0.05, min(float(self._steady_wake_debounce_s), heartbeat_s))
+        last_pass = time.monotonic()
         while not self._stopping:
             try:
-                await asyncio.wait_for(
-                    self._stop_event.wait(), max(1.0, self.config.steady_heartbeat_s)
-                )
+                await asyncio.wait_for(self._stop_event.wait(), wake_s)
                 return
             except TimeoutError:
                 pass
             started = time.monotonic()
             try:
-                # Group lifecycle ticks mutate P5 state the fast path also
-                # touches, so they stay on the loop (bounded, cheap); the
-                # solves run on the single inference worker, serialized with
-                # the event loop's infer/publish (ADR-0033, DEC-37).
                 now = self._clock()
-                self.tick_groups(now)
-                await self._run_inference_job(self._steady_solve, now)
+                if self._steady_wake_needed(now):
+                    await self._run_inference_job(self._steady_wake, now)
+                if time.monotonic() - last_pass >= heartbeat_s:
+                    last_pass = time.monotonic()
+                    # Group lifecycle ticks mutate P5 state the fast path also
+                    # touches, so they stay on the loop (bounded, cheap); the
+                    # solves run on the single inference worker, serialized with
+                    # the event loop's infer/publish (ADR-0033, DEC-37).
+                    self.tick_groups(now)
+                    await self._run_inference_job(self._steady_solve, now)
             except Exception:  # noqa: BLE001
                 log.exception("steady pass failed")
             finally:
@@ -4143,6 +4185,7 @@ class RuntimeMixin:
         self._note_inference_run(getattr(result, "computed_at", now))
         if subjects:
             self._last_direct_w[reader] = float(reading.value)
+            self._ever_exclusive_readers.add(reader)
         self._last_steady_at[reader] = now
         self._publish_group_result(_steady_group(result, now), result, {"operator": operator})
 
@@ -4253,6 +4296,132 @@ class RuntimeMixin:
                 if reading.value is None:
                     continue
                 self._steady_publish(reader, reading, subjects, group_id, views, now)
+
+    #: Short bounded debounce for an exclusive measured reader's changed level
+    #: (dev.68).  A measured plug moving 0.2 -> 0.1 W must publish promptly
+    #: instead of waiting ``steady_heartbeat_s`` (60 s); the global heartbeat is
+    #: untouched.  Coalesces rapid oscillation and ignores sub-1e-6 jitter.
+    _steady_wake_debounce_s = 1.0
+
+    def _canonical_held(self, at: datetime) -> dict[str, Any]:
+        """Held readings with exclusive measured readers pinned to one truth.
+
+        Dev.68: between a reading arriving and its steady wake publishing, an
+        event-style publish must not overlay the newer held value onto the
+        older published point/cells/residuals.  For an exclusive measured
+        reader, the published level (``_last_direct_w``) is the canonical held
+        value until the wake/steady pass republishes the new level; a retracted
+        reader (no published level) has no numeric reading claim.  Every other
+        reader keeps its raw held reading unchanged.
+        """
+        raw = self.reader_state.held_all(at)
+        if not self._ever_exclusive_readers:
+            return raw
+        held = dict(raw)
+        for reader in self._ever_exclusive_readers:
+            reading = raw.get(reader)
+            if reading is None:
+                continue
+            published_value = self._last_direct_w.get(reader)
+            if published_value is None:
+                # A retracted exclusive reader has no numeric claim until the
+                # wake/steady pass republishes its next reading.
+                held[reader] = replace(reading, value=None, state="missing")
+            elif (
+                reading.value is None
+                or abs(float(reading.value) - float(published_value)) > 1e-6
+            ):
+                held[reader] = replace(reading, value=float(published_value))
+        return held
+
+    def _steady_wake_candidates(self, at: datetime) -> list[str]:
+        """Exclusive readers whose held level changed past the debounce.
+
+        Cheap pre-filter: only readers this runtime has published as exclusive
+        measured endpoints are inspected, and an unchanged level (within 1e-6)
+        is skipped before any topology/mapping lookup (dev.68).
+        """
+        excluded = self._excluded_readers()
+        last_by_reader = dict(self._last_direct_w)
+        candidates: list[str] = []
+        for reader in list(self._ever_exclusive_readers):
+            if reader in excluded:
+                continue
+            reading = self.reader_state.held(reader, at)
+            if reading.value is None or reading.state != "held":
+                continue
+            last = last_by_reader.get(reader)
+            if last is not None and abs(float(reading.value) - last) <= 1e-6:
+                continue
+            observed = reading.held_since
+            if (
+                observed is not None
+                and (at - observed).total_seconds() < self._steady_wake_debounce_s
+            ):
+                continue
+            candidates.append(reader)
+        return sorted(candidates)
+
+    def _steady_wake_needed(self, at: datetime) -> bool:
+        candidates = self._steady_wake_candidates(at)
+        if not candidates:
+            return False
+        views = self._steady_views()
+        if views is None:
+            return False
+        for reader in candidates:
+            try:
+                subjects, _group_id = self._steady_target(reader, views[2], views[3])
+            except Exception:  # noqa: BLE001 - never wake on a classification failure
+                continue
+            if subjects:
+                return True
+        return False
+
+    def _steady_wake(self, at: datetime) -> int:
+        """Promptly republish a changed exclusive measured reader's level.
+
+        Dev.68: a reading change on an exclusive reader (declared single-subject
+        smart plug, or a reader that measures one established group) wakes the
+        steady publish path on ``_steady_wake_debounce_s`` rather than waiting
+        for the 60 s staleness heartbeat.  Only an exclusive reader is claimed:
+        non-exclusive circuit CTs keep their 3σ gate and heartbeat cadence.
+        An unchanged level or sub-1e-6 float jitter publishes nothing; a
+        retracted reader (no ``_last_direct_w``) republishes numeric again.
+        Never increments the heartbeat counter, and ``_last_steady_at`` is
+        updated only inside the steady publish itself.
+        """
+        candidates = self._steady_wake_candidates(at)
+        if not candidates:
+            return 0
+        views = self._steady_views()
+        if views is None:
+            return 0
+        published = 0
+        with self._publish_lock:
+            for reader in candidates:
+                try:
+                    subjects, group_id = self._steady_target(reader, views[2], views[3])
+                except Exception:  # noqa: BLE001 - classification failure: no wake
+                    continue
+                if not subjects:
+                    continue
+                reading = self.reader_state.held(reader, at)
+                if reading.value is None or reading.state != "held":
+                    continue
+                last = self._last_direct_w.get(reader)
+                if last is not None and abs(float(reading.value) - last) <= 1e-6:
+                    continue
+                observed = reading.held_since
+                if (
+                    observed is not None
+                    and (at - observed).total_seconds()
+                    < self._steady_wake_debounce_s
+                ):
+                    continue
+                self._steady_publish(reader, reading, subjects, group_id, views, at)
+                published += 1
+        return published
 
     def _steady_pass(self) -> None:
         """Run one steady pass: group lifecycle, measured readers, >3σ changes."""

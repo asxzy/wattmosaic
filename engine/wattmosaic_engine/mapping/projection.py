@@ -376,16 +376,43 @@ def _estimate_bounds(est: Any) -> Bounds | None:
     if bounds is None:
         return None
     if isinstance(bounds, Bounds):
-        return bounds
-    if isinstance(bounds, MappingABC):
-        return _build_estimate_bounds(
+        resolved = bounds
+    elif isinstance(bounds, MappingABC):
+        resolved = _build_estimate_bounds(
             finite_or_none(bounds.get("lower_w")),
             finite_or_none(bounds.get("upper_w")),
             bounds.get("basis"),
         )
-    lower = finite_or_none(_resolve(bounds, "lower_w"))
-    upper = finite_or_none(_resolve(bounds, "upper_w"))
-    return _build_estimate_bounds(lower, upper, _resolve(bounds, "basis"))
+    else:
+        lower = finite_or_none(_resolve(bounds, "lower_w"))
+        upper = finite_or_none(_resolve(bounds, "upper_w"))
+        resolved = _build_estimate_bounds(lower, upper, _resolve(bounds, "basis"))
+    if resolved is None:
+        return None
+    # Dev.68 read-layer repair: an estimate's point is the truth its cell
+    # renders, so an interval that does not bracket the point (a stored
+    # zero-width point left behind when a test/old engine moved the point, or
+    # a stale fixed ceiling below a larger estimate) must never make
+    # ``MappingCell`` reject the whole matrix read.  Measured points carry the
+    # exact point interval (I5); estimated intervals are widened to bracket
+    # their point, preserving the justified basis.
+    point = finite_or_none(_resolve(est, "point_w"))
+    if point is None:
+        return resolved
+    lower = resolved.lower_w
+    upper = resolved.upper_w
+    if (lower is None or float(lower) <= point) and (
+        upper is None or float(upper) >= point
+    ):
+        return resolved
+    basis: Any = resolved.basis
+    if hasattr(basis, "value"):
+        basis = basis.value
+    if _estimate_status(est) is EstimateStatus.MEASURED:
+        return Bounds._point(point, basis or "posterior")
+    new_lower = lower if lower is None else min(float(lower), point)
+    new_upper = upper if upper is None else max(float(upper), point)
+    return _build_estimate_bounds(new_lower, new_upper, basis)
 
 
 def _estimate_confidence(est: Any) -> ConfidenceVectorV3:
@@ -1190,6 +1217,28 @@ def totals_from_snapshot(
     for cell in cells:
         if cell.row_kind == "reader_residual" and cell.power.estimated_power_w is not None:
             residual_cells[cell.reader_id] = float(cell.power.estimated_power_w)
+    # Single truth for a measured-only reader (dev.68): the snapshot's own
+    # confirmed numeric device points are the published values the matrix cells
+    # render (read layer overlay), and the reader's live reading is its column
+    # measured value.  A stored cell carrying an older engine's value is never
+    # scaled into a partial watt: the contribution renders either the snapshot
+    # device point or, when the snapshot carries no matching device estimate,
+    # the reader's own reading.  Mixed measured+estimated and estimated-only
+    # readers keep their existing arithmetic.
+    published_points: dict[tuple[str, str, str], float] = {}
+    if snapshot is not None:
+        for est in _resolve(snapshot, "device_estimates") or ():
+            if not _estimate_is_confirmed_numeric(est):
+                continue
+            point = finite_or_none(_resolve(est, "point_w", "estimated_power_w", "value_w"))
+            source_reader = _estimate_source_reader(est)
+            subject = str(_resolve(est, "subject_id") or "")
+            kind = str(_resolve(est, "subject_kind") or "device")
+            if point is None or source_reader is None or not subject:
+                continue
+            published_points[(kind, subject, source_reader)] = point
+            if kind == "component":
+                published_points[("component", subject, source_reader)] = point
     totals: dict[str, ReaderColumnSummary] = {}
     column_readers = {str(r) for r in column_reader_ids if r}
     for reader in sorted(set(base) | set(readings) | set(residuals) | column_readers):
@@ -1203,34 +1252,77 @@ def totals_from_snapshot(
         known = sum(known_parts) if known_parts else None
         measured = readings.get(reader)
         known_contributions = cell_totals.known_contributions
-        # Dev.67 E1: when every known contribution is a directly MEASURED
-        # cell (no estimated contribution), the reader's own live reading is
-        # authoritative for that measured load.  A stored measured cell that
-        # still carries a stale value (or a live reading that moved below it)
-        # must never make ``known_contrib_w > measured_w`` (which the panel
-        # prints as "exceeds the measured reading" and which would derive a
-        # negative residual).  Bound the measured-only known total by the
-        # reader's reading and scale the measured contribution entries to
-        # match.  Mixed measured+estimated and estimated-only readers keep
-        # their honest known watts and null residual (dev.46/48/53/54/55).
         if (
             measured is not None
-            and known is not None
-            and known > measured
             and cell_totals.known_contrib_w is None
             and cell_totals.measured_w is not None
+            and known_contributions
         ):
-            capped = max(float(measured), 0.0)
-            measured_cells_total = float(cell_totals.measured_w)
-            scale = capped / measured_cells_total if measured_cells_total > 0 else 0.0
-            known = capped
-            known_contributions = [
-                {
-                    **entry,
-                    "estimated_power_w": float(entry["estimated_power_w"]) * scale,
-                }
-                for entry in known_contributions
-            ]
+            rendered: list[dict[str, Any]] = []
+            matched = 0
+            for entry in known_contributions:
+                key = (
+                    str(entry.get("row_kind") or "device"),
+                    str(entry.get("row_id") or ""),
+                    str(reader),
+                )
+                point = published_points.get(key)
+                if point is not None:
+                    matched += 1
+                    rendered.append({**entry, "estimated_power_w": float(point)})
+                else:
+                    rendered.append(dict(entry))
+            reading_value = max(float(measured), 0.0)
+            if matched == 0:
+                # No published device estimate in this snapshot (old-engine
+                # mismatch): the reader's own reading is the single truth for
+                # its directly measured load.  One contribution renders the
+                # reading itself; several split proportionally to the stored
+                # cells, never producing a partial-watt column/cell split.
+                stored_total = float(cell_totals.measured_w or 0.0)
+                if len(rendered) == 1:
+                    rendered = [{**rendered[0], "estimated_power_w": reading_value}]
+                elif stored_total > 0:
+                    scale = reading_value / stored_total
+                    rendered = [
+                        {
+                            **entry,
+                            "estimated_power_w": float(entry["estimated_power_w"]) * scale,
+                        }
+                        for entry in rendered
+                    ]
+                else:
+                    share = reading_value / len(rendered)
+                    rendered = [
+                        {**entry, "estimated_power_w": share} for entry in rendered
+                    ]
+            rendered_total = float(
+                sum(float(entry.get("estimated_power_w") or 0.0) for entry in rendered)
+            )
+            if rendered_total > reading_value + 1e-9:
+                # A published point newer/above the reader's own reading must
+                # still never make known exceed measured: fall back to the
+                # reading as the measured load's truth.
+                stored_total = float(cell_totals.measured_w or 0.0)
+                if len(rendered) == 1:
+                    rendered = [{**rendered[0], "estimated_power_w": reading_value}]
+                elif stored_total > 0:
+                    scale = reading_value / stored_total
+                    rendered = [
+                        {
+                            **entry,
+                            "estimated_power_w": float(entry["estimated_power_w"]) * scale,
+                        }
+                        for entry in rendered
+                    ]
+                else:
+                    share = reading_value / len(rendered)
+                    rendered = [
+                        {**entry, "estimated_power_w": share} for entry in rendered
+                    ]
+                rendered_total = reading_value
+            known = rendered_total
+            known_contributions = rendered
         # The raw residual point: a residual cell wins, else the snapshot
         # residual point; a stale reader has none.
         raw_residual = None if reader in stale else (
