@@ -91,6 +91,27 @@ const _text = (value, fallback = '—') =>
   value === null || value === undefined || value === '' ? fallback : String(value);
 const _watts = (value) =>
   value === null || value === undefined || value === '' ? '—' : watts(value);
+// Dev.65: when two distinct watt values round to the same printed string
+// (1,629.6 and 1,630.2 both read "1,630 W"), print more decimals until they
+// differ.  Distinct-rounded values keep their original formatting.
+const _wattsDistinct = (a, b) => {
+  const fa = Number(a);
+  const fb = Number(b);
+  if (!Number.isFinite(fa) || !Number.isFinite(fb)) return [_watts(a), _watts(b)];
+  const base = (v) => {
+    const abs = Math.abs(v);
+    return abs >= 100 ? 0 : (abs >= 10 ? 1 : 2);
+  };
+  const d0 = Math.max(base(fa), base(fb));
+  const [ra, rb] = [_watts(fa), _watts(fb)];
+  if (ra !== rb) return [ra, rb];
+  for (let d = d0 + 1; d <= 6; d += 1) {
+    const sa = num(fa, d);
+    const sb = num(fb, d);
+    if (sa !== sb) return [`${sa} W`, `${sb} W`];
+  }
+  return [ra, rb];
+};
 const _numOrDash = (value, digits = 0) =>
   value === null || value === undefined || value === '' ? '—' : num(value, digits);
 const _seconds = (value) =>
@@ -1426,7 +1447,8 @@ function _unknownEstimatesTable(estimates, model = null) {
       ]);
       const split = _unknownRowSplit(est);
       if (!split) return [main];
-      const disclosure = `Reader measured step ${_watts(split.own)}; solver unknown delta ${_watts(split.delta)} — `
+      const [ownText, deltaText] = _wattsDistinct(split.own, split.delta);
+      const disclosure = `Reader measured step ${ownText}; solver unknown delta ${deltaText} — `
         + 'the unknown figure is the part of the reader’s step not explained by modelled loads '
         + '(solver split), not a second measurement.';
       return [

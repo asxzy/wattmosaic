@@ -695,8 +695,30 @@ function placedDeviceIds(tree) {
 // A neutralised entry for a device row that is not placed on the active
 // topology: never confirmed / measured / estimated, with an explicit off_tree
 // marker so cards and the device page can say so plainly.
-function _offTreeEntry(entry, id, name, kind, reason = null) {
-  const unavailable = reason || (entry && entry.unavailable_reason) || null;
+function _offTreeEntry(entry, id, name, kind, reason = null, maps = null) {
+  const raw = entry && typeof entry === 'object' ? entry : {};
+  const unavailable = reason || raw.unavailable_reason || null;
+  // Dev.65: keep the row's own evidence facts and declared reader label so an
+  // implausible CT mapping stays explainable even when the row is off-tree.
+  const evidenceRefs = Array.isArray(raw.evidence_refs) ? raw.evidence_refs.slice() : [];
+  const isRawId = (text) => !text || /^plug_/i.test(text) || /^refoss_/i.test(text)
+    || /^[a-z0-9]+(_[a-z0-9]+)+$/i.test(text);
+  const evidenceLabels = [];
+  for (const ref of evidenceRefs) {
+    if (!ref || typeof ref !== 'object') continue;
+    if (String(ref.kind || '') !== 'observation') continue;
+    const rid = ref.id || ref.reader_id || ref.endpoint_id;
+    if (!rid) continue;
+    const label = displayLabel('reader', String(rid), maps || {}, {});
+    if (label && label !== String(rid) && !isRawId(label)) evidenceLabels.push(label);
+  }
+  const rawLabels = Array.isArray(raw.reader_labels) ? raw.reader_labels : [];
+  const labels = [...new Set([
+    ...evidenceLabels,
+    ...rawLabels.map((l) => (typeof l === 'string' ? l.trim() : '')).filter((l) => l && !isRawId(l)),
+  ])];
+  const readerLabel = evidenceLabels.find((l) => !/light|lamp|lighting/i.test(l))
+    || (evidenceLabels[0] || null);
   const base = deviceEstimate({
     subject_id: String(id),
     label: String(name || id),
@@ -721,7 +743,11 @@ function _offTreeEntry(entry, id, name, kind, reason = null) {
     cell_count: 0,
     group_id: null,
     source_reader_ids: [],
-    reader_labels: [],
+    reader_labels: labels,
+    reader_label: readerLabel,
+    evidence_refs: evidenceRefs,
+    model_version_id: raw.model_version_id || null,
+    is_scene_estimate: raw.is_scene_estimate === true,
     updated_at: null,
     timestamp: null,
     off_tree: true,
@@ -825,7 +851,7 @@ function deviceEntries(devices, matrix, endpoints, placed = null, staleArg = nul
         ...lossFields(estimate.source_reader_ids, estimate.has_power === true),
       };
       return offTree(estimate.id)
-        ? _offTreeEntry(withStale, estimate.id, withStale.name, withStale.kind)
+        ? _offTreeEntry(withStale, estimate.id, withStale.name, withStale.kind, null, maps)
         : { ...withStale, mapped: isMapped(estimate.id) };
     });
   }
@@ -837,7 +863,7 @@ function deviceEntries(devices, matrix, endpoints, placed = null, staleArg = nul
     const facts = deviceCellFacts(cells, staleMap);
     const label = nameFor(id, row.label || id);
     if (offTree(id)) {
-      entries.push(_offTreeEntry(estimate || null, id, label, String(row.kind || 'device')));
+      entries.push(_offTreeEntry(estimate || null, id, label, String(row.kind || 'device'), null, maps));
       seen.add(id);
       continue;
     }
@@ -925,7 +951,7 @@ function deviceEntries(devices, matrix, endpoints, placed = null, staleArg = nul
       const shaped = mapped ? { ...estimate, name: nameFor(id, estimate.name) } : estimate;
       const loss = lossFields(estimate.source_reader_ids, estimate.has_power === true);
       entries.push(offTree(id)
-        ? _offTreeEntry(shaped, id, shaped.name, shaped.kind)
+        ? _offTreeEntry(shaped, id, shaped.name, shaped.kind, null, maps)
         : { ...shaped, mapped: isMapped(id), ...loss });
     }
   }

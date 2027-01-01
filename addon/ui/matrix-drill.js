@@ -484,7 +484,34 @@ function _publishedDeviceEstimate(devices, snapshot, rowId) {
 // Item 190: a device/component row that is not placed on the active topology
 // is not current confirmation evidence.  The drill says so plainly beside the
 // neutralised facts and keeps the stored provenance for audit.
-function _offTreeCaveat(c) {
+function _offTreeCaveat(c, payload = null, devices = null, rowId = null) {
+  if (!c || (c.off_tree !== true && !rowId)) return null;
+  const rid = rowId || c.row_id;
+  const list = Array.isArray(devices) ? devices
+    : (devices && Array.isArray(devices.devices) ? devices.devices : []);
+  const row = list.find((d) => d && (String(d.subject_id || d.device_id || d.id || '') === String(rid)));
+  const unavailable = row ? String(row.unavailable_reason || '') : '';
+  if (unavailable === 'implausible_ct_mapping') {
+    // Dev.65: an implausible CT mapping outranks off-tree masking; never a raw
+    // reader id and never the generic only-off-tree sentence.
+    const maps = payload ? { readers: readerLabelMap(payload, null), devices: new Map() } : null;
+    const labels = [];
+    for (const ref of (Array.isArray(row.evidence_refs) ? row.evidence_refs : [])) {
+      if (!ref || typeof ref !== 'object' || String(ref.kind || '') !== 'observation') continue;
+      const id = String(ref.id || ref.reader_id || ref.endpoint_id || '');
+      if (!id) continue;
+      const lbl = maps ? displayLabel('reader', id, maps, { duplicates: labelCounts(maps) }) : '';
+      if (lbl && lbl !== id && !/^plug_/i.test(lbl) && !/^refoss_/i.test(lbl)
+        && !/^[a-z0-9]+(_[a-z0-9]+)+$/i.test(lbl)) labels.push(lbl);
+    }
+    const label = labels.find((l) => !/light|lamp|lighting/i.test(l)) || labels[0] || null;
+    return el('p', { class: 'stat-hint matrix-cell-off-tree-note' },
+      'Not in the active topology — '
+      + (label
+        ? `Mapped to ${label} — a declared non-lighting circuit; this light cannot be on it, so no wattage is shown.`
+        : 'Mapped to a declared non-lighting circuit; this light cannot be on it, so no wattage is shown.')
+      + ' Also not placed on the active topology yet — it has no circuit mapping edge.');
+  }
   if (!c || c.off_tree !== true) return null;
   return el('p', { class: 'stat-hint matrix-cell-off-tree-note' },
     'Not in the active topology — this load is not placed on the active topology, so stored confirmation and measurement are not shown here.');
@@ -494,7 +521,8 @@ function _offTreeCaveat(c) {
 function matrixCellDrill(cell, payload, context = null) {
   const c = cell || {};
   const view = cellView(c);
-  const offTreeCaveat = _offTreeCaveat(c);
+  const ctx = context && typeof context === 'object' ? context : null;
+  const offTreeCaveat = _offTreeCaveat(c, payload, ctx ? ctx.devices : null);
   const power = c.power || {};
   const mapping = c.mapping || {};
   const events = c.event_association || {};
@@ -973,7 +1001,7 @@ function _rowLabels(payload) {
   return out;
 }
 
-function matrixRowDrill(payload, rowId, detail = null) {
+function matrixRowDrill(payload, rowId, detail = null, devices = null) {
   const data = payload || {};
   const one = rowId !== undefined && rowId !== null && String(rowId) !== '';
   const detailHit = one ? _detailFor(detail, 'row_id', rowId) : null;
@@ -1043,14 +1071,16 @@ function matrixRowDrill(payload, rowId, detail = null) {
     }
     return view.text;
   };
-  const rowLine = (rcells) => {
+  const rowLine = (rcells, rowKey = null) => {
     const line = el('div', { class: 'stat-hint' }, rcells.flatMap((c, i) => [
       i ? ', ' : null,
       readerText(c.reader_id).node,
       `: ${cellLineText(c)}`,
     ].filter((x) => x !== null)));
-    if (!rcells.some((c) => c && c.off_tree === true)) return [line];
-    return [_offTreeCaveat({ off_tree: true }), line];
+    const key = rowKey || (rcells[0] && rcells[0].row_id) || null;
+    const caveat = _offTreeCaveat({ off_tree: true, row_id: key }, payload, devices, key);
+    if (!rcells.some((c) => c && c.off_tree === true) && !caveat) return [line];
+    return [caveat, line];
   };
   if (one) {
     const id = String(rowId);
@@ -1063,7 +1093,7 @@ function matrixRowDrill(payload, rowId, detail = null) {
     if (!rcells.length) {
       body.append(el('p', { class: 'stat-hint' }, 'No cells published for this row.'));
     } else {
-      body.append(...rowLine(rcells));
+      body.append(...rowLine(rcells, id));
     }
     const observed = detailHit && Array.isArray(detailHit.observed_readers)
       ? detailHit.observed_readers.filter((r) => r !== null && r !== undefined && String(r) !== '')
@@ -1083,7 +1113,7 @@ function matrixRowDrill(payload, rowId, detail = null) {
           el('span', { class: 'matrix-drill-title-main' }, rowName(rid)),
           rowName(rid) !== rid ? el('span', { class: 'matrix-drill-title-raw', hidden: !rawOn }, rid) : null,
         ]),
-        ...rowLine(rcells),
+        ...rowLine(rcells, rid),
       ]));
     });
   }
@@ -1095,7 +1125,7 @@ function matrixRowDrill(payload, rowId, detail = null) {
 function matrixDrillDrawer(kind, context) {
   if (kind === 'cell') return matrixCellDrill(context.cell, context.payload, context);
   if (kind === 'reader') return matrixReaderDrill(context.payload, context.readerId, context.detail || null);
-  if (kind === 'row') return matrixRowDrill(context.payload, context.rowId, context.detail || null);
+  if (kind === 'row') return matrixRowDrill(context.payload, context.rowId, context.detail || null, context.devices || null);
   return _drillShell('Detail', el('p', { class: 'stat-hint' }, 'No detail available.'));
 }
 

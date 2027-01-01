@@ -85,6 +85,35 @@ async function renderDevices(root, signal) {
     ...(matrix && Array.isArray(matrix.stale_sources) ? matrix.stale_sources : []),
   ]);
   const entries = deviceEntries(devices, matrix, endpoints, placed, staleMap, snapshot);
+  // Dev.65 (F2): stairs card/page scene parity.  A placed shared row can carry
+  // the honest flat reason while its newest stored record is a scene step.
+  // Fetch the records for those rows only and let the newest record set the
+  // scene flag on the card entry; plain shared rows stay shared.
+  const sharedForScene = entries.filter((e) => e && !e.off_tree
+    && String(e.unavailable_reason || '') === 'shared_ct_mapping_unconfirmed'
+    && e.is_scene_estimate !== true);
+  if (sharedForScene.length) {
+    const recordLists = await Promise.all(sharedForScene.map((e) =>
+      get(`/devices/${encodeURIComponent(String(e.id))}/records`, signal).catch(() => null)));
+    if (signal.aborted) return;
+    sharedForScene.forEach((entry, i) => {
+      const recs = Array.isArray(recordLists[i]) ? recordLists[i] : [];
+      if (!recs.length) return;
+      const ordered = recs.map((r, idx) => ({
+        r, idx, t: r && (r.created_at ?? r.timestamp ?? r.updated_at)
+          ? Date.parse(String(r.created_at ?? r.timestamp ?? r.updated_at)) : NaN,
+      })).sort((a, b) => {
+        const ta = Number.isFinite(a.t) ? a.t : -Infinity;
+        const tb = Number.isFinite(b.t) ? b.t : -Infinity;
+        return tb !== ta ? tb - ta : b.idx - a.idx;
+      });
+      const top = ordered[0].r || {};
+      const est = top.estimate && typeof top.estimate === 'object' ? top.estimate : {};
+      const scene = top.is_scene_estimate === true || est.is_scene_estimate === true
+        || String(top.unavailable_reason || est.unavailable_reason || '') === 'multi_light_scene';
+      if (scene) entry.is_scene_estimate = true;
+    });
+  }
   const caseMaps = buildLabelMaps(matrix, endpoints);
   const entityMap = endpointEntityIds(endpoints);
   const cardOptions = { entityMap, diagnostics };
@@ -347,7 +376,11 @@ function paintDeviceGrid(container, devices, options = null) {
 const IMPLAUSIBLE_CT_REASON = 'implausible_ct_mapping';
 
 function _declaredReaderLabel(value) {
-  return typeof value === 'string' && value.trim() ? value.trim() : null;
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!text) return null;
+  // Dev.65: a raw reader/endpoint id is never a declared label.
+  if (/^plug_/i.test(text) || /^refoss_/i.test(text) || /^[a-z0-9]+(_[a-z0-9]+)+$/i.test(text)) return null;
+  return text;
 }
 
 function _isLightingReaderLabel(label) {
@@ -362,6 +395,24 @@ function _loadIsLight(name, entityIds = null) {
   return /(^|[^a-z])(light|lights|lamp|lamps|lighting)([^a-z]|$)/i.test(String(name || ''));
 }
 
+// Dev.65: the declared non-lighting reader a row's own observation evidence
+// names, even when the load is off-tree and its matrix cell sits elsewhere.
+function _rowEvidenceReaderLabel(row, maps) {
+  const refs = row && Array.isArray(row.evidence_refs) ? row.evidence_refs : [];
+  const labels = [];
+  for (const ref of refs) {
+    if (!ref || typeof ref !== 'object' || String(ref.kind || '') !== 'observation') continue;
+    const rid = String(ref.id || ref.reader_id || ref.endpoint_id || '');
+    if (!rid) continue;
+    const text = displayLabel('reader', rid, maps || {}, {
+      duplicates: (maps && (maps.counts || labelCounts(maps))) || {},
+    });
+    const safe = _declaredReaderLabel(text);
+    if (safe && safe !== rid) labels.push(safe);
+  }
+  return labels.find((l) => !_isLightingReaderLabel(l)) || labels[0] || null;
+}
+
 function _implausibleCtNote(readerLabel) {
   const label = _declaredReaderLabel(readerLabel);
   return label
@@ -370,6 +421,8 @@ function _implausibleCtNote(readerLabel) {
 }
 
 function _cardReaderLabel(d) {
+  const direct = _declaredReaderLabel(d && d.reader_label);
+  if (direct) return direct;
   const labels = (Array.isArray(d && d.reader_labels) ? d.reader_labels : [])
     .map(_declaredReaderLabel).filter(Boolean);
   if (!labels.length) return null;
@@ -385,6 +438,13 @@ function _estimateAbsentReason(d, readerLabel = null) {
   const status = String(facts.cell_status || '').toLowerCase();
   const mapping = String(facts.mapping_status || '').toLowerCase();
   const unavailable = String(facts.unavailable_reason || '');
+  // Dev.65: an implausible CT mapping outranks off-tree masking.
+  if (unavailable === IMPLAUSIBLE_CT_REASON) {
+    return absentReason('card', {
+      unavailable_reason: unavailable,
+      reader_label: factsReaderLabel,
+    });
+  }
   if (unavailable === 'unplaced_no_mapping_edge') {
     return absentReason('card', { unavailable_reason: facts.unavailable_reason });
   }
@@ -397,14 +457,6 @@ function _estimateAbsentReason(d, readerLabel = null) {
     || Boolean(facts.estimate && facts.estimate.is_scene_estimate === true);
   if (isScene) {
     return absentReason('card', { unavailable_reason: unavailable, is_scene_estimate: true });
-  }
-  // Dev.63: an implausible CT mapping is a class contradiction, not a shared
-  // provisional mapping; name the declared reader label.
-  if (unavailable === IMPLAUSIBLE_CT_REASON) {
-    return absentReason('card', {
-      unavailable_reason: unavailable,
-      reader_label: factsReaderLabel,
-    });
   }
   // Dev.42: a placed load on a provisional shared-circuit mapping names the
   // mapping blocker (matching the detail page) and still states plainly that
@@ -571,12 +623,19 @@ function deviceCard(device, options = null) {
     : [];
   const cardReaderLabel = _cardReaderLabel(d);
   const offTree = d.off_tree === true;
-  const cardSharedMapping = _sharedMappingBlocker(d, {
+  // Dev.65 (F2): a placed shared row whose newest stored record is a scene
+  // step reads as a scene on the card too.  renderDevices() derives this from
+  // the records and passes it on the entry; a flat scene flag already wins.
+  const cardScene = d.is_scene_estimate === true;
+  const cardFacts = cardScene ? { ...d, is_scene_estimate: true } : d;
+  const dEff = cardFacts;
+  const implausibleCaveat = !d.has_power && String(d.unavailable_reason || '') === IMPLAUSIBLE_CT_REASON;
+  const cardSharedMapping = _sharedMappingBlocker(dEff, {
     mapping_status: d.mapping_status,
     identifiability: d.identifiability,
   });
-  const learnedEntry = offTree ? null : _diagnosticsModelEntry(opts.diagnostics, d.id);
-  const learnedHint = offTree ? null : _diagnosticsLearnedHint(opts.diagnostics, d.id, {
+  const learnedEntry = (offTree && !implausibleCaveat) ? null : _diagnosticsModelEntry(opts.diagnostics, d.id);
+  const learnedHint = (offTree && !implausibleCaveat) ? null : _diagnosticsLearnedHint(opts.diagnostics, d.id, {
     sharedMappingBlocker: cardSharedMapping,
     mapping_status: d.mapping_status,
     hasPower: !offTree && d.has_power && d.point_w !== null && d.point_w !== undefined
@@ -602,10 +661,13 @@ function deviceCard(device, options = null) {
   const point = d.point_w;
   const knownUnplaced = d.known_unplaced === true
     || String(d.unavailable_reason || '') === 'unplaced_no_mapping_edge';
+  // Dev.65: an implausible CT mapping outranks off-tree masking on the card.
   const reason = hasPower ? null
-    : (knownUnplaced
-      ? 'Not placed on the active topology yet — linked to Home Assistant, but no circuit mapping edge'
-      : (offTree ? 'Not placed on the active topology yet' : _estimateAbsentReason(d, cardReaderLabel)));
+    : (implausibleCaveat
+      ? _estimateAbsentReason(dEff, cardReaderLabel)
+      : (knownUnplaced
+        ? 'Not placed on the active topology yet — linked to Home Assistant, but no circuit mapping edge'
+        : (offTree ? 'Not placed on the active topology yet' : _estimateAbsentReason(dEff, cardReaderLabel))));
   // A card shows the human name only.  Duplicate display names (three
   // "Plug" plugs, two "Soffit South" rows) are already disambiguated by
   // deviceEntries() with a short-id suffix; the raw device id stays in the
@@ -622,9 +684,15 @@ function deviceCard(device, options = null) {
         ' ',
         el('span', { class: 'u' }, 'W'),
       ])
-    : el('div', { class: 'dc-power unknown' }, [
-        el('span', { class: 'n' }, 'Not yet estimated'),
-      ]);
+    : (implausibleCaveat
+      ? el('div', { class: 'dc-power unknown' }, [
+          el('span', { class: 'n' }, 'Power'),
+          ' ',
+          el('span', { class: 'u' }, '—'),
+        ])
+      : el('div', { class: 'dc-power unknown' }, [
+          el('span', { class: 'n' }, 'Not yet estimated'),
+        ]));
 
   const ident = String(d.identifiability || '').toLowerCase();
   const identLabel = ident && ident !== 'unknown' ? label(ident) : null;
@@ -708,8 +776,9 @@ function deviceCard(device, options = null) {
   }
 
   const footText = [];
-  if (offTree) footText.push('Not placed on the active topology yet');
-  else if (model) footText.push(`Model v${model.version} · ${label(model.status)}`);
+  if (offTree) {
+    if (!implausibleCaveat) footText.push('Not placed on the active topology yet');
+  } else if (model) footText.push(`Model v${model.version} · ${label(model.status)}`);
   else if (d.cell_count === 0 || d.cell_count === undefined) {
     // Dev.41 item 4 + item 229: a placed load with no matrix cell yet is
     // assigned to its circuit, not unmapped; an unplaced row is not placed.
@@ -728,7 +797,22 @@ function deviceCard(device, options = null) {
   // P1-8: an unknown / unavailable load spells out the plain next step, while
   // the engine's own reason stays visible above as a secondary hint.
   const nextStep = !hasPower
-    ? (offTree
+    ? (implausibleCaveat
+      ? absentNextStep({
+          identifiability: d.identifiability,
+          group_id: d.group_id,
+          cell_count: d.cell_count,
+          cell_status: d.cell_status,
+          mapping_status: d.mapping_status,
+          unavailable_reason: d.unavailable_reason,
+          reader_label: cardReaderLabel,
+          mapped: d.mapped === true,
+          has_model: Boolean(learnedEntry),
+          is_scene_estimate: d.is_scene_estimate === true,
+          stale: d.stale === true,
+          stale_reason: d.stale_reason || null,
+        })
+      : (offTree
         ? { text: 'What to do: place this load on a circuit in Topology — it is not part of the active topology and has no estimate until then.', href: '#/topology', linkText: 'Topology' }
         : absentNextStep({
             identifiability: d.identifiability,
@@ -743,17 +827,22 @@ function deviceCard(device, options = null) {
             is_scene_estimate: d.is_scene_estimate === true,
             stale: d.stale === true,
             stale_reason: d.stale_reason || null,
-          }))
+          })))
     : null;
-  // Dev.63: one plain sentence for a light fixture on a declared non-lighting
-  // circuit.  Shown when the engine withheld the estimate as implausible, or
-  // when a light row sits on a non-lighting reader label with no wattage.
+  // Dev.63 + dev.65: one plain sentence for a light fixture on a declared
+  // non-lighting circuit.  Shown when the engine withheld the estimate as
+  // implausible (even for an off-tree row), or when a light row sits on a
+  // non-lighting reader label with no wattage.
   const implausibleNote = !hasPower
-    && !offTree
     && _loadIsLight(d.name || name, entityIds)
     && (String(d.unavailable_reason || '') === IMPLAUSIBLE_CT_REASON
       || (Boolean(cardReaderLabel) && !_isLightingReaderLabel(cardReaderLabel)))
     ? _implausibleCtNote(cardReaderLabel)
+    : null;
+  // Dev.65: an implausible unplaced load is not placed on the active topology;
+  // say so as a secondary hint, never as the primary reason or next step.
+  const alsoNotPlacedHint = implausibleCaveat && offTree
+    ? 'Also not placed on the active topology yet — it has no circuit mapping edge.'
     : null;
 
   return el(
@@ -796,6 +885,9 @@ function deviceCard(device, options = null) {
           : null,
         implausibleNote
           ? el('div', { class: 'dc-reason absent-reason stat-hint implausible-ct-note' }, implausibleNote)
+          : null,
+        alsoNotPlacedHint
+          ? el('div', { class: 'stat-hint implausible-also-off-tree' }, alsoNotPlacedHint)
           : null,
         d.operating_stage
           ? el('div', { class: 'stat-hint' }, `Stage: ${titleCase(d.operating_stage)}`)
@@ -909,6 +1001,11 @@ async function renderDevice(root, signal) {
   if (signal.aborted) return;
   const placed = placedDeviceIds(tree);
   const offTree = Boolean(placed && placed.size && !placed.has(String(deviceId)));
+  // Dev.65: an implausible CT mapping is a class contradiction and outranks
+  // off-tree masking; keep the row's mapping facts (cells/evidence) visible.
+  const implausibleRow = Boolean(listedItem
+    && String(listedItem.unavailable_reason || '') === IMPLAUSIBLE_CT_REASON);
+  let implausibleResult = null;
 
   let device = base.device || null;
   let models = base.models || null;
@@ -1008,7 +1105,25 @@ async function renderDevice(root, signal) {
     : deviceCellsFor(matrix, deviceId);
   // Item 190: a load not placed on the active topology is neutralised here,
   // so its page never presents stored confirmed cells or an estimate.
-  const cells = offTree ? [] : rawCells;
+  const cells = (offTree && !implausibleRow) ? [] : rawCells;
+  if (implausibleRow && device) {
+    // Keep only the honest implausible-absence facts; never present a stored
+    // numeric estimate for this load.
+    const prior = device.latest_result && typeof device.latest_result === 'object'
+      ? device.latest_result : {};
+    implausibleResult = {
+      ...prior,
+      v3: true,
+      source: prior.source || 'inference',
+      status: 'unknown',
+      identifiability: 'insufficient_evidence',
+      power_w: null,
+      power_w_is_placeholder: true,
+      point_w: null,
+      unavailable_reason: IMPLAUSIBLE_CT_REASON,
+      is_scene_estimate: false,
+    };
+  }
   if (offTree) {
     // Item 190: never present a stored estimate for a load that is not on the
     // active topology (the stored device record is left untouched).
@@ -1049,6 +1164,15 @@ async function renderDevice(root, signal) {
   }).filter(Boolean);
   model.reader_label = deviceReaderLabels.find((l) => !_isLightingReaderLabel(l))
     || deviceReaderLabels[0] || null;
+  if (implausibleRow) {
+    // The row's declared non-lighting reader label comes first (bar fridge 1),
+    // never a matrix cell's label; never a raw id.
+    const evidenceLabel = _rowEvidenceReaderLabel(listedItem, maps);
+    model.reader_label = evidenceLabel || model.reader_label;
+    model.unavailable_reason = IMPLAUSIBLE_CT_REASON;
+    model.implausible = true;
+    model.is_scene_estimate = false;
+  }
   if (device && device.latest_result && typeof device.latest_result === 'object'
     && String(device.latest_result.unavailable_reason || '') === IMPLAUSIBLE_CT_REASON) {
     device.latest_result = {
@@ -1236,34 +1360,61 @@ async function renderDevice(root, signal) {
   const numericConfirmed = numericNow && !(newestRec && _recordIsNumericPlaceholder(newestRec));
   if (numericNow) {
     model.numeric_estimate = true;
-    const numericRec = orderedRecordsForModel.find((r) => {
-      if (!r || typeof r !== 'object') return false;
+    const timeOf = (r) => (r && (r.created_at ?? r.timestamp ?? r.updated_at)) || null;
+    const timeMs = (r) => {
+      const t = timeOf(r);
+      const ms = t ? Date.parse(String(t)) : NaN;
+      return Number.isFinite(ms) ? ms : null;
+    };
+    const confirmedCandidates = orderedRecordsForModel.filter(_recordIsConfirmedNumeric);
+    const displayedPoint = model.point_w !== null && model.point_w !== undefined
+      ? Number(model.point_w)
+      : (device.latest_result && device.latest_result.power_w !== null
+        && device.latest_result.power_w !== undefined
+        ? Number(device.latest_result.power_w)
+        : (device.estimate && device.estimate.point_w !== null
+          && device.estimate.point_w !== undefined ? Number(device.estimate.point_w) : null));
+    const pointOf = (r) => {
       const est = _recordEstimate(r);
       const pt = r.point_w !== undefined ? r.point_w : est.point_w;
-      const st = String(r.estimate_status || est.status || '').toLowerCase();
-      const status = r.record_status || r.status || '';
-      return pt !== null && pt !== undefined && Number.isFinite(Number(pt))
-        && ['estimated', 'measured', 'allocated'].includes(st)
-        && status !== 'provisional'
-        && !r.unavailable_reason && !est.unavailable_reason;
+      return pt !== null && pt !== undefined && Number.isFinite(Number(pt)) ? Number(pt) : null;
+    };
+    const displayedStamp = device.latest_result && device.latest_result.timestamp
+      ? device.latest_result.timestamp
+      : (device.estimate && device.estimate.updated_at) || (device.latest_result && device.latest_result.updated_at) || null;
+    const displayedMs = displayedStamp ? Date.parse(String(displayedStamp)) : NaN;
+    const matching = confirmedCandidates.filter((r) => {
+      const pt = pointOf(r);
+      if (pt === null || displayedPoint === null) return false;
+      return Math.abs(pt - displayedPoint) <= 1e-6;
     });
-    const timeOf = (r) => (r && (r.created_at ?? r.timestamp ?? r.updated_at)) || null;
-    model.confirmed_at = (numericRec && timeOf(numericRec))
-      || device.latest_result.timestamp
-      || (device.estimate && device.estimate.updated_at)
-      || null;
-    model.numeric_confirmed = numericConfirmed;
+    let numericRec = null;
+    if (matching.length) {
+      const atOrBefore = Number.isFinite(displayedMs)
+        ? matching.filter((r) => {
+            const ms = timeMs(r);
+            return ms !== null && ms <= displayedMs;
+          }).sort((a, b) => (timeMs(b) ?? 0) - (timeMs(a) ?? 0))
+        : [];
+      numericRec = atOrBefore[0] || matching.sort((a, b) => {
+        const ma = timeMs(a);
+        const mb = timeMs(b);
+        const da = ma !== null && Number.isFinite(displayedMs) ? Math.abs(ma - displayedMs) : Infinity;
+        const db = mb !== null && Number.isFinite(displayedMs) ? Math.abs(mb - displayedMs) : Infinity;
+        if (da !== db) return da - db;
+        return (mb ?? 0) - (ma ?? 0);
+      })[0] || null;
+    }
+    model.numeric_confirmed = Boolean(numericRec);
+    model.confirmed_at = numericRec ? timeOf(numericRec) : null;
     if (numericRec && numericRec.versions && typeof numericRec.versions === 'object') {
       model.numeric_versions = numericRec.versions;
     }
-    const numericEstObj = numericRec && numericRec.estimate && typeof numericRec.estimate === 'object'
-      ? numericRec.estimate : {};
-    const numericMv = (numericRec && (numericRec.model_version_id || numericRec.model_id))
-      || numericEstObj.model_version_id || numericEstObj.model_id || null;
+    const numericMv = _numericModelVersionId(numericRec, device, model.model_summary);
     if (numericMv) {
       model.numeric_model_version_id = numericMv;
     }
-    if (numericConfirmed) {
+    if (model.numeric_confirmed) {
       // The confirmed number wins the hero reason even if a placeholder record
       // arrived later; the record stays visible in the history table.
       model.unavailable_reason = '';
@@ -1393,8 +1544,52 @@ async function renderDevice(root, signal) {
 
   if (placed && placed.size && !offTree) {
     root.append(el('p', { class: 'stat-hint device-placement' }, 'Placement: this load is in the active topology.'));
-  } else if (placed && placed.size && offTree) {
+  } else if (placed && placed.size && offTree && !implausibleRow) {
     root.append(el('p', { class: 'stat-hint device-placement off-tree' }, 'Placement: this load is not placed on the active topology yet.'));
+  }
+
+  if (implausibleRow) {
+    // Dev.65: hero Power — with the implausible reason, one next step (mapping
+    // repair, not placement), one also-not-placed hint; the note itself is
+    // rendered once by observedByReadersCard.
+    const resultNow = implausibleResult || {
+      v3: true,
+      source: 'inference',
+      status: 'unknown',
+      identifiability: 'insufficient_evidence',
+      power_w: null,
+      power_w_is_placeholder: true,
+      unavailable_reason: IMPLAUSIBLE_CT_REASON,
+    };
+    const cellMapsNow = deviceCellFacts(cells, staleMap);
+    root.append(deviceHero(device, resultNow, model));
+    const step = absentNextStep({
+      identifiability: cellMapsNow.identifiability || model.identifiability,
+      group_id: cellMapsNow.group_id || model.group_id,
+      cell_count: cellMapsNow.cell_count,
+      cell_status: cellMapsNow.status,
+      mapping_status: cellMapsNow.mapping_status,
+      unavailable_reason: IMPLAUSIBLE_CT_REASON,
+      reader_label: model.reader_label,
+      mapped: false,
+      has_model: Boolean(_learnedModelSummary(modelState)),
+      is_scene_estimate: false,
+      stale: model.stale === true || cellMapsNow.stale === true,
+      stale_reason: model.stale_reason || cellMapsNow.stale_reason || null,
+    });
+    root.append(el('div', { class: 'next-step-panel' }, [
+      step ? el('p', { class: 'next-step' }, step.text) : null,
+      el('p', { class: 'stat-hint implausible-also-off-tree' },
+        'Also not placed on the active topology yet — it has no circuit mapping edge.'),
+      el('p', { class: 'stat-hint' }, [
+        'Plain-language guide to ',
+        el('a', { class: 'help-link', href: '#/help' }, 'Help'),
+        ' — identifiability means whether this load’s power can be told apart from other loads on the same circuit; bounds are the lowest and highest watts the engine can honestly give.',
+      ]),
+    ]));
+    const cardMaps = { devices: maps.devices, readers: maps.readers };
+    mainColNoEstimate(root, device, model, cardMaps, modelState, staleMap);
+    return;
   }
 
   if (offTree || (!hasEstimate && !topology)) {
@@ -1724,10 +1919,50 @@ function _recordIsNumericPlaceholder(r) {
   const numeric = point !== null && point !== undefined && Number.isFinite(Number(point));
   const reason = _str(r.unavailable_reason) || _str(est.unavailable_reason);
   const status = String(r.estimate_status || est.status || '').toLowerCase();
+  const recStatus = String(r.record_status || r.status || '').toLowerCase();
+  // Dev.65: an unresolved or provisional record is never the confirmed story.
+  if (recStatus === 'unresolved' || recStatus === 'provisional') return true;
+  if (est.status && String(est.status).toLowerCase() === 'unresolved') return true;
   if (reason) return true;
   if (!numeric) return true;
-  if (r.status === 'provisional' && r.record_status === 'provisional') return true;
   return !['estimated', 'measured', 'allocated'].includes(status);
+}
+
+// Dev.65 (F3b): a record is a candidate for the confirmed numeric story only
+// when its own record status is confirmed, it carries no unavailable reason,
+// and its point is a finite numeric estimate.
+function _recordIsConfirmedNumeric(r) {
+  if (!r || typeof r !== 'object') return false;
+  const est = _recordEstimate(r);
+  const point = r.point_w !== undefined ? r.point_w : est.point_w;
+  if (point === null || point === undefined || !Number.isFinite(Number(point))) return false;
+  const reason = _str(r.unavailable_reason) || _str(est.unavailable_reason);
+  if (reason) return false;
+  const status = String(r.estimate_status || est.status || '').toLowerCase();
+  if (!['estimated', 'measured', 'allocated'].includes(status)) return false;
+  const recStatus = String(r.record_status || r.status || '').toLowerCase();
+  return recStatus === 'confirmed';
+}
+
+// Dev.65: the model version recorded on a numeric record (flat or estimate),
+// or on the row/device estimate, else the active model itself.  The live
+// record keeps it on ``estimate.model_version_id``, never flat.
+function _numericModelVersionId(numericRec, device, activeSummary) {
+  const rec = numericRec && typeof numericRec === 'object' ? numericRec : null;
+  const recEst = rec && rec.estimate && typeof rec.estimate === 'object' ? rec.estimate : null;
+  const row = device && typeof device === 'object' ? device : null;
+  const rowEst = row && row.estimate && typeof row.estimate === 'object' ? row.estimate : null;
+  const candidates = [
+    rec && (rec.model_version_id || rec.model_id),
+    recEst && (recEst.model_version_id || recEst.model_id),
+    row && (row.model_version_id || row.model_id),
+    rowEst && (rowEst.model_version_id || rowEst.model_id),
+  ];
+  for (const c of candidates) {
+    if (c !== null && c !== undefined && String(c) !== '') return String(c);
+  }
+  if (activeSummary && activeSummary.version_id) return String(activeSummary.version_id);
+  return null;
 }
 
 function deviceHero(device, result, model = null) {
@@ -1782,7 +2017,10 @@ function deviceHero(device, result, model = null) {
                   `Confirmed numeric estimate — from the confirmed stored record at ${_stamp(model.confirmed_at)}`
                   + `${_v3MethodText(model.method) ? `, ${_v3MethodText(model.method)}` : ''}`
                   + `${numericFreshness(model.confirmed_at)}.`))
-            : null,
+            : (hasPower && model && model.numeric_estimate === true && !model.confirmed_at && !notReporting
+              ? el('p', { class: 'stat-hint stored-numeric-note', style: 'margin-top:4px;max-width:52ch' },
+                  'Stored numeric estimate — no matching confirmed record found')
+              : null),
           hasPower && readerLoss
             ? el('p', { class: 'stat-hint absent-reason reader-loss-caveat', style: 'margin-top:4px;max-width:52ch' },
                 readerLoss)
@@ -1898,7 +2136,11 @@ function deviceHistoryCard(device, context = null) {
           ? el('p', { class: 'stat-hint placeholder-note' },
               `The newest stored record${newestEvent.at ? ` (${_stamp(newestEvent.at)})` : ''} is a placeholder`
               + `${newestEvent.text ? ` — ${_trimStop(newestEvent.text)}` : ''}; the estimate above is the newest confirmed numeric record at ${_stamp(confirmAt)}.`)
-          : null,
+          : (newestEvent && model.numeric_estimate === true && !model.confirmed_at
+            ? el('p', { class: 'stat-hint placeholder-note' },
+                `The newest stored record${newestEvent.at ? ` (${_stamp(newestEvent.at)})` : ''} is a placeholder`
+                + `${newestEvent.text ? ` — ${_trimStop(newestEvent.text)}` : ''}; the stored numeric estimate above has no matching confirmed record.`)
+            : null),
       ]);
     }
     const unavailable = estimate && estimate.unavailable_reason
@@ -2090,12 +2332,15 @@ function deviceEvidenceCard(result, model = null) {
     } else if (String(m.status || '').toLowerCase() === 'measured') {
       v3Lines.push('Directly measured — one reader sees this load alone, so the reading is the estimate.');
     } else if (numeric) {
-      const when = model && model.confirmed_at ? ` at ${_stamp(model.confirmed_at)}` : '';
       const readerText = Array.isArray(m.source_reader_ids) && m.source_reader_ids.length
         ? `Source reader ${shortId(m.source_reader_ids[0]) || m.source_reader_ids[0]}`
         : 'Source reader recorded with the estimate';
       const methodText = _v3MethodText(m.method) || 'Joint inference';
-      v3Lines.push(`Confirmed numeric estimate from the stored record${when} — ${readerText}; method: ${methodText}.`);
+      if (model && model.numeric_confirmed === true && model.confirmed_at) {
+        v3Lines.push(`Confirmed numeric estimate from the stored record at ${_stamp(model.confirmed_at)} — ${readerText}; method: ${methodText}.`);
+      } else {
+        v3Lines.push(`Stored numeric estimate — no matching confirmed record found — ${readerText}; method: ${methodText}.`);
+      }
     } else if (_v3MethodText(m.method)) {
       v3Lines.push(`Method: ${_v3MethodText(m.method)}.`);
     }
@@ -2219,7 +2464,11 @@ function deviceSourceCard(result, model = null) {
       : `Model ${plain}`;
     rows.push(['Model', text]);
   } else if (model && model.estimate_model_version) {
-    rows.push(['Model', `Estimate from model ${model.estimate_model_version}`]);
+    const active = model.active_model_version || null;
+    const text = active && active !== model.estimate_model_version
+      ? `Estimate from model ${model.estimate_model_version} (active model ${active})`
+      : `Estimate from model ${model.estimate_model_version}`;
+    rows.push(['Model', text]);
   } else if (model && (model.numeric_estimate || model.numeric_confirmed)) {
     rows.push(['Model', model.active_model_version
       ? `No model version recorded for this estimate; the active learned model is ${model.active_model_version}`
@@ -3549,8 +3798,8 @@ function v3DeviceEstimateCard(model) {
     (m.numeric_estimate || m.numeric_confirmed) && !m.estimate_model_version
       ? el('p', { class: 'stat-hint estimate-model-note' },
           m.active_model_version
-            ? `No model version recorded for this estimate; the active learned model is ${m.active_model_version}.`
-            : 'No model version recorded for this estimate.')
+            ? `This stored estimate did not record a model version; the active learned model is ${m.active_model_version}.`
+            : 'This stored estimate did not record a model version.')
       : null,
     cellOnly
       ? el('p', { class: 'stat-hint', style: 'margin-top:10px' },
@@ -3612,6 +3861,8 @@ function v3HistoryCard(model, maps = null) {
     return _str(r && r.estimate_status) || _str(est.status) || null;
   };
   const recordPoint = (r) => {
+    // Dev.65: an unresolved record is not a confirmed numeric estimate.
+    if (String(r && (r.record_status || r.status) || '').toLowerCase() === 'unresolved') return null;
     if (r && r.point_w !== undefined) return r.point_w;
     const est = estimate(r);
     if (est && est.point_w !== undefined) return est.point_w;
@@ -3694,9 +3945,21 @@ function v3HistoryCard(model, maps = null) {
     }
     // Dev.42: a concrete mapping blocker wins over the generic lifecycle
     // "Window Closed" reason.
+    // Dev.65: for an implausible CT mapping the load's stored placeholder
+    // rows must not name the shared-mapping blocker as the reason.
+    if (m.implausible === true && (flatReason === 'shared_ct_mapping_unconfirmed'
+      || estReason === 'shared_ct_mapping_unconfirmed'
+      || flatReason === IMPLAUSIBLE_CT_REASON || estReason === IMPLAUSIBLE_CT_REASON)) {
+      return 'Implausible CT mapping — the reading is withheld as implausible.';
+    }
     if (flatReason === 'shared_ct_mapping_unconfirmed'
       || estReason === 'shared_ct_mapping_unconfirmed') {
       return _V3_REASON_LABELS.shared_ct_mapping_unconfirmed;
+    }
+    // Dev.65: an unresolved record is placeholder history, never a confirmed
+    // story; do not print its numeric point beside a confirmed status.
+    if (String(r && (r.record_status || r.status) || '').toLowerCase() === 'unresolved') {
+      return 'Unresolved record — not a confirmed estimate';
     }
     if (flatReason === 'negative_estimate') {
       return 'Negative stored reading — shown as unknown';
