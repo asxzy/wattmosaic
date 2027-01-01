@@ -194,8 +194,8 @@ def test_row_drill_placed_row_has_no_off_tree_caveat() -> None:
 def test_row_drill_unplaced_row_keeps_generic_off_tree_caveat() -> None:
     _require_node()
     api = _base_api()
-    # Neutralised strip row (dev15-style): cells marked off_tree, row placed in
-    # no tree.
+    # dev15 shape: a neutralised cell on a row that is not placed in the tree.
+    api["/matrix"]["cells"][0]["off_tree"] = True
     api["/devices"] = [_placed_row("pd_light_1", "Living Lights")]
     api["/topology/tree"] = _unplaced_tree("pd_light_1")
     program = (
@@ -544,7 +544,7 @@ def test_shower_page_unlabelled_hero_reads_clean_fallback() -> None:
     assert "declared as a declared" not in visible, visible[:3000]
     assert (
         "Implausible CT mapping — this light cannot be on a circuit declared as "
-        "a non-lighting circuit; the reading is withheld as implausible."
+        "non-lighting; the reading is withheld as implausible."
     ) in visible, visible[:3000]
     assert BAR not in visible, visible[:3000]
 
