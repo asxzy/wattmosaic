@@ -93,11 +93,15 @@ class MappingApiMixin:
     def _matrix_demoted_subjects(self, snapshot: Any = None) -> frozenset[tuple[str, str]]:
         """Read-view subjects demoted to a concrete placeholder (dev.65 Rule A).
 
-        Derived from the ``/snapshot`` read view: a device/component row with
-        no numeric point, UNKNOWN status and a concrete reason states that the
-        newest stored interpretation record is truth, so any older stored
-        numeric matrix cell for that subject is neutralised in the current
-        view (never in the historical ``at=`` view or stored rows).
+        Derived from the ``/snapshot`` read view (a device/component row with
+        no numeric point, UNKNOWN status and a concrete reason) and, for placed
+        subjects the snapshot omits entirely, from the same newest-record read
+        state ``/devices`` serves (dev.68 item 449).  A placed subject whose
+        newest stored interpretation record is a concrete blocker states that
+        record is truth, so any older stored numeric matrix cell for it is
+        neutralised in the current view (never in the historical ``at=`` view
+        or stored rows); an unplaced subject is never demoted merely by its
+        absence from the snapshot.
         """
         try:
             if snapshot is None:
@@ -109,7 +113,13 @@ class MappingApiMixin:
 
             concrete = SnapshotMixin.CONCRETE_RECORD_REASONS
             out: set[tuple[str, str]] = set()
-            for estimate in getattr(snapshot, "device_estimates", ()) or ():
+            rows = getattr(snapshot, "device_estimates", ()) or ()
+            present: set[tuple[str, str]] = set()
+            for estimate in rows:
+                kind = str(getattr(estimate, "subject_kind", "") or "device")
+                subject = str(getattr(estimate, "subject_id", "") or "")
+                if kind in ("device", "component") and subject:
+                    present.add((kind, subject))
                 if getattr(estimate, "point_w", None) is not None:
                     continue
                 status = getattr(estimate, "status", None)
@@ -118,10 +128,30 @@ class MappingApiMixin:
                     continue
                 if getattr(estimate, "unavailable_reason", None) not in concrete:
                     continue
-                kind = str(getattr(estimate, "subject_kind", "") or "device")
-                subject = str(getattr(estimate, "subject_id", "") or "")
                 if subject and kind in ("device", "component"):
                     out.add((kind, subject))
+            # Dev.68 item 449: the snapshot read view surfaces a placed subject
+            # whose newest stored record is concrete, but a test double or a
+            # partial read view may still omit it; derive placement and the
+            # concrete newest-record reason from the same read state /devices
+            # uses so a placed concrete-blocked subject is never missed.
+            placed_fn = getattr(self, "_placed_subjects", None)
+            if callable(placed_fn):
+                try:
+                    placed = placed_fn()
+                except Exception:  # noqa: BLE001 - optional mapping source
+                    placed = []
+                for kind, subject_id, _display_name in placed:
+                    key = (str(kind), str(subject_id))
+                    if key in present or key in out:
+                        continue
+                    reason_fn = getattr(self, "_concrete_record_reason", None)
+                    try:
+                        reason = reason_fn(str(subject_id)) if callable(reason_fn) else None
+                    except Exception:  # noqa: BLE001 - optional evidence
+                        reason = None
+                    if reason in concrete:
+                        out.add(key)
             return frozenset(out)
         except Exception:  # noqa: BLE001 - metadata failure never classifies
             return frozenset()

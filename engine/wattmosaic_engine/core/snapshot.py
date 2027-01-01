@@ -961,6 +961,12 @@ class SnapshotMixin:
         # normalised newest-record reason (scene + shared -> multi_light_scene;
         # scene + negative stays; plain shared stays; implausible stays).
         merged = self._reconcile_placeholder_reasons(merged)
+        # Dev.68 item 449: a placed load whose newest stored interpretation
+        # record is a concrete blocker is surfaced as an honest UNKNOWN
+        # placeholder even when the published snapshot omitted it entirely
+        # (the live closet row: 23 placed vs 22 snapshot rows), exactly as
+        # /devices already serves it.  Never mutates the persisted snapshot.
+        merged = self._with_placed_concrete_placeholders(merged, snapshot)
         stale = self._stale_readers_in(snapshot)
         if stale:
             merged = [_neutralise_stale_measured(e, stale) for e in merged]
@@ -2019,6 +2025,61 @@ class SnapshotMixin:
     def _record_entry_is_scene(self, subject_id: str) -> bool:
         """Flat ``is_scene_estimate`` on the subject's newest stored record."""
         return self._estimate_read_state()["scenes"].get(str(subject_id)) is True
+
+    def _with_placed_concrete_placeholders(
+        self,
+        estimates: Sequence[DeviceEstimate],
+        snapshot: Any = None,
+    ) -> list[DeviceEstimate]:
+        """Add read-view UNKNOWN placeholders for placed concrete-blocked rows.
+
+        Dev.68 item 449: the published snapshot omitted a placed load whose
+        newest stored interpretation record is a concrete blocker (the live
+        closet row: ``multi_light_scene``).  ``/devices`` already serves it
+        from :meth:`_not_yet_estimated_estimates`; ``/snapshot`` must tell the
+        same story (one row per placed subject) without mutating the stored
+        snapshot.  Only concrete-reason placed subjects absent from
+        ``estimates`` are added; a subject with no concrete record or an
+        unplaced subject keeps the previous behaviour, and when there is
+        nothing to add the input list is returned untouched (object identity).
+        """
+        try:
+            present = {
+                (str(getattr(e, "subject_kind", "") or "device"), str(getattr(e, "subject_id", "") or ""))
+                for e in estimates
+            }
+            present_ids = {str(getattr(e, "subject_id", "") or "") for e in estimates}
+            missing = [
+                row
+                for row in self._placed_subjects()
+                if row[1] not in present_ids and (str(row[0]), str(row[1])) not in present
+            ]
+            if not missing:
+                return list(estimates)
+            wanted: list[tuple[str, str, str | None]] = []
+            for kind, subject_id, display_name in missing:
+                try:
+                    reason = self._concrete_record_reason(subject_id)
+                except Exception:  # noqa: BLE001 - optional evidence
+                    reason = None
+                if reason in self.CONCRETE_RECORD_REASONS:
+                    wanted.append((kind, subject_id, display_name))
+            if not wanted:
+                return list(estimates)
+            # Reuse the exact /devices placeholder builder with only the
+            # wanted concrete-blocked subjects included, excluding everything
+            # already present and every other placed row.
+            wanted_keys = {(str(kind), str(subject)) for kind, subject, _name in wanted}
+            exclude = set(present_ids)
+            for kind, subject_id, _display_name in self._placed_subjects():
+                if (str(kind), str(subject_id)) not in wanted_keys:
+                    exclude.add(str(subject_id))
+            added = self._not_yet_estimated_estimates(exclude, snapshot)
+            if not added:
+                return list(estimates)
+            return list(estimates) + list(added)
+        except Exception:  # noqa: BLE001 - optional metadata never fails a read
+            return list(estimates)
 
     def _not_yet_estimated_estimates(
         self, exclude_ids: set[str] | None = None, snapshot: Any = None
