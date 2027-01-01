@@ -10,7 +10,7 @@
 
 ### Tests
 
-- New failing-first files: `tests/unit/test_dev68_plug_live_consistency.py` (17 tests), `tests/unit/test_dev68_closet_demoted_and_snapshot_row.py`, `tests/unit/test_dev68_snapshot_latency.py`. Amended pins with rationale in SUMMARYs: `test_devices_concrete_reason_dev43.py`, `test_devices_scene_placeholder_dev62.py`, `test_estimate_visibility_dev45.py`, `test_readpath_perf_dev46.py`.
+- New failing-first files: `tests/unit/test_dev68_plug_live_consistency.py` (17 tests), `tests/unit/test_dev68_closet_demoted_and_snapshot_row.py`, `tests/unit/test_dev68_snapshot_latency.py`. Amended pins with rationale in SUMMARYs: `test_devices_concrete_reason_dev43.py`, `test_devices_scene_placeholder_dev62.py`, `test_estimate_visibility_dev45.py`, `test_readpath_perf_dev46.py`, `test_matrix_reader_detail_contributions_dev55.py` (fixture reading aligned with its stored cell; the pin's `updated_at` stamp intent is unchanged).
 
 ## Unreleased — dev.67: measured plug never contradicts itself; demoted cells mapping unknown; topology evidence stops churning; Matrix drill survives Refresh; zero-cell caveat; shower hero names bar fridge 1
 
