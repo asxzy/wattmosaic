@@ -967,8 +967,13 @@ function legacyRoots(topology) {
 function defaultOpenSet(nodes) {
   const ids = new Set();
   const first = nodes[0];
-  if (!first) return ids;
-  if ((first.children || []).length) ids.add(nodeKey(first));
+  if (first && (first.children || []).length) ids.add(nodeKey(first));
+  // Dev.66: the unplaced device group starts open so its device names are
+  // visible without a tap; placed branches keep the depth-1 default.
+  for (const node of nodes) {
+    if (String(node.kind || '') === 'group'
+      && String(node.id || '') === 'group:Unplaced devices:1') ids.add(nodeKey(node));
+  }
   return ids;
 }
 
