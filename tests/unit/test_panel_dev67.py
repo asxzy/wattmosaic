@@ -515,6 +515,65 @@ def test_zero_cell_unplaced_rows_drill_shows_generic_caveat() -> None:
 # --------------------------------------------------------------------------- #
 
 
+# --------------------------------------------------------------------------- #
+# P4 — reader_residual row drill title uses the declared reader label
+# --------------------------------------------------------------------------- #
+
+_P4_PROGRAM = r"""
+import { matrixRowDrill } from './matrix-drill.js';
+import { state } from './core.js';
+const payload = {
+  rows: [
+    { kind: 'device', row_id: 'pd_tv', label: 'Television', children: [] },
+    { kind: 'reader_residual', row_id: 'refoss_sub_panel_bar_fridge_1',
+      label: 'refoss_sub_panel_bar_fridge_1 residual', children: [] },
+  ],
+  columns: [{ kind: 'reader', reader_id: 'refoss_sub_panel_bar_fridge_1', label: 'bar fridge 1' }],
+  cells: [],
+};
+const visibleText = (root) => {
+  const parts = [];
+  const hiddenOf = (n) => Boolean(n && (n.hidden === true || (n.attrs && n.attrs.hidden !== undefined)));
+  const rec = (n) => {
+    if (!n || hiddenOf(n)) return;
+    if (n instanceof Node) {
+      if (n.children && n.children.length) { for (const c of n.children) rec(c); }
+      else if (n._text) parts.push(String(n._text));
+    } else { parts.push(String(n)); }
+  };
+  rec(root);
+  return parts.join(' ');
+};
+state.matrix.showRawIds = false;
+const residualOff = visibleText(matrixRowDrill(payload, 'refoss_sub_panel_bar_fridge_1'));
+const deviceOff = visibleText(matrixRowDrill(payload, 'pd_tv'));
+state.matrix.showRawIds = true;
+const residualOn = visibleText(matrixRowDrill(payload, 'refoss_sub_panel_bar_fridge_1'));
+const listOn = visibleText(matrixRowDrill(payload, null));
+console.log(JSON.stringify({ residualOff, deviceOff, residualOn, listOn }));
+"""
+
+
+def test_reader_residual_row_title_uses_declared_reader_label() -> None:
+    _require_node()
+    out = _run(_P4_PROGRAM)
+    off = out["residualOff"]
+    assert "bar fridge 1 residual" in off, off
+    assert "refoss_sub_panel_bar_fridge_1" not in off, off
+    assert "No cells published for this row." in off, off
+    # Device titles are untouched.
+    assert "Television" in out["deviceOff"], out["deviceOff"]
+    assert "pd_tv" not in out["deviceOff"], out["deviceOff"]
+    # Raw IDs on shows the raw id only in the quiet secondary line.
+    on = out["residualOn"]
+    assert "bar fridge 1 residual" in on, on
+    assert "refoss_sub_panel_bar_fridge_1" in on, on
+    assert on.index("bar fridge 1 residual") < on.index("refoss_sub_panel_bar_fridge_1")
+    # List mode lists rows that have cells only; a cell-less residual row does
+    # not appear there, so the wide list is unchanged.
+    assert "residual" not in out["listOn"], out["listOn"]
+
+
 def test_shower_live_hero_names_bar_fridge_1_exactly() -> None:
     _require_node()
     out = _render_device_detail(_shower_api(), SHOWER)
