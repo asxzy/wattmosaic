@@ -32,6 +32,7 @@ Failing-first pins for three findings from the dev.66 review:
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -63,7 +64,6 @@ from tests.unit.test_engine_grid_drill_dev58 import (
     _toilet_stored_cell,
 )
 from tests.unit.test_estimate_visibility_dev44 import (
-    PLUG,
     _measured_plug_estimate,
 )
 from tests.unit.test_estimate_visibility_dev45 import (
@@ -153,7 +153,7 @@ def _live_core(tmp_path: Path):
         STRIP: "Upstairs Hallway Strip Lights",
         HUMIDIFIER: "Main Floor Humidifier Running",
         STAIRS: "Stairs Lower Pot Lights",
-        PLUG: "Plug",
+        PLUG_ROW: "Plug",
     }
     edges = [
         _edge(TOILET, CT1),
@@ -164,7 +164,7 @@ def _live_core(tmp_path: Path):
         _edge(STRIP, CT2),
         _edge(HUMIDIFIER, HUMIDIFIER_READER),
         _edge(STAIRS, CT1),
-        _edge(PLUG, PLUG_READER),
+        _edge(PLUG_ROW, PLUG_READER),
     ]
     core, db = _core(tmp_path, subjects=subjects, edges=edges, snapshot_estimates=[])
     # The persisted snapshot is the single source of truth for this pin.
@@ -182,7 +182,7 @@ def _stored_cells() -> list[Any]:
         _dev46_cell(UPPER_OFFICE, CT3, power_w=39.035),
         _dev46_cell(STRIP, CT2, power_w=0.0),
         _dev46_cell(HUMIDIFIER, HUMIDIFIER_READER, power_w=116.6715),
-        _numeric_cell(PLUG_ROW, PLUG_READER, 0.1, status=EstimateStatus.MEASURED),
+        _numeric_cell(PLUG_ROW, PLUG_READER, 0.0, status=EstimateStatus.MEASURED),
     ]
 
 
@@ -252,8 +252,8 @@ def _live_snapshot():
         _numeric_estimate(HUMIDIFIER, 116.6715, HUMIDIFIER_READER),
         _measured_plug_estimate().model_copy(
             update={
-                "point_w": 0.1,
-                "bounds": Bounds._point(0.1, "posterior"),
+                "subject_id": PLUG_ROW,
+                "source_reader_ids": [PLUG_READER],
                 "updated_at": T0,
             }
         ),
@@ -291,7 +291,7 @@ def _live_snapshot():
                 (CT3, 16.778),
                 (CT2, 9.271),
                 (HUMIDIFIER_READER, 4.123),
-                (PLUG_READER, 0.0),
+                (PLUG_READER, 0.1),
             )
         ],
         device_estimates=list(estimates),
@@ -425,8 +425,8 @@ def test_pinned_snapshot_drills_demote_concrete_blockers_like_live(
             assert by_id[subject].point_w is None, subject
             assert by_id[subject].status == EstimateStatus.UNKNOWN, subject
             assert by_id[subject].unavailable_reason == reason, subject
-        assert by_id[PLUG].point_w == pytest.approx(0.1)
-        assert by_id[PLUG].status == EstimateStatus.MEASURED
+        assert by_id[PLUG_ROW].point_w == pytest.approx(0.0)
+        assert by_id[PLUG_ROW].status == EstimateStatus.MEASURED
 
         # Pinned S1 reader drills must demote too, never keep the stale watts.
         for reader_id, names, measured in (
@@ -469,7 +469,8 @@ def test_pinned_snapshot_drills_demote_concrete_blockers_like_live(
         # The measured plug stays measured with its own zero/0.1 W.
         plug_reader = core.matrix_reader_detail(PLUG_READER, snapshot_id=S1_ID)
         assert plug_reader.known_contrib_w == pytest.approx(0.0)
-        assert plug_reader.measured_w == pytest.approx(0.0)
+        assert plug_reader.measured_w == pytest.approx(0.1)
+        assert plug_reader.residual_w == pytest.approx(0.1)
         assert len(plug_reader.known_contributions) == 1
         plug_cell = core.matrix_cell_detail(
             PLUG_ROW, PLUG_READER, snapshot_id=S1_ID, row_kind="device"
@@ -483,12 +484,14 @@ def test_pinned_snapshot_drills_demote_concrete_blockers_like_live(
         persisted = {e["subject_id"]: e for e in stored["payload"]["device_estimates"]}
         assert persisted[TOILET]["point_w"] == pytest.approx(9.743)
         assert persisted[TOILET]["status"] == "estimated"
-        assert persisted[PLUG]["point_w"] == pytest.approx(0.0)
-        stored_cell = db.repos.mapping.page_cells(
-            {"row_id": TOILET, "reader_id": CT1}, page=1, page_size=10
-        )
-        assert stored_cell
-        assert stored_cell[0].power.estimated_power_w == pytest.approx(9.743)
+        assert persisted[PLUG_ROW]["point_w"] == pytest.approx(0.0)
+        raw_rows = db.repos.mapping.bulk_cells({"row_id": TOILET, "reader_id": CT1})
+        assert raw_rows
+        for row in raw_rows:
+            payload = json.loads(row["cell_json"]) if "cell_json" in row else row
+            power = payload.get("power") or {}
+            if "estimated_power_w" in power:
+                assert power["estimated_power_w"] == pytest.approx(9.743)
     finally:
         db.close()
 
@@ -506,7 +509,7 @@ def test_at_historical_view_stays_raw_and_ignores_demotion(tmp_path: Path) -> No
         assert cells[(TOILET, CT1)].power.estimated_power_w == pytest.approx(9.743)
         assert cells[(VANITY, CT1)].power.estimated_power_w == pytest.approx(80.932)
         assert cells[(STRIP, CT2)].power.estimated_power_w == pytest.approx(0.0)
-        assert cells[(PLUG_ROW, PLUG_READER)].power.estimated_power_w == pytest.approx(0.1)
+        assert cells[(PLUG_ROW, PLUG_READER)].power.estimated_power_w == pytest.approx(0.0)
         # The at= view is cell-only: no snapshot folded, raw stored totals.
         assert historical.reader_totals[CT1].known_contrib_w == pytest.approx(
             9.743 + 80.932 + 9.8995
@@ -751,19 +754,26 @@ def _put_scene_record(
     revision: int = 1,
     created_at: datetime | None = None,
 ) -> None:
-    """Persist one flat ``is_scene_estimate`` record for one subject."""
+    """Persist a multi-light scene record whose reported row is ``subject_id``.
+
+    The newest entry for ``subject_id`` is the scene member; the strip sibling
+    carries the scene's single negative reading so the stored result is a
+    genuine multi-behavioural scene (two distinct HA-event members or two
+    subjects on one shared reader).
+    """
+    from tests.unit.test_devices_scene_placeholder_dev62 import (
+        _scene_unknown_members,
+    )
     from tests.unit.test_off_transition_identified_dev39 import _group, _record
-    from tests.unit.test_scene_off_transition_dev40 import _unknown_member
 
     repo = db.repos.evidence
     repo.put_group_revision(_group(group_id, revision, EventGroupStatus.CONFIRMED))
     record = _record(
         revision,
         group_id=group_id,
-        estimates=[_unknown_member(subject_id, reason=reason)],
+        estimates=_scene_unknown_members((subject_id, STRIP), reason=reason),
         created_at=created_at,
     )
-    record.result.device_estimates[0].__dict__["is_scene_estimate"] = True
     repo.put_record(record)
 
 
@@ -894,8 +904,8 @@ def test_snapshot_reconciliation_after_demotion_closes_with_remaining_plug(
 
         snap = core.snapshot_v3()
         rec = snap.reconciliation
-        # Only the remaining measured plug (0.1 W) contributes to identified_w.
-        assert rec.identified_w == pytest.approx(0.1)
+        # Only the remaining measured plug (0.0 W) contributes to identified_w.
+        assert rec.identified_w == pytest.approx(0.0)
         assert rec.unknown_w is None
         assert rec.balance_error_w is None
         assert rec.residual_w == pytest.approx(

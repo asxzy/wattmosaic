@@ -225,11 +225,13 @@ def test_age_zero_estimate_keeps_object_and_missing_freshness_stays_none(
         HUMIDIFIER_READER,
         updated_at=NOW,
         freshness=STORED_FRESH,
-    )
+    ).model_copy(update={"display_name": "Humidifier"})
     snap = _closed_snapshot([current], main_w=500.0)
     core, db = _core_with_snapshot(tmp_path, snap)
     try:
-        # No decay is needed: the read view is the original snapshot object.
+        # No decay is needed and the display name is already attached: the
+        # read view is the original snapshot object (dev.66 E3: an unnamed row
+        # would be lifted onto a copy carrying the label).
         view = core.snapshot_v3()
         assert view is snap
         assert view.device_estimates[0] is snap.device_estimates[0]

@@ -126,6 +126,54 @@ class MappingApiMixin:
         except Exception:  # noqa: BLE001 - metadata failure never classifies
             return frozenset()
 
+    def _matrix_read_layer_snapshot(self, snapshot: Any) -> Any:
+        """Apply the ``/snapshot`` read-layer chain to a pinned snapshot copy (dev.66 E1).
+
+        A drill carrying ``?snapshot_id=<old>`` replays a persisted snapshot
+        through the same read-layer rules as :meth:`snapshot_v3`: numeric rows
+        older than the subject's newest concrete stored record are demoted,
+        placeholder reasons are normalised, stale/implausible rows withheld and
+        presentation freshness decayed.  The stored snapshot and its rows are
+        never mutated; ``at=`` historical views never come through here.  A
+        test double without the read-layer helpers, or a failing evidence
+        repository, degrades to the raw snapshot (old behaviour).
+        """
+        if snapshot is None:
+            return snapshot
+        demote = getattr(self, "_demote_numeric_over_newest_concrete", None)
+        state_fn = getattr(self, "_estimate_read_state", None)
+        if not callable(demote) or not callable(state_fn):
+            return snapshot
+        try:
+            estimates = list(getattr(snapshot, "device_estimates", ()) or ())
+            merged = list(demote(estimates))
+            reconcile = getattr(self, "_reconcile_placeholder_reasons", None)
+            if callable(reconcile):
+                merged = list(reconcile(merged))
+            stale_fn = getattr(self, "_neutralise_stale_estimates", None)
+            if callable(stale_fn):
+                merged = list(stale_fn(merged, snapshot))
+            implausible_fn = getattr(self, "_implausible_ct_map", None)
+            withhold_fn = getattr(self, "_withhold_implausible_estimates", None)
+            if callable(implausible_fn) and callable(withhold_fn):
+                implausible = implausible_fn(merged)
+                if implausible:
+                    merged = list(withhold_fn(merged, implausible))
+            decay_fn = getattr(self, "_decay_read_freshness", None)
+            if callable(decay_fn):
+                merged = list(decay_fn(merged, snapshot))
+            from .snapshot import _clear_unknown_confidence
+
+            merged = _clear_unknown_confidence(merged)
+            unchanged = len(merged) == len(estimates) and all(
+                new is old for new, old in zip(merged, estimates, strict=False)
+            )
+            if unchanged:
+                return snapshot
+            return snapshot.model_copy(update={"device_estimates": merged})
+        except Exception:  # noqa: BLE001 - read-layer failure degrades to raw replay
+            return snapshot
+
     @staticmethod
     def _demoted_digest(demoted: frozenset[tuple[str, str]]) -> str:
         if not demoted:
@@ -586,6 +634,9 @@ class MappingApiMixin:
             captured = copy.deepcopy(snapshot)
         except Exception:  # noqa: BLE001 - uncopyable double: capture reference
             captured = snapshot
+        # Dev.66 E1: pinned/current captures run the same read-layer chain as
+        # ``snapshot_v3`` so a demoted numeric row never survives in a drill.
+        captured = self._matrix_read_layer_snapshot(captured)
         # Dev.51: the frozen service clock is the captured snapshot's
         # ``computed_at`` when it carries one, so a stable snapshot keeps the
         # same generated_at across publishes/requests; only a snapshot without
