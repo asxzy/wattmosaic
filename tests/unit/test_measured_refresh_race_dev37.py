@@ -109,7 +109,10 @@ def test_slow_refresh_job_cannot_steal_the_hb17_prelude_publish(monkeypatch: Any
         harness.run(prelude)
         prelude_results = list(harness.results)
         assert prelude_results, "the plug reading was never published"
-        assert len(prelude_results) == 1
+        # dev.67 E1: an exclusive measured reader re-publishes every changed
+        # level, so the noisy HB §17 plug publishes per moved sample instead
+        # of once per prelude.  The race pin is that the first prelude publish
+        # is the steady plug reading itself, never a background refresh.
         result = prelude_results[0]
         assert getattr(result, "event_group_id", None) is None
         assert [e.subject_id for e in result.device_estimates] == ["tv"]

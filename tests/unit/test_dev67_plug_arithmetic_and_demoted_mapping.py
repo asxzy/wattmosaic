@@ -393,10 +393,10 @@ def test_totals_from_snapshot_tolerates_absent_or_none_snapshot_fields() -> None
 def test_demoted_current_view_cells_do_not_publish_confirmed_mapping(
     tmp_path: Any,
 ) -> None:
+    from tests.integration.test_matrix_api import _set_active_map
     from tests.unit.test_dev66_pinned_drills_and_snapshot_read_view import (
         CT1,
         CT2,
-        PLUG_READER as LIVE_PLUG_READER,
         PLUG_ROW,
         S1_ID,
         STAIRS,
@@ -409,7 +409,9 @@ def test_demoted_current_view_cells_do_not_publish_confirmed_mapping(
         _seed_live_records,
         _stored_cells,
     )
-    from tests.integration.test_matrix_api import _set_active_map
+    from tests.unit.test_dev66_pinned_drills_and_snapshot_read_view import (
+        PLUG_READER as LIVE_PLUG_READER,
+    )
 
     core, db = _live_core(tmp_path)
     try:
@@ -480,9 +482,10 @@ def test_demoted_current_view_cells_do_not_publish_confirmed_mapping(
 
 
 def test_demoted_mapping_history_and_at_view_stay_raw(tmp_path: Any) -> None:
+    from tests.integration.test_matrix_api import _set_active_map
     from tests.unit.test_dev66_pinned_drills_and_snapshot_read_view import (
         CT1,
-        PLUG_READER as LIVE_PLUG_READER,
+        PLUG_ROW,
         S1_ID,
         TOILET,
         _live_core,
@@ -490,7 +493,9 @@ def test_demoted_mapping_history_and_at_view_stay_raw(tmp_path: Any) -> None:
         _seed_live_records,
         _stored_cells,
     )
-    from tests.integration.test_matrix_api import _set_active_map
+    from tests.unit.test_dev66_pinned_drills_and_snapshot_read_view import (
+        PLUG_READER as LIVE_PLUG_READER,
+    )
 
     core, db = _live_core(tmp_path)
     try:
@@ -516,7 +521,7 @@ def test_demoted_mapping_history_and_at_view_stay_raw(tmp_path: Any) -> None:
         historical = core.matrix_payload({"at": T0.isoformat()})
         hist_cells = {(c.row_id, c.reader_id): c for c in historical.cells}
         assert hist_cells[(TOILET, CT1)].mapping.mapping_status == MappingStatus.CONFIRMED
-        assert hist_cells[(PLUG_READER_ROW := "pd_from_ha_2b1a8126a74b6d8e4baab1d4ac93c8bf", LIVE_PLUG_READER)].mapping.mapping_status == (
+        assert hist_cells[(PLUG_ROW, LIVE_PLUG_READER)].mapping.mapping_status == (
             MappingStatus.CONFIRMED
         )
     finally:

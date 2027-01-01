@@ -4349,12 +4349,15 @@ class RuntimeMixin:
                 subjects, group_id = self._steady_target(reader, views[2], views[3])
                 if subjects:
                     # An exclusive reader *measures* its subject (or group):
-                    # publish it when never published or when its level moved by
-                    # more than 3σ since — a steady device (the HB §17 TV in
-                    # standby) never steps, so the >3σ-from-baseline gate would
-                    # never publish it.
+                    # publish every changed level — a measured smart plug
+                    # moving 0.2 → 0.1 W is a real change, not noise to hold
+                    # back with the 3σ non-exclusive gate (dev.67 E1). Only an
+                    # unchanged level is skipped.
                     last_value = self._last_direct_w.get(reader)
-                    if last_value is not None and abs(reading.value - last_value) <= 3.0 * sigma:
+                    if (
+                        last_value is not None
+                        and abs(reading.value - last_value) <= 1e-6
+                    ):
                         continue
                     self._steady_publish(reader, reading, subjects, group_id, views, now)
                     continue

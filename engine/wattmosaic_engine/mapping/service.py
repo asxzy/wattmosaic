@@ -68,7 +68,6 @@ from .projection import (
     _estimate_is_confirmed_numeric,
     _estimate_source_reader,
     _estimate_status,
-    _known_contribution,
     physical_total_from_cells,
     reader_totals_from_cells,
     totals_from_snapshot,
@@ -377,11 +376,21 @@ def _demoted_cell(cell: MappingCell) -> MappingCell:
 
     The subject's newest stored interpretation record is a concrete placeholder
     newer than this stored numeric cell.  Read-time only: stored rows and
-    history stay raw (``at=`` historical view untouched).  Mapping stays as
-    stored (unlike the implausible-CT neutralisation); power, bounds,
-    measurement status, identifiability and confidence are neutralised.
+    history stay raw (``at=`` historical view untouched).  Power, bounds,
+    measurement status, identifiability, confidence and the mapping block are
+    neutralised (dev.67 E2): a demoted cell must not render ``Mapping status
+    Confirmed`` beside an em-dash estimate.  ``mapping_history`` and the
+    ``at=`` historical view keep the raw stored mapping; a non-demoted
+    provisional cell is untouched.
     """
     data = cell.model_dump()
+    mapping = dict(data.get("mapping") or {})
+    mapping["mapping_status"] = "unknown"
+    mapping["observability"] = "unknown"
+    mapping["relation_type"] = None
+    mapping["mapping_confidence"] = None
+    data["mapping"] = mapping
+    data["visual"] = "unknown"
     power = dict(data.get("power") or {})
     power["measurement_status"] = "unknown"
     power["estimated_power_w"] = None
@@ -2173,12 +2182,10 @@ class MatrixService:
                         "lifecycle": str(getattr(getattr(edge, "lifecycle", None), "value", getattr(edge, "lifecycle", ""))),
                     }
                 )
-        known = [
-            _known_contribution(cell, float(cell.power.estimated_power_w))
-            for cell in cells
-            if cell.power.estimated_power_w is not None
-            and cell.row_kind not in ("reader_residual", "unknown_profile")
-        ]
+        # Dev.67 E1: carry the totals' capped contributions so the drill
+        # agrees with the grid's ``known_contrib_w`` for a measured-only
+        # reader (the stored measured cell may be stale vs the reading).
+        known = list(totals.known_contributions)
         # HB §19.4 (dev.48): the reader residual rule lives in one function,
         # ``reader_residual_from_components`` (mapping/projection.py), already
         # applied by ``totals_from_snapshot`` / ``reader_totals_from_cells``:

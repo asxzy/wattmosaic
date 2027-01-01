@@ -317,7 +317,10 @@ def test_evicted_cache_pinned_reader_row_and_cell_drills_replay_old_snapshot(
     assert grid_lights.known_contrib_w == pytest.approx(137.141)
     grid_plug = grid.reader_totals[PLUG_READER]
     assert grid_plug.measured_w == pytest.approx(0.0)
-    assert grid_plug.known_contrib_w == pytest.approx(0.1)
+    # dev.67 E1: measured-only known contributions are capped at the reader's
+    # live reading (stored measured cell 0.1 vs reading 0.0 -> known 0.0).
+    assert grid_plug.known_contrib_w == pytest.approx(0.0)
+    assert grid_plug.residual_w == pytest.approx(0.0)
     grid_cell = next(
         c
         for c in grid.cells
