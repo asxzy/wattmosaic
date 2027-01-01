@@ -522,7 +522,10 @@ function renderStatusBanner(model, extraDetail = null) {
 // a raw reader id; falls back to the plain phrase when no label is published.
 function _implausibleCtReaderLabel(ctx) {
   const raw = ctx && typeof ctx.reader_label === 'string' ? ctx.reader_label.trim() : '';
-  return raw || 'a declared non-lighting circuit';
+  if (!raw) return null;
+  // Dev.65: a raw reader/endpoint id is never a declared label.
+  if (/^plug_/i.test(raw) || /^refoss_/i.test(raw) || /^[a-z0-9]+(_[a-z0-9]+)+$/i.test(raw)) return null;
+  return raw;
 }
 
 function absentReason(kind, context) {
@@ -538,10 +541,18 @@ function absentReason(kind, context) {
   const tier = String(ctx.evidence_tier || ctx.confidence_tier || '').toLowerCase();
   const hasModel = ctx.has_model === true || (ctx.models && ctx.models.available === true);
 
-  if (String(ctx.unavailable_reason || '') === 'unplaced_no_mapping_edge') {
+  const reason = String(ctx.unavailable_reason || '');
+  // Dev.65: an implausible CT mapping is a class contradiction and outranks
+  // off-tree masking and every other absent reason.
+  if (reason === 'implausible_ct_mapping') {
+    const label = _implausibleCtReaderLabel(ctx);
+    return label
+      ? `unknown — this load is a light, but it is mapped to a circuit declared as a non-lighting circuit (${label}); the reading is withheld as implausible`
+      : 'unknown — this load is a light, but it is mapped to a non-lighting circuit; the reading is withheld as implausible';
+  }
+  if (reason === 'unplaced_no_mapping_edge') {
     return 'not placed on a circuit yet (no active mapping edge)';
   }
-  const reason = String(ctx.unavailable_reason || '');
   // Dev.42: a multi-light scene step is its own explanation (both the flat
   // multi_light_scene reason and a stored negative flagged as a scene), never
   // a single stored negative reading.
@@ -550,12 +561,6 @@ function absentReason(kind, context) {
     || Boolean(ctx.estimate && ctx.estimate.is_scene_estimate === true);
   if (isScene) {
     return 'unknown (several loads changed together in one scene — the step stays shared)';
-  }
-  // Dev.63: a light fixture mapped to a circuit declared as non-lighting is a
-  // class contradiction, not a learning gap; name the declared reader label.
-  if (reason === 'implausible_ct_mapping') {
-    const label = _implausibleCtReaderLabel(ctx);
-    return `unknown — this load is a light, but it is mapped to a circuit declared as a non-lighting circuit (${label}); the reading is withheld as implausible`;
   }
   if (reason === 'not_yet_estimated') {
     return 'not yet estimated — this load is placed on the active topology, but the engine has not published a power estimate for it yet';
@@ -637,6 +642,18 @@ function absentNextStep(context) {
   // Discover preview can apply proven placements), Quality shows reader
   // health, and the copy says plainly when this install has nothing to
   // confirm yet rather than sending the owner to a dead end.
+  // Dev.65: an implausible CT mapping outranks off-tree masking; check it
+  // before unplaced/scene/shared branches.
+  if (reason === 'implausible_ct_mapping') {
+    const label = _implausibleCtReaderLabel(ctx);
+    return {
+      text: label
+        ? `What to do: the circuit mapping is implausible — this light cannot be on a circuit declared as ${label}; open Topology to check or change the mapping.`
+        : 'What to do: the circuit mapping is implausible — this light cannot be on a non-lighting circuit; open Topology to check or change the mapping.',
+      href: '#/topology',
+      linkText: 'Topology',
+    };
+  }
   if (reason === 'unplaced_no_mapping_edge') {
     return {
       text: 'What to do: this load is linked but not placed on the active topology yet; open Topology to see the circuits and let a clean single-light toggle place it.',
@@ -653,17 +670,6 @@ function absentNextStep(context) {
       text: 'What to do: no action needed — several loads changed at once in one scene, so the step stays shared until they switch separately.',
       href: '#/help',
       linkText: 'Help',
-    };
-  }
-  // Dev.63: an implausible CT mapping is a mapping repair, not a learning wait
-  // and not a confirmed-mapping blocker; check it before the shared-mapping
-  // and learning branches.
-  if (reason === 'implausible_ct_mapping') {
-    const label = _implausibleCtReaderLabel(ctx);
-    return {
-      text: `What to do: the circuit mapping is implausible — this light cannot be on a circuit declared as ${label}; open Topology to check or change the mapping.`,
-      href: '#/topology',
-      linkText: 'Topology',
     };
   }
   // Dev.41 item 1 + dev.42: an unconfirmed shared-circuit mapping is a mapping

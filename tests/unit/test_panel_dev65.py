@@ -225,6 +225,11 @@ def _shower_api() -> dict:
         "/topology/tree": {
             "stats": {"panels": 1, "circuits": 1, "devices": 1, "unplaced_devices": 1},
             "roots": [
+                {"id": "reader:refoss_main_panel_l1", "kind": "circuit", "label": "l1", "children": [
+                    {"id": "device:other@refoss_main_panel_l1", "kind": "device", "label": "Other Load",
+                     "device_id": "dev_auto_other_placed_load", "reader_id": "refoss_main_panel_l1",
+                     "children": []},
+                ]},
                 {"id": "group:Unplaced devices:1", "kind": "group", "label": "Unplaced devices", "children": [
                     {"id": f"device:{SHOWER}@unplaced", "kind": "device", "label": SHOWER_NAME,
                      "device_id": SHOWER, "reader_id": "unplaced", "children": [],
@@ -401,23 +406,16 @@ def test_device_entries_keep_implausible_reason_evidence_and_label() -> None:
     api = _shower_api()
     program = (
         "import { deviceEntries, placedDeviceIds } from './labels.js';\n"
-        "const devices = API_DEV;\n"
-        "const matrix = API_MATRIX;\n"
-        "const endpoints = API_ENDPOINTS;\n"
-        "const placed = placedDeviceIds(API_TREE);\n"
+        f"const devices = {lit(api['/devices'])};\n"
+        f"const matrix = {lit(api['/matrix'])};\n"
+        f"const endpoints = {lit(api['/endpoints'])};\n"
+        f"const placed = placedDeviceIds({lit(api['/topology/tree'])});\n"
         "const entries = deviceEntries(devices, matrix, endpoints, placed);\n"
-        "console.log(JSON.stringify(entries.map((e) => ({ id: e.id, off: e.off_tree, reason: e.unavailable_reason, "
-        "evidence: e.evidence_refs, reader_label: e.reader_label, reader_labels: e.reader_labels }))));\n"
-    )
-    program = (
-        program
-        .replace("API_DEV", lit(api["/devices"]))
-        .replace("API_MATRIX", lit(api["/matrix"]))
-        .replace("API_ENDPOINTS", lit(api["/endpoints"]))
-        .replace("API_TREE", lit(api["/topology/tree"]))
+        "console.log(JSON.stringify({ entries: entries.map((e) => ({ id: e.id, off: e.off_tree, reason: e.unavailable_reason, "
+        "evidence: e.evidence_refs, reader_label: e.reader_label, reader_labels: e.reader_labels })) }));\n"
     )
     out = run_esm(program, shim=_SHIM)
-    entry = next(e for e in out if e["id"] == SHOWER)
+    entry = next(e for e in out["entries"] if e["id"] == SHOWER)
     assert entry["off"] is True, entry
     assert entry["reason"] == "implausible_ct_mapping", entry
     assert entry["evidence"], entry
@@ -432,16 +430,28 @@ def test_matrix_cell_and_row_drills_implausible_caveat() -> None:
     cell = _live_shower_cell()
     matrix = api["/matrix"]
     devices = api["/devices"]
+    # Dev.65: the Matrix view neutralises off-tree cells; the drill receives the
+    # neutralised cell and the row's device facts so the implausible caveat wins.
+    placed_ids = [c["row_id"] for c in matrix["cells"]
+                  if c["row_id"] != SHOWER]
+    placed = {"size": 1}
     program = (
+        "import { placedDeviceIds } from './labels.js';\n"
+        "import { neutraliseOffTreeCells } from './matrix-model.js';\n"
         "import { matrixDrillDrawer, matrixRowDrill } from './matrix-drill.js';\n"
         f"const cell = {lit(cell)};\n"
         f"const payload = {lit(matrix)};\n"
         f"const devices = {lit(devices)};\n"
+        f"const tree = {lit(api['/topology/tree'])};\n"
         f"const rowId = {lit(SHOWER)};\n"
-        "const cellNode = matrixDrillDrawer('cell', { cell, payload, devices, snapshot: null, detail: null });\n"
-        "const rowNode = matrixRowDrill(payload, rowId, null, devices);\n"
+        "const placed = placedDeviceIds(tree);\n"
+        "const neutral = neutraliseOffTreeCells(payload, placed);\n"
+        "const neutralCell = neutral.cells[0];\n"
+        "const cellNode = matrixDrillDrawer('cell', { cell: neutralCell, payload: neutral, devices, snapshot: null, detail: null });\n"
+        "const rowNode = matrixRowDrill(neutral, rowId, null, devices);\n"
         "console.log(JSON.stringify({ cell: cellNode.textContent, row: rowNode.textContent }));\n"
     )
+    _ = placed_ids, placed
     out = run_esm(program, shim=_SHIM)
     for name in ("cell", "row"):
         text = out[name]
@@ -463,6 +473,12 @@ def test_devices_card_scene_from_newest_record_and_requests() -> None:
                                                       "shared_ct_mapping_unconfirmed")]
     api["/matrix"]["rows"].append({"kind": "device", "row_id": PLAIN_SHARED,
                                    "label": "Basement Toilet Pot Lights", "children": []})
+    # Both shared rows are placed on the active topology: the scene difference
+    # comes from the newest stored record, not from off-tree masking.
+    api["/topology/tree"] = _tree([
+        (STAIRS, "Stairs Lower Pot Lights", LIGHTS_READER),
+        (PLAIN_SHARED, "Basement Toilet Pot Lights", LIGHTS_READER),
+    ])
     api[f"/devices/{PLAIN_SHARED}/records"] = [
         _scene_record("rec-plain", "2026-12-29T12:55:07Z", "confirmed", scene=False)
     ]
