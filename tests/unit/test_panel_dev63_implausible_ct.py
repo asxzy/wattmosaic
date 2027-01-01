@@ -49,8 +49,8 @@ REASON_WITH_LABEL = (
     "non-lighting circuit (bar fridge 1); the reading is withheld as implausible"
 )
 REASON_FALLBACK = (
-    "unknown — this load is a light, but it is mapped to a circuit declared as a "
-    "non-lighting circuit (a declared non-lighting circuit); the reading is withheld as implausible"
+    "unknown — this load is a light, but it is mapped to a non-lighting circuit; "
+    "the reading is withheld as implausible"
 )
 STEP_WITH_LABEL = (
     "What to do: the circuit mapping is implausible — this light cannot be on a "
@@ -58,7 +58,7 @@ STEP_WITH_LABEL = (
 )
 STEP_FALLBACK = (
     "What to do: the circuit mapping is implausible — this light cannot be on a "
-    "circuit declared as a declared non-lighting circuit; open Topology to check or change the mapping."
+    "non-lighting circuit; open Topology to check or change the mapping."
 )
 NOTE = (
     "Mapped to bar fridge 1 — a declared non-lighting circuit; this light cannot "
@@ -215,6 +215,18 @@ def test_absent_reason_implausible_ct_mapping_label_and_fallback() -> None:
     assert out["blank"] == REASON_FALLBACK, out
     # Never a raw reader id when a label is absent.
     assert BAR not in out["bare"], out
+
+
+def test_absent_reason_implausible_ct_rejects_raw_reader_id() -> None:
+    _require_node()
+    program = (
+        "import { absentReason } from './reasons.js';\n"
+        f"const raw = absentReason('card', {{ unavailable_reason: 'implausible_ct_mapping', reader_label: '{BAR}' }});\n"
+        "console.log(JSON.stringify({ raw }));\n"
+    )
+    out = run_esm(program, shim=_SHIM)
+    assert out["raw"] == REASON_FALLBACK, out
+    assert BAR not in out["raw"], out
 
 
 def test_absent_next_step_implausible_ct_mapping_label_and_fallback() -> None:
