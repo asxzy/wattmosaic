@@ -1,5 +1,15 @@
 # Release Notes
 
+## Unreleased — dev.64: carried stored estimates on a retired-contradiction CT withheld (shower 21.644 W fix after dev.63 repair)
+
+### Engine
+
+- **A carried/persisted estimate whose own source readers contradict the load class is withheld even after the mapping edge is retired (owner report follow-up 2027-01-01, item 410).** dev.63 live verify showed the startup repair retired the shower -> `refoss_sub_panel_bar_fridge_1` auto edge (map-367) and `/matrix` stopped publishing the bar-fridge cell, but the stored snapshot estimate (point 21.644 W, `source_reader_ids: ["refoss_sub_panel_bar_fridge_1"]`, versions map-364) was still carried on `/devices`, `/devices/{id}` and `/snapshot` and counted in `identified_w` because withholding classified only through in-force edges of the active mapping. New pure `source_reader_contradiction_map` (`electrical/ct_class.py`) classifies each estimate row's own `source_reader_ids` against declared non-blank non-lighting reader labels for subjects with an open linked `light.*` HA entity; `core/ct_guard.py` `implausible_ct_map(..., estimates=...)` merges it with the active-edge map; `core/snapshot.py` passes the rows in `snapshot_v3` and `devices_v3` before withholding (withheld row: `point_w: null`, `status: unknown`, `identifiability: insufficient_evidence`, `method: none`, empty confidence, `source_reader_ids: []`, bounds `[0, null]`, `unavailable_reason: "implausible_ct_mapping"`), so `/snapshot` reconciliation excludes the withheld watts (`identified_w` drops, `unknown_w` stays null, `balance_error_w` null, `main_w == identified_w + group_w + residual_w`). `core/mapping_api.py` `_matrix_implausible_ct` also feeds the raw snapshot estimates so a stored numeric cell on the retired-edge pair is neutralised in the current view and its reader totals exclude it. No contract change, no stored history or snapshot mutation.
+
+### Tests
+
+- New failing-first file `tests/unit/test_implausible_carried_dev64.py` (13 tests: 4 failed / 9 passed pre-fix; live-shaped carried row with retired edge, confirmed stored record after repair, `/snapshot` withholding + reconciliation closure, `/matrix` stored numeric cell after repair; non-over-classification: non-light load on bar fridge stays numeric, blank/absent label, unlinked subject, lighting circuit, empty source readers legacy row). All 15 `test_implausible_ct_dev63.py` pins unchanged and green; required regression suite 65 passed, full unit 5269 passed / 23 skipped, ruff clean.
+
 ## Unreleased — dev.63: implausible CT mapping withheld as unknown (shower -> bar fridge 1); unknown-estimate own-delta/basis disclosure; Debug solver-split wording
 
 ### Engine
