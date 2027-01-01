@@ -134,11 +134,12 @@ def _endpoints() -> list[dict]:
     return [{"endpoint_id": BAR, "kind": "ct", "display_name": BAR_LABEL}]
 
 
-def _matrix(cell: dict | None = None, *, label: str = BAR_LABEL) -> dict:
+def _matrix(cell: dict | None = None, *, label: str = BAR_LABEL,
+            name: str = SHOWER_NAME) -> dict:
     return {
         "rows": [
             {"kind": "device", "node_id": "row::shower", "row_id": SHOWER,
-             "label": SHOWER_NAME, "children": []},
+             "label": name, "children": []},
         ],
         "columns": [
             {"node_id": "col::bar", "level": "L4", "kind": "reader",
@@ -174,12 +175,12 @@ def _tree() -> dict:
 
 
 def _detail_api(*, row: dict | None = None, cell: dict | None = None,
-                label: str = BAR_LABEL) -> dict:
+                label: str = BAR_LABEL, name: str = SHOWER_NAME) -> dict:
     row = row or _shower_row()
     cell = cell or _shower_cell()
     return {
         "/devices": [row],
-        "/matrix": _matrix(cell, label=label),
+        "/matrix": _matrix(cell, label=label, name=name),
         "/endpoints": _endpoints(),
         "/diagnostics": {"models": {"available": True, "devices": {}, "subjects": []}},
         "/status": {},
@@ -328,7 +329,7 @@ def test_devices_list_card_no_note_for_non_light_load_or_lighting_reader() -> No
     _require_node()
     non_light = _shower_row()
     non_light["display_name"] = "Master Ensuite Bathroom Vanity Fan"
-    card = _render_devices(_detail_api(row=non_light))["cards"][SHOWER]
+    card = _render_devices(_detail_api(row=non_light, name=non_light["display_name"]))["cards"][SHOWER]
     # The contradiction text is keyed off the engine reason; the fallback
     # "Mapped to ..." note is only for a light fixture.
     assert NOTE not in card, card
