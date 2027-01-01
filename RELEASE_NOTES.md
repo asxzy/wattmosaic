@@ -2273,6 +2273,26 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.67 — 2027-01-01 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- Merge dev.67 engine follow-up: hb17 walkthrough expectations for measured-cell noise
+- test(e2e): walkthrough allows the measured plug cell to track its reading (dev67 E1)
+- docs(release): dev.67 notes (measured reader arithmetic, demoted mapping status, topology hysteresis, drill Refresh, zero-cell caveat, shower hero, residual titles)
+- Merge dev.67 panel: drill Refresh, zero-cell caveat, shower hero, residual titles (item 443)
+- Merge dev.67 engine: measured-reader arithmetic + demoted mapping status (item 442)
+- Merge dev.67 topology churn fix (item 224)
+- fix(panel): reader_residual row drill title uses declared reader label (P4)
+- fix(engine): republish exclusive measured changes and demote mapping status (dev67 E1/E2)
+- fix(panel): keep Matrix drills on refresh, zero-cell off-tree caveat, labelled shower hero
+- test(engine): pin dev67 plug arithmetic and demoted mapping status
+- test(panel): add failing-first dev.67 regressions (P1/P2/P3)
+- fix(topology): sticky same-conductor and established-parent hysteresis, stop residual publish-on-drift (item 224, dev.67)
+- test(topology): pin dev.67 residual publish-on-drift (item 224, dev.67)
+
 ## v0.3.0-dev.66 — 2027-01-01 (development channel)
 
 Automatic development build.
