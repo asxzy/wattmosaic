@@ -86,7 +86,11 @@ def test_reader_detail_updated_at_for_a_stored_cell_carries_the_cell_stamp() -> 
             )
         }
     )
-    snapshot = _snapshot([], readings={reader: 5.0}, computed_at=NOW)
+    # Dev.68: a measured-only reader's reading is the single truth for its
+    # measured load (no column/cell split), so the live reading agrees with
+    # the stored measured cell; this pin is about the stored cell's updated_at
+    # stamp surviving onto the contribution, not about a stale reading.
+    snapshot = _snapshot([], readings={reader: 0.1}, computed_at=NOW)
     service = MatrixService(_Source([cell]), versions=ACTIVE, clock=lambda: NOW)
     detail = service.reader_detail(reader, snapshot=snapshot)
     assert detail.known_contributions == [

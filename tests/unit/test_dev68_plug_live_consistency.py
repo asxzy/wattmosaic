@@ -35,20 +35,9 @@ from typing import Any
 
 import pytest
 from wattmosaic_engine.contracts import (
-    Bounds,
-    CellVisual,
     EstimateStatus,
     EventGroupStatus,
-    IdentifiabilityStatus,
-    InferenceMethod,
-    InferenceSnapshot,
     JointInferenceResult,
-    MappingCell,
-    MappingStatus,
-    MeasurementType,
-    Observability,
-    ReaderMeasurement,
-    VersionTriple,
 )
 from wattmosaic_engine.mapping.projection import totals_from_snapshot
 
@@ -556,8 +545,10 @@ def test_old_engine_mismatched_stored_cell_vs_reading_has_no_split_or_negative()
 def test_pinned_view_old_engine_mismatch_renders_consistently(tmp_path: Any) -> None:
     from tests.integration.test_matrix_api import _seed, _set_active_map
     from tests.unit.test_dev66_pinned_drills_and_snapshot_read_view import (
-        PLUG_ROW,
         PLUG_READER as LIVE_PLUG_READER,
+    )
+    from tests.unit.test_dev66_pinned_drills_and_snapshot_read_view import (
+        PLUG_ROW,
         S1_ID,
         _live_core,
         _live_snapshot,
@@ -613,8 +604,10 @@ def test_pinned_view_grid_cell_equals_reader_measured_cell_at_snapshot_point(
     # and the reader column must be arithmetic on those exact numbers.
     from tests.integration.test_matrix_api import _seed, _set_active_map
     from tests.unit.test_dev66_pinned_drills_and_snapshot_read_view import (
-        PLUG_ROW,
         PLUG_READER as LIVE_PLUG_READER,
+    )
+    from tests.unit.test_dev66_pinned_drills_and_snapshot_read_view import (
+        PLUG_ROW,
         S1_ID,
         _live_core,
         _live_snapshot,
