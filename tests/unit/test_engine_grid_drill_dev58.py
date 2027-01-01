@@ -205,8 +205,11 @@ def test_grid_snapshot_id_pins_reader_row_and_cell_drills_after_new_publish() ->
     assert grid.generated_at == S1_COMPUTED
     grid_plug = grid.reader_totals[PLUG_READER]
     assert grid_plug.measured_w == pytest.approx(0.0)
-    assert grid_plug.known_contrib_w == pytest.approx(0.1)
-    assert grid_plug.residual_w is None
+    # dev.67 E1: a measured-only reader's known total is bounded by its own
+    # live reading (stored measured cell 0.1 vs reading 0.0 -> known 0.0,
+    # residual 0.0, never "known exceeds measured").
+    assert grid_plug.known_contrib_w == pytest.approx(0.0)
+    assert grid_plug.residual_w == pytest.approx(0.0)
 
     # S2 is published before the drills are requested.
     facade._snapshot = s2

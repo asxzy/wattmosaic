@@ -1202,6 +1202,35 @@ def totals_from_snapshot(
         ]
         known = sum(known_parts) if known_parts else None
         measured = readings.get(reader)
+        known_contributions = cell_totals.known_contributions
+        # Dev.67 E1: when every known contribution is a directly MEASURED
+        # cell (no estimated contribution), the reader's own live reading is
+        # authoritative for that measured load.  A stored measured cell that
+        # still carries a stale value (or a live reading that moved below it)
+        # must never make ``known_contrib_w > measured_w`` (which the panel
+        # prints as "exceeds the measured reading" and which would derive a
+        # negative residual).  Bound the measured-only known total by the
+        # reader's reading and scale the measured contribution entries to
+        # match.  Mixed measured+estimated and estimated-only readers keep
+        # their honest known watts and null residual (dev.46/48/53/54/55).
+        if (
+            measured is not None
+            and known is not None
+            and known > measured
+            and cell_totals.known_contrib_w is None
+            and cell_totals.measured_w is not None
+        ):
+            capped = max(float(measured), 0.0)
+            measured_cells_total = float(cell_totals.measured_w)
+            scale = capped / measured_cells_total if measured_cells_total > 0 else 0.0
+            known = capped
+            known_contributions = [
+                {
+                    **entry,
+                    "estimated_power_w": float(entry["estimated_power_w"]) * scale,
+                }
+                for entry in known_contributions
+            ]
         # The raw residual point: a residual cell wins, else the snapshot
         # residual point; a stale reader has none.
         raw_residual = None if reader in stale else (
@@ -1224,7 +1253,7 @@ def totals_from_snapshot(
             known_contrib_w=known,
             residual_w=residual_value,
             unknown_w=cell_totals.unknown_w,
-            known_contributions=cell_totals.known_contributions,
+            known_contributions=known_contributions,
             known_contributions_estimated=cell_totals.known_contributions_estimated,
         )
 
