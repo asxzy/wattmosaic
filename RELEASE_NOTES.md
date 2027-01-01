@@ -2285,6 +2285,25 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.68 — 2027-01-01 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.68 notes — note dev55 pin fixture alignment
+- Merge branch 'asxzy/dev68-plugfix'
+- fix(engine): dev.68 gate follow-up (partial-init core, dev55 pin, ruff)
+- docs(release): dev.68 notes (measured plug single truth, closet demotion + snapshot row, bounded snapshot scan)
+- Merge branch 'asxzy/dev68-plugfix'
+- Merge branch 'asxzy/dev68-snapshotperf'
+- Merge branch 'asxzy/dev68-closet'
+- fix(engine): dev.68 measured plug live consistency
+- test(engine): dev.68 failing-first pins for measured plug live consistency
+- fix(engine): bound /snapshot cold estimate scan on subject index (dev.68)
+- fix(dev68): demote placed concrete-blocked cells and surface them on /snapshot
+- test(dev68): failing-first pins for placed concrete closet matrix demotion and /snapshot row
+
 ## v0.3.0-dev.67 — 2027-01-01 (development channel)
 
 Automatic development build.
