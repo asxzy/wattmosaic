@@ -2253,6 +2253,24 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.66 — 2027-01-01 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- style(tests): sort imports in dev.66 panel test (ruff I001/F401)
+- docs(release): dev.66 notes (pinned drills read layer, snapshot names + stairs reason, row-drill caveat, strip note, scene parity, hero copy, model line)
+- Merge dev.66 panel: row-drill caveat, strip note gate, scene parity, hero copy, model line, Help glossary, topology unplaced names (item 429)
+- Merge dev.66 engine pin amendments (E2/E3 read-view pins)
+- test(engine): align dev.66 read-view pins for E2 reason and E3 display name
+- feat(panel): dev.66 optional help glossary entry and visible unplaced device names on /topology
+- fix(panel): dev.66 row-drill caveat, CT note, scene parity, hero copy and model line (REPORT findings 2-5)
+- test(panel): add failing dev.66 regressions for row drills, CT note, scene parity, hero copy and model line
+- Merge dev.66 engine: pinned matrix drills apply read layer, /snapshot reasons + display names (item 428)
+- fix(engine): apply snapshot read layer to pinned matrix drills and /snapshot rows
+- test(engine): pin dev.66 pinned drills and snapshot read view
+
 ## v0.3.0-dev.65 — 2027-01-01 (development channel)
 
 Automatic development build.
