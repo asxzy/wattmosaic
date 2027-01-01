@@ -33,7 +33,6 @@ import pytest
 
 from tests.unit.panel_harness import lit, node_path, run_esm
 from tests.unit.test_panel_dev43_devices import (
-    _SHIM as _DEVICES_SHIM,
     _tree,
 )
 from tests.unit.test_panel_dev43_matrix import (
