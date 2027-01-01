@@ -438,9 +438,24 @@ def test_matrix_after_repair_has_no_carried_bar_fridge_numeric_cell(
     snapshot = _reader_measured_snapshot()
     core, db = _repaired_core(tmp_path, snapshot=snapshot)
     try:
-        db.repos.mapping.upsert_cells(
-            [_shower_matrix_cell()], mapping_version_id=VT.mapping_version_id, at=T0
+        # The stored cell is left in the current sparse view under the ACTIVE
+        # (post-repair) mapping version: its neutralisation therefore relies on
+        # the carried estimate's own source readers, not on stale provenance.
+        active_versions = core._matrix_versions()  # noqa: SLF001
+        active = str(active_versions["mapping_version_id"])
+        assert active not in (VT.mapping_version_id, LIVE_VERSIONS.mapping_version_id)
+        stored_cell = _shower_matrix_cell().model_copy(
+            update={
+                "provenance": _shower_matrix_cell().provenance.model_copy(
+                    update={
+                        "topology_version_id": active_versions["topology_version_id"],
+                        "mapping_version_id": active,
+                        "model_version_id": active_versions["model_set_id"],
+                    }
+                )
+            }
         )
+        db.repos.mapping.upsert_cells([stored_cell], mapping_version_id=active, at=T0)
         payload = core.matrix_payload()
         barrier = [
             cell

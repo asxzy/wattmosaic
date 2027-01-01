@@ -233,6 +233,57 @@ def light_mapped_subjects(
     return out
 
 
+def _estimate_field(estimate: object, name: str, default: object = None) -> object:
+    if isinstance(estimate, Mapping):
+        return estimate.get(name, default)
+    return getattr(estimate, name, default)
+
+
+def source_reader_contradiction_map(
+    estimates: Iterable[object] | None,
+    reader_labels: Mapping[str, object] | None,
+    entity_links: Iterable[object] | None,
+) -> dict[tuple[str, str, str], str]:
+    """Carried-estimate contradiction map from each row's own source readers.
+
+    Dev.64 item 410: an estimate row persisted or carried from an earlier
+    mapping version keeps citing the reader it was computed from
+    (``source_reader_ids``).  When that subject has an open linked ``light.*``
+    HA entity and a cited reader is declared non-lighting (non-blank label
+    naming no lighting marker), the row is the same class contradiction even
+    when its in-force mapping edge has been retired.  Returns
+    ``{(subject_kind, subject_id, reader_id): declared_label}``; estimates may
+    be contract models or plain mappings, and malformed input is ignored.
+    """
+    light_subjects = light_mapped_subjects(entity_links)
+    if not light_subjects:
+        return {}
+    out: dict[tuple[str, str, str], str] = {}
+    for estimate in estimates or ():
+        kind = str(_estimate_field(estimate, "subject_kind", "device") or "device")
+        subject = str(_estimate_field(estimate, "subject_id", "") or "")
+        if kind not in ("device", "component") or not subject:
+            continue
+        if (kind, subject) not in light_subjects:
+            continue
+        readers = _estimate_field(estimate, "source_reader_ids", ()) or ()
+        if isinstance(readers, (str, bytes)):
+            readers = (readers,)
+        for reader in readers:
+            reader_id = str(reader or "")
+            if not reader_id:
+                continue
+            label = class_contradiction_for_mapping(
+                subject_id=subject,
+                reader_id=reader_id,
+                is_light_subject=True,
+                reader_labels=reader_labels,
+            )
+            if label is not None:
+                out[(kind, subject, reader_id)] = label
+    return out
+
+
 def contradiction_map(
     edges: Iterable[object] | None,
     reader_labels: Mapping[str, object] | None,
@@ -280,6 +331,7 @@ __all__ = [
     "is_light_fixture",
     "is_non_lighting_declared_label",
     "light_mapped_subjects",
+    "source_reader_contradiction_map",
     "subject_is_light_fixture",
     "uncertainty_reason",
 ]

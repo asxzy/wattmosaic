@@ -931,8 +931,10 @@ class SnapshotMixin:
             merged = [_neutralise_stale_measured(e, stale) for e in merged]
         # Dev.63 item 406: a subject whose active mapping places a light fixture
         # on a declared non-lighting CT never publishes numeric watts.  Runs
-        # before reconciliation so the withheld point is not counted.
-        implausible = self._implausible_ct_map()
+        # before reconciliation so the withheld point is not counted.  Dev.64
+        # item 410: the row's own source readers classify it too, so a carried
+        # stored estimate survives a retired mapping edge as withheld.
+        implausible = self._implausible_ct_map(merged)
         if implausible:
             merged = self._withhold_implausible_estimates(merged, implausible)
         # Dev.46 A1 follow-up: the read view always closes the balance against
@@ -1041,7 +1043,9 @@ class SnapshotMixin:
                     out.add(str(reader))
         return out
 
-    def _implausible_ct_map(self) -> dict[tuple[str, str, str], str]:
+    def _implausible_ct_map(
+        self, estimates: Sequence[DeviceEstimate] | None = None
+    ) -> dict[tuple[str, str, str], str]:
         """Cells in a declared CT class contradiction (dev.63 item 406).
 
         Reads the active mapping edges, endpoint labels and open HA links and
@@ -1049,13 +1053,20 @@ class SnapshotMixin:
         missing source or broken read degrades to an empty map (old behaviour);
         this pure read never raises and is never cached, so an edge or link
         write is observed immediately.
+
+        Dev.64 item 410: supplied ``estimates`` also contribute the readers
+        cited by their own ``source_reader_ids``, so a carried/persisted row
+        whose contradicting mapping edge was retired by the startup repair
+        stays classified.
         """
         try:
             version_getter = getattr(self, "_matrix_version_id", None)
             version_id = version_getter() if callable(version_getter) else ""
             from .ct_guard import implausible_ct_map
 
-            return implausible_ct_map(getattr(self, "db", None), version_id)
+            return implausible_ct_map(
+                getattr(self, "db", None), version_id, estimates=estimates
+            )
         except Exception:  # noqa: BLE001 - metadata failure never classifies
             return {}
 
@@ -1898,7 +1909,9 @@ class SnapshotMixin:
         # Dev.63 item 406: withhold numeric rows whose active mapping is a
         # declared CT class contradiction (snapshot, stored record or
         # placeholder alike), with the class reason winning over any other.
-        implausible = self._implausible_ct_map()
+        # Dev.64 item 410: the rows' own source readers classify carried
+        # estimates whose contradicting edge was already retired.
+        implausible = self._implausible_ct_map(estimates)
         if implausible:
             estimates = self._withhold_implausible_estimates(estimates, implausible)
         # Dev.54 F1: /devices and /devices/{id} agree with /snapshot on the

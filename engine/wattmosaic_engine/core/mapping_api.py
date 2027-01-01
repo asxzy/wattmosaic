@@ -55,13 +55,32 @@ class MappingApiMixin:
     # -- /matrix v2 path (M3) ------------------------------------------------ #
 
     def _matrix_implausible_ct(self, versions: Mapping[str, Any] | None = None) -> dict[tuple[str, str, str], str]:
-        """Declared CT class contradictions for the active mapping (dev.63)."""
+        """Declared CT class contradictions for the active mapping (dev.63).
+
+        Dev.64 item 410: the published (raw) snapshot's own device estimates
+        also classify through their ``source_reader_ids``, so a stored cell or
+        carried estimate whose contradicting mapping edge was retired by the
+        startup repair is still neutralised in the current view.
+        """
         try:
             resolved = versions if versions is not None else self._matrix_versions()
             version_id = str(resolved.get("mapping_version_id") or "")
             from .ct_guard import implausible_ct_map
 
-            return implausible_ct_map(getattr(self, "db", None), version_id)
+            estimates: list[Any] = []
+            raw_getter = getattr(self, "_v3_snapshot", None)
+            if callable(raw_getter):
+                try:
+                    raw = raw_getter()
+                except Exception:  # noqa: BLE001 - optional snapshot context
+                    raw = None
+                if raw is not None:
+                    estimates = list(getattr(raw, "device_estimates", ()) or ())
+            return implausible_ct_map(
+                getattr(self, "db", None),
+                version_id,
+                estimates=estimates or None,
+            )
         except Exception:  # noqa: BLE001 - metadata failure never classifies
             return {}
 
