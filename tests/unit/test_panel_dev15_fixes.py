@@ -533,7 +533,12 @@ def test_device_detail_plug_hero_prints_one_space_before_watts(dev15: dict) -> N
 
 
 def test_quality_low_resolution_reads_readably_without_float_noise(dev15: dict) -> None:
-    """dev.15: main floor bidet showed "<0.001000000000000112 W"."""
+    """dev.15: main floor bidet showed "<0.001000000000000112 W".
+
+    The resolution formatting pin uses a tiny strictly-positive reading: dev.69
+    item 461 makes an exact measured 0.0 W render "0.00 W", while a positive
+    sub-resolution value keeps the ``<... W`` form whose threshold is the
+    cleanly rounded resolution."""
     _require_node()
     program = (
         "import { qualityChannelRow } from './view-quality.js';\n"
@@ -543,10 +548,10 @@ def test_quality_low_resolution_reads_readably_without_float_noise(dev15: dict) 
         "  return walk(r).filter((n) => String(n.className || '').split(/\\s+/).includes('stat-hint')).map((n) => n.textContent).join('|');\n"
         "};\n"
         "const out = {\n"
-        "  bidet: valueOf(row({ status: 'good', value_w: 0.0, resolution_w: 0.001000000000000112, score: 0.98 })),\n"
-        "  milli: valueOf(row({ status: 'good', value_w: 0.0, resolution_w: 0.0009999999999976694, score: 0.98 })),\n"
-        "  three: valueOf(row({ status: 'good', value_w: 0.0, resolution_w: 0.0029999999999290594, score: 0.98 })),\n"
-        "  coarse: valueOf(row({ status: 'good', value_w: 0.0, resolution_w: 0.1, score: 0.98 })),\n"
+        "  bidet: valueOf(row({ status: 'good', value_w: 0.0001, resolution_w: 0.001000000000000112, score: 0.98 })),\n"
+        "  milli: valueOf(row({ status: 'good', value_w: 0.0001, resolution_w: 0.0009999999999976694, score: 0.98 })),\n"
+        "  three: valueOf(row({ status: 'good', value_w: 0.0001, resolution_w: 0.0029999999999290594, score: 0.98 })),\n"
+        "  coarse: valueOf(row({ status: 'good', value_w: 0.0001, resolution_w: 0.1, score: 0.98 })),\n"
         "};\n"
         "console.log(JSON.stringify(out));\n"
     )

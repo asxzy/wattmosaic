@@ -103,9 +103,13 @@ def test_live_issue_groups_match_the_real_41_issues_in_3_types() -> None:
 
 
 def test_low_watts_in_quality_channels_read_below_resolution_not_zero() -> None:
-    """P1-13: a channel reporting 0.0 W at 0.1 W resolution shows "<0.01 W"
-    (never a false-precision "0.00 W"), and 0.3 W reads "0.30 W" like the
-    device cards."""
+    """P1-13: a strictly positive channel value below resolution shows
+    "<0.01 W", and 0.3 W reads "0.30 W" like the device cards.
+
+    Dev.69 item 461 amended the zero half of this pin: a channel that reports
+    an exact measured 0.0 W (the live measured plug at 0.1 W resolution) is a
+    real zero reading and now renders "0.00 W", not "<0.01 W"; only a positive
+    sub-resolution value stays "<0.01 W"."""
     _require_node()
     program = (
         "import { qualityChannelRow } from './view-quality.js';\n"
@@ -125,8 +129,8 @@ def test_low_watts_in_quality_channels_read_below_resolution_not_zero() -> None:
         "console.log(JSON.stringify(out));\n"
     )
     out = _run(program)
-    assert out["zero"] == "<0.01 W", out
+    assert out["zero"] == "0.00 W", out
     assert out["tiny"] == "<0.01 W", out
     assert out["small"] == "0.30 W", out
     assert out["absent"] == "—", out
-    assert "0.00 W" not in (out["zero"] + out["tiny"]), out
+    assert "0.00 W" not in out["tiny"], out
