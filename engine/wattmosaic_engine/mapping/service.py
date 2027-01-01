@@ -372,6 +372,26 @@ def _implausible_ct_cell(cell: MappingCell) -> MappingCell:
     return MappingCell.model_validate(data)
 
 
+def _demoted_cell(cell: MappingCell) -> MappingCell:
+    """A current-view cell whose device estimate was demoted (dev.65 Rule A).
+
+    The subject's newest stored interpretation record is a concrete placeholder
+    newer than this stored numeric cell.  Read-time only: stored rows and
+    history stay raw (``at=`` historical view untouched).  Mapping stays as
+    stored (unlike the implausible-CT neutralisation); power, bounds,
+    measurement status, identifiability and confidence are neutralised.
+    """
+    data = cell.model_dump()
+    power = dict(data.get("power") or {})
+    power["measurement_status"] = "unknown"
+    power["estimated_power_w"] = None
+    power["bounds"] = None
+    data["power"] = power
+    data["identifiability"] = "insufficient_evidence"
+    data["confidence"] = {}
+    return MappingCell.model_validate(data)
+
+
 #: Columns that may be used as SQL equality filters on ``matrix_cells``.  These
 #: mirror the S15 table's indexed scalar columns; a key outside this set is
 #: dropped before it reaches SQL.
@@ -693,6 +713,7 @@ def _overlay_confirmed_numeric(
     synthesize: bool = False,
     stamp: datetime | None = None,
     withheld_keys: frozenset[tuple[str, str, str]] = frozenset(),
+    demoted_subjects: frozenset[tuple[str, str]] = frozenset(),
 ) -> list[MappingCell]:
     """Overlay current confirmed numeric estimates onto non-numeric cells.
 
@@ -722,6 +743,7 @@ def _overlay_confirmed_numeric(
         if (
             hit is None
             or key in withheld_keys
+            or (str(cell.row_kind), str(cell.row_id)) in demoted_subjects
             or str(cell.row_kind) not in ("device", "component")
             or cell.power.estimated_power_w is not None
             or str(cell.reader_id) in stale
@@ -813,6 +835,8 @@ def _overlay_confirmed_numeric(
         if (kind, subject, reader) in present:
             continue
         if (kind, subject, reader) in withheld_keys:
+            continue
+        if (str(kind), subject) in demoted_subjects:
             continue
         try:
             cell = _synthesize_cell(est, reader, versions, at)
@@ -1470,6 +1494,7 @@ class MatrixService:
         clock: Any | None = None,
         placed_device_ids: Sequence[str] | frozenset[str] | None = None,
         implausible_ct: MappingABC[tuple[str, str, str], str] | None = None,
+        demoted_subjects: Sequence[Any] | frozenset[Any] | None = None,
     ) -> None:
         self.source = source
         self.columns = list(columns)
@@ -1492,6 +1517,16 @@ class MatrixService:
             for (kind, subject, reader), label in (implausible_ct or {}).items()
             if str(kind) in ("device", "component") and str(label)
         }
+        #: Dev.65 Rule A: subjects whose stored numeric cells are demoted in the
+        #: current view because their newest stored record is a concrete
+        #: placeholder.  Accepts subject ids or ``(kind, subject_id)`` pairs.
+        self._demoted_subjects: frozenset[tuple[str, str]] = frozenset(
+            (str(item[0]), str(item[1]))
+            if isinstance(item, (tuple, list)) and len(item) >= 2
+            else ("device", str(item))
+            for item in (demoted_subjects or ())
+            if item
+        )
         self._column_reader_ids: tuple[str, ...] = tuple(
             str(getattr(leaf, "reader_id", ""))
             for leaf in _tree_leaves(self.columns, "reader")
@@ -1519,13 +1554,35 @@ class MatrixService:
             for cell in cells
         ]
 
+    def _is_demoted(self, cell: MappingCell) -> bool:
+        if not self._demoted_subjects:
+            return False
+        if str(cell.row_kind) not in ("device", "component"):
+            return False
+        return (str(cell.row_kind), str(cell.row_id)) in self._demoted_subjects
+
+    def _neutralise_demoted(
+        self, cells: Sequence[MappingCell]
+    ) -> list[MappingCell]:
+        if not self._demoted_subjects:
+            return list(cells)
+        return [
+            _demoted_cell(cell) if self._is_demoted(cell) else cell
+            for cell in cells
+        ]
+
     def _withheld_reader_ids(self, cells: Sequence[MappingCell]) -> frozenset[str]:
-        """Readers whose local contradiction cell withheld watts (dev.63)."""
-        if not self._implausible_ct:
-            return frozenset()
-        return frozenset(
-            str(cell.reader_id) for cell in cells if self._is_implausible_ct(cell)
-        )
+        """Readers whose local contradiction/demoted cell withheld watts."""
+        out: set[str] = set()
+        if self._implausible_ct:
+            out.update(
+                str(cell.reader_id) for cell in cells if self._is_implausible_ct(cell)
+            )
+        if self._demoted_subjects:
+            out.update(
+                str(cell.reader_id) for cell in cells if self._is_demoted(cell)
+            )
+        return frozenset(out)
 
     def _is_off_tree(self, cell: MappingCell) -> bool:
         """True for a device/component cell whose row is not in the active tree."""
@@ -1568,6 +1625,7 @@ class MatrixService:
             synthesize=synthesize,
             stamp=self._generated_at(snapshot),
             withheld_keys=frozenset(self._implausible_ct),
+            demoted_subjects=self._demoted_subjects,
         )
 
     # -- version metadata ---------------------------------------------------- #
@@ -1688,6 +1746,9 @@ class MatrixService:
         # historical ``at=`` view stays raw stored evidence.
         if filters.at is None:
             all_cells = self._neutralise_off_tree(all_cells)
+            # Dev.65 Rule A: a stored numeric cell newer than nothing is demoted
+            # when the subject's newest stored record is a concrete placeholder.
+            all_cells = self._neutralise_demoted(all_cells)
             # Dev.63 item 406: a declared CT class contradiction never shows
             # numeric watts or a confirmed mapping in the current view.
             all_cells = self._neutralise_implausible_ct(all_cells)
@@ -1845,6 +1906,7 @@ class MatrixService:
                 cell = self._neutralise_current_cells([current_cell], versions, snapshot)[0]
                 if self._is_off_tree(cell):
                     cell = _off_tree_cell(cell)
+                cell = self._neutralise_demoted([cell])[0]
                 cell = self._neutralise_implausible_ct([cell])[0]
                 cell = self._apply_snapshot_estimates(
                     [cell], versions, snapshot, synthesize=True
@@ -1864,6 +1926,7 @@ class MatrixService:
         elif cell is not None and self._is_off_tree(cell):
             cell = _off_tree_cell(cell)
         if cell is not None:
+            cell = self._neutralise_demoted([cell])[0]
             cell = self._neutralise_implausible_ct([cell])[0]
         # Dev.53 item E1: when the current view synthesizes the cell or the
         # stored history ends in a RETIRED row, those historical transitions
@@ -2062,6 +2125,7 @@ class MatrixService:
         if snapshot is not None and cells:
             cells = self._neutralise_current_cells(cells, versions, snapshot)
         cells = self._neutralise_off_tree(cells)
+        cells = self._neutralise_demoted(cells)
         cells = self._neutralise_implausible_ct(cells)
         if snapshot is not None:
             # Synthesize even when the reader has no stored cell yet (dev.52):
@@ -2144,6 +2208,7 @@ class MatrixService:
         if snapshot is not None and cells:
             cells = self._neutralise_current_cells(cells, versions, snapshot)
         cells = self._neutralise_off_tree(cells)
+        cells = self._neutralise_demoted(cells)
         cells = self._neutralise_implausible_ct(cells)
         if snapshot is not None:
             # Synthesize even when the row has no stored cell yet (dev.52);

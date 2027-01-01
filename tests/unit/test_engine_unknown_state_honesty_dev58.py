@@ -826,17 +826,23 @@ def test_compute_once_identity_preserved_when_nothing_changes(tmp_path: Path) ->
 def test_confirmed_numeric_stored_record_replaces_unknown_without_stale_confusion(
     tmp_path: Path,
 ) -> None:
-    """A replaceable placeholder replaced by numeric stored record stays numeric.
+    """A generic placeholder replaced by numeric stored record stays numeric.
 
-    A non-replaceable unknown (``reason=None``) keeps ``point_w=None`` and has
-    its stale confidence cleared on both ``/snapshot`` and ``/devices``.
+    Dev.65 Rule A: a concrete placeholder (``shared_ct_mapping_unconfirmed``)
+    is the newest stored interpretation record and blocks an older numeric
+    stored record, so the replaceable case here uses a generic
+    ``not_yet_estimated`` placeholder.  A non-replaceable unknown
+    (``reason=None``) keeps ``point_w=None`` and has its stale confidence
+    cleared on both ``/snapshot`` and ``/devices``.
     """
     unknown_placeholder = _live_unknown(
-        TOILET, reason="shared_ct_mapping_unconfirmed", freshness=0.7
+        TOILET, reason="not_yet_estimated", freshness=0.7
     )
     absent_unknown = _live_unknown(THEATER, reason=None, freshness=0.88)
     core, db, snap = _core_with(tmp_path, [unknown_placeholder, absent_unknown])
     try:
+        # A generic placeholder is replaceable by the newer stored numeric
+        # record, while the identical record for THEATER (reason=None) is not.
         confirmed_toilet = _confirmed_estimate(TOILET, 6.8875).model_copy(
             update={
                 "source_reader_ids": [CT1],
@@ -851,7 +857,7 @@ def test_confirmed_numeric_stored_record_replaces_unknown_without_stale_confusio
             1,
             [confirmed_toilet, _live_unknown(THEATER, reason=None, freshness=0.95)],
             group_id="grp-mixed",
-            created_at=LIVE_UNKNOWN_AT,
+            created_at=LIVE_COMPUTED_AT,
         )
         snap_rows = {e.subject_id: e for e in core.snapshot_v3().device_estimates}
         dev_rows = {e.subject_id: e for e in core.devices_v3()}

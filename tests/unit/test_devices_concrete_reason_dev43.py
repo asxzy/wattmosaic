@@ -242,6 +242,11 @@ def test_placeholder_reuses_off_transition_identified_from_newest_record(
 
 
 def test_placeholder_reuses_negative_estimate_for_scene_strip(tmp_path: Path) -> None:
+    """Dev.65 Rule C: strip keeps ``negative_estimate``; scene siblings read scene.
+
+    The stored scene siblings carry ``shared_ct_mapping_unconfirmed`` with the
+    flat scene flag, which the read layer normalises to ``multi_light_scene``.
+    """
     core, db = _inventory_core(tmp_path)
     try:
         _put_scene_ha_events(db)
@@ -252,9 +257,9 @@ def test_placeholder_reuses_negative_estimate_for_scene_strip(tmp_path: Path) ->
         rows = _rows_by_id(core)
         _assert_placeholder_shape(rows[STRIP], reason=NEGATIVE)
         assert core.device_v3(STRIP) == rows[STRIP]
-        # The shared_ct scene siblings keep their stored-honest reason.
+        # The scene siblings read the scene blocker (dev.65 Rule C).
         for sibling in OTHER_SCENE_MEMBERS:
-            _assert_placeholder_shape(rows[sibling], reason=SHARED)
+            _assert_placeholder_shape(rows[sibling], reason=SCENE_MULTI_REASON)
         # The published mapped row is untouched by stored records.
         assert rows[MAPPED].point_w == 50.0
         assert rows[MAPPED].unavailable_reason is None
@@ -385,7 +390,7 @@ def test_concrete_reason_keeps_inventory_ordering_unique_and_http_agreement(
         by_id = {d.subject_id: d for d in devices}
         _assert_placeholder_shape(by_id[STRIP], reason=NEGATIVE)
         for sibling in OTHER_SCENE_MEMBERS:
-            _assert_placeholder_shape(by_id[sibling], reason=SHARED)
+            _assert_placeholder_shape(by_id[sibling], reason=SCENE_MULTI_REASON)
         # Published snapshot stays untouched.
         assert [e.subject_id for e in core.snapshot_v3().device_estimates] == [MAPPED]
 
@@ -400,7 +405,10 @@ def test_concrete_reason_keeps_inventory_ordering_unique_and_http_agreement(
                         listed = await resp.json()
                     listed_by_id = {row["subject_id"]: row for row in listed}
                     assert listed_by_id[STRIP]["unavailable_reason"] == NEGATIVE
-                    assert listed_by_id[TOILET]["unavailable_reason"] == SHARED
+                    assert (
+                        listed_by_id[TOILET]["unavailable_reason"]
+                        == SCENE_MULTI_REASON
+                    )
                     for row in listed:
                         async with session.get(
                             f"{base}/devices/{row['subject_id']}"

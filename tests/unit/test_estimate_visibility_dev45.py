@@ -284,7 +284,12 @@ def _flattened_newest_record(core: EngineCore, subject: str) -> dict[str, Any]:
 def test_newest_confirmed_numeric_survives_150_newer_non_numeric_rows(
     tmp_path: Path,
 ) -> None:
-    """Air-handler shape: confirmed 137.141 W behind 138 newer placeholder rows."""
+    """Air-handler shape: confirmed 137.141 W behind 150 newer generic rows.
+
+    Dev.65 Rule A: only generic newer rows (no concrete reason, no scene flag)
+    defer to an older confirmed numeric record.  Concrete blockers such as
+    ``shared_ct_mapping_unconfirmed`` are pinned separately below.
+    """
     core, db = _core(
         tmp_path,
         subjects={SHOWER: "Master Ensuite Shower Pot Lights"},
@@ -300,7 +305,7 @@ def test_newest_confirmed_numeric_survives_150_newer_non_numeric_rows(
                 [
                     _unknown(
                         SHOWER,
-                        reason=None if index % 2 else SHARED_REASON,
+                        reason=None,
                         status=EstimateStatus.UNKNOWN,
                         provisional=bool(index % 5 == 0),
                     )
@@ -325,17 +330,52 @@ def test_newest_confirmed_numeric_survives_150_newer_non_numeric_rows(
         db.close()
 
 
+def test_concrete_shared_placeholder_blocks_older_confirmed_numeric(
+    tmp_path: Path,
+) -> None:
+    """Dev.65 Rule A: a newer concrete placeholder is the truth, not the old number."""
+    core, db = _core(
+        tmp_path,
+        subjects={SHOWER: "Master Ensuite Shower Pot Lights"},
+        snapshot_estimates=[],
+    )
+    try:
+        _put(db, 1, [_shower_estimate()], created_at=T0)
+        _put(
+            db,
+            2,
+            [_unknown(SHOWER, reason=SHARED_REASON)],
+            group_id="grp-concrete-newer",
+            created_at=T0 + timedelta(minutes=2),
+        )
+        shower = _rows(core)[SHOWER]
+        assert shower.point_w is None
+        assert shower.status == EstimateStatus.UNKNOWN
+        assert shower.unavailable_reason == SHARED_REASON
+        snap = {e.subject_id: e for e in core.snapshot_v3().device_estimates}
+        if SHOWER in snap:
+            assert snap[SHOWER].point_w is None
+            assert snap[SHOWER].unavailable_reason == SHARED_REASON
+    finally:
+        db.close()
+
+
 def test_confirmed_numeric_replaces_placeholder_in_snapshot_and_devices(
     tmp_path: Path,
 ) -> None:
-    """A snapshot placeholder is replaced, never set beside the real estimate."""
+    """A generic snapshot placeholder is replaced, never set beside the estimate.
+
+    Dev.65 Rule A: the carried placeholder is the generic
+    ``not_yet_estimated`` kind; a concrete placeholder (``shared_ct_mapping_unconfirmed``)
+    is the newest record and blocks the older numeric record instead.
+    """
     core, db = _core(
         tmp_path,
         subjects={SHOWER: "Shower"},
-        snapshot_estimates=[_unknown(SHOWER, reason=SHARED_REASON)],
+        snapshot_estimates=[_unknown(SHOWER, reason=NOT_ESTIMATED)],
     )
     try:
-        _put(db, 8, [_shower_estimate()], created_at=T0)
+        _put(db, 8, [_shower_estimate()], created_at=T0 + timedelta(minutes=9))
         snap = core.snapshot_v3()
         matching = [e for e in snap.device_estimates if e.subject_id == SHOWER]
         assert len(matching) == 1
@@ -371,7 +411,12 @@ def test_newest_confirmed_numeric_wins_over_older_confirmed_numeric(
 
 
 def test_zero_watt_measured_behind_newer_unknown_is_surfaced(tmp_path: Path) -> None:
-    """Strip shape: 0.0 W measured record is real evidence, never hidden."""
+    """Strip shape: 0.0 W measured record is real evidence, never hidden.
+
+    Dev.65 Rule A: a newer *concrete* placeholder (``negative_estimate``) now
+    blocks the older measured 0.0 W record, so this pins that concrete block.
+    Zero-watt surfacing behind newer *generic* rows stays pinned below.
+    """
     core, db = _core(tmp_path, subjects={PLUG: "Measured Plug"})
     try:
         from tests.unit.test_estimate_visibility_dev44 import _seed_records
@@ -390,6 +435,39 @@ def test_zero_watt_measured_behind_newer_unknown_is_surfaced(tmp_path: Path) -> 
                 created_at=base + timedelta(seconds=index + 1),
             )
         plug = _rows(core)[PLUG]
+        assert plug.point_w is None
+        assert plug.status == EstimateStatus.UNKNOWN
+        assert plug.unavailable_reason == NEGATIVE
+        snap = {e.subject_id: e for e in core.snapshot_v3().device_estimates}
+        if PLUG in snap:
+            assert snap[PLUG].point_w is None
+            assert snap[PLUG].unavailable_reason == NEGATIVE
+    finally:
+        db.close()
+
+
+def test_zero_watt_measured_behind_newer_generic_rows_is_surfaced(
+    tmp_path: Path,
+) -> None:
+    """Zero-watt measured evidence survives newer generic placeholder rows."""
+    core, db = _core(tmp_path, subjects={PLUG: "Measured Plug"})
+    try:
+        from tests.unit.test_estimate_visibility_dev44 import _seed_records
+
+        _seed_records(db)
+        reference = db.repos.evidence.device_records_from_v3(PLUG, limit=1)
+        assert reference
+        base = datetime.fromisoformat(reference[-1]["created_at"])
+        for index in range(30):
+            _put(
+                db,
+                10 + index,
+                [_unknown(PLUG, reason=None)],
+                group_id=f"grp-generic-{index}",
+                status=EventGroupStatus.PROVISIONAL,
+                created_at=base + timedelta(seconds=index + 1),
+            )
+        plug = _rows(core)[PLUG]
         assert plug.point_w == pytest.approx(0.0)
         assert plug.status == EstimateStatus.MEASURED
         assert plug.method == InferenceMethod.DIRECT_READING
@@ -403,7 +481,6 @@ def test_zero_watt_measured_behind_newer_unknown_is_surfaced(tmp_path: Path) -> 
     "bad_estimate",
     [
         _unknown("PLACEHOLDER", reason=None),
-        _confirmed_estimate("PLACEHOLDER", 12.0, unavailable_reason="shared_ct_mapping_unconfirmed"),
         _confirmed_estimate("PLACEHOLDER", 12.0, provisional=True),
         _confirmed_estimate(
             "PLACEHOLDER",
@@ -417,14 +494,16 @@ def test_zero_watt_measured_behind_newer_unknown_is_surfaced(tmp_path: Path) -> 
             status=EstimateStatus.MEASURED,
             method=InferenceMethod.JOINT_DELTA,
         ),
-        _confirmed_estimate(
-            "PLACEHOLDER", -9.0, status=EstimateStatus.ESTIMATED
-        ),
     ],
 )
 def test_non_qualifying_newest_row_falls_back_to_older_confirmed_numeric(
     tmp_path: Path, bad_estimate: DeviceEstimate
 ) -> None:
+    """Dev.65 Rule A: generic/malformed newer rows still defer to older numeric.
+
+    A newer concrete placeholder (``shared_ct_mapping_unconfirmed``) is no
+    longer non-qualifying: it is the newest truth and blocks older numeric.
+    """
     core, db = _core(tmp_path, subjects={SHOWER: "Shower"})
     try:
         good = _confirmed_estimate(SHOWER, 21.644)
@@ -440,6 +519,35 @@ def test_non_qualifying_newest_row_falls_back_to_older_confirmed_numeric(
         row = _rows(core)[SHOWER]
         assert row.point_w == pytest.approx(21.644)
         assert row.status == EstimateStatus.ESTIMATED
+    finally:
+        db.close()
+
+
+def test_newer_negative_stored_record_blocks_older_confirmed_numeric(
+    tmp_path: Path,
+) -> None:
+    """Dev.65 Rule A: a newer negative stored record is a concrete blocker."""
+    core, db = _core(tmp_path, subjects={SHOWER: "Shower"})
+    try:
+        good = _confirmed_estimate(SHOWER, 21.644)
+        negative = _confirmed_estimate(
+            SHOWER, -9.0, status=EstimateStatus.ESTIMATED
+        )
+        _put(db, 1, [good], created_at=T0)
+        _put(
+            db,
+            2,
+            [negative],
+            group_id="grp-negative",
+            created_at=T0 + timedelta(minutes=1),
+        )
+        row = _rows(core)[SHOWER]
+        assert row.point_w is None
+        assert row.status == EstimateStatus.UNKNOWN
+        assert row.unavailable_reason in (
+            "negative_estimate",
+            "off_transition_identified",
+        )
     finally:
         db.close()
 
@@ -510,11 +618,15 @@ def test_missing_or_failing_evidence_repo_degrades_to_placeholder(
 
 
 def test_assembler_carry_forward_replaces_a_placeholder_in_base(tmp_path: Path) -> None:
-    """Restart/first-publish: a placeholder carried in the base is overridden."""
+    """Restart/first-publish: a generic placeholder carried in the base is overridden.
+
+    Dev.65 Rule A: a base carrying a concrete placeholder is not replaced by a
+    newer stored numeric record; the generic placeholder is.
+    """
     core, db = _core(
         tmp_path,
         subjects={SHOWER: "Shower"},
-        snapshot_estimates=[_unknown(SHOWER, reason=SHARED_REASON)],
+        snapshot_estimates=[_unknown(SHOWER, reason=NOT_ESTIMATED)],
     )
     try:
         _put(db, 1, [_shower_estimate()], created_at=T0)
@@ -1208,16 +1320,21 @@ def test_assembler_carry_forward_does_not_replace_unknown_stale_reader_row(
 def test_unknown_stale_reader_row_keeps_while_known_placeholder_is_still_replaced(
     tmp_path: Path,
 ) -> None:
-    """Only known placeholder rows are replaceable by a stored numeric record."""
+    """Only generic placeholder rows are replaceable by a stored numeric record.
+
+    Dev.65 Rule A: a concrete placeholder (``shared_ct_mapping_unconfirmed``)
+    is the newest record and keeps, while the generic ``not_yet_estimated``
+    placeholder is still replaced by the newer stored numeric record.
+    """
     core, db = _core(
         tmp_path,
         subjects={SHOWER: "Shower"},
         snapshot_estimates=[
-            _unknown(SHOWER, reason=SHARED_REASON),
+            _unknown(SHOWER, reason=NOT_ESTIMATED),
         ],
     )
     try:
-        _put(db, 8, [_shower_estimate()], created_at=T0)
+        _put(db, 8, [_shower_estimate()], created_at=T0 + timedelta(minutes=9))
         snap = {e.subject_id: e for e in core.snapshot_v3().device_estimates}
         assert snap[SHOWER].point_w == pytest.approx(21.644)
         row = _rows(core)[SHOWER]
