@@ -116,15 +116,24 @@ def test_display_name_does_not_break_the_identifiability_validator() -> None:
 
 def test_devices_v3_enriches_display_name_from_physical_devices() -> None:
     stored = _estimate()
+    snap = _snapshot([stored])
     core = _Core(
-        _snapshot([stored]),
+        snap,
         [{"device_id": "pd_from_ha_2b1a", "name": "  Toilet Pot Lights  "}],
     )
     devices = core.devices_v3()
     assert devices[0].display_name == "Toilet Pot Lights"
-    # The snapshot object itself is untouched (content digests unchanged).
+    # The stored snapshot object itself is untouched (content digests
+    # unchanged) and still serves its raw unnamed row.
     assert stored.display_name is None
-    assert core.snapshot_v3().device_estimates[0].display_name is None
+    assert core._v3_snapshot() is snap  # noqa: SLF001
+    assert core._v3_snapshot().device_estimates[0].display_name is None  # noqa: SLF001
+    # Dev.66 E3: the /snapshot read view (snapshot_v3) now enriches the same
+    # device label as /devices without mutating the stored snapshot.
+    view = core.snapshot_v3()
+    assert view is not snap
+    assert view.device_estimates[0].display_name == "Toilet Pot Lights"
+    assert stored.display_name is None
 
 
 def test_device_v3_returns_the_enriched_copy() -> None:
