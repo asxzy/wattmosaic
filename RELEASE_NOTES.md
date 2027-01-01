@@ -1,5 +1,25 @@
 # Release Notes
 
+## Unreleased — dev.67: measured plug never contradicts itself; demoted cells mapping unknown; topology evidence stops churning; Matrix drill survives Refresh; zero-cell caveat; shower hero names bar fridge 1
+
+### Engine
+
+- **A directly measured reader never contradicts itself (Round 20 Dev F1, Amara M1, Chloe F1, Ben F1, item 442).** `RuntimeMixin._steady_solve` no longer applies the 3σ baseline gate to an exclusive measured reader: every changed level (>1e-6) republishes, an unchanged level is still deduplicated, non-exclusive readers keep 3σ and retraction stays unknown/null. `totals_from_snapshot` bounds a measured-only reader's known total by its live reading (scaling the measured contribution entries) so `known_contrib_w > measured_w`, a negative residual or the "exceeds the measured reading" note can never appear; mixed/estimated readers keep the honest null residual. `MatrixService.reader_detail` carries the capped contributions so the grid and reader drill agree.
+- **Demoted current-view cells stop saying Mapping status Confirmed (Round 20 Dev F2, Amara m2, Ben F2, item 442).** `_demoted_cell` now neutralises the mapping block too (`mapping_status`/`observability` unknown, `relation_type`/`mapping_confidence` none, `visual` unknown) beside the withheld power; row/cell `mapping_history`, the `at=` historical view, the measured plug cell and non-demoted provisional cells stay as stored.
+- **Topology evidence stops churning without a configuration change (item 224).** Decaying evidence weights are used whenever the window has weight (a legitimate 0.0 side no longer re-injects lifetime counts); detector verdicts are de-duplicated and stamped on analysis time; established STRUCTURAL same-conductor / CONTAINS parents hold with `KEEP_CONFLICT_RATIO_ESTABLISHED = 0.30` hysteresis; a broken-health incumbent is excluded from the retained count; no-incumbent ties break deterministically on `(level, edge_id)`.
+
+### Panel
+
+- **Matrix row, reader and cell drills survive Refresh (Round 20 Chloe F2, Ben F5, item 443).** `renderMatrix` re-derives the pending drill from the hash route when the one-shot request is spent, so Refresh and the Diagnostic / Raw IDs toggles keep the drawer and its pinned detail; Close and Escape still clear the hash to `#/matrix` so a Refresh after closing stays closed.
+- **Unplaced zero-cell row drills keep the off-tree caveat (Round 20 Amara m3, Ben F3, Dev obs, item 443).** `matrixRowDrill` appends `_offTreeCaveat` before "No cells published for this row." for an unplaced/off-tree device row; placed zero-cell rows, reader_residual and summary rows are unchanged.
+- **The shower hero line names bar fridge 1 (Round 20 Dev F3, Amara m4, Chloe F3, Ben F4, item 443).** `implausibleResult.unavailable_detail` is rebuilt after `model.reader_label` is final; the unlabelled fallback is unchanged and raw ids are never used as the label.
+- **Reader-residual row-drill titles use the declared reader label (Round 19 F6 carry, item 443).** A `reader_residual` row title reads `<declared reader label> residual` with the raw id kept as the quiet secondary line (visible only with Raw IDs on).
+
+### Tests
+
+- New failing-first files: `tests/unit/test_topo_churn_residual_dev67.py` (11 tests), `tests/unit/test_dev67_plug_arithmetic_and_demoted_mapping.py` (12 tests), `tests/unit/test_panel_dev67.py` (12 tests). Three pins amended with rationale: measured-only plug known 0.1→0.0 and residual none→0.0 in `test_engine_grid_drill_dev58.py` / `test_engine_grid_drill_replay_point_bounds_dev59.py`, and the dev.37 race pin no longer expects a single prelude publish.
+
+
 ## Unreleased — dev.66: pinned matrix drills apply the read layer; /snapshot names + stairs reason; row-drill caveat, strip note, scene parity, shower hero, vanity model line
 
 ### Engine
