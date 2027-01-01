@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import json
 import math
 import sys
 import types
@@ -451,17 +452,85 @@ def test_step5_confirmed_lights_event_becomes_identifiability_history(walk: _Wal
 # --------------------------------------------------------------------------- #
 
 
+def _plug_publish_instant(cell: Mapping[str, Any]) -> datetime:
+    return datetime.fromisoformat(str(cell["timestamps"]["updated_at"]).replace("Z", "+00:00"))
+
+
+def _assert_measured_plug_cell(
+    walk: _Walk, cell: Mapping[str, Any], *, capture_now: datetime
+) -> None:
+    """Dev.67 E1: the exclusive measured plug cell tracks its own reading.
+
+    Its mapping/measurement status/visual are fixed (confirmed, direct,
+    measured); only its measured point/bounds (and publish timestamps) move,
+    and the published value equals the plug's held reading at the publish
+    instant (within noise of the held value at the capture instant).
+    """
+    power = cell["power"]
+    assert power["measurement_status"] == "measured"
+    assert cell["mapping"]["mapping_status"] == "confirmed"
+    assert cell["mapping"]["observability"] == "direct"
+    assert cell["visual"] == "directly_measured"
+    published_at = _plug_publish_instant(cell)
+    held_at_publish = walk.core.reader_state.held("ct_plug", published_at)
+    assert held_at_publish.value is not None
+    assert power["estimated_power_w"] == pytest.approx(held_at_publish.value)
+    assert power["bounds"]["lower_w"] == pytest.approx(held_at_publish.value)
+    assert power["bounds"]["upper_w"] == pytest.approx(held_at_publish.value)
+    held_at_capture = walk.core.reader_state.held("ct_plug", capture_now)
+    assert held_at_capture.value is not None
+    assert power["estimated_power_w"] == pytest.approx(
+        held_at_capture.value, abs=STEP_TOL_W
+    )
+
+
 def test_step6_only_the_light_cells_change(walk: _Walk) -> None:
     before, after = walk.prelude_cells, walk.lights_cells
+    plug_key = ("tv", "ct_plug")
     changed = {key for key in set(before) | set(after) if before.get(key) != after.get(key)}
     expected = {(light, reader) for light in LIGHTS for reader in NESTED}
-    assert changed == expected
+    # Dev.67 E1: the exclusive measured TV plug re-publishes its noisy reading
+    # whenever it moves, so its cell is the one expected non-light change.  The
+    # light cells still changed exactly as before, and no other device/reader
+    # cell was added or removed.
+    assert changed - {plug_key} == expected
+    assert set(after) - set(before) == expected
+    assert set(before) - set(after) == set()
+    assert plug_key in before and plug_key in after
+    plug_before, plug_after = before[plug_key], after[plug_key]
+    # Only the measured point/bounds and publish timestamps may move: mapping,
+    # measurement status, visual and every other field stay identical.
+    def _stable(cell: Mapping[str, Any]) -> dict[str, Any]:
+        stable = json.loads(json.dumps(cell))
+        stable.pop("power")
+        stable.pop("timestamps")
+        return stable
+
+    assert _stable(plug_after) == _stable(plug_before)
+    assert {
+        key: value
+        for key, value in plug_after["power"].items()
+        if key not in ("estimated_power_w", "bounds")
+    } == {
+        key: value
+        for key, value in plug_before["power"].items()
+        if key not in ("estimated_power_w", "bounds")
+    }
+    assert plug_after["timestamps"]["first_observed_at"] == (
+        plug_before["timestamps"]["first_observed_at"]
+    )
+    _assert_measured_plug_cell(walk, plug_after, capture_now=walk.lights_now)
     for light in LIGHTS:
-        assert after[(light, "ct_a")]["mapping"]["observability"] == "direct"
-        for parent in ("ct_sub", "ct_main"):
-            assert after[(light, parent)]["mapping"]["observability"] == "expected"
+        # Dev.67 E2: the lights' newest record is a concrete
+        # ``multi_light_scene`` placeholder (Rule A), so their current-view
+        # cells are demoted and the whole mapping block is neutralised —
+        # never left as stored ``confirmed/direct`` beside an em-dash estimate.
         for reader in NESTED:
-            power = after[(light, reader)]["power"]
+            cell = after[(light, reader)]
+            assert cell["mapping"]["mapping_status"] == "unknown"
+            assert cell["mapping"]["observability"] == "unknown"
+            assert cell["visual"] == "unknown"
+            power = cell["power"]
             # The contribution is not invented per column (HB §9.7): no cell
             # shows a watt value for a light the evidence cannot separate.
             assert power["estimated_power_w"] is None
@@ -530,8 +599,21 @@ def test_step7_fridge_step_without_ha_is_unknown_load_counted_once(walk: _Walk) 
         now=walk.fridge_now, stale_after=STALE_AFTER_S,
     )
     assert values["unknown_power"] == pytest.approx(FRIDGE_ON_W, abs=STEP_TOL_W)
-    # No matrix cell changed: the fridge is not a mapped device.
-    assert walk.fridge_cells == walk.lights_cells
+    # No non-plug matrix cell changed: the fridge is not a mapped device.
+    # Dev.67 E1: the measured TV plug cell re-publishes its held reading as
+    # the plug's own sensor noise moves, so compare every other cell exactly
+    # and assert the plug cell stays measured at its held reading.
+    plug_key = ("tv", "ct_plug")
+    before, after = walk.lights_cells, walk.fridge_cells
+    assert set(after) == set(before)
+    assert {k: v for k, v in before.items() if k != plug_key} == {
+        k: v for k, v in after.items() if k != plug_key
+    }
+    plug_before, plug_after = before[plug_key], after[plug_key]
+    assert plug_after["timestamps"]["first_observed_at"] == (
+        plug_before["timestamps"]["first_observed_at"]
+    )
+    _assert_measured_plug_cell(walk, plug_after, capture_now=walk.fridge_now)
 
 
 # --------------------------------------------------------------------------- #
