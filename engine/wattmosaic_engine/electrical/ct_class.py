@@ -1,0 +1,185 @@
+"""Shared "implausible CT" class rule (item 406, contract 3.0).
+
+A ``light.*`` fixture is a lighting load.  When it is mapped (or placed) on a
+CT row whose **declared** label names a non-lighting circuit -- the live
+``refoss_sub_panel_bar_fridge_1`` row labelled ``"bar fridge 1"`` -- the
+mapping is a class contradiction.  One predicate owns that judgement so the
+placement planner, the runtime adoption path, the read layer and the repair
+pass can never disagree.
+
+The rule is deliberately conservative and is the same guard the placement
+planner has always had:
+
+* only the fixture's HA domain is consulted (``light.*``);
+* only the reader's declared display label (with the endpoint id) is
+  consulted, and it must be non-blank -- absent/blank metadata is never
+  classified, so an install without declared labels keeps its old behaviour;
+* a declared label containing ``light``, ``lamp`` or ``lighting``
+  (case-insensitive substring on ``"<label> <reader_id>"``) is compatible.
+
+Everything here is pure and degrades to "not classified" on missing or broken
+metadata; callers never crash on a metadata read.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+
+#: HA domain of a lighting fixture.
+LIGHT_FIXTURE_DOMAIN = "light"
+
+#: Case-insensitive substrings marking a declared lighting circuit.
+LIGHTING_READER_MARKERS = ("light", "lamp", "lighting")
+
+#: ``unavailable_reason`` published on a read-layer row withheld because its
+#: mapping is a class contradiction (an additive value of the existing open
+#: string field; no contract bump).
+IMPLAUSIBLE_CT_REASON = "implausible_ct_mapping"
+
+#: Human-readable text for the matrix cell/detail uncertainty list.
+IMPLAUSIBLE_CT_UNCERTAINTY = "implausible_ct_mapping"
+
+
+def fixture_domain(entity_id: object) -> str:
+    """The HA domain of an entity id, lower-cased (``""`` when absent)."""
+    text = str(entity_id or "").strip().lower()
+    if "." not in text:
+        return ""
+    return text.split(".", 1)[0]
+
+
+def is_light_fixture(entity_id: object) -> bool:
+    """True when ``entity_id`` is a ``light.*`` fixture."""
+    return fixture_domain(entity_id) == LIGHT_FIXTURE_DOMAIN
+
+
+def declared_reader_label(
+    reader_id: object, reader_labels: Mapping[str, object] | None
+) -> str:
+    """The declared non-blank label for a reader, or ``""`` when absent."""
+    if not reader_labels:
+        return ""
+    key = str(reader_id or "")
+    raw = reader_labels.get(key)
+    if raw is None:
+        return ""
+    return str(raw).strip()
+
+
+def is_non_lighting_declared_label(label: object) -> bool:
+    """True when a declared label is non-blank and names no lighting marker.
+
+    The endpoint id is not available here; callers that have it (the placement
+    planner and the shared contradiction predicate) test
+    ``"<label> <reader_id>"`` for the markers.  A blank label is never
+    classified.
+    """
+    text = str(label or "").strip()
+    if not text:
+        return False
+    declared = text.casefold()
+    return not any(marker in declared for marker in LIGHTING_READER_MARKERS)
+
+
+def class_contradiction(
+    entity_id: object,
+    reader_id: object,
+    reader_labels: Mapping[str, object] | None,
+) -> str | None:
+    """The declared label when ``entity_id`` contradicts ``reader_id``'s class.
+
+    Returns the non-blank declared label when the fixture is a light and the
+    row is declared non-lighting; ``None`` otherwise (non-light fixture,
+    absent/blank label, lighting-compatible label, missing metadata).
+    """
+    if not is_light_fixture(entity_id):
+        return None
+    label = declared_reader_label(reader_id, reader_labels)
+    if not label:
+        return None
+    declared = f"{label} {reader_id}".casefold()
+    if any(marker in declared for marker in LIGHTING_READER_MARKERS):
+        return None
+    return label
+
+
+def subject_is_light_fixture(
+    subject_kind: object,
+    subject_id: object,
+    entities: Iterable[object] | None,
+    entity_ids_for_subject: Mapping[str, Iterable[object]] | None = None,
+) -> bool:
+    """True when a subject has an open linked ``light.*`` HA entity.
+
+    ``entity_ids_for_subject`` maps ``str(subject_id) -> entity ids``; when it
+    is omitted, ``entities`` may be an iterable of link mappings (as returned
+    by ``EntitiesRepository.links()``).  Only open links (no ``valid_until``)
+    targeting the subject are considered.  Any malformed input is ignored.
+    """
+    subject = str(subject_id or "")
+    kind = str(subject_kind or "device")
+    if not subject:
+        return False
+    if entity_ids_for_subject is not None:
+        for entity_id in entity_ids_for_subject.get(subject, ()) or ():
+            if is_light_fixture(entity_id):
+                return True
+        return False
+    for row in entities or ():
+        if not isinstance(row, Mapping):
+            continue
+        if row.get("valid_until") is not None:
+            continue
+        if str(row.get("target_id") or "") != subject:
+            continue
+        if str(row.get("target_kind") or "device") != kind:
+            continue
+        role = str(row.get("role") or "unknown")
+        if role not in ("load_state", "unknown"):
+            continue
+        if is_light_fixture(row.get("entity_id")):
+            return True
+    return False
+
+
+def class_contradiction_for_mapping(
+    *,
+    subject_id: object,
+    reader_id: object,
+    is_light_subject: bool,
+    reader_labels: Mapping[str, object] | None,
+) -> str | None:
+    """Contradiction check for a mapping pair given precomputed subject class."""
+    if not is_light_subject:
+        return None
+    label = declared_reader_label(reader_id, reader_labels)
+    if not label:
+        return None
+    declared = f"{label} {reader_id}".casefold()
+    if any(marker in declared for marker in LIGHTING_READER_MARKERS):
+        return None
+    return label
+
+
+def uncertainty_reason(label: str) -> str:
+    """Matrix cell uncertainty text naming the declared non-lighting label."""
+    return (
+        f"mapped to declared non-lighting circuit {label!r} while the load is a "
+        "light fixture — estimate withheld as implausible"
+    )
+
+
+__all__ = [
+    "IMPLAUSIBLE_CT_REASON",
+    "IMPLAUSIBLE_CT_UNCERTAINTY",
+    "LIGHTING_READER_MARKERS",
+    "LIGHT_FIXTURE_DOMAIN",
+    "class_contradiction",
+    "class_contradiction_for_mapping",
+    "declared_reader_label",
+    "fixture_domain",
+    "is_light_fixture",
+    "is_non_lighting_declared_label",
+    "subject_is_light_fixture",
+    "uncertainty_reason",
+]

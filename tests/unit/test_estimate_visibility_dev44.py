@@ -113,14 +113,16 @@ def _snapshot(estimates: list[Any] | None = None) -> InferenceSnapshot:
     )
 
 
-def _endpoint(db: Database, endpoint_id: str, *, scope: str) -> None:
+def _endpoint(
+    db: Database, endpoint_id: str, *, scope: str, display_name: str | None = None
+) -> None:
     entities = db.repos.entities
     entities.upsert_endpoint(
         MeasurementEndpoint(
             endpoint_id=endpoint_id,
             kind="ct",
             entity_id=f"sensor.{endpoint_id}_power",
-            display_name=endpoint_id,
+            display_name=endpoint_id if display_name is None else display_name,
             scope=scope,
             scope_status="candidate",
             enabled=True,
@@ -164,7 +166,13 @@ def _inventory_core(
         (SHOWER_READER, "circuit"),
         (PLUG_READER, "circuit"),
     ):
-        _endpoint(db, endpoint_id, scope=scope)
+        # dev.63: SHOWER_READER is the live bar-fridge row id; the fixture's
+        # light placement is a legitimate lighting placement here, so declare
+        # the row as a lighting circuit (the live label "bar fridge 1" is
+        # pinned by test_implausible_ct_dev63).
+        _endpoint(db, endpoint_id, scope=scope, display_name=(
+            "Master Ensuite Shower Lights" if endpoint_id == SHOWER_READER else endpoint_id
+        ))
     entities.upsert_device(
         PhysicalDevice(device_id=SHOWER, name="Master Ensuite Shower Pot Lights", origin="ha_device", created_at=T0)
     )
