@@ -2212,6 +2212,17 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.64 — 2027-01-01 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.64 notes (carried stored estimate withheld after CT repair)
+- Merge dev.64 engine: withhold carried stored estimates whose own readers contradict the load class (item 410)
+- fix(snapshot,matrix): withhold carried stored estimates whose own readers contradict the load class (item 410)
+- test(dev64): failing-first pins for withheld carried stored estimates after CT repair (item 410)
+
 ## v0.3.0-dev.63 — 2027-01-01 (development channel)
 
 Automatic development build.
