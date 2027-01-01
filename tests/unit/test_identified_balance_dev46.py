@@ -408,7 +408,15 @@ def test_snapshot_v3_closes_residual_when_persisted_snapshot_already_hydrated(
                 "stale_sources": [],
                 "residual_estimates": residuals,
                 "device_estimates": [
-                    est.model_copy(update={"updated_at": _snapshot([]).computed_at})
+                    est.model_copy(
+                        update={
+                            "updated_at": _snapshot([]).computed_at,
+                            # dev.66 E3: the persisted row already carries the
+                            # display name /devices would add, so the read view
+                            # is the unchanged snapshot object.
+                            "display_name": est.subject_id,
+                        }
+                    )
                     for est in persisted.device_estimates
                 ],
                 "reconciliation": persisted.reconciliation.model_copy(

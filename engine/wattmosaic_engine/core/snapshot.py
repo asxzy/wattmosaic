@@ -957,6 +957,10 @@ class SnapshotMixin:
         # mutated in the stored snapshot), so no stale watt survives a newer
         # concrete blocker.
         merged = self._demote_numeric_over_newest_concrete(merged)
+        # Dev.66 E2: /snapshot placeholder rows agree with /devices on the
+        # normalised newest-record reason (scene + shared -> multi_light_scene;
+        # scene + negative stays; plain shared stays; implausible stays).
+        merged = self._reconcile_placeholder_reasons(merged)
         stale = self._stale_readers_in(snapshot)
         if stale:
             merged = [_neutralise_stale_measured(e, stale) for e in merged]
@@ -987,6 +991,15 @@ class SnapshotMixin:
         merged = self._decay_read_freshness(merged, snapshot)
         # Dev.58 F-A: non-numeric UNKNOWN rows carry no per-estimate confidence.
         merged = _clear_unknown_confidence(merged)
+        # Dev.66 E3: /snapshot rows carry the same display names as /devices;
+        # absent names leave rows untouched.  A read view whose rows already
+        # match the persisted snapshot returns the original object, keeping the
+        # dev.54/dev.46 identity pins; rows still missing their label are
+        # copied (the stored snapshot is never mutated).
+        # Dev.66 E3: /snapshot rows carry the same display names as /devices;
+        # absent names leave rows untouched (object identity preserved when
+        # names/reasons are unchanged).
+        merged = self._with_display_names(merged)
         merged_unchanged = len(merged) == len(base) and all(
             new is old for new, old in zip(merged, base, strict=False)
         )
@@ -1692,9 +1705,16 @@ class SnapshotMixin:
                 out.append(estimate)
                 continue
             raw_reason = concrete[subject]
+            reasons = state.get("reasons") or {}
+            normalized = reasons.get(subject)
+            if not isinstance(normalized, str) or not normalized:
+                normalized = self._normalized_record_reason(
+                    raw_reason if isinstance(raw_reason, str) else None,
+                    bool((state.get("scenes") or {}).get(subject)),
+                )
             reason = (
-                raw_reason
-                if isinstance(raw_reason, str) and raw_reason
+                normalized
+                if isinstance(normalized, str) and normalized
                 else self.SCENE_REASON
             )
             out.append(

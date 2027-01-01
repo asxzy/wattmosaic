@@ -2233,12 +2233,20 @@ class MatrixService:
             None,
         )
         kind = str(cells[0].row_kind) if cells else RowKind.DEVICE.value
+        # Dev.66 E1d: the row drill's mapping history never advertises watts
+        # for a subject demoted to a concrete placeholder or outside the active
+        # tree (mapping status and timestamp stay); measured plugs and
+        # ``cell_detail.mapping_history`` keep their stored point.
         history = [
             {
                 "reader_id": cell.reader_id,
                 "mapping_status": str(cell.mapping.mapping_status),
                 "updated_at": cell.timestamps.updated_at.isoformat(),
-                "estimated_power_w": cell.power.estimated_power_w,
+                "estimated_power_w": (
+                    None
+                    if self._is_demoted(cell) or self._is_off_tree(cell)
+                    else cell.power.estimated_power_w
+                ),
             }
             for cell in raw_cells
         ]
