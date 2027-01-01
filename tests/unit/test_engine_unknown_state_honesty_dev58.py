@@ -641,7 +641,16 @@ def test_unknown_identifiability_categorical_and_reconcile_reason_preserved(
             e for e in core.snapshot_v3().device_estimates if e.subject_id == THEATER
         )
         _assert_empty_confidence(snap_row, "snapshot-reconciled")
-        assert snap_row.unavailable_reason == "negative_transition_published_as_unknown"
+        # Dev.66 E2: the /snapshot read view follows the newest stored record
+        # like /devices (dev.45's _reconcile_placeholder_reasons now runs in
+        # snapshot_v3 too), so the published transition reason is replaced by
+        # the newest off_transition_identified row.  The stored snapshot row
+        # itself stays raw.
+        assert snap_row.unavailable_reason == "off_transition_identified"
+        assert dev_row.unavailable_reason == snap_row.unavailable_reason
+        stored_rows = core._v3_snapshot().device_estimates  # noqa: SLF001
+        stored_row = next(e for e in stored_rows if e.subject_id == THEATER)
+        assert stored_row.unavailable_reason == "negative_transition_published_as_unknown"
     finally:
         db.close()
 
@@ -792,9 +801,11 @@ def test_honest_unplaced_and_not_yet_estimated_placeholders_stay_consistent(
 
 def test_compute_once_identity_preserved_when_nothing_changes(tmp_path: Path) -> None:
     """Like dev.54's age-zero pin: already-honest estimates are returned as-is."""
-    age_zero_numeric = _live_toilet(updated_at=LIVE_COMPUTED_AT)
+    age_zero_numeric = _live_toilet(updated_at=LIVE_COMPUTED_AT).model_copy(
+        update={"display_name": "Toilet"}
+    )
     honest_unknown = _live_unknown(THEATER, freshness=None).model_copy(
-        update={"confidence": ConfidenceVectorV3()}
+        update={"confidence": ConfidenceVectorV3(), "display_name": "Theater"}
     )
     closed = _snapshot([age_zero_numeric, honest_unknown])
     core, db = _core(
