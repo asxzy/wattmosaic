@@ -1442,6 +1442,9 @@ def infer_group(
                 if _finite(rd.delta_w) is not None
             },
             declared_scopes={rd.reader_id for rd in group.reader_deltas},
+            own_deltas={
+                rd.reader_id: _finite(rd.delta_w) for rd in group.reader_deltas
+            },
         ),
         candidates=scored,
         matches=_result_matches(matches, match_delta),
@@ -1669,6 +1672,30 @@ def _group_direct_readings(
     return direct
 
 
+#: Dev.63: how close (in W) a published unknown delta must be to the scope's
+#: own measured reader step to call it an ``own_step`` rather than a
+#: ``solver_split``.
+_UNKNOWN_OWN_STEP_TOL_W = 1e-6
+
+
+def _unknown_estimate_basis(
+    delta_w: float | None, own_reader_delta_w: float | None
+) -> str | None:
+    """Dev.63 disclosure basis for one published unknown row.
+
+    ``None`` when there is no numeric published delta or no numeric own reader
+    delta (unresolved/placeholder rows and scopes without their own step);
+    ``"own_step"`` when the solver's unknown equals the reader's measured step;
+    ``"solver_split"`` when it differs (the ΔU ridge split, the part of the
+    step not explained by modelled loads).
+    """
+    if delta_w is None or own_reader_delta_w is None:
+        return None
+    if abs(delta_w - own_reader_delta_w) <= _UNKNOWN_OWN_STEP_TOL_W:
+        return "own_step"
+    return "solver_split"
+
+
 def _unknown_estimates(
     operator: ObservationOperator,
     candidates: Sequence[Any],
@@ -1678,6 +1705,7 @@ def _unknown_estimates(
     *,
     measured_scopes: Collection[str] | None = None,
     declared_scopes: Collection[str] | None = None,
+    own_deltas: Mapping[str, float | None] | None = None,
 ) -> list[UnknownEstimate]:
     """Publish one :class:`UnknownEstimate` per scope on the operator.
 
@@ -1695,6 +1723,12 @@ def _unknown_estimates(
     group's ``reader_deltas``) is not published at all: it only mirrors an
     ancestor row that belongs to another scope, and publishing it as ``None``
     would make the whole unknown total uncomputable for an unrelated reader.
+
+    Dev.63: ``own_deltas`` maps each reader scope to its own numeric reader
+    delta for this group/revision (or ``None``).  It is disclosed on the row as
+    ``own_reader_delta_w`` (never fabricated) and ``basis`` records whether the
+    published ``delta_w`` is the reader's own step or the solver's split of it.
+    ``delta_w`` itself is never changed by this disclosure.
     """
     scopes: list[str] = list(dict.fromkeys(solved_scopes))
     for candidate in candidates:
@@ -1717,13 +1751,28 @@ def _unknown_estimates(
         ):
             # A synthetic missing-child scope: not part of this group's rows.
             continue
+        own = _finite(own_deltas.get(scope)) if own_deltas is not None else None
         if scope not in constrained:
             # No solved row constrains this scope: absent, never a measured 0.
-            result.append(UnknownEstimate(scope_reader_id=scope, delta_w=None))
+            result.append(
+                UnknownEstimate(
+                    scope_reader_id=scope,
+                    delta_w=None,
+                    own_reader_delta_w=own,
+                    basis=None,
+                )
+            )
             continue
         index = solved_index.get(scope, -1)
         delta = _finite(u[index]) if 0 <= index < np.asarray(u).size else None
-        result.append(UnknownEstimate(scope_reader_id=scope, delta_w=delta))
+        result.append(
+            UnknownEstimate(
+                scope_reader_id=scope,
+                delta_w=delta,
+                own_reader_delta_w=own,
+                basis=_unknown_estimate_basis(delta, own),
+            )
+        )
     return result
 
 

@@ -120,6 +120,20 @@ dev.52 (no contract version bump):
   the computed status is `good`; degraded/stale/bad channels keep their status,
   score, issues and held value with `fresh: false`.
 
+dev.63 (no contract version bump; additive-optional fields in **4.5.0**):
+`UnknownEstimate` gains optional `own_reader_delta_w` and `basis` (both default
+`null`). `own_reader_delta_w` is the scope's own numeric reader delta for the
+group/revision, or `null` when it has none (never a fabricated `0.0`); `basis`
+is `"own_step"` when the published `delta_w` matches that own delta (within
+1e-6 W), `"solver_split"` when a numeric own delta exists and `delta_w` differs
+(the solver's ΔU split — the part of the reader's step not explained by
+modelled loads), and `null` when there is no own delta or no published
+`delta_w` (unresolved/placeholder rows). `delta_w`, `unknown_w`,
+`unknown_share`, the learning gate and reconciliation are unchanged, and
+`result_id` excludes the two disclosure fields so existing result ids stay
+stable. `infer_group` populates the fields from the group's `reader_deltas`;
+legacy persisted records without them load with both fields `null`.
+
 ## 1. Ownership map
 
 | Module | Owner | Files |

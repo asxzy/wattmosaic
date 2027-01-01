@@ -1383,6 +1383,29 @@ function _groupEstimatesTable(estimates, model = null) {
   );
 }
 
+// Dev.63 item 205: a numeric unknown row whose published delta is the solver's
+// split of the scope's own measured reader step (basis solver_split, or a
+// finite own_reader_delta_w that differs from delta_w) discloses both numbers
+// side by side and says in plain words what the unknown figure is.  Rows that
+// match their own step, have no own reader delta, or come from a legacy record
+// without the additive fields render exactly as before.
+const _UNKNOWN_OWN_STEP_TOL_W = 1e-6;
+function _unknownRowSplit(est) {
+  const finite = (v) => v !== null && v !== undefined && v !== ''
+    && typeof v !== 'boolean' && Number.isFinite(Number(v));
+  const hasOwn = finite(est.own_reader_delta_w);
+  const hasDelta = finite(est.delta_w);
+  if (!hasOwn || !hasDelta) return null;
+  const own = Number(est.own_reader_delta_w);
+  const delta = Number(est.delta_w);
+  const basis = est.basis === null || est.basis === undefined ? '' : String(est.basis);
+  const differs = Math.abs(own - delta) > _UNKNOWN_OWN_STEP_TOL_W;
+  if (basis === 'solver_split' || (differs && basis !== 'own_step')) {
+    return { own, delta };
+  }
+  return null;
+}
+
 function _unknownEstimatesTable(estimates, model = null) {
   return _dataTable(
     [
@@ -1392,15 +1415,31 @@ function _unknownEstimatesTable(estimates, model = null) {
       { label: 'Sigma', num: true },
       { label: 'Profile' },
     ],
-    estimates.map((row) => {
+    estimates.flatMap((row) => {
       const est = _obj(row);
-      return el('tr', {}, [
+      const main = el('tr', {}, [
         el('td', {}, _debugReader(est.scope_reader_id, model)),
         el('td', { class: 'num' }, _watts(est.delta_w)),
         el('td', { class: 'num' }, _watts(est.point_w)),
         el('td', { class: 'num' }, _watts(est.sigma_w)),
         el('td', {}, _rawText(est.profile_id)),
       ]);
+      const split = _unknownRowSplit(est);
+      if (!split) return [main];
+      const disclosure = `Reader measured step ${_watts(split.own)}; solver unknown delta ${_watts(split.delta)} — `
+        + 'the unknown figure is the part of the reader’s step not explained by modelled loads '
+        + '(solver split), not a second measurement.';
+      return [
+        main,
+        el('tr', { class: 'debug-unknown-basis-row' }, [
+          el('td', { colspan: '5' }, [
+            el('span', {
+              class: 'stat-hint debug-unknown-basis',
+              title: disclosure,
+            }, disclosure),
+          ]),
+        ]),
+      ];
     })
   );
 }
