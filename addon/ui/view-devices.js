@@ -90,7 +90,8 @@ async function renderDevices(root, signal) {
   // Fetch the records for those rows only and let the newest record set the
   // scene flag on the card entry; plain shared rows stay shared.
   const sharedForScene = entries.filter((e) => e && !e.off_tree
-    && String(e.unavailable_reason || '') === 'shared_ct_mapping_unconfirmed'
+    && (String(e.unavailable_reason || '') === 'shared_ct_mapping_unconfirmed'
+      || String(e.unavailable_reason || '') === 'negative_estimate')
     && e.is_scene_estimate !== true);
   if (sharedForScene.length) {
     const recordLists = await Promise.all(sharedForScene.map((e) =>
@@ -833,10 +834,12 @@ function deviceCard(device, options = null) {
   // non-lighting circuit.  Shown when the engine withheld the estimate as
   // implausible (even for an off-tree row), or when a light row sits on a
   // non-lighting reader label with no wattage.
+  // Dev.66: the note is the engine's own implausible-CT verdict, never a
+  // guess from a reader label that happens not to say "light" (a scene step on
+  // Refoss main panel L2 is not an implausible CT mapping).
   const implausibleNote = !hasPower
     && _loadIsLight(d.name || name, entityIds)
-    && (String(d.unavailable_reason || '') === IMPLAUSIBLE_CT_REASON
-      || (Boolean(cardReaderLabel) && !_isLightingReaderLabel(cardReaderLabel)))
+    && String(d.unavailable_reason || '') === IMPLAUSIBLE_CT_REASON
     ? _implausibleCtNote(cardReaderLabel)
     : null;
   // Dev.65: an implausible unplaced load is not placed on the active topology;
@@ -2277,9 +2280,11 @@ function _v3UnavailableText(reason, model) {
     return identifiedOffReason(model);
   }
   if (reason === IMPLAUSIBLE_CT_REASON) {
-    const label = _declaredReaderLabel(model && model.reader_label)
-      || 'a declared non-lighting circuit';
-    return `Implausible CT mapping — this light cannot be on a circuit declared as ${label}; the reading is withheld as implausible.`;
+    const label = _declaredReaderLabel(model && model.reader_label);
+    const circuit = label
+      ? `this light cannot be on a circuit declared as ${label}`
+      : 'this light cannot be on a circuit declared as non-lighting';
+    return `Implausible CT mapping — ${circuit}; the reading is withheld as implausible.`;
   }
   if (_V3_REASON_LABELS[reason]) return _V3_REASON_LABELS[reason];
   const ident = String((model && model.identifiability) || '').toLowerCase();
@@ -2453,8 +2458,16 @@ function deviceSourceCard(result, model = null) {
   }
   // Dev.46 finding 4: name the estimate's model version in plain vN terms,
   // and say when it is older than the active model version.
-  const rawModel = (model && model.numeric_model_version_id)
-    || (m && (m.model_id || m.model_version_id)) || (model && model.model_version_id) || null;
+  // Dev.66: a row with no numeric estimate has no estimate model to name.
+  // The /devices row can carry a stale model_version_id from an older numeric
+  // record; never print "Estimate from model vN" beside Point — and Unknown.
+  const hasNumericModel = Boolean(model) && (model.numeric_estimate === true
+    || model.numeric_confirmed === true || _numericModel(model));
+  const rawModel = hasNumericModel
+    ? ((model && model.numeric_model_version_id)
+      || (m && (m.model_id || m.model_version_id))
+      || (model && model.model_version_id) || null)
+    : null;
   if (rawModel) {
     const plain = model && model.estimate_model_version
       ? model.estimate_model_version : _versionPlainLabel(rawModel);
@@ -2463,7 +2476,7 @@ function deviceSourceCard(result, model = null) {
       ? `Estimate from model ${plain} (active model ${active})`
       : `Model ${plain}`;
     rows.push(['Model', text]);
-  } else if (model && model.estimate_model_version) {
+  } else if (hasNumericModel && model && model.estimate_model_version) {
     const active = model.active_model_version || null;
     const text = active && active !== model.estimate_model_version
       ? `Estimate from model ${model.estimate_model_version} (active model ${active})`
@@ -3538,8 +3551,7 @@ function observedByReadersCard(model, maps = null, staleMap = null) {
   const implausibleNote = model
     && !hasNumericPower
     && _loadIsLight(model.name || '')
-    && (String(model.unavailable_reason || '') === IMPLAUSIBLE_CT_REASON
-      || (Boolean(implausibleLabel) && !_isLightingReaderLabel(implausibleLabel)))
+    && String(model.unavailable_reason || '') === IMPLAUSIBLE_CT_REASON
     ? el('p', { class: 'stat-hint implausible-ct-note' }, _implausibleCtNote(implausibleLabel))
     : null;
   return card('Observed by readers', [

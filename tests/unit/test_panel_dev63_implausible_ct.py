@@ -327,14 +327,22 @@ def test_devices_list_card_implausible_ct_shows_unknown_contradiction_and_one_no
 
 
 def test_devices_list_card_fallback_note_for_light_on_non_lighting_reader() -> None:
-    """A light row on a declared non-lighting CT reader still gets the note
-    even when the row carries only a generic unavailable reason."""
+    """Dev.66: the implausible-CT note is driven by the engine's own
+    ``implausible_ct_mapping`` reason, never by a light sitting on a reader
+    label that does not say "light".  A generic row on that reader gets no
+    note; a row whose reason is implausible_ct_mapping still gets it."""
     _require_node()
     row = _shower_row(unavailable="not_yet_estimated")
-    card = _render_devices(_detail_api(row=row))["cards"][SHOWER]
-    assert NOTE in card, card
-    assert card.count(NOTE) == 1, card
-    assert "21.644" not in card, card
+    generic = _render_devices(_detail_api(row=row))["cards"][SHOWER]
+    assert NOTE not in generic, generic
+    assert "Mapped to bar fridge 1" not in generic, generic
+    assert "21.644" not in generic, generic
+
+    reason_row = _shower_row(unavailable="implausible_ct_mapping")
+    reasoned = _render_devices(_detail_api(row=reason_row))["cards"][SHOWER]
+    assert NOTE in reasoned, reasoned
+    assert reasoned.count(NOTE) == 1, reasoned
+    assert "21.644" not in reasoned, reasoned
 
 
 def test_devices_list_card_no_note_for_non_light_load_or_lighting_reader() -> None:

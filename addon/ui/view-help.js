@@ -188,6 +188,11 @@ function _terms() {
       'An evidence window should close with its event group. When a stored window_end is later than the group’s closed_at, the panel shows window_end ≤ closed_at (clamped to closed_at) and says so instead of drawing a window that runs past the group close.',
       'Published as the additive window_end_clamped flag (detail or evidence row); older payloads are clamped locally when window_end > closed_at. windows_end in the runtime metrics is clamped the same way.',
     ],
+    implausibleCt: [
+      'Implausible CT mapping',
+      'A light fixture is mapped to a circuit that is declared as non-lighting (for example a bar fridge). A light cannot be on that circuit, so the engine withholds the reading as implausible instead of showing a wattage. Open Topology to check or change the mapping.',
+      'Published as unavailable_reason=implausible_ct_mapping; the reading is withheld rather than published as a number.',
+    ],
     sensorReasons: [
       'Reader not reporting (sensor missing, unknown or unavailable)',
       'A reader whose Home Assistant entity is missing, unknown or unavailable cannot provide a current reading. The panel says Reader not reporting — stored record, not current instead of presenting an old value as live.',
@@ -225,6 +230,8 @@ function helpTopicTerm(topic) {
     ct: 'CT (current transformer) or reader',
     stale: 'Stale reader',
     phase: 'Phase could not be determined',
+    implausible_ct_mapping: 'Implausible CT mapping',
+    implausibleCt: 'Implausible CT mapping',
   };
   for (const [alias, title] of Object.entries(aliases)) {
     if (_topicKey(alias) === want) return title;

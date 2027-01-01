@@ -485,13 +485,22 @@ function _publishedDeviceEstimate(devices, snapshot, rowId) {
 // is not current confirmation evidence.  The drill says so plainly beside the
 // neutralised facts and keeps the stored provenance for audit.
 function _offTreeCaveat(c, payload = null, devices = null, rowId = null) {
-  if (!c || (c.off_tree !== true && !rowId)) return null;
-  const rid = rowId || c.row_id;
+  const rid = rowId || (c && c.row_id) || null;
   const list = Array.isArray(devices) ? devices
     : (devices && Array.isArray(devices.devices) ? devices.devices : []);
-  const row = list.find((d) => d && (String(d.subject_id || d.device_id || d.id || '') === String(rid)));
+  const row = rid
+    ? list.find((d) => d && (String(d.subject_id || d.device_id || d.id || '') === String(rid)))
+    : null;
   const unavailable = row ? String(row.unavailable_reason || '') : '';
-  if (unavailable === 'implausible_ct_mapping') {
+  const cellOff = Boolean(c && c.off_tree === true);
+  const rowImplausible = unavailable === 'implausible_ct_mapping';
+  const rowUnplaced = Boolean(row && (row.off_tree === true
+    || unavailable === 'unplaced_no_mapping_edge'));
+  // Dev.66: a placed row gets no off-tree caveat.  Only a neutralised cell,
+  // an explicitly unplaced device row, or an implausible CT mapping (which
+  // outranks off-tree masking) produces one.
+  if (!cellOff && !rowImplausible && !rowUnplaced) return null;
+  if (rowImplausible) {
     // Dev.65: an implausible CT mapping outranks off-tree masking; never a raw
     // reader id and never the generic only-off-tree sentence.
     const maps = payload ? { readers: readerLabelMap(payload, null), devices: new Map() } : null;
@@ -512,7 +521,6 @@ function _offTreeCaveat(c, payload = null, devices = null, rowId = null) {
         : 'Mapped to a declared non-lighting circuit; this light cannot be on it, so no wattage is shown.')
       + ' Also not placed on the active topology yet — it has no circuit mapping edge.');
   }
-  if (!c || c.off_tree !== true) return null;
   return el('p', { class: 'stat-hint matrix-cell-off-tree-note' },
     'Not in the active topology — this load is not placed on the active topology, so stored confirmation and measurement are not shown here.');
 }
@@ -1078,8 +1086,10 @@ function matrixRowDrill(payload, rowId, detail = null, devices = null) {
       `: ${cellLineText(c)}`,
     ].filter((x) => x !== null)));
     const key = rowKey || (rcells[0] && rcells[0].row_id) || null;
-    const caveat = _offTreeCaveat({ off_tree: true, row_id: key }, payload, devices, key);
-    if (!rcells.some((c) => c && c.off_tree === true) && !caveat) return [line];
+    const cellOff = rcells.some((c) => c && c.off_tree === true);
+    const caveat = _offTreeCaveat(cellOff ? { off_tree: true, row_id: key } : { row_id: key },
+      payload, devices, key);
+    if (!caveat) return [line];
     return [caveat, line];
   };
   if (one) {

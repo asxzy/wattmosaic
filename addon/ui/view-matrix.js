@@ -802,7 +802,7 @@ async function renderMatrix(root, signal) {
     fetchRowDetail(rowId, signal, payload)
       .then((detail) => {
         if (!detail || token !== _cellDetailToken || !host || host.hidden) return;
-        _replaceDrillCard(host, matrixDrillDrawer('row', { payload, rowId, detail }));
+        _replaceDrillCard(host, matrixDrillDrawer('row', { payload, rowId, detail, devices }));
       })
       .catch(() => {});
   };
@@ -827,7 +827,7 @@ async function renderMatrix(root, signal) {
   };
   const onRow = (rowId, event) => {
     _pushDrillHash('rows', [rowId]);
-    _mountDrill(drillHost, matrixRowDrill(payload, rowId), event);
+    _mountDrill(drillHost, matrixRowDrill(payload, rowId, null, devices), event);
     requestRowDetail(drillHost, rowId);
   };
 
@@ -858,7 +858,7 @@ async function renderMatrix(root, signal) {
       _drillSubjectSelectors.get(`reader:${pending.readerId}`) || null);
     requestReaderDetail(drillHost, pending.readerId);
   } else if (pending && pending.kind === 'row' && pending.rowId) {
-    _mountDrill(drillHost, matrixRowDrill(payload, pending.rowId), null,
+    _mountDrill(drillHost, matrixRowDrill(payload, pending.rowId, null, devices), null,
       _drillSubjectSelectors.get(`row:${pending.rowId}`) || null);
     requestRowDetail(drillHost, pending.rowId);
   } else if (pending && pending.kind === 'cell' && pending.rowId && pending.readerId) {
@@ -887,7 +887,7 @@ async function renderMatrix(root, signal) {
     el('button', { class: 'btn btn-ghost btn-sm', type: 'button',
       onclick: () => _mountDrill(drillHost, matrixReaderDrill(payload)) }, 'Reader detail'),
     el('button', { class: 'btn btn-ghost btn-sm', type: 'button',
-      onclick: () => _mountDrill(drillHost, matrixRowDrill(payload)) }, 'Row detail'),
+      onclick: () => _mountDrill(drillHost, matrixRowDrill(payload, null, null, devices)) }, 'Row detail'),
   ]));
 
   if (dbg.debug) {
