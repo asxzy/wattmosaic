@@ -677,11 +677,14 @@ def test_vanity_single_light_off_reason_agrees_across_devices_and_records(
         assert row.point_w is None
         assert row.unavailable_reason == IDENTIFIED
         assert core.device_v3(VANITY) == row
-        # Snapshot placeholder reason stays the published transition reason
-        # (dev.37 pin); but /devices agrees with the record read layer.
+        # Dev.68 item 449: the /snapshot read view now surfaces this placed
+        # concrete-blocked subject and agrees with /devices and the record read
+        # layer (off_transition_identified), rather than omitting it.
         snap = {e.subject_id: e for e in core.snapshot_v3().device_estimates}
-        if VANITY in snap:
-            assert snap[VANITY].unavailable_reason == PUBLISHED_UNKNOWN
+        assert VANITY in snap
+        assert snap[VANITY].point_w is None
+        assert snap[VANITY].status == "unknown"
+        assert snap[VANITY].unavailable_reason == row.unavailable_reason == IDENTIFIED
     finally:
         db.close()
 

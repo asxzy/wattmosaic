@@ -391,8 +391,21 @@ def test_concrete_reason_keeps_inventory_ordering_unique_and_http_agreement(
         _assert_placeholder_shape(by_id[STRIP], reason=NEGATIVE)
         for sibling in OTHER_SCENE_MEMBERS:
             _assert_placeholder_shape(by_id[sibling], reason=SCENE_MULTI_REASON)
-        # Published snapshot stays untouched.
-        assert [e.subject_id for e in core.snapshot_v3().device_estimates] == [MAPPED]
+        # Dev.68 item 449: the persisted snapshot stays untouched, while the
+        # /snapshot read view now surfaces every placed concrete-blocked row
+        # (parity with /devices) beside the published mapped row.
+        assert core.snapshot_assembler.current is not None
+        assert [e.subject_id for e in core.snapshot_assembler.current.device_estimates] == [
+            MAPPED
+        ]
+        snap = {e.subject_id: e for e in core.snapshot_v3().device_estimates}
+        assert MAPPED in snap
+        for sibling in OTHER_SCENE_MEMBERS:
+            assert snap[sibling].unavailable_reason == SCENE_MULTI_REASON
+        assert snap[STRIP].unavailable_reason == NEGATIVE
+        # The generic placeholder subject has no concrete record and stays off.
+        assert PLACED_BLANK not in snap
+        assert COMPONENT not in snap
 
         async def scenario() -> None:
             server = APIServer(core, host="127.0.0.1", port=0, api_token="")

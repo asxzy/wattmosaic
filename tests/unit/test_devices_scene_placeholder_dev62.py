@@ -128,8 +128,21 @@ def test_scene_placeholder_member_reuses_multi_light_scene(tmp_path: Path) -> No
         _assert_placeholder_shape(rows[COMPONENT], reason="not_yet_estimated")
         assert rows[MAPPED].point_w == 50.0
         assert rows[MAPPED].unavailable_reason is None
-        # Published snapshot stays untouched.
-        assert [e.subject_id for e in core.snapshot_v3().device_estimates] == [MAPPED]
+        # Dev.68 item 449: the persisted snapshot stays untouched, while the
+        # /snapshot read view now surfaces the placed scene-blocked member
+        # (parity with /devices) beside the published mapped row.
+        assert core.snapshot_assembler.current is not None
+        assert [e.subject_id for e in core.snapshot_assembler.current.device_estimates] == [
+            MAPPED
+        ]
+        snap = {e.subject_id: e for e in core.snapshot_v3().device_estimates}
+        assert MAPPED in snap
+        assert PLACED_TOILET in snap
+        assert snap[PLACED_TOILET].point_w is None
+        assert snap[PLACED_TOILET].unavailable_reason == SCENE_MULTI_REASON
+        # Placed subjects with no concrete record stay off /snapshot.
+        assert PLACED_BLANK not in snap
+        assert COMPONENT not in snap
     finally:
         db.close()
 
