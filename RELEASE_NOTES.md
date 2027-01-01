@@ -2232,6 +2232,20 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.65 — 2027-01-01 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.65 notes (newest stored record truth, implausible CT outranks off-tree, stairs parity, confirmed-only numeric record, solver-split precision)
+- Merge dev.65 panel: implausible CT outranks off-tree + bar fridge label, stairs parity, confirmed-only numericRec, wording, solver-split precision (item 421)
+- Merge dev.65 engine: newest stored record is the read-layer truth, unplaced implausible reason, stairs scene reason (item 420)
+- fix(snapshot,matrix): newest stored interpretation record is truth (item 420)
+- fix(panel): dev.65 implausible-CT precedence, scene parity, confirmed-only numericRec and solver split precision
+- test(panel): dev.65 failing-first panel tests for implausible/off-tree, scene parity, numeric record and solver split
+- test(dev65): failing-first pins for newest record truth (item 420)
+
 ## v0.3.0-dev.64 — 2027-01-01 (development channel)
 
 Automatic development build.
