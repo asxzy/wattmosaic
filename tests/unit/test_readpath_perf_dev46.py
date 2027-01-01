@@ -464,12 +464,12 @@ def test_toilet_shaped_device_detail_is_fast_and_decodes_bounded_entries(
         assert toilet.point_w is None
         assert toilet.unavailable_reason == "shared_ct_mapping_unconfirmed"
         assert elapsed < 1.0, f"device_v3 took {elapsed:.3f}s"
-        # One newest entry per placed subject (40), plus one confirmed entry for
-        # the dock subject; never one entry per scanned row (~8k).
+        # Dev.68: one newest entry per placed subject (40).  The dock subject's
+        # newest row is a concrete shared-CT blocker (Rule A), so its older
+        # confirmed row is neither decoded nor even scanned; never one entry
+        # per scanned row (~8k).
         assert len(entries) <= 60, f"built {len(entries)} full stored entries"
-        # The scan stops at the newest confirmed numeric row: the 300 newer
-        # non-numeric rows for the dock subject are never decoded.
-        assert len(entries) == len(core._placed_subjects()) + 1
+        assert len(entries) == len(core._placed_subjects())
     finally:
         db.close()
 

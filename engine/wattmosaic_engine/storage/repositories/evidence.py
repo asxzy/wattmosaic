@@ -23,7 +23,8 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
 
@@ -179,6 +180,22 @@ def _record_subjects(result: Any) -> list[str]:
             seen.add(subject)
             subjects.append(subject)
     return subjects
+
+
+def _matching_rows(
+    cursor: sqlite3.Cursor, subject: str, limit: int
+) -> Iterator[sqlite3.Row]:
+    """Yield up to ``limit`` rows whose result names ``subject`` (no JSON1)."""
+    matched = 0
+    for row in cursor:
+        if any(
+            isinstance(est, dict) and est.get("subject_id") == subject
+            for est in _device_estimates_of(row["result_json"])
+        ):
+            yield row
+            matched += 1
+            if matched >= limit:
+                break
 
 
 class EvidenceRepository(Repository):
@@ -1014,10 +1031,18 @@ class EvidenceRepository(Repository):
             "ORDER BY r.created_at DESC, r.event_group_id DESC, "
             "r.interpretation_revision DESC, r.record_id DESC"
         )
+        subject_query = join_query
+        if "ORDER BY r.created_at DESC" in join_query:
+            # Dev.68: ``s.created_at`` is the record's ``created_at`` (put_record
+            # + v036 backfill), so ordering through the subject index is
+            # identical and avoids a temp B-tree over the whole chain.
+            subject_query = join_query.replace(
+                "ORDER BY r.created_at DESC", "ORDER BY s.created_at DESC", 1
+            )
         try:
             with self._reader() as conn:
                 if _table_exists(conn, "event_inference_record_subjects"):
-                    return conn.execute(join_query, (subject, limit)).fetchall()
+                    return conn.execute(subject_query, (subject, limit)).fetchall()
                 if self._sqlite_has_json(conn):
                     return conn.execute(query, (subject, limit)).fetchall()
                 # No JSON1: bounded streaming over the created-time index so a
@@ -1040,10 +1065,79 @@ class EvidenceRepository(Repository):
             with self._lock:
                 return self._conn.execute(query, (subject, limit)).fetchall()
 
+    @contextmanager
+    def _stream_device_records(
+        self,
+        subject: str,
+        limit: int,
+        order: str,
+        *,
+        subject_order: str | None = None,
+    ) -> Iterator[Any]:
+        """Yield up to ``limit`` matching rows newest-first without ``fetchall``.
+
+        The v036 subject table is ordered through its
+        ``(subject_id, created_at DESC)`` index: ``s.created_at`` is written
+        from the record's ``created_at`` in ``put_record`` (and backfilled from
+        it by v036), so ordering on it is identical to ordering on
+        ``r.created_at`` while avoiding a temp B-tree over the whole chain
+        (dev.68).  Older databases without the subject table keep the JSON1 or
+        bounded created-time streaming fallbacks.  The cursor stays open while
+        the caller streams, so an early stop never decodes the rows behind the
+        answer.
+        """
+        join_query = self._SUBJECT_JOIN + (subject_order or order)
+        query = (
+            "SELECT r.* FROM event_inference_records r INDEXED BY idx_event_records_created "
+            "WHERE (" + self._DEVICE_RECORD_WHERE + ")"
+            + order
+        )
+        read_sql = (
+            "SELECT r.* FROM event_inference_records r INDEXED BY idx_event_records_created "
+            "ORDER BY r.created_at DESC, r.event_group_id DESC, "
+            "r.interpretation_revision DESC, r.record_id DESC"
+        )
+        with self._reader() as conn:
+            if _table_exists(conn, "event_inference_record_subjects"):
+                try:
+                    cursor = conn.execute(join_query, (subject, limit))
+                except sqlite3.OperationalError:
+                    with self._lock:
+                        rows = self._conn.execute(query, (subject, limit)).fetchall()
+                    yield iter(rows)
+                    return
+                try:
+                    yield cursor
+                finally:
+                    cursor.close()
+                return
+            if self._sqlite_has_json(conn):
+                try:
+                    cursor = conn.execute(query, (subject, limit))
+                except sqlite3.OperationalError:
+                    with self._lock:
+                        rows = self._conn.execute(query, (subject, limit)).fetchall()
+                    yield iter(rows)
+                    return
+                try:
+                    yield cursor
+                finally:
+                    cursor.close()
+                return
+            cursor = conn.execute(read_sql)
+            try:
+                yield _matching_rows(cursor, subject, limit)
+            finally:
+                cursor.close()
+
     def subject_entries_newest_first(
-        self, subject: str, *, max_rows: int = 2000
+        self,
+        subject: str,
+        *,
+        max_rows: int = 2000,
+        need_confirmed: Callable[[dict[str, Any] | None], bool] | None = None,
     ) -> list[dict[str, Any]]:
-        """Newest-first read-layer entries for one subject (dev.45/dev.46).
+        """Newest-first read-layer entries for one subject (dev.45/dev.46/dev.68).
 
         The bulk read layer (``/devices``, ``/devices/{id}``) only needs two
         things per subject: the newest row's reason and the newest confirmed
@@ -1052,9 +1146,15 @@ class EvidenceRepository(Repository):
 
         * the newest row always gets one full entry (with HA-direction /
           learned-level / sigma enrichment for its reason);
-        * older rows are tested with the light ``_row_is_confirmed_numeric``
-          predicate and only the first qualifying row is decoded into a full
-          entry -- never the thousands of non-numeric rows behind it.
+        * older rows are streamed and tested with the light
+          ``_row_is_confirmed_numeric`` predicate; only the first qualifying
+          row is decoded into a full entry, and the stream stops there --
+          never the thousands of non-numeric rows behind it;
+        * when the caller supplies ``need_confirmed`` and it answers ``False``
+          for the newest entry (a concrete blocker or an already-confirmed
+          numeric newest row is all its read layer consumes), the older scan is
+          skipped entirely.  Without it the historical two-entry shape is
+          unchanged.
 
         Returns at most two entries, oldest-first (``[confirmed, newest]``) so
         the existing ``entries[-1]`` newest-reason lookup is unchanged.
@@ -1070,10 +1170,16 @@ class EvidenceRepository(Repository):
             " ORDER BY r.created_at DESC, r.event_group_id DESC, "
             "r.interpretation_revision DESC, r.record_id DESC LIMIT ?"
         )
-        rows = self._select_device_records(subject, wanted, order)
-        if not rows:
+        subject_order = (
+            " ORDER BY s.created_at DESC, r.event_group_id DESC, "
+            "r.interpretation_revision DESC, r.record_id DESC LIMIT ?"
+        )
+        with self._stream_device_records(
+            subject, 1, order, subject_order=subject_order
+        ) as newest_rows:
+            newest = next(iter(newest_rows), None)
+        if newest is None:
             return []
-        newest = rows[0]
         ha_states = self._ha_event_states([newest])
         known_level_w = self.known_on_level_w(subject)
         group_id = str(newest["event_group_id"])
@@ -1087,18 +1193,31 @@ class EvidenceRepository(Repository):
         entries: list[dict[str, Any]] = []
         if newest_entry is not None:
             entries.append(newest_entry)
-        for row in rows[1:]:
-            if not _row_is_confirmed_numeric(row, subject):
-                continue
-            entry = self._device_record_entry(
-                row,
-                subject,
-                ha_states=ha_states,
-                known_level_w=known_level_w,
-            )
-            if entry is not None:
-                entries.append(entry)
-            break
+        if need_confirmed is not None:
+            try:
+                wants_older = bool(need_confirmed(newest_entry))
+            except Exception:  # noqa: BLE001 - optional optimisation never fails a read
+                wants_older = True
+            if not wants_older:
+                return entries
+        newest_id = str(newest["record_id"])
+        with self._stream_device_records(
+            subject, wanted, order, subject_order=subject_order
+        ) as rows:
+            for row in rows:
+                if str(row["record_id"]) == newest_id:
+                    continue
+                if not _row_is_confirmed_numeric(row, subject):
+                    continue
+                entry = self._device_record_entry(
+                    row,
+                    subject,
+                    ha_states=ha_states,
+                    known_level_w=known_level_w,
+                )
+                if entry is not None:
+                    entries.append(entry)
+                break
         # Oldest-first, matching device_records_from_v3's contract.
         entries.reverse()
         return entries
