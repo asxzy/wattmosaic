@@ -131,6 +131,69 @@ function readerLabelMap(matrix, endpoints, extra = null) {
   return map;
 }
 
+// reader_id -> declared endpoint scope ("circuit", "panel_feed",
+// "single_subject", "unknown").  Only endpoints that declare a scope are
+// recorded, so a legacy /endpoints payload (no scope) keeps every label
+// eligible as before.  Dev.72 item 478: a panel feed leg or single-subject
+// endpoint is never a load circuit label.
+function readerScopeMap(endpoints) {
+  const map = new Map();
+  for (const endpoint of _endpointList(endpoints)) {
+    if (!endpoint || typeof endpoint !== 'object') continue;
+    const id = endpoint.endpoint_id || endpoint.reader_id || endpoint.id;
+    const scope = endpoint.scope;
+    if (!id || scope === undefined || scope === null || String(scope).trim() === '') continue;
+    map.set(String(id), String(scope).trim().toLowerCase());
+  }
+  return map;
+}
+
+// A circuit (or legacy/unknown) scope may name a load circuit; a panel feed
+// leg or a single-subject endpoint never may.
+function readerScopeAllowed(scope) {
+  const s = String(scope === undefined || scope === null ? '' : scope).trim().toLowerCase();
+  return s !== 'panel_feed' && s !== 'single_subject';
+}
+
+function _scopeOf(maps, rid) {
+  const r = maps || {};
+  const scopes = r.scopes || r.reader_scopes || null;
+  if (!scopes) return '';
+  if (scopes instanceof Map) return scopes.get(String(rid)) || '';
+  const hit = scopes[String(rid)];
+  return hit === undefined || hit === null ? '' : String(hit);
+}
+
+// The declared non-lighting load-circuit label named by a row's observation
+// evidence, preferring a circuit-scope (or legacy/unknown scope) endpoint and
+// skipping panel_feed / single_subject endpoints.  Returns null when none
+// qualifies so the caller uses the generic non-lighting-circuit sentence.
+function evidenceReaderLabel(refs, maps) {
+  const list = Array.isArray(refs) ? refs : [];
+  const labels = [];
+  for (const ref of list) {
+    if (!ref || typeof ref !== 'object' || String(ref.kind || '') !== 'observation') continue;
+    const rid = String(ref.id || ref.reader_id || ref.endpoint_id || '');
+    if (!rid) continue;
+    if (!readerScopeAllowed(_scopeOf(maps, rid))) continue;
+    const text = displayLabel('reader', rid, maps || {}, {
+      duplicates: (maps && (maps.counts || labelCounts(maps))) || {},
+    });
+    const safe = _declaredReaderLabelText(text);
+    if (safe && safe !== rid) labels.push(safe);
+  }
+  return labels.find((l) => !/light|lamp|lighting/i.test(l)) || null;
+}
+
+// Same raw-id rejection as reasons.js `_implausibleCtReaderLabel`: a raw
+// reader/endpoint token is never a declared label.
+function _declaredReaderLabelText(value) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!text) return null;
+  if (/^plug_/i.test(text) || /^refoss_/i.test(text) || /^[a-z0-9]+(_[a-z0-9]+)+$/i.test(text)) return null;
+  return text;
+}
+
 // Collapse the engine's smart-plug matrix leaf label ("Plug 2b1a8126…")
 // to the owner's plain name ("Plug") so the same duplicate-name rule as the
 // Devices cards and Topology applies.  Other names pass through untouched.
@@ -692,6 +755,18 @@ function placedDeviceIds(tree) {
   return out;
 }
 
+// Dev.72 item 478: the first eligible (circuit / legacy / unknown scope)
+// non-lighting label from [{ rid, label }], or null.
+function _nonLightingScopeLabel(pairs, maps) {
+  for (const pair of (Array.isArray(pairs) ? pairs : [])) {
+    if (!pair || !pair.label) continue;
+    if (!readerScopeAllowed(_scopeOf(maps, pair.rid))) continue;
+    const label = _declaredReaderLabelText(pair.label);
+    if (label && !/light|lamp|lighting/i.test(label)) return label;
+  }
+  return null;
+}
+
 // A neutralised entry for a device row that is not placed on the active
 // topology: never confirmed / measured / estimated, with an explicit off_tree
 // marker so cards and the device page can say so plainly.
@@ -704,21 +779,32 @@ function _offTreeEntry(entry, id, name, kind, reason = null, maps = null) {
   const isRawId = (text) => !text || /^plug_/i.test(text) || /^refoss_/i.test(text)
     || /^[a-z0-9]+(_[a-z0-9]+)+$/i.test(text);
   const evidenceLabels = [];
+  const labelScopes = {};
   for (const ref of evidenceRefs) {
     if (!ref || typeof ref !== 'object') continue;
     if (String(ref.kind || '') !== 'observation') continue;
     const rid = ref.id || ref.reader_id || ref.endpoint_id;
     if (!rid) continue;
     const label = displayLabel('reader', String(rid), maps || {}, {});
-    if (label && label !== String(rid) && !isRawId(label)) evidenceLabels.push(label);
+    if (label && label !== String(rid) && !isRawId(label)) {
+      evidenceLabels.push(label);
+      const scope = _scopeOf(maps, rid);
+      if (scope) labelScopes[label] = scope;
+    }
   }
   const rawLabels = Array.isArray(raw.reader_labels) ? raw.reader_labels : [];
   const labels = [...new Set([
     ...evidenceLabels,
     ...rawLabels.map((l) => (typeof l === 'string' ? l.trim() : '')).filter((l) => l && !isRawId(l)),
   ])];
-  const readerLabel = evidenceLabels.find((l) => !/light|lamp|lighting/i.test(l))
-    || (evidenceLabels[0] || null);
+  // Dev.72 item 478: only a circuit-scope (or legacy/unknown) non-lighting
+  // evidence label names the load circuit; a panel feed leg never does.
+  const safeEvidence = evidenceReaderLabel(evidenceRefs, maps);
+  const readerLabel = safeEvidence
+    || rawLabels.map((l) => _declaredReaderLabelText(l)).find((l) => l
+      && !/light|lamp|lighting/i.test(l)
+      && readerScopeAllowed(labelScopes[l] || ''))
+    || null;
   const base = deviceEstimate({
     subject_id: String(id),
     label: String(name || id),
@@ -745,6 +831,7 @@ function _offTreeEntry(entry, id, name, kind, reason = null, maps = null) {
     source_reader_ids: [],
     reader_labels: labels,
     reader_label: readerLabel,
+    reader_label_scopes: labelScopes,
     evidence_refs: evidenceRefs,
     model_version_id: raw.model_version_id || null,
     is_scene_estimate: raw.is_scene_estimate === true,
@@ -784,6 +871,7 @@ function deviceEntries(devices, matrix, endpoints, placed = null, staleArg = nul
   const maps = {
     devices: deviceLabelMap(matrix, endpoints),
     readers: readerLabelMap(matrix, endpoints),
+    scopes: readerScopeMap(endpoints),
   };
   const counts = labelCounts(maps);
   const nameFor = (id, fallback) => {
@@ -842,6 +930,7 @@ function deviceEntries(devices, matrix, endpoints, placed = null, staleArg = nul
       const mapped = typeof maps.devices.get === 'function' ? maps.devices.get(estimate.id) : null;
       const shaped = mapped ? { ...estimate, name: nameFor(estimate.id, estimate.name) } : estimate;
       const staleHit = staleForReaders(staleMap, estimate.source_reader_ids);
+      const implausibleEstimate = String(shaped.unavailable_reason || '') === 'implausible_ct_mapping';
       const withStale = {
         ...shaped,
         stale: Boolean(staleHit),
@@ -849,6 +938,9 @@ function deviceEntries(devices, matrix, endpoints, placed = null, staleArg = nul
         stale_readers: staleHit
           ? (estimate.source_reader_ids || []).filter((rid) => staleMap.has(String(rid))) : [],
         ...lossFields(estimate.source_reader_ids, estimate.has_power === true),
+        ...(implausibleEstimate
+          ? { reader_label: evidenceReaderLabel(shaped.evidence_refs, maps) }
+          : {}),
       };
       return offTree(estimate.id)
         ? _offTreeEntry(withStale, estimate.id, withStale.name, withStale.kind, null, maps)
@@ -869,6 +961,15 @@ function deviceEntries(devices, matrix, endpoints, placed = null, staleArg = nul
     }
     const readerLabels = facts.reader_ids.map((rid) =>
       displayLabel('reader', rid, maps, { duplicates: counts }));
+    const scopeByLabelFor = (rids, labels) => {
+      const out = {};
+      rids.forEach((rid, i) => {
+        const lbl = labels[i];
+        const scope = _scopeOf(maps, rid);
+        if (lbl && scope) out[lbl] = scope;
+      });
+      return out;
+    };
     if (estimate) {
       const readers = Array.isArray(estimate.source_reader_ids) && estimate.source_reader_ids.length
         ? estimate.source_reader_ids
@@ -897,6 +998,15 @@ function deviceEntries(devices, matrix, endpoints, placed = null, staleArg = nul
         // cell yet), not only the matrix cell readers.
         reader_labels: readers.map((rid) =>
           displayLabel('reader', rid, maps, { duplicates: counts })),
+        reader_label: String(estimate.unavailable_reason || '') === 'implausible_ct_mapping'
+          ? (evidenceReaderLabel(estimate.evidence_refs, maps)
+            || _nonLightingScopeLabel(
+              readers.map((rid) => ({ rid, label: displayLabel('reader', rid, maps, { duplicates: counts }) })),
+              maps,
+            ))
+          : null,
+        reader_label_scopes: scopeByLabelFor(readers, readers.map((rid) =>
+          displayLabel('reader', rid, maps, { duplicates: counts }))),
         updated_at: estimate.updated_at || facts.updated_at || null,
         timestamp: estimate.updated_at || facts.updated_at || null,
         identifiability: estimate.identifiability && estimate.identifiability !== 'unknown'
@@ -937,6 +1047,8 @@ function deviceEntries(devices, matrix, endpoints, placed = null, staleArg = nul
         group_id: facts.group_id,
         source_reader_ids: facts.reader_ids,
         reader_labels: readerLabels,
+        reader_label: null,
+        reader_label_scopes: scopeByLabelFor(facts.reader_ids, readerLabels),
         updated_at: facts.updated_at || null,
         timestamp: facts.updated_at || null,
         mapped: isMapped(id),
@@ -961,6 +1073,9 @@ function deviceEntries(devices, matrix, endpoints, placed = null, staleArg = nul
 export {
   deviceLabelMap,
   readerLabelMap,
+  readerScopeMap,
+  readerScopeAllowed,
+  evidenceReaderLabel,
   displayLabel,
   deviceEstimate,
   deviceEntries,
@@ -1026,7 +1141,12 @@ function shortId(id) {
 function buildLabelMaps(matrix, endpoints) {
   const devices = deviceLabelMap(matrix, endpoints);
   const readers = readerLabelMap(matrix, endpoints);
-  return { devices, readers, counts: labelCounts({ devices, readers }) };
+  return {
+    devices,
+    readers,
+    scopes: readerScopeMap(endpoints),
+    counts: labelCounts({ devices, readers }),
+  };
 }
 
 // Plain words for a Matrix column annotation.  The engine publishes enum-like

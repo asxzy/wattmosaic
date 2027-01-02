@@ -7,7 +7,7 @@
 
 import { ago, card, el, emptyState, kv, label, percent, state, watts } from './core.js';
 import { cellProvenanceSkew, cellView, mappingBlocksDiffer, matrixLedgerList, matrixVersions, negativeResidualNote, rowTree } from './matrix-model.js';
-import { deviceLabelMap, displayLabel, labelCounts, readerLabelMap, readerReporting, shortId } from './labels.js';
+import { deviceLabelMap, displayLabel, labelCounts, readerLabelMap, readerReporting, readerScopeAllowed, readerScopeMap, shortId } from './labels.js';
 
 // The joint-inference source ledger: used vs available-but-unused, each with
 // the engine's concrete reason.  The engine attaches sources_used/sources_unused
@@ -481,10 +481,30 @@ function _publishedDeviceEstimate(devices, snapshot, rowId) {
   return estimates.some(published);
 }
 
+// Dev.72 item 478: true when the device row is withheld as implausible but is
+// PLACED on the active topology tree (no off_tree marker on the row or cell).
+function _rowCellOffTree(payload, rowId) {
+  if (!payload || !Array.isArray(payload.cells) || !rowId) return false;
+  return payload.cells.some((cell) => cell && cell.off_tree === true
+    && String(cell.row_id || '') === String(rowId));
+}
+
+function _placedImplausibleRow(c, devices = null, rowId = null, payload = null) {
+  const rid = rowId || (c && c.row_id) || null;
+  if (!rid) return false;
+  if (c && c.off_tree === true) return false;
+  if (_rowCellOffTree(payload, rid)) return false;
+  const list = Array.isArray(devices) ? devices
+    : (devices && Array.isArray(devices.devices) ? devices.devices : []);
+  const row = list.find((d) => d && (String(d.subject_id || d.device_id || d.id || '') === String(rid)));
+  if (!row || row.off_tree === true) return false;
+  return String(row.unavailable_reason || '') === 'implausible_ct_mapping';
+}
+
 // Item 190: a device/component row that is not placed on the active topology
 // is not current confirmation evidence.  The drill says so plainly beside the
 // neutralised facts and keeps the stored provenance for audit.
-function _offTreeCaveat(c, payload = null, devices = null, rowId = null) {
+function _offTreeCaveat(c, payload = null, devices = null, rowId = null, endpoints = null) {
   const rid = rowId || (c && c.row_id) || null;
   const list = Array.isArray(devices) ? devices
     : (devices && Array.isArray(devices.devices) ? devices.devices : []);
@@ -496,29 +516,45 @@ function _offTreeCaveat(c, payload = null, devices = null, rowId = null) {
   const rowImplausible = unavailable === 'implausible_ct_mapping';
   const rowUnplaced = Boolean(row && (row.off_tree === true
     || unavailable === 'unplaced_no_mapping_edge'));
+  // Dev.72 item 478: a placed implausible row is on the active topology; it
+  // keeps the non-lighting circuit caveat but never claims it is not placed.
+  // A placed row has an off_tree:false witness when the device list carries it
+  // (the tree placed it); absent that, the row is placed unless marked off.
+  const rowPlaced = rowImplausible && !rowUnplaced
+    && !(row && row.off_tree === true) && !cellOff
+    && !_rowCellOffTree(payload, rid);
   // Dev.66: a placed row gets no off-tree caveat.  Only a neutralised cell,
   // an explicitly unplaced device row, or an implausible CT mapping (which
   // outranks off-tree masking) produces one.
   if (!cellOff && !rowImplausible && !rowUnplaced) return null;
   if (rowImplausible) {
     // Dev.65: an implausible CT mapping outranks off-tree masking; never a raw
-    // reader id and never the generic only-off-tree sentence.
-    const maps = payload ? { readers: readerLabelMap(payload, null), devices: new Map() } : null;
+    // reader id and never the generic only-off-tree sentence.  Dev.72: the
+    // label must come from a circuit-scope (or legacy/unknown) endpoint, never
+    // a panel feed leg or single-subject endpoint.
+    const scopes = readerScopeMap(endpoints);
+    const maps = payload
+      ? { readers: readerLabelMap(payload, null), devices: new Map(), scopes }
+      : null;
     const labels = [];
     for (const ref of (Array.isArray(row.evidence_refs) ? row.evidence_refs : [])) {
       if (!ref || typeof ref !== 'object' || String(ref.kind || '') !== 'observation') continue;
       const id = String(ref.id || ref.reader_id || ref.endpoint_id || '');
       if (!id) continue;
+      if (!readerScopeAllowed(scopes.get(id) || '')) continue;
       const lbl = maps ? displayLabel('reader', id, maps, { duplicates: labelCounts(maps) }) : '';
       if (lbl && lbl !== id && !/^plug_/i.test(lbl) && !/^refoss_/i.test(lbl)
         && !/^[a-z0-9]+(_[a-z0-9]+)+$/i.test(lbl)) labels.push(lbl);
     }
-    const label = labels.find((l) => !/light|lamp|lighting/i.test(l)) || labels[0] || null;
+    const label = labels.find((l) => !/light|lamp|lighting/i.test(l)) || null;
+    const caveat = label
+      ? `Mapped to ${label} — a declared non-lighting circuit; this light cannot be on it, so no wattage is shown.`
+      : 'Mapped to a declared non-lighting circuit; this light cannot be on it, so no wattage is shown.';
+    if (rowPlaced) {
+      return el('p', { class: 'stat-hint matrix-cell-off-tree-note' }, caveat);
+    }
     return el('p', { class: 'stat-hint matrix-cell-off-tree-note' },
-      'Not in the active topology — '
-      + (label
-        ? `Mapped to ${label} — a declared non-lighting circuit; this light cannot be on it, so no wattage is shown.`
-        : 'Mapped to a declared non-lighting circuit; this light cannot be on it, so no wattage is shown.')
+      'Not in the active topology — ' + caveat
       + ' Also not placed on the active topology yet — it has no circuit mapping edge.');
   }
   return el('p', { class: 'stat-hint matrix-cell-off-tree-note' },
@@ -530,7 +566,9 @@ function matrixCellDrill(cell, payload, context = null) {
   const c = cell || {};
   const view = cellView(c);
   const ctx = context && typeof context === 'object' ? context : null;
-  const offTreeCaveat = _offTreeCaveat(c, payload, ctx ? ctx.devices : null);
+  const offTreeCaveat = _offTreeCaveat(c, payload, ctx ? ctx.devices : null,
+    null, ctx ? (ctx.endpoints || null) : null);
+  const placedImplausible = _placedImplausibleRow(c, ctx ? ctx.devices : null, null, payload);
   const power = c.power || {};
   const mapping = c.mapping || {};
   const events = c.event_association || {};
@@ -623,7 +661,7 @@ function matrixCellDrill(cell, payload, context = null) {
       lossCaveat,
       el('div', { class: 'matrix-drill-summary matrix-cat-' + view.category }, [
         el('span', { class: 'matrix-cell-glyph' }, view.glyph),
-        el('span', {}, offTreeCaveat ? 'Not in the active topology' : 'Not yet estimated — cell evidence only'),
+        el('span', {}, offTreeCaveat && !placedImplausible ? 'Not in the active topology' : 'Not yet estimated — cell evidence only'),
         el('strong', {}, '—'),
         el('span', { class: 'stat-hint' }, '—'),
       ]),
@@ -1022,7 +1060,7 @@ function _rowKinds(payload) {
   return out;
 }
 
-function matrixRowDrill(payload, rowId, detail = null, devices = null) {
+function matrixRowDrill(payload, rowId, detail = null, devices = null, endpoints = null) {
   const data = payload || {};
   const one = rowId !== undefined && rowId !== null && String(rowId) !== '';
   const detailHit = one ? _detailFor(detail, 'row_id', rowId) : null;
@@ -1111,7 +1149,7 @@ function matrixRowDrill(payload, rowId, detail = null, devices = null) {
     const key = rowKey || (rcells[0] && rcells[0].row_id) || null;
     const cellOff = rcells.some((c) => c && c.off_tree === true);
     const caveat = _offTreeCaveat(cellOff ? { off_tree: true, row_id: key } : { row_id: key },
-      payload, devices, key);
+      payload, devices, key, endpoints);
     if (!caveat) return [line];
     return [caveat, line];
   };
@@ -1128,7 +1166,7 @@ function matrixRowDrill(payload, rowId, detail = null, devices = null) {
       // keeps the off-tree caveat before the honest empty line, just like a
       // row that has neutralised cells.  Placed rows, reader_residual rows
       // and the summary row get no caveat.
-      const emptyCaveat = _offTreeCaveat({ row_id: id }, payload, devices, id);
+      const emptyCaveat = _offTreeCaveat({ row_id: id }, payload, devices, id, endpoints);
       if (emptyCaveat) body.append(emptyCaveat);
       body.append(el('p', { class: 'stat-hint' }, 'No cells published for this row.'));
     } else {
@@ -1164,7 +1202,7 @@ function matrixRowDrill(payload, rowId, detail = null, devices = null) {
 function matrixDrillDrawer(kind, context) {
   if (kind === 'cell') return matrixCellDrill(context.cell, context.payload, context);
   if (kind === 'reader') return matrixReaderDrill(context.payload, context.readerId, context.detail || null);
-  if (kind === 'row') return matrixRowDrill(context.payload, context.rowId, context.detail || null, context.devices || null);
+  if (kind === 'row') return matrixRowDrill(context.payload, context.rowId, context.detail || null, context.devices || null, context.endpoints || null);
   return _drillShell('Detail', el('p', { class: 'stat-hint' }, 'No detail available.'));
 }
 

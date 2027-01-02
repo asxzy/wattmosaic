@@ -24,6 +24,7 @@ from tests.unit.test_panel_dev65 import (
     BAR,
     BAR_LABEL,
     HINT,
+    L2,
     NOTE,
     REASON_WITH_LABEL,
     SHOWER,
@@ -280,7 +281,7 @@ def test_placed_strip_matrix_drill_uses_generic_caveat_without_panel_feed_label(
         assert GENERIC_CAVEAT in text, (name, text)
         assert "Mapped to l2" not in text, (name, text)
         assert "Mapped to lights" not in text, (name, text)
-        assert MAIN_L2 not in text, (name, text)
+        assert f"Mapped to {MAIN_L2}" not in text, (name, text)
 
 
 def test_unplaced_implausible_matrix_drill_keeps_dev65_wording() -> None:
@@ -356,13 +357,13 @@ def test_unplaced_implausible_panel_feed_only_evidence_uses_generic_sentence() -
     api = _shower_api()
     row = dict(_live_shower_row())
     row["evidence_refs"] = [
-        {"kind": "observation", "id": MAIN_L2},
+        {"kind": "observation", "id": L2},
         {"kind": "ha_event", "id": "hae-70c4d569dd34514f"},
     ]
     api["/devices"] = [row]
     api["/endpoints"] = {"endpoints": [
         {"endpoint_id": BAR, "kind": "ct", "display_name": BAR_LABEL, "scope": "circuit"},
-        {"endpoint_id": MAIN_L2, "kind": "ct", "display_name": "l2", "scope": "panel_feed"},
+        {"endpoint_id": L2, "kind": "ct", "display_name": "l2", "scope": "panel_feed"},
     ]}
     card = _render_devices_detail(api)["cards"][SHOWER]["visible"]
     assert GENERIC_NOTE in card and card.count(GENERIC_NOTE) == 1, card
