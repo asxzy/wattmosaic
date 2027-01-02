@@ -2352,6 +2352,18 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.73 — 2027-01-02 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.73 release notes
+- Merge dev73-drill-counts: item 480 cell drill footer uses contradictions_total + names mapping-history transitions
+- fix(panel): name mapping-history transitions and use published contradictions_total in cell drill footer (dev.73 item 480)
+- test(panel): pin cell drill footer counts against published contradictions_total (dev.73 item 480)
+- docs(release): correct dev.72 strip grid-cell wording to the neutralised current view
+
 ## v0.3.0-dev.72 — 2027-01-02 (development channel)
 
 Automatic development build.
