@@ -1705,6 +1705,93 @@ class MatrixService:
         generated = self._clock()
         return generated if isinstance(generated, datetime) else _FIXED_ORIGIN
 
+    def _snapshot_instant(self, snapshot: Any = None) -> datetime | None:
+        """The pinned instant of a published snapshot, or ``None`` when absent."""
+        if snapshot is None:
+            return None
+        parsed = _as_utc_or_none(getattr(snapshot, "computed_at", None))
+        return _as_utc(parsed) if parsed is not None else None
+
+    @staticmethod
+    def _cell_stamp(cell: MappingCell) -> datetime:
+        parsed = _as_utc_or_none(getattr(cell.timestamps, "updated_at", None))
+        return _as_utc(parsed) if parsed is not None else _FIXED_ORIGIN
+
+    def _cell_is_after(self, cell: MappingCell, instant: datetime) -> bool:
+        return self._cell_stamp(cell) > instant
+
+    def _clamp_cell_stamp(self, cell: MappingCell, instant: datetime) -> MappingCell:
+        """Copy ``cell`` with every timestamp capped at the pinned instant.
+
+        Stored rows are never mutated; this only adjusts the read-time copy so
+        a pinned drill or grid never publishes a stamp newer than the snapshot
+        it replays (dev.69 item 459).
+        """
+        stamps = cell.timestamps
+        updated = _as_utc_or_none(stamps.updated_at)
+        if updated is not None and updated <= instant:
+            return cell
+        updates: dict[str, Any] = {"updated_at": instant}
+        for name in ("last_observed_at", "first_observed_at"):
+            value = _as_utc_or_none(getattr(stamps, name, None))
+            if value is not None and value > instant:
+                updates[name] = instant
+        return cell.model_copy(
+            update={"timestamps": stamps.model_copy(update=updates)}
+        )
+
+    def _history_at_instant(
+        self, history: Sequence[MappingCell], instant: datetime | None
+    ) -> list[MappingCell]:
+        """Rows at/before the pinned instant; clamp when none predate it.
+
+        ``mapping_history`` must never carry a stamp newer than the pinned
+        snapshot (dev.69 item 459).  When every stored row postdates the pin
+        (a pin older than all data, or a synthetic fixture), the rows are kept
+        with their timestamps clamped to the pin rather than dropping history.
+        """
+        if instant is None:
+            return list(history)
+        kept = [cell for cell in history if not self._cell_is_after(cell, instant)]
+        if kept:
+            return kept
+        return [self._clamp_cell_stamp(cell, instant) for cell in history]
+
+    def _cell_at_instant(
+        self, cell: MappingCell, instant: datetime
+    ) -> MappingCell:
+        """The cell as it stood at ``instant`` (dev.69 item 459).
+
+        A stored current row newer than the pinned snapshot instant is replaced
+        by the newest append-only history row at or before that instant; when
+        no earlier history row exists the cell's timestamps are clamped to the
+        pinned instant so no drill or grid publishes a future stamp.  The
+        stored row is never mutated; older rows are returned unchanged.
+        """
+        if not self._cell_is_after(cell, instant):
+            return cell
+        getter = getattr(self.source, "history", None)
+        if callable(getter):
+            try:
+                rows = list(
+                    getter(str(cell.row_id), str(cell.reader_id), str(cell.row_kind))
+                )
+            except Exception:  # noqa: BLE001 - history unavailable: clamp stamp
+                rows = []
+            earlier = [
+                row for row in rows if not self._cell_is_after(row, instant)
+            ]
+            if earlier:
+                return earlier[-1]
+        return self._clamp_cell_stamp(cell, instant)
+
+    def _cells_at_instant(
+        self, cells: Sequence[MappingCell], instant: datetime | None
+    ) -> list[MappingCell]:
+        if instant is None:
+            return list(cells)
+        return [self._cell_at_instant(cell, instant) for cell in cells]
+
     def fingerprint(self) -> str:
         return self.source.fingerprint()
 
@@ -1744,6 +1831,11 @@ class MatrixService:
 
         stale: list[str] = []
         if snapshot is not None and filters.at is None:
+            # Dev.69 item 459: the grid and every drill replay the matrix as it
+            # stood at the snapshot's computed_at instant, never a newer row.
+            all_cells = self._cells_at_instant(
+                all_cells, self._snapshot_instant(snapshot)
+            )
             stale = list(getattr(snapshot, "stale_sources", None) or [])
             # Current-view only: stale cells from an older version or a
             # stale/missing reader keep their evidence shape but publish no
@@ -1877,13 +1969,31 @@ class MatrixService:
         snapshot: Any = None,
     ) -> CellDetail:
         kind = row_kind or "device"
+        pin = self._snapshot_instant(snapshot)
         detail_window = getattr(self.source, "detail_window", None)
         window: CellDetailWindow | None = None
         if callable(detail_window):
             window = detail_window(str(row_id), str(reader_id), kind)
             history = list(window.history)
+            # Dev.69 item 459: a bounded window whose newest row postdates the
+            # pinned instant cannot show the pinned history; fall back to the
+            # full history (clamped below) like a raw source.
+            if (
+                pin is not None
+                and window.latest is not None
+                and self._cell_is_after(window.latest, pin)
+            ):
+                full_getter = getattr(self.source, "history", None)
+                if callable(full_getter):
+                    try:
+                        history = list(
+                            full_getter(str(row_id), str(reader_id), kind)
+                        )
+                    except Exception:  # noqa: BLE001 - keep the window slice
+                        history = list(window.history)
         else:
             history = self.source.history(str(row_id), str(reader_id), kind)
+        history = self._history_at_instant(history, pin)
         cells = history
         if not cells:
             page = self.source.page(
@@ -1891,7 +2001,7 @@ class MatrixService:
                 page=1,
                 page_size=2,
             )
-            cells = page
+            cells = self._cells_at_instant(page, pin)
         cell = cells[-1] if cells else None
         synthesized_current = False
         snapshot_versions: VersionTriple | None = None
@@ -1954,10 +2064,12 @@ class MatrixService:
                 cell, self._generated_at(snapshot), snapshot=snapshot
             )
             cell = _clear_unknown_cell_confidence(cell)
+            if pin is not None:
+                cell = self._clamp_cell_stamp(cell, pin)
         if cell is None:
             # Honest empty detail: no fabricated cell, no zero-valued estimate.
             now = self._clock()
-            stamp = now if isinstance(now, datetime) else _FIXED_ORIGIN
+            stamp = pin or (now if isinstance(now, datetime) else _FIXED_ORIGIN)
             cell = MappingCell(
                 row_kind=kind,  # type: ignore[arg-type]
                 row_id=str(row_id),
@@ -2125,7 +2237,10 @@ class MatrixService:
         snapshot: Any = None,
         root_reader_ids: Sequence[str] = (),
     ) -> ReaderDetail:
+        pin = self._snapshot_instant(snapshot)
         cells = self.source.page({"reader_id": str(reader_id)}, page=1, page_size=MatrixFilters.MAX_PAGE_SIZE)
+        if pin is not None:
+            cells = self._cells_at_instant(cells, pin)
         # Resolve the view triple exactly like ``/matrix`` payload(): when this
         # reader has no cell of its own, a placeholder model id must still be
         # filled from the view's cells (never a reader-specific placeholder).
@@ -2208,7 +2323,10 @@ class MatrixService:
         )
 
     def row_detail(self, row_id: str, *, snapshot: Any = None) -> RowDetail:
+        pin = self._snapshot_instant(snapshot)
         raw_cells = self.source.page({"row_id": str(row_id)}, page=1, page_size=MatrixFilters.MAX_PAGE_SIZE)
+        if pin is not None:
+            raw_cells = self._cells_at_instant(raw_cells, pin)
         cells = raw_cells
         version_cells = cells or self.source.page({}, page=1, page_size=1)
         _, versions = self._version_info(version_cells, snapshot)
