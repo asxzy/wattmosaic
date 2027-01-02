@@ -343,7 +343,7 @@ def test_cell_drill_caps_2493_contradictions_and_keeps_total_count() -> None:
     out = _drill(contradictions)
     assert len(out["items"]) == 5, out["items"]
     assert "… and 2492 more" in out["visible"], out["visible"][-800:]
-    assert "4 uncertainty reasons and 2493 contradictions published in total" in out["visible"], out["visible"][-800:]
+    assert "4 uncertainty reasons and 2493 mapping-history transitions published in total" in out["visible"], out["visible"][-800:]
 
 
 def test_cell_drill_keeps_a_small_reason_list_intact() -> None:
