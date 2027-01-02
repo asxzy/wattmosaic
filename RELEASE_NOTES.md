@@ -2312,6 +2312,17 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.70 — 2027-01-02 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.70 notes (stale-reader demotion before older-version branch)
+- Merge follow-up: stale-reader demotion before older-version branch (dev.69 item 463)
+- fix(engine): stale-reader demotion wins over older-version cell branch (item 463 follow-up)
+- test(engine): pin older-version stale-reader cell demotion over dev.36 mapping (item 463)
+
 ## v0.3.0-dev.69 — 2027-01-02 (development channel)
 
 Automatic development build.
