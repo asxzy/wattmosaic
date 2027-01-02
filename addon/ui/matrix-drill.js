@@ -169,6 +169,19 @@ function _publishedContradictions(detail) {
 //: Visible rows for long published reason / contradiction lists.
 const REASON_LIMIT = 5;
 
+// dev.73 item 480: the engine caps the published `contradictions` list at 200
+// entries and reports the full count in `contradictions_total`.  Count the
+// published total when the field is a finite non-negative integer; a legacy
+// payload without it falls back to the list length (today's behaviour).  There
+// is no `uncertainty_reasons_total` field (the reasons list is never capped).
+function _contradictionTotal(published, detail) {
+  const raw = detail && typeof detail === 'object' ? detail.contradictions_total : undefined;
+  if (typeof raw === 'number' && Number.isFinite(raw) && Number.isInteger(raw) && raw >= 0) {
+    return raw;
+  }
+  return published.contradictions.length;
+}
+
 function _reasonList(published, localReasons, detail) {
   const reasons = detail
     ? [
@@ -182,10 +195,16 @@ function _reasonList(published, localReasons, detail) {
   const shown = reasons.slice(0, REASON_LIMIT);
   const rest = reasons.length - shown.length;
   const reasonCount = published.reasons.length;
-  const contradictionCount = published.contradictions.length;
+  const contradictionCount = _contradictionTotal(published, detail);
+  // The entries are plain `confirmed → unknown at <time>` mapping-history
+  // transitions, so name them plainly; when the total is 0 the clause keeps
+  // the plain "0 contradictions" copy.
+  const contradictionClause = contradictionCount > 0
+    ? `${contradictionCount} mapping-history transition${contradictionCount === 1 ? '' : 's'}`
+    : '0 contradictions';
   const publishedSummary = detail
     ? ` (${reasonCount} uncertainty reason${reasonCount === 1 ? '' : 's'} and `
-      + `${contradictionCount} contradiction${contradictionCount === 1 ? '' : 's'} published in total)`
+      + `${contradictionClause} published in total)`
     : '';
   return el('div', { class: 'matrix-reasons-wrap' }, [
     el('ul', { class: 'matrix-reasons' }, shown.map((r) => el('li', {}, r))),
