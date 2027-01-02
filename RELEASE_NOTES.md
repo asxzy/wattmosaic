@@ -1,5 +1,15 @@
 # Release Notes
 
+## Unreleased — dev.70: stale-reader demotion wins over the older-version cell branch (dev.69 item 463 follow-up)
+
+### Engine
+
+- **A stale-reader cell that is also an older-version cell is demoted, not merely neutralised (item 463 follow-up, found on live dev.69 verify).** The four stale plugs' stored cells carry `topo-1883` provenance while the active topology is `topo-1891`, so `MatrixService._neutralise_current_cells` hit the `older` branch first and kept `mapping_status confirmed` / `observability direct` / `relation_type direct_endpoint` beside an em-dash estimate. The stale-reader check now runs before the older-version branch and renders the cell demoted (mapping/observability/relation_type/mapping_confidence/visual unknown/null); older-version cells from a fresh reader keep their existing dev.36 neutralisation.
+
+### Tests
+
+- `tests/unit/test_dev69_stale_mapping_reason.py` gains a failing-first regression pin for the older-version stale-reader cell in the grid and pinned cell drill (79 targeted tests passed, ruff clean).
+
 ## Unreleased — dev.69: pinned `?snapshot_id=` drills freeze to the snapshot instant; topology placements/edges pinned per version; stale-reader cells neutralised and always carry `stale_reader_measurement`; Quality page shows a measured 0.0 W as 0.00 W
 
 ### Engine
