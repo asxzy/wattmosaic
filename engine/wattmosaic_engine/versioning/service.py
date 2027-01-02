@@ -471,6 +471,11 @@ class VersionService:
         self._topo_views: dict[str, _FrozenTopologyView] = {}
         self._map_views: dict[str, _FrozenMappingView] = {}
         self._events: dict[str, ConfigurationEvent] = {}
+        # dev.69 item 460: captures the per-version snapshot (edges, placements,
+        # edge facts) at creation so reads never recompute from the live ledger.
+        # Composition injects it; a service without one pins nothing and reads
+        # stay live (labelled ``live_diagnostics``).
+        self._topology_snapshot_provider: Callable[[Sequence[TopologyEdgeV3]], dict[str, Any] | None] | None = None
         # Activation timestamps: when a version became active.  Pre-existing
         # (backfilled) versions are seeded from their created_at; promotions and
         # rollbacks record the injected clock, so as_of(t) reflects activation
@@ -498,6 +503,18 @@ class VersionService:
     def matrix_store(self) -> Any | None:
         """The M2 matrix store whose cells a configuration event marks, if any."""
         return self._matrix_store
+
+    def bind_topology_snapshot(
+        self,
+        provider: Callable[[Sequence[TopologyEdgeV3]], dict[str, Any] | None] | None,
+    ) -> None:
+        """Inject the per-version snapshot capture (composition only, item 460).
+
+        ``provider(edges)`` is called once in :meth:`propose_topology` and its
+        returned dict is stored in the version's ``metadata_json``.  ``None``
+        unbinds and leaves new versions unpinned.
+        """
+        self._topology_snapshot_provider = provider
 
     # -- triple assembly ---------------------------------------------------- #
 
@@ -644,7 +661,15 @@ class VersionService:
         cached = self._topo_views.get(version_id)
         if cached is not None:
             return cached
-        edges = [_edge_contract(row) for row in self._topo.edges(version_id)]
+        # dev.69 item 460: a pinned version owns the edges it was created with;
+        # the mutable table is only a fallback for legacy/unpinned rows.
+        from .topology_pin import edges_from_snapshot, snapshot_from_repo
+
+        pinned = snapshot_from_repo(self._topo, version_id)
+        if pinned is not None:
+            edges = edges_from_snapshot(pinned)
+        else:
+            edges = [_edge_contract(row) for row in self._topo.edges(version_id)]
         view = _FrozenTopologyView(edges)
         self._topo_views[version_id] = view
         return view
@@ -738,8 +763,18 @@ class VersionService:
         self, edges: Sequence[TopologyEdgeV3], change_event_id: str | None
     ) -> str:
         edge_ids = self._store_topology_edges(edges)
+        metadata: dict[str, Any] = {}
+        provider = self._topology_snapshot_provider
+        if provider is not None:
+            try:
+                snapshot = provider(list(edges))
+            except Exception:  # noqa: BLE001 - a failed capture must not block a proposal
+                _LOGGER.exception("topology snapshot capture failed; version stays unpinned")
+                snapshot = None
+            if isinstance(snapshot, Mapping):
+                metadata["snapshot"] = dict(snapshot)
         return self._append_topology_version(
-            edge_ids, change_event_id=change_event_id, digest=_digest(edge_ids), metadata={}
+            edge_ids, change_event_id=change_event_id, digest=_digest(edge_ids), metadata=metadata
         )
 
     def promote_topology(self, version_id: str, reason: str) -> None:
@@ -786,6 +821,15 @@ class VersionService:
                 raise ValueError(f"unknown topology version: {to_version_id!r}")
             edge_ids = _decode_ids(target)
             digest = str(target.get("digest") or _digest(edge_ids))
+            # A rollback restores the target version's own facts: honour its
+            # pinned snapshot instead of inventing a new one from the live
+            # ledger.  An unpinned target stays unpinned (live).
+            metadata: dict[str, Any] = {"rollback_of": to_version_id}
+            target_metadata = target.get("metadata")
+            if isinstance(target_metadata, Mapping) and isinstance(
+                target_metadata.get("snapshot"), Mapping
+            ):
+                metadata["snapshot"] = dict(target_metadata["snapshot"])
             # Allocate + activate as one critical section so no concurrent
             # promote can slip in between and be silently superseded.
             with _lock_of(self._topo):
@@ -793,7 +837,7 @@ class VersionService:
                     edge_ids,
                     change_event_id=None,
                     digest=digest,
-                    metadata={"rollback_of": to_version_id},
+                    metadata=metadata,
                 )
                 self._topo.set_active(new_id)
                 self._topo_activated[new_id] = self._clock()

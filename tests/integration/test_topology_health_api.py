@@ -103,6 +103,13 @@ def _write_raw_evidence(core: EngineCore, edge_id: str, raw: str) -> None:
             "UPDATE topology_edges SET evidence_json = ? WHERE edge_id = ?",
             (raw, edge_id),
         )
+        # A raw legacy/corrupt blob predates dev.69 pinning: the version that
+        # references it carries the legacy ``[]`` metadata (unpinned) and is
+        # read live, which is what this sanitisation path serves.  A pinned
+        # version owns the evidence it was created with (item 460).
+        core.db._conn.execute(  # noqa: SLF001
+            "UPDATE topology_versions_v3 SET metadata_json = '[]' WHERE status = 'active'"
+        )
 
 
 def _health_edges(core: EngineCore) -> dict[str, dict]:

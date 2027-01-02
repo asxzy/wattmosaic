@@ -24,8 +24,21 @@ from ..contracts import (
 )
 from ..devices.service import endpoints_from_repo
 from ..electrical.topology_graph import DisplayNode, TopologyGraph
-from ..electrical.topology_placement import apply_user_placements, exclude_readers
+from ..electrical.topology_health import HealthBook
+from ..electrical.topology_placement import (
+    Placement,
+    PlacementReport,
+    apply_user_placements,
+    exclude_readers,
+)
 from ..versioning.service import edge_evidence_payload, edge_valid_until
+from ..versioning.topology_pin import (
+    active_snapshot_from_repo,
+    build_snapshot,
+    edges_from_snapshot,
+    snapshot_from_repo,
+    snapshot_from_version_row,
+)
 
 log = logging.getLogger("wattmosaic.main")
 
@@ -201,6 +214,237 @@ class _ServiceAdapter:
         self.versions.promote_topology(version_id, reason)
 
 
+def _placement_from_dict(raw: Mapping[str, Any]) -> Placement:
+    """Rebuild a pinned :class:`Placement` from its API payload dict."""
+    alternatives = []
+    for item in raw.get("alternatives") or ():
+        if isinstance(item, Mapping):
+            try:
+                alternatives.append((str(item.get("parent")), float(item.get("score") or 0.0)))
+            except (TypeError, ValueError):
+                continue
+    return Placement(
+        child="",
+        parent=raw.get("parent"),
+        band=str(raw.get("band") or "unplaced"),
+        score=float(raw.get("score") or 0.0),
+        reason=raw.get("reason"),
+        alternatives=tuple(alternatives),
+        both_legs=tuple(str(leg) for leg in (raw.get("both_legs") or ())),
+    )
+
+
+def _pinned_placement_report(snapshot: Mapping[str, Any]) -> PlacementReport | None:
+    """The pinned placement report from a version snapshot, or ``None``.
+
+    ``Placement.as_dict`` rounds scores to 4 decimals, so the rebuilt report
+    serialises back to the exact dict that was pinned.  A version captured
+    without a placement report (an engine with no live ledger at creation)
+    carries ``{}`` and is not placement-pinned: readers fall back to the live
+    ledger report as before.
+    """
+    raw = snapshot.get("placements")
+    if not isinstance(raw, Mapping) or not raw:
+        return None
+    report = PlacementReport()
+    for child, value in raw.items():
+        if not isinstance(value, Mapping):
+            continue
+        placement = _placement_from_dict(value)
+        report.by_child[str(child)] = Placement(
+            child=str(child),
+            parent=placement.parent,
+            band=placement.band,
+            score=placement.score,
+            reason=placement.reason,
+            alternatives=placement.alternatives,
+            both_legs=placement.both_legs,
+        )
+    return report
+
+
+def placement_report_for(core: Any) -> PlacementReport | None:
+    """One placement report shared by ``/topology/v3``, the panel tree and roots.
+
+    A running engine (``topology_inference`` present) whose active version has
+    a pinned placement report serves that pinned report; otherwise it uses the
+    live ledger's report.  An engine with no ledger at all has no placement
+    report (the legacy tree path).
+    """
+    ledger = getattr(core, "topology_inference", None)
+    if ledger is None:
+        return None
+    repo = getattr(getattr(getattr(core, "db", None), "repos", None), "topology_v3", None)
+    pinned = active_snapshot_from_repo(repo)
+    if pinned is not None:
+        report = _pinned_placement_report(pinned)
+        if report is not None:
+            return report
+    return getattr(ledger, "placements", None)
+
+
+def _pinned_health_book(snapshot: Mapping[str, Any]) -> HealthBook:
+    raw = snapshot.get("health")
+    if isinstance(raw, Mapping):
+        import json as _json
+
+        raw = _json.dumps(raw)
+    return HealthBook.from_json(raw if isinstance(raw, str) else None)
+
+
+def _pinned_leg_unidentified(snapshot: Mapping[str, Any]) -> frozenset[str]:
+    return frozenset(str(item) for item in (snapshot.get("leg_unidentified") or ()))
+
+
+def _pinned_evidence_details(snapshot: Mapping[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
+    """Pair-keyed diagnostics pinned for a version's edges.
+
+    Keys are stored as ``"source\\x00target"`` because JSON object keys must be
+    strings; the value is the API ``evidence_detail`` dict (or ``None``).
+    """
+    out: dict[tuple[str, str], dict[str, Any]] = {}
+    raw = snapshot.get("evidence_details")
+    if not isinstance(raw, Mapping):
+        return out
+    for key, value in raw.items():
+        if not isinstance(value, Mapping) or "\x00" not in str(key):
+            continue
+        source, target = str(key).split("\x00", 1)
+        out[(source, target)] = dict(value)
+    return out
+
+
+def _snapshot_payload(
+    edges: Sequence[TopologyEdgeV3],
+    *,
+    ledger: Any,
+    duplicates: Mapping[tuple[str, str], Mapping[str, Any]] | None,
+) -> dict[str, Any] | None:
+    """Capture one version's facts from the live ledger at creation (item 460).
+
+    Called by :meth:`VersionService.propose_topology` through the provider the
+    runtime injects, so the pin is written with the version row and never
+    lazily on a read.  A ledger without a placement report (a direct-service
+    engine, a headless workflow) pins the edge facts only and keeps the legacy
+    placement behaviour; a ledger-backed engine pins placements, edge health,
+    leg index and pair diagnostics too.
+    """
+    leg_unidentified = frozenset(
+        getattr(ledger, "leg_unidentified", frozenset()) if ledger is not None else frozenset()
+    )
+    report = getattr(ledger, "placements", None) if ledger is not None else None
+    placements: Mapping[str, Any] = report.as_dict() if report is not None else {}
+    book = getattr(ledger, "health", None) if ledger is not None else None
+    ledger_json = book.to_json() if isinstance(book, HealthBook) else None
+    fits = duplicates or {}
+    detail_pairs: list[tuple[str, str]] = [
+        (str(edge.source_endpoint_id), str(edge.target_endpoint_id))
+        for edge in edges
+        if _value(edge.relation) == RelationType.CONTAINS.value
+    ]
+    contains_details: dict[tuple[str, str], dict[str, Any]] = {}
+    pairs = getattr(ledger, "pairs", None) if ledger is not None else None
+    if pairs is not None and hasattr(pairs, "edge_details") and detail_pairs:
+        try:
+            contains_details = pairs.edge_details(detail_pairs)
+            pairs.with_kcl_details(contains_details)
+        except Exception:  # noqa: BLE001 - diagnostics are optional
+            contains_details = {}
+    details: dict[str, Any] = {}
+    for edge in edges:
+        relation = _value(edge.relation)
+        source, target = str(edge.source_endpoint_id), str(edge.target_endpoint_id)
+        if relation == RelationType.SAME_CONDUCTOR.value:
+            fit = fits.get((source, target)) or fits.get((target, source))
+            if fit is not None:
+                details[f"{source}\x00{target}"] = dict(fit)
+        elif relation == RelationType.CONTAINS.value:
+            detail = contains_details.get((source, target))
+            if detail is not None:
+                details[f"{source}\x00{target}"] = dict(detail)
+    return build_snapshot(
+        edges,
+        placements=placements,
+        leg_unidentified=leg_unidentified,
+        health_json=ledger_json,
+        evidence_details=details,
+    )
+
+
+def with_pinned_edges(
+    result: dict[str, Any],
+    snapshot: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Overlay a version's pinned edge facts (health, leg index, pair detail).
+
+    Applied only to ``in_version`` rows; out-of-version suggestions stay live.
+    """
+    details = _pinned_evidence_details(snapshot)
+    leg_unidentified = _pinned_leg_unidentified(snapshot)
+    book = _pinned_health_book(snapshot)
+    entries = getattr(book, "entries", None) or {}
+    from ..electrical.topology_health import EdgeHealth
+
+    for row in result.get("edges", ()):
+        if not row.get("in_version"):
+            continue
+        source = str(row.get("source_endpoint_id"))
+        target = str(row.get("target_endpoint_id"))
+        detail = details.get((source, target))
+        # The SAME_CONDUCTOR affine fit is a detector diagnostic recomputed by
+        # the hourly duplicate analysis, not stored edge evidence; a live fit
+        # overlays the pinned fallback (an absent fit stays None, never 0).
+        if detail is not None and not (
+            _value(row.get("relation")) == RelationType.SAME_CONDUCTOR.value
+            and row.get("evidence_detail") is not None
+        ):
+            row["evidence_detail"] = dict(detail)
+        row["leg_unidentified"] = target in leg_unidentified
+        if _value(row.get("relation")) != RelationType.CONTAINS.value:
+            continue
+        entry = entries.get((source, target))
+        if entry is None:
+            if row.get("lifecycle") not in (TopologyEdgeState.STRUCTURAL.value, "confirmed"):
+                continue
+            entry = EdgeHealth(parent=source, child=target)
+        health = entry.as_dict()
+        health.pop("parent", None)
+        health.pop("child", None)
+        row["health"] = health
+    return result
+
+
+def with_pinned_placements(
+    result: dict[str, Any],
+    snapshot: Mapping[str, Any],
+    db: Any = None,
+    disabled: frozenset[str] = frozenset(),
+    ledger: Any = None,
+) -> dict[str, Any]:
+    """Serve a version's pinned placements with the live read-time overlays.
+
+    User declarations (disabled sensors, persisted user moves/rejects) are
+    dynamic configuration, not version facts, so they still overlay live, and
+    the panel tree applies the identical overlay.  A snapshot captured without
+    placements (an engine with no live ledger at creation) falls back to the
+    live ledger report, exactly as before pinning.
+    """
+    report = _pinned_placement_report(snapshot)
+    if report is None:
+        if ledger is None:
+            return result
+        return with_placements(result, ledger, db, disabled)
+    try:
+        report = apply_user_placements(
+            report, [TopologyEdgeV3(**_edge_row(row)) for row in _contains_rows(db)]
+        )
+    except Exception:  # noqa: BLE001 - degraded read, never a 500
+        log.debug("user placement overlay unavailable for /topology/v3", exc_info=True)
+    report = exclude_readers(report, disabled)
+    result["placements"] = report.as_dict()
+    return result
+
+
 def _edge_strength_ratio(evidence: Any) -> tuple[float, float]:
     """Recent support weight and conflict share for one edge's evidence.
 
@@ -275,7 +519,11 @@ def _topology_graph(service: Any, version_id: str | None = None) -> TopologyGrap
     """
     vid = version_id or service.current().topology_version_id
     repo = service._topo
-    edges = [TopologyEdgeV3(**_edge_row(row)) for row in repo.edges(vid)]
+    pinned = snapshot_from_repo(repo, vid)
+    if pinned is not None:
+        edges = edges_from_snapshot(pinned)
+    else:
+        edges = [TopologyEdgeV3(**_edge_row(row)) for row in repo.edges(vid)]
     # Raw S13 rows carry the storage-only ``metadata_json`` column, which the
     # contract forbids; the shared builder drops it and loads the revisions.
     endpoints = endpoints_from_repo(service._endpoints)
@@ -833,7 +1081,15 @@ def topology_v3(
     vid = service.current().topology_version_id
     repo = service._topo
     active = repo.active_version() or {}
-    version_edges = [TopologyEdgeV3(**_edge_row(row)) for row in repo.edges(vid)]
+    # dev.69 item 460: a pinned version owns its edges; the live table is only
+    # a fallback for versions created before pinning (or without a capture).
+    pinned = snapshot_from_version_row(active) if isinstance(active, Mapping) else None
+    if pinned is None:
+        pinned = snapshot_from_repo(repo, vid)
+    if pinned is not None:
+        version_edges = edges_from_snapshot(pinned)
+    else:
+        version_edges = [TopologyEdgeV3(**_edge_row(row)) for row in repo.edges(vid)]
     version_ids = {e.edge_id for e in version_edges}
     wanted = {_value(item) for item in lifecycles} if lifecycles else None
 
@@ -876,8 +1132,13 @@ def topology_v3(
             _edge_dict(edge, in_version=False, leg_unidentified=leg_unidentified)
         )
 
-    graph = _topology_graph(service, vid)
-    return {
+    if pinned is not None:
+        graph = TopologyGraph.from_edges(
+            version_edges, endpoints_from_repo(service._endpoints), at=_now(service)
+        )
+    else:
+        graph = _topology_graph(service, vid)
+    payload: dict[str, Any] = {
         "version_id": vid,
         "version": active.get("number"),
         "status": active.get("status"),
@@ -885,6 +1146,11 @@ def topology_v3(
         "primary_display_tree": [_display_node_dict(n) for n in graph.primary_display_tree()],
         "discovery": _discovery_summary(inferred_for_summary),
     }
+    if pinned is None:
+        # HB §18 / dev.69 item 460: an unpinned (legacy) version is served from
+        # the live rows and is labelled so the panel/caller knows it can move.
+        payload["live_diagnostics"] = True
+    return payload
 
 
 def with_evidence_detail(
@@ -1092,6 +1358,9 @@ class TopologyApiMixin:
                 model_set_id=model_set,
             )
             self.version_service = versions
+        from ..versioning.topology_pin import bind_snapshot_provider
+
+        bind_snapshot_provider(versions, self._topology_snapshot_provider)
         service = TopologyService(
             versions=versions,
             topology_repo=self.db.repos.topology_v3,
@@ -1101,6 +1370,48 @@ class TopologyApiMixin:
         self._topology_v3_service = service
         return service
 
+    def _topology_snapshot_provider(
+        self, edges: Sequence[TopologyEdgeV3]
+    ) -> dict[str, Any] | None:
+        """Capture one version's facts from the live ledger at creation (item 460)."""
+        return _snapshot_payload(
+            edges,
+            ledger=getattr(self, "topology_inference", None),
+            duplicates=getattr(self, "_t5_inferred_duplicate_details", None),
+        )
+
+    def _active_topology_snapshot(self) -> dict[str, Any] | None:
+        """The active topology version's pinned snapshot, or ``None`` (live)."""
+        repo = getattr(getattr(self, "db", None), "repos", None)
+        repo = getattr(repo, "topology_v3", None)
+        return active_snapshot_from_repo(repo)
+
+    def _topology_health_rows(self) -> list[dict[str, Any]]:
+        """The persisted rows of the active topology version.
+
+        A pinned version owns its rows (item 460); an unpinned/legacy version
+        falls back to the mutable table.
+        """
+        repos = self.db.repos
+        pinned = active_snapshot_from_repo(repos.topology_v3)
+        if pinned is not None:
+            return [
+                {
+                    "edge_id": edge.edge_id,
+                    "relation": _value(edge.relation),
+                    "source_endpoint_id": edge.source_endpoint_id,
+                    "target_endpoint_id": edge.target_endpoint_id,
+                    "lifecycle": _value(edge.lifecycle),
+                    "pinned": edge.pinned,
+                    # The evidence model already holds the sanitised values.
+                    "evidence_json": edge.evidence.model_dump(mode="json"),
+                }
+                for edge in edges_from_snapshot(pinned)
+            ]
+        active = repos.topology_v3.active_version()
+        version_id = str(active.get("version_id") or "") if active is not None else ""
+        return repos.topology_v3.edges(version_id) if version_id else []
+
     def topology_v3(self, *, lifecycles: Sequence[str] | None = None) -> dict[str, Any]:
         """The active version, its edges (all lifecycles) and the primary tree.
 
@@ -1108,21 +1419,49 @@ class TopologyApiMixin:
         ``health``: the rolling verdict window, its timestamps and status.
         Inferred SAME_CONDUCTOR rows carry the detector's fitted slope/offset/
         correlation in ``evidence_detail`` (E6 §4).
+
+        dev.69 item 460: a version created with a pinned snapshot owns its edge
+        facts and placements, so two reads under one version agree across a
+        warm/cold ledger and live fold rewrites.  Only out-of-version
+        suggestions, the disabled-sensor filter and persisted user placements
+        stay live.  Legacy unpinned versions read live and are labelled
+        ``live_diagnostics: true``.
         """
+        pinned = self._active_topology_snapshot()
+        if pinned is None:
+            result = self._v3_topology_service().topology(
+                lifecycles=lifecycles,
+                leg_unidentified=getattr(self.topology_inference, "leg_unidentified", frozenset())
+                if getattr(self, "topology_inference", None) is not None
+                else frozenset(),
+            )
+            ledger = getattr(self, "topology_inference", None)
+            book = getattr(ledger, "health", None)
+            duplicates = getattr(self, "_t5_inferred_duplicate_details", None)
+            return with_placements(
+                with_edge_health(with_evidence_detail(result, ledger, duplicates), book),
+                ledger,
+                self.db,
+                getattr(getattr(self, "disabled_sensors", None), "endpoint_ids", frozenset()),
+            )
+        ledger = getattr(self, "topology_inference", None)
+        # Out-of-version suggestions stay live, so they see the live leg index;
+        # with_pinned_edges replaces it on the version's own rows.
         result = self._v3_topology_service().topology(
             lifecycles=lifecycles,
-            leg_unidentified=getattr(self.topology_inference, "leg_unidentified", frozenset())
-            if getattr(self, "topology_inference", None) is not None
+            leg_unidentified=getattr(ledger, "leg_unidentified", frozenset())
+            if ledger is not None
             else frozenset(),
         )
-        ledger = getattr(self, "topology_inference", None)
-        book = getattr(ledger, "health", None)
         duplicates = getattr(self, "_t5_inferred_duplicate_details", None)
-        return with_placements(
-            with_edge_health(with_evidence_detail(result, ledger, duplicates), book),
-            ledger,
+        with_evidence_detail(result, ledger, duplicates)
+        with_pinned_edges(result, pinned)
+        return with_pinned_placements(
+            result,
+            pinned,
             self.db,
             getattr(getattr(self, "disabled_sensors", None), "endpoint_ids", frozenset()),
+            ledger=ledger,
         )
 
     def topology_versions(self, version_id: str | None = None) -> Any:
@@ -1258,17 +1597,28 @@ class TopologyApiMixin:
             }
         version_id: str | None = None
         rows: list[dict[str, Any]] = []
+        pinned = active_snapshot_from_repo(repos.topology_v3)
         try:
             active = repos.topology_v3.active_version()
             if active is not None:
                 version_id = str(active.get("version_id") or "") or None
-                rows = repos.topology_v3.edges(version_id) if version_id else []
+                if pinned is not None:
+                    rows = self._topology_health_rows()
+                else:
+                    rows = repos.topology_v3.edges(version_id) if version_id else []
         except Exception:  # noqa: BLE001 - health must never fail
             rows = []
         edges: list[dict[str, Any]] = []
         structural_edges = 0
         ledger = getattr(self, "topology_inference", None)
-        leg_unidentified = getattr(ledger, "leg_unidentified", frozenset()) if ledger else frozenset()
+        if pinned is not None:
+            leg_unidentified = _pinned_leg_unidentified(pinned)
+            pinned_details = _pinned_evidence_details(pinned)
+        else:
+            leg_unidentified = (
+                getattr(ledger, "leg_unidentified", frozenset()) if ledger else frozenset()
+            )
+            pinned_details = {}
         duplicates = getattr(self, "_t5_inferred_duplicate_details", None) or {}
         pairs = getattr(ledger, "pairs", None)
         details: dict[tuple[str, str], dict[str, Any]] = {}
@@ -1294,7 +1644,18 @@ class TopologyApiMixin:
             relation = str(edge.get("relation"))
             source = edge.get("source_endpoint_id")
             target = edge.get("target_endpoint_id")
-            if relation == RelationType.SAME_CONDUCTOR.value:
+            if pinned is not None:
+                detail = pinned_details.get((str(source), str(target)))
+                if relation == RelationType.SAME_CONDUCTOR.value:
+                    # The affine fit is a detector diagnostic recomputed
+                    # hourly, not stored edge evidence: use the live fit when
+                    # present, else the fit pinned with the version.
+                    detail = (
+                        duplicates.get((source, target))
+                        or duplicates.get((target, source))
+                        or detail
+                    )
+            elif relation == RelationType.SAME_CONDUCTOR.value:
                 # E6 §4: the affine fit of an inferred duplicate (diagnostics
                 # only; the pair may be stored in either direction).
                 detail = duplicates.get((source, target)) or duplicates.get((target, source))
