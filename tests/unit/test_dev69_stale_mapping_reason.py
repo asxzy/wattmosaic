@@ -280,3 +280,58 @@ def test_stronger_explicit_reason_on_stale_reader_stays(tmp_path: Path) -> None:
             assert row.point_w is None
     finally:
         db.close()
+
+
+def _older_stored_cell(row_id: str, reader_id: str):
+    return _cell(
+        row_id,
+        reader_id,
+        power_w=0.0,
+        topo="topo-1883",
+        mapping="map-365",
+        model="mset-old",
+        mapping_status=MappingStatus.CONFIRMED,
+        observability=Observability.DIRECT,
+        visual=CellVisual.CONFIRMED_INFERRED,
+        status=EstimateStatus.MEASURED,
+    )
+
+
+def test_older_version_stale_reader_cell_is_demoted_but_older_fresh_keeps_mapping() -> None:
+    """dev.69 follow-up: stale-reader neutralisation wins over the older branch.
+
+    The live dev.69 stale plugs had stored cells whose provenance topology
+    ``topo-1883`` was older than active ``topo-1891`` AND whose reader was
+    stale.  The stale branch must be checked before ``older`` so those cells
+    render demoted/unknown mapping; an older-version cell on a fresh reader
+    still keeps its mapping/visual per the dev.36 pin.
+    """
+    stale_older = _older_stored_cell("plug_stale_older", STALE_READER)
+    fresh_older = _older_stored_cell("plug_fresh_older", FRESH_READER)
+    service = _service([stale_older, fresh_older])
+    snapshot = _stale_snapshot()
+
+    payload = service.payload(snapshot=snapshot)
+    by_row = {c.row_id: c for c in payload.cells}
+    stale_grid = by_row[stale_older.row_id]
+    _assert_stale_mapping_neutral(stale_grid)
+    fresh_grid = by_row[fresh_older.row_id]
+    assert fresh_grid.power.estimated_power_w is None
+    assert fresh_grid.mapping.mapping_status == MappingStatus.CONFIRMED
+    assert fresh_grid.mapping.observability == Observability.DIRECT
+    assert fresh_grid.visual == CellVisual.CONFIRMED_INFERRED
+
+    facade = _Facade(service, snapshot)
+    grid = facade.matrix_payload()
+    assert next(c for c in grid.cells if c.row_id == stale_older.row_id) == stale_grid
+    pinned_cell = facade.matrix_cell_detail(
+        stale_older.row_id,
+        STALE_READER,
+        snapshot_id="snap-dev69",
+        row_kind="device",
+    ).cell
+    assert pinned_cell == stale_grid
+    # Stored mapping history stays raw.
+    detail = service.cell_detail(stale_older.row_id, STALE_READER, snapshot=snapshot)
+    assert detail.mapping_history[-1].mapping.mapping_status == MappingStatus.CONFIRMED
+    assert detail.mapping_history[-1].visual == CellVisual.CONFIRMED_INFERRED
