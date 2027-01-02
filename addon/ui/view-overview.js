@@ -8,7 +8,7 @@
 import { slots } from './slots.js';
 import { SOURCE_SWATCH, accountedText, ago, badge, card, clock, duration, el, emptyState, get, haConnected, kv, label, mainPowerStat, notice, num, percent, render, residualStat, setConnection, setFooter, sourceTone, statCard, state, statusBadge, tierBadge, titleCase, toneFor, watts } from './core.js';
 import { cellView, neutraliseOffTreeCells } from './matrix-model.js';
-import { buildLabelMaps, deviceEntries, deviceEstimate, displayLabel, labelCounts, placedDeviceIds } from './labels.js';
+import { buildLabelMaps, deviceEntries, deviceEstimate, displayLabel, labelCounts, placedDeviceIds, storedEstimateCaveat, storedEstimateListCaveat } from './labels.js';
 import { absentReason, effectiveLearningState, estimateCounts, persistedLearning, persistedObservationSummary, renderStatusBanner, statusBanner } from './reasons.js';
 
 /* ====================================================================== *
@@ -319,7 +319,7 @@ function _matrixMatchesReconciliation(s, recon) {
 // payload carries physical_total and reader_totals; when that request was
 // unavailable the overview derives a payload from the snapshot and must not
 // claim it came from GET /api/v1/matrix (P0-6).
-function matrixSummaryCard(model, { fromMatrix = true, snapshot = null } = {}) {
+function matrixSummaryCard(model, { fromMatrix = true, snapshot = null, matrix = null } = {}) {
   const s = model.summary || {};
   // P0 (dev.13): the headline figures are the SAME source as Reconciliation
   // (snapshot.reconciliation) and use the same labels.  The matrix payload's
@@ -368,6 +368,17 @@ function matrixSummaryCard(model, { fromMatrix = true, snapshot = null } = {}) {
     ? el('p', { class: 'stat-hint matrix-offgrid-note', style: 'margin-top:10px' },
         `${_offGridWatts(uncelled)} identified estimate has no matrix cell (off-grid)`)
     : null;
+  // dev.72 item 479: the Identified figure keeps its published value, but
+  // when the snapshot/matrix it comes from carries a not-fresh stored
+  // estimate the card says so plainly.
+  const staleNoteText = storedEstimateListCaveat([
+    ...((snapshot && Array.isArray(snapshot.device_estimates)) ? snapshot.device_estimates : []),
+    ...((matrix && Array.isArray(matrix.cells)) ? matrix.cells : []),
+  ]);
+  const staleNote = staleNoteText
+    ? el('p', { class: 'stat-hint stored-estimate-caveat matrix-summary-stale-caveat', style: 'margin-top:10px' },
+        staleNoteText)
+    : null;
   return card('Matrix summary', [
     kv([
       ['Identified', watts(identified)],
@@ -376,6 +387,7 @@ function matrixSummaryCard(model, { fromMatrix = true, snapshot = null } = {}) {
       ['Measured residual', watts(residual)],
       ['Mapping version', _versionValue(s.mapping_version_id)],
     ]),
+    staleNote,
     offGridNote,
     el('div', { class: 'stat-hint', style: 'margin-top:10px' }, compareText),
   ], { foot });
@@ -611,7 +623,7 @@ function overviewMatrixCards(root, payload, snapshot = null, matrix = null) {
   const maps = buildLabelMaps(matrix, null);
   const recon = (snapshot && snapshot.reconciliation) || {};
   const fromMatrix = Boolean(matrix && Array.isArray(matrix.cells));
-  root.append(matrixSummaryCard(model, { fromMatrix, snapshot }));
+  root.append(matrixSummaryCard(model, { fromMatrix, snapshot, matrix }));
   root.append(_numberCard(
     'Group estimates',
     model.groups,
@@ -699,10 +711,15 @@ function overviewFirstRunState(health, status, recon, snapshot) {
   // snapshot quality and the "nothing to do" line — so the page says each
   // fact once (dev.30 trust fix).
   const parts = [];
+  const staleAttributed = storedEstimateListCaveat(
+    Array.isArray(snap.device_estimates) ? snap.device_estimates : []) !== null;
   if (r.identified !== null || r.group !== null) {
     const explained = (Number(r.identified) || 0) + (Number(r.group) || 0);
     if (main !== null && main > 0) {
-      parts.push(`Accounted for says ${accountedText(accounted, r.legacy)} because only ${watts(explained)} of ${watts(main)} is attributed to a device.`);
+      const clause = staleAttributed
+        ? '; that attributed figure is a stored estimate, not fresh (not a live reading)'
+        : '';
+      parts.push(`Accounted for says ${accountedText(accounted, r.legacy)} because only ${watts(explained)} of ${watts(main)} is attributed to a device${clause}.`);
     }
   }
   if (qualityText) parts.push(qualityText);
@@ -1454,10 +1471,21 @@ function reconciliationCard(recon, snapshot = null, matrix = null, tree = null) 
         `(${watts(Math.abs(mismatch))} ${mismatch > 0 ? 'more' : 'less'}). ` +
         'Each figure is published by the engine on its own; Unknown loads is the solver’s estimate of unmodelled load and is not subtracted from Measured residual, so the parts need not add up to Main.')
     : null;
+  // dev.72 item 479: the Identified row is unchanged; when the snapshot or
+  // matrix carries a not-fresh stored estimate, disclose it under the card.
+  const staleNoteText = storedEstimateListCaveat([
+    ...((snapshot && Array.isArray(snapshot.device_estimates)) ? snapshot.device_estimates : []),
+    ...((matrix && Array.isArray(matrix.cells)) ? matrix.cells : []),
+  ]);
+  const staleNote = staleNoteText
+    ? el('p', { class: 'stat-hint stored-estimate-caveat reconciliation-stale-caveat', style: 'margin-top:10px' },
+        staleNoteText)
+    : null;
   const node = card(
     'Reconciliation',
     [
       kv(rows),
+      staleNote,
       mainsNote,
       nestedNote,
       measuredResidualNote,
@@ -1832,6 +1860,8 @@ function deviceMiniRow(device, result, maps = null) {
   const rawId = _absent(id) ? '' : String(id);
   const showRaw = Boolean(rawId) && name !== rawId;
   const lossNote = adapted.reader_loss_message || adapted.reader_loss || null;
+  // dev.72 item 479: a stale stored estimate shown in top consumers says so.
+  const storedCaveat = storedEstimateCaveat(adapted);
   return el('a', { class: 'device-mini', href: `#/device/${encodeURIComponent(id)}` }, [
     el('div', { class: 'who' }, [
       el('div', { class: 'nm', title: showRaw ? _rawTitle(name, rawId) : undefined }, name),
@@ -1842,6 +1872,9 @@ function deviceMiniRow(device, result, maps = null) {
       ]),
       lossNote
         ? el('div', { class: 'stat-hint device-mini-reader-loss' }, String(lossNote))
+        : null,
+      storedCaveat
+        ? el('div', { class: 'stat-hint device-mini-stale stored-estimate-caveat' }, storedCaveat)
         : null,
     ]),
     el('div', { class: 'bar' }, [

@@ -7,7 +7,7 @@
 
 import { absentNextStep, absentReason, estimateCounts, identifiedOffReason, renderStatusBanner, statusBanner } from './reasons.js';
 import { TIER_ORDER, ago, badge, card, clear, clock, copyWithFallback, describeError, duration, el, emptyState, fetchDevice, get, kWh, kv, label, notify, num, percent, post, sourceTone, statCard, state, statusBadge, tierBadge, tierInfo, titleCase, toneFor, watts } from './core.js';
-import { CASE_ONLY_NOTE, NOT_REPORTING_TEXT, boundsText, buildLabelMaps, caseOnlyDuplicates, deviceCellFacts, deviceCellsFor, deviceEntries, deviceEstimate, deviceLabelMap, displayLabel, endpointEntityIds, evidenceReaderLabel, labelCounts, lookAlikeDuplicates, parseStaleSources, placedDeviceIds, readerFreshness, readerLabelMap, readerLossMessage, readerReporting, readerScopeAllowed, shortId, staleForReaders } from './labels.js';
+import { CASE_ONLY_NOTE, NOT_REPORTING_TEXT, boundsText, buildLabelMaps, caseOnlyDuplicates, deviceCellFacts, deviceCellsFor, deviceEntries, deviceEstimate, deviceLabelMap, displayLabel, endpointEntityIds, evidenceReaderLabel, labelCounts, lookAlikeDuplicates, parseStaleSources, placedDeviceIds, readerFreshness, readerLabelMap, readerLossMessage, readerReporting, readerScopeAllowed, shortId, staleForReaders, storedEstimateCaveat } from './labels.js';
 
 /* --- Devices ---------------------------------------------------------- */
 
@@ -709,6 +709,9 @@ function deviceCard(device, options = null) {
   const staleReason = stale ? String(d.stale_reason || 'stale') : null;
   const readerLossMessage = typeof d.reader_loss_message === 'string' && d.reader_loss_message
     ? d.reader_loss_message : null;
+  // dev.72 item 479: a stale stored estimate shown as current carries a plain
+  // caveat; fresh measured readings and fresh estimates stay unchanged.
+  const storedCaveat = hasPower && !offTree ? storedEstimateCaveat(d) : null;
   const notReporting = d.reader_not_reporting === true;
   const mappingRaw = String(d.mapping_status || '').toLowerCase();
   // Dev.46: never a bare grey "Provisional" beside a confirmed number, and a
@@ -892,6 +895,10 @@ function deviceCard(device, options = null) {
         readerLossMessage
           ? el('div', { class: 'dc-reason absent-reason stat-hint reader-loss-caveat' },
               readerLossMessage)
+          : null,
+        storedCaveat
+          ? el('div', { class: 'dc-reason absent-reason stat-hint stored-estimate-caveat' },
+              storedCaveat)
           : null,
         nextStep
           ? el('div', { class: 'next-step stat-hint' }, nextStep.text)
