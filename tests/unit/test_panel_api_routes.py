@@ -76,12 +76,27 @@ def _resolve(arg: str, constants: dict[str, str]) -> str | None:
         path = arg[1:-1]
     elif arg[:1] == "`" and arg[-1:] == "`":
         body = arg[1:-1]
-
-        def sub(match: re.Match[str]) -> str:
+        # dev.71 item 470: a template placeholder that is not a module-level
+        # path constant (an unknown identifier -> ``_PARAM``) and that sits
+        # immediately after a non-``/`` character is a query-string suffix
+        # (``.../records${snapshotQuery}``), not a path segment.  Cut the rest
+        # of the template there; path parameters must still follow ``/``.
+        out: list[str] = []
+        cursor = 0
+        for match in re.finditer(r"\$\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}", body):
+            out.append(body[cursor : match.start()])
+            cursor = match.end()
             name = match.group(1).strip()
-            return constants.get(name, _PARAM)
-
-        path = re.sub(r"\$\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}", sub, body)
+            value = constants.get(name)
+            if value is None:
+                preceding = "".join(out)
+                if preceding and not preceding.endswith("/"):
+                    break
+                value = _PARAM
+            out.append(value)
+        else:
+            out.append(body[cursor:])
+        path = "".join(out)
     else:
         return None
     if not path.startswith("/"):
@@ -211,3 +226,52 @@ def test_every_panel_request_matches_an_engine_route() -> None:
     assert not missing, (
         "the panel requests routes the engine does not serve:\n  " + "\n  ".join(missing)
     )
+
+
+# --------------------------------------------------------------------------- #
+# dev.71 item 470: query-suffix template placeholders are not path segments.
+# --------------------------------------------------------------------------- #
+
+
+def test_resolve_treats_trailing_placeholder_after_path_char_as_query_suffix() -> None:
+    """``/records${snapshotQuery}`` is a query suffix, not a second segment."""
+    assert (
+        _resolve("`/devices/${encodeURIComponent(id)}/records${snapshotQuery}`", {})
+        == "/devices/{param}/records"
+    )
+
+
+def test_resolve_treats_trailing_helper_placeholder_as_query_suffix() -> None:
+    assert (
+        _resolve(
+            "`/matrix/rows/${encodeURIComponent(id)}${_deviceSnapshotQuery(payload)}`",
+            {},
+        )
+        == "/matrix/rows/{param}"
+    )
+
+
+def test_no_resolved_panel_request_path_has_a_dangling_suffix_placeholder() -> None:
+    paths = [path for _, path, _ in panel_requests()]
+    assert not [p for p in paths if f"{_PARAM}{_PARAM}" in p], paths
+    assert not [p for p in paths if "{param}{" in p], paths
+
+
+def test_device_records_query_suffix_seen_at_the_fetch_device_v3_call_site() -> None:
+    requests = panel_requests()
+    records = [
+        where
+        for method, path, where in requests
+        if method == "GET"
+        and path == "/devices/{param}/records"
+        and where.startswith("view-devices.js:")
+    ]
+    assert len(records) >= 2, requests
+    source = (UI_DIR / "view-devices.js").read_text(encoding="utf-8")
+    line = next(
+        i + 1
+        for i, text in enumerate(source.splitlines())
+        if "/devices/${encodeURIComponent(deviceId)}/records${snapshotQuery}"
+        in text
+    )
+    assert f"view-devices.js:{line}" in records, (line, records)
