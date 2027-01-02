@@ -2327,6 +2327,23 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.71 — 2027-01-02 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- Merge branch asxzy/dev71-device-detail follow-up (teach panel route guard query-suffix templates, dev.71 item 470)
+- fix(panel-guard): treat trailing template placeholders as query suffixes (item 470)
+- test(panel): pin query-suffix template resolution in the API route guard (item 470)
+- docs(release): dev.71 notes (topology live_diagnostics label on tree/panel, device detail records snapshot pin)
+- Merge branch asxzy/dev71-device-detail (dev.71 item 470 device detail/records pinned blast)
+- fix(devices): device detail and records honour ?snapshot_id= (item 470)
+- test(devices): pin device detail and records to a snapshot (item 470)
+- Merge branch asxzy/dev71-topo-label (dev.71 item 469 topology live_diagnostics label)
+- fix(topology): label live_diagnostics on /topology/tree, versions rows and panel Topology view (item 469)
+- test(topology): pin live_diagnostics on /topology/tree and panel note (item 469)
+
 ## v0.3.0-dev.70 — 2027-01-02 (development channel)
 
 Automatic development build.
