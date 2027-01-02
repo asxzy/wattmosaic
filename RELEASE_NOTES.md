@@ -1,5 +1,20 @@
 # Release Notes
 
+## Unreleased — dev.71: legacy topology versions say they are live (tree + Topology page); device detail and records honour `?snapshot_id=` so a captured device stays on its snapshot instant
+
+### Engine
+
+- **A legacy/unpinned topology version is labelled live on every topology surface (Round 23 Amara O6, Ben F1, Chloe N1, Dev obs 1, item 469).** `SnapshotMixin.panel_tree` (`/topology/tree`) now sets `live_diagnostics: true` when the active topology version has no pinned snapshot (legacy metadata) and `false` when pinned; `/topology/versions` rows carry the same flag; `/topology/v3` keeps its existing field. The panel Topology view (`addon/ui/view-topology.js`) shows a plain-English "Live diagnostics" notice — placements and edge evidence are recomputed from current evidence and not pinned to this version — only when the flag is true (absent/false renders nothing). No schema/contract change (4.5.0); live `topo-1891` stays unpinned until a new version is created.
+- **Device detail and records can be pinned to a snapshot instant (Round 23 Amara O7, Chloe N2, Dev obs 2, item 470).** `GET /devices/{id}?snapshot_id=<snap>` resolves the device row from the persisted snapshot through the same decode path as matrix drills (stale-reader neutralisation and freshness decay at `computed_at`, `updated_at` clamped to the pin; newer live stored records never contribute), and `GET /devices/{id}/records?snapshot_id=<snap>` clamps the chain to rows at/before the pinned instant. Without `snapshot_id` both behave as before; an unknown pin falls back to the live read (matrix-drill convention). The panel pins its device records fetch to the snapshot the device page is showing. Stored rows are never mutated; contract 4.5.0.
+
+### Panel
+
+- **Topology page shows the live-diagnostics note for legacy versions (item 469).** `topologyLiveDiagnostics`/`topologyLiveDiagnosticsNote` in `view-topology.js`, rendered as an info notice only when `live_diagnostics === true`; pinned or older payloads render nothing.
+
+### Tests
+
+- New failing-first files: `tests/unit/test_dev71_topology_live_label.py` (3), `tests/unit/test_panel_dev71.py` (4), `tests/unit/test_dev71_device_detail_freeze.py` (9), `tests/unit/test_panel_dev71_device_detail.py` (2). No existing pins were amended.
+
 ## Unreleased — dev.70: stale-reader demotion wins over the older-version cell branch (dev.69 item 463 follow-up)
 
 ### Engine
