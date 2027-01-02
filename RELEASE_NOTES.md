@@ -2342,6 +2342,24 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.72 — 2027-01-02 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- docs(release): dev.72 release notes
+- Merge dev72-panel-honesty: item 479 not-fresh stored-estimate caveat on panel surfaces
+- fix(panel): caveat not-fresh stored estimates on every panel surface (dev.72 item 479)
+- test(panel): pin not-fresh stored estimate caveat on panel surfaces (dev.72 item 479)
+- Merge dev72-ct-class: item 478 carried CT classification only from load-circuit scopes
+- fix(engine): classify carried CT contradictions only from load-circuit readers (dev.72 item 478)
+- test(engine): pin carried CT classification to load-circuit readers only (dev.72 item 478)
+- Merge dev72-panel-implausible: item 478 placed implausible row/cell copy and circuit-scope label picker
+- fix(panel): thread endpoint scopes into matrix drills so a panel feed leg is never named
+- fix(panel): placed implausible rows never claim not-placed and never name a panel feed leg (item 478)
+- test(panel): dev.72 item 478 placed implausible row copy and panel-feed label picker
+
 ## v0.3.0-dev.71 — 2027-01-02 (development channel)
 
 Automatic development build.
