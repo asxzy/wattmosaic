@@ -1,5 +1,22 @@
 # Release Notes
 
+## Unreleased — dev.69: pinned `?snapshot_id=` drills freeze to the snapshot instant; topology placements/edges pinned per version; stale-reader cells neutralised and always carry `stale_reader_measurement`; Quality page shows a measured 0.0 W as 0.00 W
+
+### Engine
+
+- **A pinned drill never shows a newer row than the snapshot it replays (Round 22 Ben F1 MINOR, Chloe NIT, Dev obs 3, item 459).** `MatrixService` (`engine/wattmosaic_engine/mapping/service.py`) resolves the current grid, `cell_detail`, `row_detail` and `reader_detail` at the pinned `snapshot.computed_at` instant when a snapshot is pinned: a stored row newer than the pin is replaced by the newest `mapping_history` row at or before the pin (or its stamps are clamped to the pin), a bounded `detail_window` whose newest row postdates the pin falls back to the full history clamped to the pin, and empty-detail stamps use the pin. Unpinned/current-view reads are unchanged, stored rows are never mutated. (Device-detail `/devices/{id}` `updated_at` is outside the matrix service and stays as-is.)
+- **Topology placements, edge facts and pair diagnostics are pinned per stored topology version (Round 22 Amara O6, Chloe, Dev obs 1, item 460).** New `versioning/topology_pin.py` stores a snapshot of the version's edges, placements, leg index, health book and pair evidence in the existing `topology_versions_v3.metadata_json` when the version is proposed (rollback inherits it; no schema migration, no contract change). `/topology/v3`, `/topology/tree`, `/health`, roots, matrix graph and snapshot display tree serve the pinned facts first; legacy unpinned versions (including live `topo-1891`) keep live diagnostics and are labelled `live_diagnostics: true` on `/topology/v3`. User placement overrides, disabled sensors, out-of-version suggestions and SAME_CONDUCTOR live fits stay live by design.
+- **A stale-reader cell no longer shows Confirmed/Direct mapping beside an em-dash (Round 22 Amara O1, Chloe, item 463).** `MatrixService._neutralise_current_cells` neutralises stale-reader current-view cells like demoted cells (`mapping_status`/`observability`/`relation_type`/`mapping_confidence`/`visual` unknown, power unknown) in the grid and pinned current-view drills; `mapping_history`, `at=` and stored rows stay raw, and older-version cells keep their existing neutralisation.
+- **Every stale point-less UNKNOWN row says why: `stale_reader_measurement` (item 463).** `core/snapshot.py` `_neutralise_stale_read_row` adds `stale_reader_measurement` to non-measured UNKNOWN rows whose source reader is stale when the reason was absent or a weak generic blocker, on `/snapshot`, `/devices` and `/devices/{id}`; stronger stored reasons (`negative_estimate`, `multi_light_scene`, `implausible_ct_mapping`, `shared_ct_mapping_unconfirmed`, …) are preserved.
+
+### Panel
+
+- **Quality page renders a measured 0.0 W as `0.00 W` instead of `<0.01 W` (Round 22 Chloe NIT, item 461).** `addon/ui/view-quality.js` `_qualityWatts`: null/undefined/empty/non-finite stay `—`, an exact zero (including `-0`) renders `watts(0, 2)` = `0.00 W`, and only a strictly positive sub-resolution value keeps the `<threshold W` text.
+
+### Tests
+
+- New failing-first files: `tests/unit/test_dev69_pinned_drill_freeze.py` (5 tests, 4 failed pre-fix), `tests/unit/test_dev69_stale_mapping_reason.py` (4 tests, 3 failed pre-fix), `tests/unit/test_dev69_topology_placement_pin.py` (5 tests, 4 failed pre-fix; reproduces the dev.67 warm high-band vs dev.68 cold low-band drift and conflicted-edge removal), `tests/unit/test_panel_dev69.py`. Amended pins with rationale: `test_panel_quality13` (zero now expects `0.00 W`, tiny positive still `<0.01 W`), `test_panel_dev15_fixes` (threshold inputs changed to positive `0.0001`), and the two topology health/edge-strength integration fixtures clearing `metadata_json` after injecting a raw legacy blob.
+
 ## Unreleased — dev.68: one reading instant for the measured plug (snapshot == point == cell == column == drills, snapshot_id parity, non-negative residuals); placed concrete-blocked closet demoted and surfaced on /snapshot; cold /snapshot estimate scan bounded to 3 ms
 
 ### Engine
