@@ -388,7 +388,7 @@ class DiagnosticsApiMixin:
         return value
 
     def inference_records(
-        self, device_id: str, *, limit: int = 200
+        self, device_id: str, *, limit: int = 200, snapshot_id: str | None = None
     ) -> list[dict[str, Any]]:
         """The v3 append-only interpretation chain for one device, oldest first.
 
@@ -397,6 +397,12 @@ class DiagnosticsApiMixin:
         consulted).  Unknown devices and direct-measured loads with no v3
         records answer ``[]``; a missing repository or a read failure degrades
         to ``[]`` rather than a crash loop.
+
+        Dev.71 item 470: with ``snapshot_id`` the chain is clamped to rows
+        created at/before that persisted snapshot's ``computed_at`` so a pinned
+        records read never shows a row newer than the pin; an unknown id falls
+        back to the raw live chain (the pinned-drill convention).  Stored rows
+        are never mutated.
         """
         if not device_id:
             return []
@@ -409,7 +415,43 @@ class DiagnosticsApiMixin:
             rows = reader(device_id, limit=max(1, int(limit)))
         except Exception:  # noqa: BLE001
             return []
-        return [self._jsonable(row) for row in rows]
+        entries = [self._jsonable(row) for row in rows]
+        if not snapshot_id:
+            return entries
+        pin = self._snapshot_computed_at(snapshot_id)
+        if pin is None:
+            return entries
+        from .snapshot import _parse_iso_instant
+
+        clamped: list[dict[str, Any]] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            created = _parse_iso_instant(entry.get("created_at"))
+            if created is not None and created > pin:
+                continue
+            clamped.append(entry)
+        return clamped
+
+    def _snapshot_computed_at(self, snapshot_id: str) -> datetime | None:
+        """``computed_at`` of a persisted snapshot, or ``None`` when unknown."""
+        from .snapshot import _parse_iso_instant
+
+        getter = getattr(self, "_snapshot_by_id", None)
+        if not callable(getter):
+            return None
+        try:
+            row = getter(snapshot_id)
+        except Exception:  # noqa: BLE001 - unresolvable id: live fallback
+            return None
+        if row is None:
+            return None
+        stamp = (
+            row.get("computed_at")
+            if isinstance(row, Mapping)
+            else getattr(row, "computed_at", None)
+        )
+        return _parse_iso_instant(stamp)
 
     def v3_device_records(self, device_id: str, *, limit: int = 200) -> list[dict[str, Any]]:
         """Alias used by the unregistered ``events.device_records`` handler."""

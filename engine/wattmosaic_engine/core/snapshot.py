@@ -2276,8 +2276,80 @@ class SnapshotMixin:
         # Dev.58 F-A: non-numeric UNKNOWN rows carry no per-estimate confidence.
         return _clear_unknown_confidence(decayed)
 
-    def device_v3(self, device_id: str) -> DeviceEstimate:
-        """One device estimate, or 404 when the snapshot has no such subject."""
+    def _pinned_snapshot_by_id(self, snapshot_id: str) -> InferenceSnapshot | None:
+        """Decode one persisted snapshot by id (validated), or ``None``.
+
+        Dev.71 item 470: the same stored-snapshot lookup and validated decode
+        the pinned matrix drills use (``MappingApiMixin._snapshot_by_id`` /
+        :meth:`SnapshotAssembler._decode`), so a pinned device read replays the
+        exact persisted snapshot without inventing rows.
+        """
+        if not snapshot_id:
+            return None
+        getter = getattr(self, "_snapshot_by_id", None)
+        if not callable(getter):
+            db = getattr(self, "db", None)
+            repo = getattr(getattr(db, "repos", None), "inference", None)
+            getter = getattr(repo, "snapshot_by_id", None)
+        if not callable(getter):
+            return None
+        try:
+            row = getter(snapshot_id)
+        except Exception:  # noqa: BLE001 - unresolvable id falls back to live
+            return None
+        if row is None:
+            return None
+        if isinstance(row, InferenceSnapshot):
+            return row
+        if not isinstance(row, Mapping):
+            return None
+        try:
+            return SnapshotAssembler._decode(row)
+        except Exception:  # noqa: BLE001 - bad stored row falls back to live
+            return None
+
+    def _pinned_device_row(
+        self, device_id: str, snapshot: InferenceSnapshot
+    ) -> DeviceEstimate:
+        """Apply the snapshot-scoped read-layer honesty to one pinned row.
+
+        Only rules that depend on the pinned snapshot itself run here (display
+        name, stale-reader neutralisation, freshness decay against the pin,
+        unknown-confidence clearing).  Live stored records newer than the pin
+        never contribute: a pinned detail is the snapshot at that instant.
+        """
+        row = next(
+            (e for e in snapshot.device_estimates if e.subject_id == device_id),
+            None,
+        )
+        if row is None:
+            raise NotFound(
+                f"device {device_id!r} not found in snapshot {snapshot.snapshot_id!r}"
+            )
+        row = self._with_display_names([row])[0]
+        row = _neutralise_stale_read_row(row, self._stale_readers_in(snapshot))
+        row = self._decay_read_freshness([row], snapshot)[0]
+        row = _clear_unknown_confidence([row])[0]
+        # Never publish a row stamp newer than the pinned snapshot instant.
+        stamp = _parse_iso_instant(getattr(snapshot, "computed_at", None))
+        updated = _parse_iso_instant(getattr(row, "updated_at", None))
+        if stamp is not None and (updated is None or updated > stamp):
+            row = row.model_copy(update={"updated_at": stamp})
+        return row
+
+    def device_v3(self, device_id: str, *, snapshot_id: str | None = None) -> DeviceEstimate:
+        """One device estimate, or 404 when the snapshot has no such subject.
+
+        Dev.71 item 470: with ``snapshot_id`` the row comes from that persisted
+        snapshot (``updated_at <= snapshot.computed_at``), never from newer live
+        stored records.  Without it (or when the id is unknown/unresolvable) the
+        live read applies unchanged, the same fallback convention as the pinned
+        matrix drills.
+        """
+        if snapshot_id:
+            pinned = self._pinned_snapshot_by_id(snapshot_id)
+            if pinned is not None:
+                return self._pinned_device_row(device_id, pinned)
         for estimate in self.devices_v3():
             if estimate.subject_id == device_id:
                 return estimate

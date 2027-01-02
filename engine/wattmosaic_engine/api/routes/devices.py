@@ -58,9 +58,26 @@ async def devices(request: web.Request) -> web.Response:
 
 
 async def device(request: web.Request) -> web.Response:
-    """``GET /devices/{device_id}`` -> one v3 ``DeviceEstimate``."""
+    """``GET /devices/{device_id}[?snapshot_id=<id>]`` -> one v3 ``DeviceEstimate``.
+
+    Dev.71 item 470: with ``snapshot_id`` the row is resolved from that
+    persisted snapshot (never from newer live stored records); an unknown id
+    falls back to the live row (the pinned matrix drill convention).  The
+    one-argument call is kept when no id is supplied so older facades work.
+    """
     identifier = request.match_info.get("device_id") or request.match_info.get("id")
+    snapshot_id = request.query.get("snapshot_id") or None
     method = _method(request, "device_v3")
+    if snapshot_id:
+        try:
+            return _ok(
+                await maybe_await(
+                    await asyncio.to_thread(method, identifier, snapshot_id=snapshot_id)
+                )
+            )
+        except TypeError:
+            # Facade without the keyword: keep the live behaviour unchanged.
+            pass
     return _ok(await maybe_await(await asyncio.to_thread(method, identifier)))
 
 
@@ -74,13 +91,27 @@ async def device_recent_events(request: web.Request) -> web.Response:
 
 
 async def inference_records(request: web.Request) -> web.Response:
-    """The append-only revision chain for one device, oldest revision first."""
+    """The append-only revision chain for one device, oldest revision first.
+
+    Dev.71 item 470: ``?snapshot_id=<id>`` clamps the chain to rows at/before
+    that persisted snapshot's ``computed_at``; without it (or for an unknown
+    id) the raw live chain is returned unchanged.
+    """
     device_id = request.match_info["device_id"]
     limit_raw = _bounded_float(request, "limit", default=200.0, minimum=1.0, maximum=5000.0)
+    snapshot_id = request.query.get("snapshot_id") or None
     method = getattr(_facade(request), "inference_records", None)
     if method is None:
         raise FacadeUnavailable("inference records are not supported by this backend")
-    payload = await asyncio.to_thread(method, device_id, limit=int(limit_raw))
+    if snapshot_id:
+        try:
+            payload = await asyncio.to_thread(
+                method, device_id, limit=int(limit_raw), snapshot_id=snapshot_id
+            )
+        except TypeError:
+            payload = await asyncio.to_thread(method, device_id, limit=int(limit_raw))
+    else:
+        payload = await asyncio.to_thread(method, device_id, limit=int(limit_raw))
     return _ok(await maybe_await(payload))
 
 

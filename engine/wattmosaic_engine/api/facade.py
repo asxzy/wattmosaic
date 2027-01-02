@@ -147,7 +147,9 @@ class NullFacade:
     def diagnostics(self) -> Any:
         return self._unavailable()
 
-    def inference_records(self, device_id: str, *, limit: int = 200) -> Any:
+    def inference_records(
+        self, device_id: str, *, limit: int = 200, snapshot_id: str | None = None
+    ) -> Any:
         return self._unavailable()
 
     def v3_device_records(self, device_id: str, *, limit: int = 200) -> Any:
@@ -294,7 +296,9 @@ class StubFacade(NullFacade):
     def diagnostics(self) -> dict[str, Any]:
         return {"generated_at": "2026-01-01T00:00:00+00:00", "facade": "stub", "ok": True}
 
-    def inference_records(self, device_id: str, *, limit: int = 200) -> list[dict[str, Any]]:
+    def inference_records(
+        self, device_id: str, *, limit: int = 200, snapshot_id: str | None = None
+    ) -> list[dict[str, Any]]:
         return []
 
     def v3_device_records(self, device_id: str, *, limit: int = 200) -> list[dict[str, Any]]:
