@@ -2438,6 +2438,16 @@ class SnapshotMixin:
                 f"configuration (WM_DISABLED_SENSORS) and hidden: {', '.join(disabled)}"
             )
         tree["disabled_sensors"] = disabled
+        # dev.71 item 469: a legacy/unpinned topology version (no pinned snapshot
+        # in its metadata) is served live, so placements and edge evidence are
+        # recomputed from current evidence.  Label the tree read the same way
+        # ``/topology/v3`` labels it so the panel can show the caveat.
+        from ..versioning.topology_pin import active_snapshot_from_repo
+
+        repos = getattr(getattr(self, "db", None), "repos", None)
+        tree["live_diagnostics"] = (
+            active_snapshot_from_repo(getattr(repos, "topology_v3", None)) is None
+        )
         return tree
 
     def _placement_roots(

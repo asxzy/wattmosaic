@@ -1223,14 +1223,26 @@ def with_edge_health(result: dict[str, Any], book: Any) -> dict[str, Any]:
 
 
 def topology_versions(service: Any, version_id: str | None = None) -> Any:
-    """The version history, or one version when ``version_id`` is given."""
+    """The version history, or one version when ``version_id`` is given.
+
+    dev.71 item 469: each row carries ``live_diagnostics`` — true when the row
+    has no pinned snapshot (legacy/unpinned), consistent with ``/topology/v3``
+    and ``/topology/tree``.
+    """
+    from ..versioning.topology_pin import snapshot_from_version_row
+
+    def _with_flag(row: Mapping[str, Any]) -> dict[str, Any]:
+        out = dict(row)
+        out["live_diagnostics"] = snapshot_from_version_row(row) is None
+        return out
+
     rows = service._topo.versions()
     if version_id is not None:
         for row in rows:
             if row["version_id"] == version_id:
-                return dict(row)
+                return _with_flag(row)
         raise NotFound(f"no topology version {version_id!r}")
-    return [dict(row) for row in rows]
+    return [_with_flag(row) for row in rows]
 
 
 def edit_endpoint_config(
