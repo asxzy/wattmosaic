@@ -211,3 +211,52 @@ def test_every_panel_request_matches_an_engine_route() -> None:
     assert not missing, (
         "the panel requests routes the engine does not serve:\n  " + "\n  ".join(missing)
     )
+
+
+# --------------------------------------------------------------------------- #
+# dev.71 item 470: query-suffix template placeholders are not path segments.
+# --------------------------------------------------------------------------- #
+
+
+def test_resolve_treats_trailing_placeholder_after_path_char_as_query_suffix() -> None:
+    """``/records${snapshotQuery}`` is a query suffix, not a second segment."""
+    assert (
+        _resolve("`/devices/${encodeURIComponent(id)}/records${snapshotQuery}`", {})
+        == "/devices/{param}/records"
+    )
+
+
+def test_resolve_treats_trailing_helper_placeholder_as_query_suffix() -> None:
+    assert (
+        _resolve(
+            "`/matrix/rows/${encodeURIComponent(id)}${_deviceSnapshotQuery(payload)}`",
+            {},
+        )
+        == "/matrix/rows/{param}"
+    )
+
+
+def test_no_resolved_panel_request_path_has_a_dangling_suffix_placeholder() -> None:
+    paths = [path for _, path, _ in panel_requests()]
+    assert not [p for p in paths if f"{_PARAM}{_PARAM}" in p], paths
+    assert not [p for p in paths if "{param}{" in p], paths
+
+
+def test_device_records_query_suffix_seen_at_the_fetch_device_v3_call_site() -> None:
+    requests = panel_requests()
+    records = [
+        where
+        for method, path, where in requests
+        if method == "GET"
+        and path == "/devices/{param}/records"
+        and where.startswith("view-devices.js:")
+    ]
+    assert len(records) >= 2, requests
+    source = (UI_DIR / "view-devices.js").read_text(encoding="utf-8")
+    line = next(
+        i + 1
+        for i, text in enumerate(source.splitlines())
+        if "/devices/${encodeURIComponent(deviceId)}/records${snapshotQuery}"
+        in text
+    )
+    assert f"view-devices.js:{line}" in records, (line, records)
