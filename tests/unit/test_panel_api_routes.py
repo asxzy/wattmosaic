@@ -76,12 +76,27 @@ def _resolve(arg: str, constants: dict[str, str]) -> str | None:
         path = arg[1:-1]
     elif arg[:1] == "`" and arg[-1:] == "`":
         body = arg[1:-1]
-
-        def sub(match: re.Match[str]) -> str:
+        # dev.71 item 470: a template placeholder that is not a module-level
+        # path constant (an unknown identifier -> ``_PARAM``) and that sits
+        # immediately after a non-``/`` character is a query-string suffix
+        # (``.../records${snapshotQuery}``), not a path segment.  Cut the rest
+        # of the template there; path parameters must still follow ``/``.
+        out: list[str] = []
+        cursor = 0
+        for match in re.finditer(r"\$\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}", body):
+            out.append(body[cursor : match.start()])
+            cursor = match.end()
             name = match.group(1).strip()
-            return constants.get(name, _PARAM)
-
-        path = re.sub(r"\$\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}", sub, body)
+            value = constants.get(name)
+            if value is None:
+                preceding = "".join(out)
+                if preceding and not preceding.endswith("/"):
+                    break
+                value = _PARAM
+            out.append(value)
+        else:
+            out.append(body[cursor:])
+        path = "".join(out)
     else:
         return None
     if not path.startswith("/"):
