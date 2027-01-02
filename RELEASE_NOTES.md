@@ -1,5 +1,20 @@
 # Release Notes
 
+## Unreleased — dev.72: carried CT classification only from load-circuit readers; placed implausible rows/cells never claim "not placed"; not-fresh stored estimates caveated on every panel surface
+
+### Engine
+
+- **Carried/source-reader CT classification only from load circuits (Round 24 Amara N1, Ben F1, Chloe N1, Dev obs 1, item 478).** `electrical/ct_class.py:source_reader_contradiction_map` gains the optional keyword `reader_scopes` and a pure predicate `reader_scope_can_classify` (`NON_LOAD_READER_SCOPES = {"panel_feed", "single_subject"}`). `core/ct_guard.py:implausible_ct_map` passes each endpoint's `scope` alongside its label. A cited reader whose endpoint scope is explicitly `panel_feed` or `single_subject` no longer classifies a light subject as `implausible_ct_mapping`; `circuit`, `unknown` and absent/legacy scope metadata keep the dev.64 behaviour, and the in-force edge path (`contradiction_map`) is unchanged. The Upstairs Hallway Strip's stored scene placeholder (`unavailable_reason: "multi_light_scene"`, `source_reader_ids` citing the main-panel feed `refoss_main_panel_l2` plus the circuit `refoss_main_panel_lights_ct2`) now keeps its stored reason on `/devices`, `/snapshot` and device detail, and its grid cell on `lights_ct2` stays confirmed/direct with unknown power and no implausible uncertainty text. No stored-history mutation, no contract change (4.5.0).
+
+### Panel
+
+- **Placed implausible rows/cells never say "not placed" and never name a panel feed as the load circuit (item 478).** Device detail (`view-devices.js`) renders the `Also not placed on the active topology yet` hint only for an off-tree implausible row; cards already gated on off-tree. `matrix-drill.js:_offTreeCaveat` takes an optional `endpoints` argument and drops the `Not in the active topology` prefix and not-placed suffix for a placed implausible row while keeping the non-lighting-circuit caveat; `view-matrix.js` tolerantly fetches `/endpoints` and threads it into cell/row drill contexts. `labels.js` gains `readerScopeMap`/`readerScopeAllowed`/`evidenceReaderLabel`; `_rowEvidenceReaderLabel`, `_cardReaderLabel`, `_offTreeEntry`, device-detail `reader_label` and the `matrix-drill.js` label loop skip `panel_feed`/`single_subject` endpoints, prefer a circuit-scope non-lighting label, and fall back to the generic sentence (never a raw id, never a feed label). Unplaced shower copy unchanged.
+- **Not-fresh stored estimates carry a visible caveat wherever shown as current (Round 24 Chloe N3, Amara C5, item 479).** `labels.js` gains `isStaleStoredEstimate` (numeric non-zero power with finite `confidence.freshness < 0.5`), `storedEstimateCaveat` (`Stored estimate — freshness 0% (not a live reading).`), `storedEstimateCellTooltip` and `storedEstimateListCaveat`. Wired into: Devices cards (`view-devices.js`), Matrix compact cell marker + tooltip (`matrix-cell.js`) and row drill (`matrix-drill.js`), Overview top-consumer mini rows, Matrix summary and Reconciliation `Identified` caveat lines and the first-run `Accounted for says …` sentence (`view-overview.js`). Values, counts, `identified_w` and reconciliation are unchanged; fresh measured/direct readings are never caveated; device page and cell drill keep their existing wording.
+
+### Tests
+
+- New failing-first files: `tests/unit/test_dev72_ct_class_scope.py` (11), `tests/unit/test_panel_dev72_implausible.py` (10), `tests/unit/test_panel_dev72_freshness.py` (12). No existing pins were amended.
+
 ## Unreleased — dev.71: legacy topology versions say they are live (tree + Topology page); device detail and records honour `?snapshot_id=` so a captured device stays on its snapshot instant
 
 ### Engine
