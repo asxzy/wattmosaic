@@ -664,7 +664,7 @@ function matrixGridCard(payload, onDrill, context, onRow) {
 async function renderMatrix(root, signal) {
   // A re-render invalidates any per-cell detail fetch from the previous view.
   _cellDetailToken += 1;
-  const [rawPayload, devices, snapshot, status, health, tree] = await Promise.all([
+  const [rawPayload, devices, snapshot, status, health, tree, endpoints] = await Promise.all([
     fetchMatrix(signal),
     get('/devices', signal).catch(() => []),
     get('/snapshot', signal).catch(() => null),
@@ -674,6 +674,10 @@ async function renderMatrix(root, signal) {
     // rows are placed.  Tolerated as null so an engine without the route
     // keeps the raw matrix presentation.
     get('/topology/tree', signal).catch(() => null),
+    // Dev.72 item 478: endpoint scopes keep a panel feed leg from being named
+    // as a non-lighting load circuit in an implausible-row drill.  Tolerated
+    // as null so an older engine without the route keeps the prior labels.
+    get('/endpoints', signal).catch(() => null),
   ]);
   if (signal.aborted) return;
 
@@ -779,6 +783,7 @@ async function renderMatrix(root, signal) {
           devices,
           snapshot,
           detail,
+          endpoints,
         }));
       })
       .catch(() => {});
@@ -802,7 +807,7 @@ async function renderMatrix(root, signal) {
     fetchRowDetail(rowId, signal, payload)
       .then((detail) => {
         if (!detail || token !== _cellDetailToken || !host || host.hidden) return;
-        _replaceDrillCard(host, matrixDrillDrawer('row', { payload, rowId, detail, devices }));
+        _replaceDrillCard(host, matrixDrillDrawer('row', { payload, rowId, detail, devices, endpoints }));
       })
       .catch(() => {});
   };
@@ -817,6 +822,7 @@ async function renderMatrix(root, signal) {
       payload,
       devices,
       snapshot,
+      endpoints,
     }), event);
     requestCellDetail(drillHost, cell);
   };
@@ -827,7 +833,7 @@ async function renderMatrix(root, signal) {
   };
   const onRow = (rowId, event) => {
     _pushDrillHash('rows', [rowId]);
-    _mountDrill(drillHost, matrixRowDrill(payload, rowId, null, devices), event);
+    _mountDrill(drillHost, matrixRowDrill(payload, rowId, null, devices, endpoints), event);
     requestRowDetail(drillHost, rowId);
   };
 
@@ -869,7 +875,7 @@ async function renderMatrix(root, signal) {
       _drillSubjectSelectors.get(`reader:${pending.readerId}`) || null);
     requestReaderDetail(drillHost, pending.readerId);
   } else if (pending && pending.kind === 'row' && pending.rowId) {
-    _mountDrill(drillHost, matrixRowDrill(payload, pending.rowId, null, devices), null,
+    _mountDrill(drillHost, matrixRowDrill(payload, pending.rowId, null, devices, endpoints), null,
       _drillSubjectSelectors.get(`row:${pending.rowId}`) || null);
     requestRowDetail(drillHost, pending.rowId);
   } else if (pending && pending.kind === 'cell' && pending.rowId && pending.readerId) {
@@ -887,7 +893,7 @@ async function renderMatrix(root, signal) {
       const cellSel = rowMatch && colIndex >= 0
         ? `.matrix-cell-btn[data-row-index="${rowMatch[1]}"][data-col-index="${colIndex}"]`
         : null;
-      _mountDrill(drillHost, matrixDrillDrawer('cell', { cell: hit, payload, devices, snapshot }),
+      _mountDrill(drillHost, matrixDrillDrawer('cell', { cell: hit, payload, devices, snapshot, endpoints }),
         null, cellSel || rowSel || null);
       requestCellDetail(drillHost, hit);
     }
@@ -898,7 +904,7 @@ async function renderMatrix(root, signal) {
     el('button', { class: 'btn btn-ghost btn-sm', type: 'button',
       onclick: () => _mountDrill(drillHost, matrixReaderDrill(payload)) }, 'Reader detail'),
     el('button', { class: 'btn btn-ghost btn-sm', type: 'button',
-      onclick: () => _mountDrill(drillHost, matrixRowDrill(payload, null, null, devices)) }, 'Row detail'),
+      onclick: () => _mountDrill(drillHost, matrixRowDrill(payload, null, null, devices, endpoints)) }, 'Row detail'),
   ]));
 
   if (dbg.debug) {

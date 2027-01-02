@@ -7,7 +7,7 @@
 
 import { absentNextStep, absentReason, estimateCounts, identifiedOffReason, renderStatusBanner, statusBanner } from './reasons.js';
 import { TIER_ORDER, ago, badge, card, clear, clock, copyWithFallback, describeError, duration, el, emptyState, fetchDevice, get, kWh, kv, label, notify, num, percent, post, sourceTone, statCard, state, statusBadge, tierBadge, tierInfo, titleCase, toneFor, watts } from './core.js';
-import { CASE_ONLY_NOTE, NOT_REPORTING_TEXT, boundsText, buildLabelMaps, caseOnlyDuplicates, deviceCellFacts, deviceCellsFor, deviceEntries, deviceEstimate, deviceLabelMap, displayLabel, endpointEntityIds, labelCounts, lookAlikeDuplicates, parseStaleSources, placedDeviceIds, readerFreshness, readerLabelMap, readerLossMessage, readerReporting, shortId, staleForReaders } from './labels.js';
+import { CASE_ONLY_NOTE, NOT_REPORTING_TEXT, boundsText, buildLabelMaps, caseOnlyDuplicates, deviceCellFacts, deviceCellsFor, deviceEntries, deviceEstimate, deviceLabelMap, displayLabel, endpointEntityIds, evidenceReaderLabel, labelCounts, lookAlikeDuplicates, parseStaleSources, placedDeviceIds, readerFreshness, readerLabelMap, readerLossMessage, readerReporting, readerScopeAllowed, shortId, staleForReaders } from './labels.js';
 
 /* --- Devices ---------------------------------------------------------- */
 
@@ -398,20 +398,22 @@ function _loadIsLight(name, entityIds = null) {
 
 // Dev.65: the declared non-lighting reader a row's own observation evidence
 // names, even when the load is off-tree and its matrix cell sits elsewhere.
+// Dev.72 item 478: only a circuit-scope (or legacy/unknown scope) endpoint may
+// name the load circuit; a panel_feed leg or single_subject endpoint is
+// skipped, returning null so the generic sentence is used.
 function _rowEvidenceReaderLabel(row, maps) {
-  const refs = row && Array.isArray(row.evidence_refs) ? row.evidence_refs : [];
-  const labels = [];
-  for (const ref of refs) {
-    if (!ref || typeof ref !== 'object' || String(ref.kind || '') !== 'observation') continue;
-    const rid = String(ref.id || ref.reader_id || ref.endpoint_id || '');
-    if (!rid) continue;
-    const text = displayLabel('reader', rid, maps || {}, {
-      duplicates: (maps && (maps.counts || labelCounts(maps))) || {},
-    });
-    const safe = _declaredReaderLabel(text);
-    if (safe && safe !== rid) labels.push(safe);
-  }
-  return labels.find((l) => !_isLightingReaderLabel(l)) || labels[0] || null;
+  return evidenceReaderLabel(row && row.evidence_refs, maps);
+}
+
+// Dev.72 item 478: the label carries the endpoint scope it was resolved from
+// (and the same circuit-only eligibility) so a panel feed leg is never named
+// as the non-lighting load circuit on a card.
+function _labelScope(d, label) {
+  const scopes = d && d.reader_label_scopes && typeof d.reader_label_scopes === 'object'
+    ? d.reader_label_scopes : null;
+  if (!scopes || !label) return '';
+  const hit = scopes[label];
+  return hit === undefined || hit === null ? '' : String(hit);
 }
 
 function _implausibleCtNote(readerLabel) {
@@ -422,12 +424,18 @@ function _implausibleCtNote(readerLabel) {
 }
 
 function _cardReaderLabel(d) {
-  const direct = _declaredReaderLabel(d && d.reader_label);
-  if (direct) return direct;
+  const directLabel = _declaredReaderLabel(d && d.reader_label);
+  if (directLabel) {
+    if (readerScopeAllowed(_labelScope(d, directLabel))) return directLabel;
+  }
   const labels = (Array.isArray(d && d.reader_labels) ? d.reader_labels : [])
-    .map(_declaredReaderLabel).filter(Boolean);
+    .map((value) => {
+      const label = _declaredReaderLabel(value);
+      if (!label) return null;
+      return readerScopeAllowed(_labelScope(d, label)) ? label : null;
+    }).filter(Boolean);
   if (!labels.length) return null;
-  return labels.find((l) => !_isLightingReaderLabel(l)) || labels[0];
+  return labels.find((l) => !_isLightingReaderLabel(l)) || null;
 }
 
 function _estimateAbsentReason(d, readerLabel = null) {
@@ -844,6 +852,8 @@ function deviceCard(device, options = null) {
     : null;
   // Dev.65: an implausible unplaced load is not placed on the active topology;
   // say so as a secondary hint, never as the primary reason or next step.
+  // Dev.72 item 478: a placed implausible row is on the active topology, so
+  // it never claims it has no circuit mapping edge.
   const alsoNotPlacedHint = implausibleCaveat && offTree
     ? 'Also not placed on the active topology yet — it has no circuit mapping edge.'
     : null;
@@ -1163,15 +1173,23 @@ async function renderDevice(root, signal) {
   ].filter(Boolean).map(String))];
   const deviceReaderLabels = deviceReaderIds.map((rid) => {
     const text = displayLabel('reader', rid, maps, { duplicates: maps.counts || labelCounts(maps) });
-    return text && text !== rid ? text : null;
+    if (!text || text === rid) return null;
+    // Dev.72 item 478: a panel feed leg or single-subject endpoint never names
+    // the non-lighting load circuit.
+    if (maps.scopes && maps.scopes.size) {
+      const scope = maps.scopes.get(String(rid)) || '';
+      if (!readerScopeAllowed(scope)) return null;
+    }
+    return text;
   }).filter(Boolean);
   model.reader_label = deviceReaderLabels.find((l) => !_isLightingReaderLabel(l))
     || deviceReaderLabels[0] || null;
   if (implausibleRow) {
     // The row's declared non-lighting reader label comes first (bar fridge 1),
-    // never a matrix cell's label; never a raw id.
+    // never a matrix cell's label; never a raw id, and never a panel feed leg.
     const evidenceLabel = _rowEvidenceReaderLabel(listedItem, maps);
-    model.reader_label = evidenceLabel || model.reader_label;
+    const circuitLabel = deviceReaderLabels.find((l) => !_isLightingReaderLabel(l)) || null;
+    model.reader_label = evidenceLabel || circuitLabel || null;
     model.unavailable_reason = IMPLAUSIBLE_CT_REASON;
     model.implausible = true;
     model.is_scene_estimate = false;
@@ -1562,8 +1580,8 @@ async function renderDevice(root, signal) {
 
   if (implausibleRow) {
     // Dev.65: hero Power — with the implausible reason, one next step (mapping
-    // repair, not placement), one also-not-placed hint; the note itself is
-    // rendered once by observedByReadersCard.
+    // repair, not placement), one also-not-placed hint (unplaced rows only);
+    // the note itself is rendered once by observedByReadersCard.
     const resultNow = implausibleResult || {
       v3: true,
       source: 'inference',
@@ -1591,8 +1609,10 @@ async function renderDevice(root, signal) {
     });
     root.append(el('div', { class: 'next-step-panel' }, [
       step ? el('p', { class: 'next-step' }, step.text) : null,
-      el('p', { class: 'stat-hint implausible-also-off-tree' },
-        'Also not placed on the active topology yet — it has no circuit mapping edge.'),
+      offTree
+        ? el('p', { class: 'stat-hint implausible-also-off-tree' },
+            'Also not placed on the active topology yet — it has no circuit mapping edge.')
+        : null,
       el('p', { class: 'stat-hint' }, [
         'Plain-language guide to ',
         el('a', { class: 'help-link', href: '#/help' }, 'Help'),
