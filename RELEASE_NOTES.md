@@ -1,5 +1,15 @@
 # Release Notes
 
+## Unreleased — dev.73: matrix cell drill footer reports the published contradiction total and names mapping-history transitions
+
+### Panel
+
+- **Cell drill reason footer counts the published total (Round 25 Dev obs 2, Ben obs, Amara observation; item 480).** `addon/ui/matrix-drill.js` gains `_contradictionTotal(published, detail)`: `_reasonList()` now reads `detail.contradictions_total` when it is a finite non-negative integer and falls back to the published list length for legacy payloads (absent, null, negative, float, string, `NaN`, `Infinity` all fall back). The shown slice (`REASON_LIMIT = 5`) and the hidden count are unchanged. The footer now names the entries plainly: a positive total reads `N mapping-history transition(s)` (singular for 1), `0` keeps `0 contradictions`. On the dev.72 payload the Upstairs Hallway Strip × `lights_ct2` cell drill footer reads `… and 199 more (4 uncertainty reasons and 377 mapping-history transitions published in total).` instead of `200`; the other five truncated payload cells (`200/206`, `200/206`, `200/922`, `200/1155`, `200/1111`) report their true totals too. No engine change, no contract change (4.5.0).
+
+### Tests
+
+- New failing-first file: `tests/unit/test_panel_dev73_drill_counts.py` (20 tests, 1 skipped on clean checkouts when the gitignored dev.72 raw fixture is absent, 1 amended existing string pin in `tests/unit/test_panel_dev38_records.py` line 346 from `2493 contradictions` to `2493 mapping-history transitions`, same count). No other pin amended.
+
 ## Unreleased — dev.72: carried CT classification only from load-circuit readers; placed implausible rows/cells never claim "not placed"; not-fresh stored estimates caveated on every panel surface
 
 ### Engine
