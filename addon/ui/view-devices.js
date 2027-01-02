@@ -4179,6 +4179,8 @@ function endpointScopeCard(model) {
 // dev.60 item 2: a current /matrix payload may pin the published snapshot id;
 // carry it onto /matrix/rows/{id} exactly like the Matrix cell drills.  A
 // historical `at=` view or an old payload without snapshot_id keeps the plain URL.
+// dev.71 item 470: carry it onto /devices/{id}/records and /devices/{id} too, so
+// the device page tells the same instant as the grid/snapshot it renders.
 // dev.60 item 3: one statusBanner call shared by the Devices list and the
 // Device detail page (the shared-view wiring pin expects one call per view).
 function _devicesStatusBanner(health, status, snapshot) {
@@ -4193,9 +4195,10 @@ function _deviceSnapshotQuery(payload) {
 }
 
 async function fetchDeviceV3(deviceId, signal, preloadedEndpoints = undefined, matrixPayload = undefined) {
+  const snapshotQuery = _deviceSnapshotQuery(matrixPayload);
   const [records, row, endpoints] = await Promise.all([
-    get(`/devices/${encodeURIComponent(deviceId)}/records`, signal).catch(() => []),
-    get(`/matrix/rows/${encodeURIComponent(deviceId)}${_deviceSnapshotQuery(matrixPayload)}`, signal).catch(() => null),
+    get(`/devices/${encodeURIComponent(deviceId)}/records${snapshotQuery}`, signal).catch(() => []),
+    get(`/matrix/rows/${encodeURIComponent(deviceId)}${snapshotQuery}`, signal).catch(() => null),
     preloadedEndpoints !== undefined
       ? Promise.resolve(preloadedEndpoints)
       : get('/endpoints', signal).catch(() => null),
