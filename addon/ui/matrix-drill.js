@@ -7,7 +7,7 @@
 
 import { ago, card, el, emptyState, kv, label, percent, state, watts } from './core.js';
 import { cellProvenanceSkew, cellView, mappingBlocksDiffer, matrixLedgerList, matrixVersions, negativeResidualNote, rowTree } from './matrix-model.js';
-import { deviceLabelMap, displayLabel, labelCounts, readerLabelMap, readerReporting, shortId } from './labels.js';
+import { deviceLabelMap, displayLabel, isStaleStoredEstimate, labelCounts, readerLabelMap, readerReporting, shortId, storedEstimateCaveat } from './labels.js';
 
 // The joint-inference source ledger: used vs available-but-unused, each with
 // the engine's concrete reason.  The engine attaches sources_used/sources_unused
@@ -1112,8 +1112,17 @@ function matrixRowDrill(payload, rowId, detail = null, devices = null) {
     const cellOff = rcells.some((c) => c && c.off_tree === true);
     const caveat = _offTreeCaveat(cellOff ? { off_tree: true, row_id: key } : { row_id: key },
       payload, devices, key);
-    if (!caveat) return [line];
-    return [caveat, line];
+    // dev.72 item 479: a row carrying a not-fresh numeric stored estimate
+    // says so once, before its reader lines; fresh/measured/off-tree rows are
+    // unchanged.
+    const staleCell = rcells.find((c) => c && c.off_tree !== true && isStaleStoredEstimate(c));
+    const staleCaveat = staleCell
+      ? el('p', { class: 'stat-hint stored-estimate-caveat matrix-row-stale-caveat' },
+          storedEstimateCaveat(staleCell))
+      : null;
+    const head = [caveat, staleCaveat].filter(Boolean);
+    if (!head.length) return [line];
+    return [...head, line];
   };
   if (one) {
     const id = String(rowId);

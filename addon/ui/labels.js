@@ -11,7 +11,7 @@
    other.  It imports no view module, so it cannot create an import cycle.
    ========================================================================== */
 
-import { watts } from './core.js';
+import { percent, watts } from './core.js';
 
 const _absent = (value) => value === null || value === undefined;
 
@@ -958,6 +958,68 @@ function deviceEntries(devices, matrix, endpoints, placed = null, staleArg = nul
   return entries;
 }
 
+// dev.72 item 479: one shared predicate and wording for a stored estimate
+// whose freshness has decayed below the same 0.5 threshold the cell drill
+// already uses.  A numeric power is required (zero / null is not a displayed
+// stored watt), freshness must be a finite published number (never invented
+// from wall-clock age), and an off-tree row is neutralised separately.
+const STALE_FRESHNESS_THRESHOLD = 0.5;
+
+function _storedFreshness(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+  const conf = obj.confidence;
+  if (!conf || typeof conf !== 'object') return null;
+  const f = conf.freshness;
+  return typeof f === 'number' && Number.isFinite(f) ? f : null;
+}
+
+function _storedNumericPower(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+  let raw;
+  if (obj.point_w !== null && obj.point_w !== undefined && obj.point_w !== '') {
+    raw = obj.point_w;
+  } else if (obj.power && typeof obj.power === 'object'
+    && obj.power.estimated_power_w !== null && obj.power.estimated_power_w !== undefined
+    && obj.power.estimated_power_w !== '') {
+    raw = obj.power.estimated_power_w;
+  } else {
+    return null;
+  }
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw === 0) return null;
+  return raw;
+}
+
+function isStaleStoredEstimate(obj) {
+  if (!obj || typeof obj !== 'object' || obj.off_tree === true) return false;
+  if (_storedNumericPower(obj) === null) return false;
+  const f = _storedFreshness(obj);
+  return f !== null && f < STALE_FRESHNESS_THRESHOLD;
+}
+
+function storedEstimateCaveat(obj) {
+  if (!isStaleStoredEstimate(obj)) return null;
+  return `Stored estimate — freshness ${percent(_storedFreshness(obj), 0)} (not a live reading).`;
+}
+
+function storedEstimateCellTooltip(obj) {
+  if (!isStaleStoredEstimate(obj)) return null;
+  return `Freshness ${percent(_storedFreshness(obj), 0)} — stored estimate, not a live reading`;
+}
+
+// One summary caveat for a list of estimates / matrix cells.  The lowest
+// freshness among the stale rows is named (0% on the live dev.71 payload).
+function storedEstimateListCaveat(items) {
+  const list = Array.isArray(items) ? items : (items && typeof items === 'object' ? [items] : []);
+  let lowest = null;
+  for (const item of list) {
+    if (!isStaleStoredEstimate(item)) continue;
+    const f = _storedFreshness(item);
+    if (f !== null && (lowest === null || f < lowest)) lowest = f;
+  }
+  if (lowest === null) return null;
+  return `Includes stored estimate(s) not fresh (${percent(lowest, 0)} freshness) — not a live reading.`;
+}
+
 export {
   deviceLabelMap,
   readerLabelMap,
@@ -974,6 +1036,11 @@ export {
   readerLossMessage,
   readerReporting,
   NOT_REPORTING_TEXT,
+  STALE_FRESHNESS_THRESHOLD,
+  isStaleStoredEstimate,
+  storedEstimateCaveat,
+  storedEstimateCellTooltip,
+  storedEstimateListCaveat,
 };
 
 

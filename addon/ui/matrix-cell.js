@@ -8,7 +8,7 @@
 import { badge, card, clock, el, emptyState, get, kv, label, num, state, statusBadge, watts } from './core.js';
 import { CATEGORIES, cellView, headerRows, mappingSummary, matrixConfidence, matrixContext } from './matrix-model.js';
 import { absentReason } from './reasons.js';
-import { annotationLabel, displayLabel, labelCounts, shortId } from './labels.js';
+import { annotationLabel, displayLabel, isStaleStoredEstimate, labelCounts, shortId, storedEstimateCellTooltip } from './labels.js';
 
 // A version value (topology/mapping/reader config): numeric versions are not
 // raw ids, so they read plainly as "v1386" / "v7" and the raw id stays in a
@@ -656,6 +656,8 @@ function matrixCompactCell(cell) {
   const reason = offTree
     ? 'Not in the active topology'
     : (hasValue ? '' : _absentReasonForCell(cell, view));
+  const staleStored = hasValue && !offTree && isStaleStoredEstimate(cell);
+  const staleTip = staleStored ? storedEstimateCellTooltip(cell) : null;
   const tip = [
     view.text,
     offTree ? 'Not in the active topology' : 'Reader-level measurement (what this reader sees)',
@@ -663,6 +665,7 @@ function matrixCompactCell(cell) {
     reason && !offTree ? `No estimate: ${reason}` : '',
     view.relation ? `Relation: ${label(view.relation)}` : '',
     view.interval ? `Interval: ${view.interval}` : '',
+    staleTip || '',
     view.confidence !== '—' ? `Confidence ${view.confidence} (dimensions assessed; not a probability)` : '',
     view.age !== '—' ? `Last evidence ${view.age}` : '',
   ].filter(Boolean).join('\n');
@@ -679,6 +682,7 @@ function matrixCompactCell(cell) {
     ]),
     el('span', { class: 'matrix-cell-text' }, view.text),
     reason ? el('span', { class: 'matrix-cell-reason' }, reason) : null,
+    staleStored ? el('span', { class: 'matrix-cell-stale-hint' }, 'stored, not fresh') : null,
     meta ? el('span', { class: 'matrix-cell-meta' }, meta) : null,
     el('span', { class: 'matrix-cell-age' }, view.age),
   ]);
