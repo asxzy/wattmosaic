@@ -952,6 +952,13 @@ class RuntimeMixin:
             model_set_id="mset-live",
             matrix_store=matrix_store,
         )
+        # dev.69 item 460: every topology version pins the facts (edges,
+        # placements, health, leg index, pair detail) it was created with.
+        from ..versioning.topology_pin import bind_snapshot_provider
+
+        bind_snapshot_provider(
+            self.version_service, self._topology_snapshot_provider
+        )
         self.model_registry_v3 = Registry(
             DatabaseModelRepository(db), clock=self._clock
         )
@@ -1148,6 +1155,9 @@ class RuntimeMixin:
             if callable(remove):
                 remove(self._on_versions_changed)
         self.version_service = versions
+        from ..versioning.topology_pin import bind_snapshot_provider
+
+        bind_snapshot_provider(versions, self._topology_snapshot_provider)
         add = getattr(versions, "add_listener", None)
         if callable(add):
             add(self._on_versions_changed)
@@ -1977,12 +1987,31 @@ class RuntimeMixin:
             view = service.topology_view(topology_version_id)
         except Exception:  # noqa: BLE001 - unknown version: no roots
             return ()
+        # dev.69 item 460: a pinned version owns its structural edges; never
+        # read the mutable edge table for a version that pinned them.
+        try:
+            from ..versioning.topology_pin import (
+                edges_from_snapshot,
+                snapshot_from_repo,
+            )
+
+            repo = getattr(getattr(getattr(self, "db", None), "repos", None), "topology_v3", None)
+            pinned = snapshot_from_repo(repo, topology_version_id)
+            if pinned is not None:
+                view = SimpleNamespace(edges=lambda _p=pinned: tuple(edges_from_snapshot(_p)))
+        except Exception:  # noqa: BLE001 - degraded: use the service's view
+            pass
         disabled = frozenset(
             getattr(getattr(self, "disabled_sensors", None), "endpoint_ids", frozenset())
         )
         ledger = getattr(self, "topology_inference", None)
         report = getattr(ledger, "placements", None) if ledger is not None else None
         if report is not None:
+            from .topology_api import placement_report_for
+
+            pinned_report = placement_report_for(self)
+            if pinned_report is not None:
+                report = pinned_report
             try:
                 from ..contracts import TopologyEdgeV3
                 from .topology_api import _contains_rows, _edge_row

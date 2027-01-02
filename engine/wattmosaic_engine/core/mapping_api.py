@@ -335,12 +335,13 @@ class MappingApiMixin:
             if not seen:
                 return frozenset()
             graph = self._matrix_topology_graph(endpoints, str(versions.get("topology_version_id") or ""))
-            ledger = getattr(self, "topology_inference", None)
-            report = getattr(ledger, "placements", None) if ledger is not None else None
+            from .snapshot import SnapshotMixin
+            from .topology_api import placement_report_for
+
+            report = placement_report_for(self)
             if report is not None:
                 from ..contracts import TopologyEdgeV3
                 from ..electrical.topology_placement import apply_user_placements, exclude_readers
-                from .snapshot import SnapshotMixin
                 from .topology_api import _contains_rows, _edge_row
 
                 try:
@@ -349,7 +350,7 @@ class MappingApiMixin:
                         [TopologyEdgeV3(**_edge_row(row)) for row in _contains_rows(self.db)],
                     )
                 except Exception:  # noqa: BLE001 - degraded tree, never a 500
-                    report = getattr(ledger, "placements", None)
+                    report = placement_report_for(self)
                 disabled = getattr(getattr(self, "disabled_sensors", None), "endpoint_ids", frozenset())
                 report = exclude_readers(report, disabled)
                 active = [
@@ -486,16 +487,24 @@ class MappingApiMixin:
         repo = getattr(self.db.repos, "topology_v3", None)
         if repo is None:
             return TopologyGraph.from_edges((), endpoints, at=None)
-        try:
-            raw = repo.edges(version_id or None)
-        except Exception:  # noqa: BLE001 - no S14 source -> an empty graph
-            raw = []
+        from ..versioning.topology_pin import edges_from_snapshot, snapshot_from_repo
+
+        # dev.69 item 460: a pinned version owns its edges; the mutable table
+        # is only a fallback for legacy/unpinned rows.
+        pinned = snapshot_from_repo(repo, version_id or None)
         edges: list[Any] = []
-        for row in raw:
+        if pinned is not None:
+            edges = list(edges_from_snapshot(pinned))
+        else:
             try:
-                edges.append(TopologyEdgeV3(**self._matrix_edge_row(row)))
-            except Exception:  # noqa: BLE001 - skip malformed edges, never invent
-                continue
+                raw = repo.edges(version_id or None)
+            except Exception:  # noqa: BLE001 - no S14 source -> an empty graph
+                raw = []
+            for row in raw:
+                try:
+                    edges.append(TopologyEdgeV3(**self._matrix_edge_row(row)))
+                except Exception:  # noqa: BLE001 - skip malformed edges, never invent
+                    continue
         at = self._clock() if callable(getattr(self, "_clock", None)) else None
         return TopologyGraph.from_edges(edges, endpoints, at=at)
 

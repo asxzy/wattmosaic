@@ -2378,6 +2378,13 @@ class SnapshotMixin:
         ledger = getattr(self, "topology_inference", None)
         report = getattr(ledger, "placements", None) if ledger is not None else None
         if report is not None:
+            # dev.69 item 460: a pinned active version owns its placement report;
+            # the tree and /topology/v3 read the same source.
+            from .topology_api import placement_report_for
+
+            pinned_report = placement_report_for(self)
+            if pinned_report is not None:
+                report = pinned_report
             # User declarations are authoritative (DEC-10).  The live ledger is
             # seeded from the active version only at startup, so overlay the
             # persisted CONTAINS history at read time; a broken read degrades to
