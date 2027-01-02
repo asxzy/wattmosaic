@@ -292,6 +292,43 @@ def _neutralise_stale_measured(
     )
 
 
+def _neutralise_stale_read_row(
+    estimate: DeviceEstimate, stale_readers: set[str]
+) -> DeviceEstimate:
+    """Read-layer stale-reader honesty for a non-numeric UNKNOWN row (dev.69).
+
+    A runtime retraction or a stored unknown row whose source reader is stale
+    has no live evidence; it must say why instead of publishing a silent
+    ``unavailable_reason: null`` beside the em-dash.  The MEASURED path is the
+    dev.46 neutralisation above; this only adds the additive
+    ``stale_reader_measurement`` reason to a point-less UNKNOWN row whose
+    reason is absent or a weak/generic blocker.  A stronger explicit stored
+    reason (e.g. ``negative_estimate``, ``multi_light_scene``) is kept, and
+    every other field (bounds, status, confidence, readers) stays verbatim.
+    """
+    updated = _neutralise_stale_measured(estimate, stale_readers)
+    if updated is not estimate:
+        return updated
+    if str(getattr(estimate.status, "value", estimate.status)) != EstimateStatus.UNKNOWN.value:
+        return estimate
+    if getattr(estimate, "point_w", None) is not None:
+        return estimate
+    readers = [str(r) for r in (estimate.source_reader_ids or ())]
+    if not readers or not any(reader in stale_readers for reader in readers):
+        return estimate
+    if estimate.unavailable_reason not in (
+        None,
+        SnapshotMixin.NOT_YET_ESTIMATED_REASON,
+        "reader_stale",
+        "reader_missing",
+        "missing_reader",
+    ):
+        return estimate
+    return estimate.model_copy(
+        update={"unavailable_reason": SnapshotMixin.STALE_MEASURED_REASON}
+    )
+
+
 def _clear_unknown_confidence(
     estimates: Sequence[DeviceEstimate],
 ) -> list[DeviceEstimate]:
@@ -969,7 +1006,7 @@ class SnapshotMixin:
         merged = self._with_placed_concrete_placeholders(merged, snapshot)
         stale = self._stale_readers_in(snapshot)
         if stale:
-            merged = [_neutralise_stale_measured(e, stale) for e in merged]
+            merged = [_neutralise_stale_read_row(e, stale) for e in merged]
         # Dev.63 item 406: a subject whose active mapping places a light fixture
         # on a declared non-lighting CT never publishes numeric watts.  Runs
         # before reconciliation so the withheld point is not counted.  Dev.64
@@ -1175,7 +1212,7 @@ class SnapshotMixin:
         stale = self._stale_readers_in(snapshot)
         if not stale:
             return list(estimates)
-        return [_neutralise_stale_measured(estimate, stale) for estimate in estimates]
+        return [_neutralise_stale_read_row(estimate, stale) for estimate in estimates]
     #: Concrete reasons a placeholder row may reuse verbatim from the subject's
     #: newest stored interpretation record (dev.43, item 242/243).  Additive
     #: values of the existing open ``unavailable_reason`` string; no field or
