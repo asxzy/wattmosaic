@@ -2302,6 +2302,27 @@ assigns each reader a mains leg (`L`/`R`/`both`/`unknown`) and a branch-current
 tag used as T5 tie-breaks and vetoes. Migration v030 adds the optional endpoint
 columns; the schemas are regenerated for contract 4.1.0.
 
+## v0.3.0-dev.69 — 2027-01-02 (development channel)
+
+Automatic development build.
+
+### Changes
+
+- Merge follow-up: dev.55 fixture pinned at cell stamp (dev.69 item 459)
+- test(mapping): pin dev.55 stored-cell reader fixture at the cell stamp (dev.69 item 459)
+- docs(release): dev.69 notes (pinned drill freeze, topology pin per version, stale-reader mapping/reason, Quality 0.0 W)
+- Merge branch asxzy/dev69-topo-drift (dev.69 item 460 topology placement pin)
+- Merge branch asxzy/dev69-quality-stale (dev.69 items 461, 463)
+- Merge branch asxzy/dev69-pinned-drill (dev.69 item 459 pinned drill freeze)
+- fix(topology): dev.69 item 460 pin placements and edge facts per stored version
+- test(engine): dev.69 pin topology placements and edge facts per version
+- fix(mapping): clamp pinned drill grid/history/reader timestamps to snapshot.computed_at (dev.69 item 459)
+- test(mapping): pinned snapshot drills freeze cell/row/reader timestamps (dev.69 item 459)
+- fix(engine): neutralise stale-reader mapping and publish stale_reader_measurement (item 463)
+- test(engine): pin dev.69 item 463 stale mapping and reason
+- fix(panel): render measured 0.0 W on Quality page as 0.00 W (item 461)
+- test(panel): pin dev.69 item 461 zero-watt Quality value formatting
+
 ## v0.3.0-dev.68 — 2027-01-01 (development channel)
 
 Automatic development build.
