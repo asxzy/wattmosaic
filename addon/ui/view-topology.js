@@ -215,6 +215,8 @@ async function renderTopology(root, signal) {
 
   const learningBanner = slots.topologyLearningBanner(status, topology);
   if (learningBanner) root.append(learningBanner);
+  const liveNote = topologyLiveDiagnosticsNote(tree, v3Result.ok ? v3Result.data : null);
+  if (liveNote) root.append(liveNote);
   root.append(topologySummary(topology, tree));
   const empty = noConfirmedEdgesNotice(topology);
   if (empty) root.append(empty);
@@ -293,6 +295,24 @@ function topologyFallbackNotice(err) {
     ? 'This engine does not serve /api/v1/topology/tree (HTTP 404), so the engine-owned hierarchy cannot be drawn. The hierarchy card falls back to containment from structural CONTAINS edges only, and devices are not placed.'
     : `The hierarchy could not be loaded (${describeError(err)}). The hierarchy card falls back to containment from structural CONTAINS edges only, and devices are not placed.`;
   return notice('Hierarchy unavailable', text, 'warn');
+}
+
+// dev.71 item 469: a legacy/unpinned topology version has no pinned snapshot,
+// so placements and edge evidence are recomputed from current evidence on
+// every read.  The engine labels both /topology/tree and /topology/v3 with
+// ``live_diagnostics: true``; older payloads omit the field (treated false).
+function topologyLiveDiagnostics(tree, v3) {
+  const flag = (payload) => Boolean(payload && payload.live_diagnostics === true);
+  return flag(tree) || flag(v3);
+}
+
+function topologyLiveDiagnosticsNote(tree, v3) {
+  if (!topologyLiveDiagnostics(tree, v3)) return null;
+  return notice(
+    'Live diagnostics',
+    'Placements and edge evidence are recomputed from current evidence and are not pinned to this version. A new topology version pins them.',
+    'info'
+  );
 }
 
 /* --- The 3.0 topology model (pure, node-testable) ---------------------- */
@@ -1984,6 +2004,7 @@ export {
   endpointChannel,
   topologyConfigured,
   topologyModel,
+  topologyLiveDiagnostics,
   technicalDetail,
   noConfirmedEdgesNotice,
   reviewTopologyEdges,
