@@ -57,18 +57,22 @@ def implausible_ct_map(
     except Exception:  # noqa: BLE001 - no endpoint metadata: never classified
         return {}
     labels: dict[str, object] = {}
+    scopes: dict[str, object] = {}
     for row in endpoints or ():
         if isinstance(row, Mapping):
             endpoint_id = str(row.get("endpoint_id") or "")
             if endpoint_id:
                 labels[endpoint_id] = row.get("display_name")
+                scopes[endpoint_id] = row.get("scope")
     try:
         links = list(entities.links())
     except Exception:  # noqa: BLE001 - no link metadata: never classified
         return {}
     out = contradiction_map(rows, labels, links) if rows else {}
     if estimate_list:
-        carried = source_reader_contradiction_map(estimate_list, labels, links)
+        carried = source_reader_contradiction_map(
+            estimate_list, labels, links, reader_scopes=scopes
+        )
         for key, label in carried.items():
             out.setdefault(key, label)
     return out

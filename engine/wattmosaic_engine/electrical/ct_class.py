@@ -41,6 +41,29 @@ IMPLAUSIBLE_CT_REASON = "implausible_ct_mapping"
 #: Human-readable text for the matrix cell/detail uncertainty list.
 IMPLAUSIBLE_CT_UNCERTAINTY = "implausible_ct_mapping"
 
+#: Endpoint scopes that are not load circuits and therefore cannot be the
+#: subject of a "mapped to a non-lighting load circuit" contradiction (dev.72
+#: item 478): a panel feed leg and a single-subject plug measure upstream /
+#: one load rather than a circuit.  Only explicit values skip classification;
+#: ``circuit``, ``unknown`` and absent/blank metadata classify as before.
+NON_LOAD_READER_SCOPES = frozenset({"panel_feed", "single_subject"})
+
+
+def reader_scope_can_classify(scope: object) -> bool:
+    """True when an endpoint scope may feed the non-lighting circuit rule.
+
+    Explicit ``panel_feed`` and ``single_subject`` scopes never classify a
+    light subject; ``circuit``, ``unknown``, and absent/blank/legacy scope
+    metadata keep the conservative dev.64 behaviour.
+    """
+    if scope is None:
+        return True
+    value = getattr(scope, "value", scope)
+    text = str(value or "").strip().casefold()
+    if not text:
+        return True
+    return text not in NON_LOAD_READER_SCOPES
+
 
 def fixture_domain(entity_id: object) -> str:
     """The HA domain of an entity id, lower-cased (``""`` when absent)."""
@@ -243,6 +266,8 @@ def source_reader_contradiction_map(
     estimates: Iterable[object] | None,
     reader_labels: Mapping[str, object] | None,
     entity_links: Iterable[object] | None,
+    *,
+    reader_scopes: Mapping[str, object] | None = None,
 ) -> dict[tuple[str, str, str], str]:
     """Carried-estimate contradiction map from each row's own source readers.
 
@@ -254,6 +279,12 @@ def source_reader_contradiction_map(
     when its in-force mapping edge has been retired.  Returns
     ``{(subject_kind, subject_id, reader_id): declared_label}``; estimates may
     be contract models or plain mappings, and malformed input is ignored.
+
+    Dev.72 item 478: ``reader_scopes`` maps reader id to its endpoint scope.
+    A cited reader declared ``panel_feed`` or ``single_subject`` is not a load
+    circuit and never classifies a light subject (e.g. a multi-light scene
+    step citing a main-panel feed leg).  ``circuit``, ``unknown`` and absent
+    scope metadata keep the dev.64 behaviour conservatively.
     """
     light_subjects = light_mapped_subjects(entity_links)
     if not light_subjects:
@@ -272,6 +303,10 @@ def source_reader_contradiction_map(
         for reader in readers:
             reader_id = str(reader or "")
             if not reader_id:
+                continue
+            if reader_scopes is not None and not reader_scope_can_classify(
+                reader_scopes.get(reader_id)
+            ):
                 continue
             label = class_contradiction_for_mapping(
                 subject_id=subject,
@@ -322,6 +357,7 @@ __all__ = [
     "IMPLAUSIBLE_CT_UNCERTAINTY",
     "LIGHTING_READER_MARKERS",
     "LIGHT_FIXTURE_DOMAIN",
+    "NON_LOAD_READER_SCOPES",
     "class_contradiction",
     "class_contradiction_for_mapping",
     "contradiction_digest",
@@ -331,6 +367,7 @@ __all__ = [
     "is_light_fixture",
     "is_non_lighting_declared_label",
     "light_mapped_subjects",
+    "reader_scope_can_classify",
     "source_reader_contradiction_map",
     "subject_is_light_fixture",
     "uncertainty_reason",
