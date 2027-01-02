@@ -157,9 +157,12 @@ function _humanChannelId(id) {
     .join(' ');
 }
 
-// P1-13: quality rows audit raw reader values.  A value that rounds to zero
-// at the panel's 0.01 W precision is shown as below resolution instead of a
-// misleading exact "0.00 W" beside a device card reading "0.30 W".
+// P1-13: quality rows audit raw reader values.  A strictly positive value
+// that rounds to zero at the panel's 0.01 W precision is shown as below
+// resolution instead of a misleading "0.00 W".  An exact zero measured
+// reading (the live measured plug reports 0.0 W at 0.1 W resolution) is a
+// real zero and renders at the panel's standard 0.01 W precision ("0.00 W",
+// dev.69 item 461); absent values stay an em dash.
 // A threshold or resolution can arrive as a float-noise artefact
 // (0.0009999999999976694).  Read it as the decimal it represents: three
 // decimals when a 1 mW / 3 mW scale is meant, two otherwise, never noise.
@@ -173,8 +176,10 @@ function _formatThreshold(value) {
 }
 
 function _qualityWatts(value, ch = null) {
+  if (value === null || value === undefined || value === '') return '—';
   const n = Number(value);
   if (!Number.isFinite(n)) return '—';
+  if (n === 0) return watts(0, 2);
   const resolution = Number(ch && ch.resolution_w);
   if (Math.abs(n) < 0.005) {
     const floor = Number.isFinite(resolution) && resolution > 0 ? resolution : 0.01;

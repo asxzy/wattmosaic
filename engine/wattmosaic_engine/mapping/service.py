@@ -1915,8 +1915,14 @@ class MatrixService:
                     and prov.model_version_id != known_model
                 )
             )
-            if older or cell.reader_id in stale_readers:
+            if older:
                 out.append(_neutralised_cell(cell))
+            elif cell.reader_id in stale_readers:
+                # Dev.69 item 463: a stale-reader cell must not keep a
+                # confirmed/direct mapping beside an em-dash estimate.  It is
+                # neutralised like a demoted cell (mapping, visual, power and
+                # confidence unknown/null); only the stored history stays raw.
+                out.append(_demoted_cell(cell))
             else:
                 out.append(cell)
         return out
